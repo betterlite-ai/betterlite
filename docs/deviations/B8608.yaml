@@ -6,9 +6,15 @@ deviations:
   - what: Vertex AI, Azure and Milvus uploads and key authentication have a shared 90-second deadline. Expiry returns HTTP 408 with type invalid_request_error and code "408".
     why: A stalled upload can otherwise hold the proxy open indefinitely. The deadline ends before provider dispatch so slow first bytes and streams keep their own time limits.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L224
-  - what: A form that appends to a scalar field or includes a file in a Milvus request gets a 400 request_body error. Azure keeps uploaded files in the original body and treats them as null when checking the stream flag.
-    why: LiteLLM's list append can fail on a scalar. The Milvus collection rewrite cannot preserve file uploads in a JSON body, and an Azure file cannot set the boolean stream flag.
+  - what: A form that appends to a scalar field or supplies a file as the Milvus collection name gets a 400 request_body error. Other uploads stay in the multipart body and cannot enable streaming.
+    why: LiteLLM's list append can fail on a scalar. A file cannot name a managed collection or set a boolean stream flag.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L453-L467
+  - what: A Milvus multipart request carries one authorized physical collection name. Other parts keep their order and repeated values.
+    why: LiteLLM can replay the cached form with the original logical collection after updating its parsed body. Replacing the selected name and removing competing collection fields prevents an upstream from choosing a different collection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L752-L755
+  - what: Unsupported POST media types passed to the Azure and Milvus body reader receive 415 with type invalid_request_error, param request_body and code "415".
+    why: LiteLLM raises an unhandled ValueError for unsupported client input, which would otherwise return 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527
   - what: Vertex HTTP requests still filter caller key headers mapped at startup if a reload removes their mappings. New mappings take effect immediately.
     why: The route checks the current settings after authentication and keeps the startup mappings in VertexAuthParts to protect caller keys when the live settings omit the endpoint list.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2499-L2516

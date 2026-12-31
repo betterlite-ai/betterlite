@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use axum::Router;
@@ -48,12 +49,14 @@ fn multipart_request() -> Request {
         ("filter", "public-docs"),
         ("tag", "beta"),
     ];
-    let mut body = fields
-        .into_iter()
-        .map(|(name, value)| {
-            format!("--docs\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
-        })
-        .collect::<String>();
+    let mut body = String::new();
+    for (name, value) in fields {
+        write!(
+            body,
+            "--docs\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+        .unwrap();
+    }
     body.push_str("--docs--\r\n");
     Request::builder()
         .method("POST")
@@ -78,8 +81,11 @@ async fn milvus_forwards_repeated_parts_and_only_the_authorized_collection() {
             .line
             .starts_with("POST /v2/vectordb/entities/search")
     );
-    let media = received
-        .head
+    assert_parts(&received.head, &received.body);
+}
+
+fn assert_parts(headers: &str, body: &str) {
+    let media = headers
         .lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _value)| name.eq_ignore_ascii_case("content-type"))
@@ -87,12 +93,8 @@ async fn milvus_forwards_repeated_parts_and_only_the_authorized_collection() {
         .1
         .trim();
     assert!(media.starts_with("multipart/form-data;"));
-    let form = decode_request_form(
-        received.body.as_bytes(),
-        media.as_bytes(),
-        &ApiLimits::default(),
-    )
-    .unwrap();
+    let form =
+        decode_request_form(body.as_bytes(), media.as_bytes(), &ApiLimits::default()).unwrap();
     let values = form
         .items
         .into_iter()

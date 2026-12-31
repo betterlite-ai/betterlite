@@ -13,7 +13,7 @@ use serde::Deserialize;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::{AIPLATFORM, MASTER_KEY, answered, bare, keyed_state, loaded, mount};
+use super::{AIPLATFORM, MASTER_KEY, answered, bare, keyed_state, loaded, mount, mounted, ports};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::key_auth::with_key_auth;
@@ -89,6 +89,18 @@ async fn unreadable_public_uploads_stop_before_the_handler() {
     let request = upload("/azure/openai/chat/completions", Body::from_stream(failed));
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn unsupported_media_has_a_typed_client_error() {
+    let mut request = bare("POST", "/milvus/search", &[("content-type", "text/plain")]);
+    request.extensions_mut().insert(ports::key());
+    let (status, text) = answered(&mounted(), request).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{text}");
+    let denial: Denial = serde_json::from_str(&text).unwrap();
+    assert_eq!(denial.error.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(denial.error.param.as_deref(), Some("request_body"));
+    assert_eq!(denial.error.code.as_deref(), Some("415"));
 }
 
 #[rstest]

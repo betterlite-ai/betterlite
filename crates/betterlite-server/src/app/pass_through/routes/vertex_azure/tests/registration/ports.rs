@@ -134,8 +134,11 @@ impl PassThroughRoutes for Refusing {
     }
 }
 
+#[rstest]
+#[case::ordinary(false)]
+#[case::failed_rewrite(true)]
 #[tokio::test]
-async fn handler_route_calls_the_factory_and_answers_what_it_raises() {
+async fn handler_route_calls_the_factory_and_answers_what_it_raises(#[case] failed: bool) {
     let routes = Arc::new(Refusing::default());
     let handler = HandlerRoute {
         routes: Arc::<Refusing>::clone(&routes),
@@ -147,13 +150,28 @@ async fn handler_route_calls_the_factory_and_answers_what_it_raises() {
         is_streaming_request: true,
         custom_llm_provider: Some("azure".to_owned()),
     };
-    let mut request = body_request("POST", "application/json", "{}", None);
+    let mut request = body_request("POST", "multipart/form-data; boundary=example", "", None);
+    if failed {
+        assert!(
+            stored()
+                .request_body(&mut request)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        stored().set_parsed_body(&mut request, &JsonObject::new());
+    }
     let call = RouteCall {
         request: &mut request,
         response: Response::new(Body::empty()),
         key: &key(),
     };
     let response = handler.call_route(params, call).await;
+    if failed {
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(routes.seen.lock().unwrap().is_empty());
+        return;
+    }
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     let seen = routes.seen.lock().unwrap().clone();
     let expected = (

@@ -5,7 +5,7 @@ use axum::http::{StatusCode, Uri};
 use axum::routing::{any, post};
 use rstest::rstest;
 
-use super::{MASTER_KEY, answered, keyed_state, mount};
+use super::{MASTER_KEY, answered, bare, keyed_state, mount};
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::app::pass_through::routes::vertex_azure::native;
 use crate::auth::auth_identity::AuthContext;
@@ -51,14 +51,15 @@ fn provider_route_keeps_litellms_batch_and_file_routes(
 }
 
 fn keyed(method: &str, path: &str) -> Request {
-    Request::builder()
-        .method(method)
-        .uri(path)
-        .header("authorization", format!("Bearer {MASTER_KEY}"))
-        .header("x-goog-api-key", "oracle-b8608-google-key")
-        .header("content-type", "application/json")
-        .body(Body::from("{}"))
-        .unwrap()
+    let bearer = format!("Bearer {MASTER_KEY}");
+    let headers = [
+        ("authorization", bearer.as_str()),
+        ("x-goog-api-key", "oracle-b8608-google-key"),
+        ("content-type", "application/json"),
+    ];
+    let mut request = bare(method, path, &headers);
+    *request.body_mut() = Body::from("{}");
+    request
 }
 
 // the batch and file handlers answer their own errors, so the family's marker only shows where the catch-all ran
@@ -66,6 +67,7 @@ fn keyed(method: &str, path: &str) -> Request {
 #[case::batch_create("POST", "/vertex_ai/v1/batches", VERTEX, false)]
 #[case::batch_retrieve("GET", "/vertex_ai/v1/batches/777", VERTEX, false)]
 #[case::batch_cancel("POST", "/vertex_ai/v1/batches/777/cancel", VERTEX, false)]
+#[case::encoded_cancel("POST", "/vertex_ai/v1/batches/job%2Fcancel", VERTEX, false)]
 #[case::file_upload("POST", "/azure/v1/files", AZURE, false)]
 #[case::file_delete("DELETE", "/azure/v1/files/file-1", AZURE, false)]
 #[case::batch_item_put("PUT", "/vertex_ai/v1/batches/777", VERTEX, true)]
@@ -135,12 +137,17 @@ async fn native_items_keep_the_raw_id_and_query(
 ) {
     let state = keyed_state();
     let ps = PassThroughState::new(&state).unwrap();
-    let echo = any(|uri: Uri| async move { uri.to_string() });
+    let echo = any(|uri: Uri, request: Request| async move {
+        assert_eq!(request.extensions().get::<u32>(), Some(&42_u32));
+        uri.to_string()
+    });
     let native = Router::new()
         .route("/{provider}/v1/batches/{*batch_id}", echo.clone())
         .route("/{provider}/v1/files/{*rest}", echo);
     let app = with_key_auth(mount(native, &ps), &state);
-    let answer = answered(&app, keyed(method, path)).await;
+    let mut request = keyed(method, path);
+    request.extensions_mut().insert(42_u32);
+    let answer = answered(&app, request).await;
     assert_eq!(answer, (StatusCode::OK, expected.to_owned()));
 }
 

@@ -3,18 +3,18 @@ use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, Method};
+use axum::http::Method;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{
-    JsonObject, MediaTypeKind, ParsedBody, RequestBodyError, RequestBodyInput, classify_media_type,
+    ErrorFacts, JsonObject, MediaTypeKind, RequestBodyError, RequestBodyInput, classify_media_type,
+    normalize_media_type,
 };
-use betterlite_core::api::request_form::values::{FormValue, get_form_data};
+use betterlite_core::api::request_form::values::{FormParts, FormValue, get_form_data};
 use betterlite_server_passthrough::passthrough_azure_milvus::{
     AzureMilvusDeps, AzureRouterPort, BodyError, RequestBodyPort, azure_milvus_router,
 };
@@ -23,6 +23,8 @@ use betterlite_server_passthrough::passthrough_openai_routes::ports::{
 };
 
 use super::azure_router::AzureRouter;
+use super::rewrite::{self, RewriteFailed};
+use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::app::pass_through::ports::vector::access::VectorAccessAdapter;
 use crate::app::pass_through::ports::vector::{VectorProviderAdapter, VectorRegistryAdapter};
@@ -36,7 +38,6 @@ use crate::request_body::read_request_body;
 use crate::request_form::{RequestFormError, decode_request_form};
 
 const UNREADABLE_BODY: &str = "the request body could not be read";
-const JSON: &str = "application/json";
 
 // B3624's /azure, /azure_ai and /milvus routes over ps; the router hop is None while no router is installed, as llm_router is
 pub(super) fn azure_router(ps: &PassThroughState) -> Router {
@@ -89,6 +90,10 @@ pub struct HandlerRoute {
 #[async_trait]
 impl PassThroughRoutePort for HandlerRoute {
     async fn call_route(&self, params: RouteParams, call: RouteCall<'_>) -> Response {
+        // The body port cannot return an error from set_parsed_body. Never send the original collection on failure.
+        if call.request.extensions().get::<RewriteFailed>().is_some() {
+            return detail_response(500, "Could not encode the authorized collection");
+        }
         let route = route_params(
             params.endpoint,
             params.target,
@@ -115,27 +120,35 @@ pub struct StoredBody {
 }
 
 // get_form_data uses every part in order. The auth cache already collapsed repeats and parsed metadata.
-fn form_object(input: &RequestBodyInput, media: &str) -> Result<JsonObject, RequestBodyError> {
+fn form_object(
+    input: &RequestBodyInput,
+    media: &str,
+) -> Result<(JsonObject, Option<FormParts>), RequestBodyError> {
     let parts = decode_request_form(&input.body, media.as_bytes(), &ApiLimits::default())
         .map_err(|_invalid| RequestBodyError::UndecodedForm)?;
     let fields = get_form_data(&parts).map_err(|_invalid| RequestBodyError::UndecodedForm)?;
     let milvus = input.route_path.starts_with("/milvus/");
-    fields
+    let body = fields
         .into_iter()
-        .map(|(key, value)| form_value(value, milvus).map(|field| (key, field)))
-        .collect()
+        .map(|(key, value)| {
+            let collection = milvus && key == "collectionName";
+            form_value(value, collection).map(|field| (key, field))
+        })
+        .collect::<Result<_, _>>()?;
+    let multipart = normalize_media_type(media) == "multipart/form-data";
+    Ok((body, multipart.then_some(parts)))
 }
 
-fn form_value(value: FormValue, milvus: bool) -> Result<JsonValue, RequestBodyError> {
+fn form_value(value: FormValue, collection: bool) -> Result<JsonValue, RequestBodyError> {
     match value {
         FormValue::Text(text) => Ok(JsonValue::String(text)),
         FormValue::List(items) => items
             .into_iter()
-            .map(|item| form_value(item, milvus))
+            .map(|item| form_value(item, collection))
             .collect::<Result<Vec<_>, _>>()
             .map(JsonValue::Array),
-        // Azure only inspects the stream flag and keeps the raw upload. Milvus replaces the body with JSON.
-        FormValue::Upload(_) if !milvus => Ok(JsonValue::Null),
+        // Files travel in the ordered parts. They cannot select a collection or enable streaming.
+        FormValue::Upload(_) if !collection => Ok(JsonValue::Null),
         FormValue::Upload(_)
         | FormValue::Number(_)
         | FormValue::Other(_)
@@ -148,16 +161,21 @@ impl StoredBody {
         &self,
         input: &RequestBodyInput,
         content_type: &str,
-    ) -> Result<JsonObject, BodyError> {
+    ) -> Result<(JsonObject, Option<FormParts>), BodyError> {
         let body = match classify_media_type(content_type) {
             MediaTypeKind::Json => read_request_body(input, &self.settings, &ApiLimits::default())
-                .map(|result| result.body),
+                .map(|result| (result.body, None)),
             MediaTypeKind::Form => form_object(input, content_type),
             MediaTypeKind::Binary | MediaTypeKind::Other => {
                 return Err(BodyError {
                     message: RequestFormError::UnsupportedContentType(content_type.to_owned())
                         .to_string(),
-                    facts: None,
+                    facts: Some(ErrorFacts {
+                        status: 415,
+                        error_type: "invalid_request_error",
+                        param: "request_body",
+                        code: "415",
+                    }),
                 });
             }
         };
@@ -179,49 +197,39 @@ impl RequestBodyPort for StoredBody {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        if let Some(input) = request.extensions().get::<RequestBodyInput>() {
-            return self.decode(input, content_type);
+        let (body, multipart) =
+            if let Some(buffered) = request.extensions().get::<RequestBodyInput>() {
+                self.decode(buffered, content_type)?
+            } else {
+                let media = content_type.to_owned();
+                let bytes = request_body_bytes(request)
+                    .await
+                    .map_err(|_answer| BodyError {
+                        message: UNREADABLE_BODY.to_owned(),
+                        facts: None,
+                    })?;
+                let input = RequestBodyInput {
+                    method: Method::POST.as_str().to_owned(),
+                    route_path: request.uri().path().to_owned(),
+                    headers: BTreeMap::from([(CONTENT_TYPE.as_str().to_owned(), media.clone())]),
+                    query_params: BTreeMap::new(),
+                    body: bytes.to_vec(),
+                    client_requested_model: None,
+                    cached_body: None,
+                    form_fields: None,
+                };
+                self.decode(&input, &media)?
+            };
+        if let Some(parts) = multipart {
+            request.extensions_mut().insert(parts);
         }
-        let media = content_type.to_owned();
-        let bytes = request_body_bytes(request)
-            .await
-            .map_err(|_answer| BodyError {
-                message: UNREADABLE_BODY.to_owned(),
-                facts: None,
-            })?;
-        let input = RequestBodyInput {
-            method: Method::POST.as_str().to_owned(),
-            route_path: request.uri().path().to_owned(),
-            headers: BTreeMap::from([(CONTENT_TYPE.as_str().to_owned(), media.clone())]),
-            query_params: BTreeMap::new(),
-            body: bytes.to_vec(),
-            client_requested_model: None,
-            cached_body: None,
-            form_fields: None,
-        };
-        self.decode(&input, &media)
+        Ok(body)
     }
 
     fn set_parsed_body(&self, request: &mut Request, body: &JsonObject) {
-        let bytes = match serde_json::to_vec(body) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::warn!(%error, "the rewritten pass-through body could not be encoded");
-                return;
-            }
-        };
-        if let Some(input) = request.extensions_mut().get_mut::<RequestBodyInput>() {
-            input.body.clone_from(&bytes);
-            input.cached_body = Some(ParsedBody::from_client_body(body.clone()));
-            input.form_fields = None;
-            input
-                .headers
-                .insert(CONTENT_TYPE.as_str().to_owned(), JSON.to_owned());
+        if let Err(error) = rewrite::apply(request, body) {
+            tracing::warn!(%error, "the rewritten pass-through body could not be encoded");
+            request.extensions_mut().insert(RewriteFailed);
         }
-        request.headers_mut().remove(CONTENT_LENGTH);
-        request
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
-        *request.body_mut() = Body::from(bytes);
     }
 }
