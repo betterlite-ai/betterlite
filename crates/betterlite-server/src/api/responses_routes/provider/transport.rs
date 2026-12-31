@@ -21,9 +21,6 @@ impl CreateTransport for Provider {
         stream: bool,
     ) -> Result<SentReply, TransportError> {
         let client = &self.server.shared.client;
-        if !stream {
-            return CreateTransport::send(client, request, false).await;
-        }
         let response = client
             .send_following(OutboundRequest {
                 method: request.method,
@@ -34,10 +31,9 @@ impl CreateTransport for Provider {
                 deadline: request.timeout,
             })
             .await?;
-        if !response.response.status().is_success() {
-            return Ok(SentReply::Buffered(
-                response.buffered(client.limits.body_bytes).await?,
-            ));
+        if !stream || !response.response.status().is_success() {
+            let reply = response.buffered(client.limits.body_bytes).await?;
+            return Ok(SentReply::Buffered(reply));
         }
         let ResponseHeaders(headers) = text_headers(response.response.headers());
         let filtered = process_response_headers(HeaderSource::Upstream(&headers));

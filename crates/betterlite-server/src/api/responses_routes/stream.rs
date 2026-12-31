@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::answer::{AnswerRequest, CalledRequest, RequestLog};
-use super::handler::CreateState;
+use super::handler::{CreateState, request_tool_calls};
 use crate::app::inference::router_routing::failure::stream_failure;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -34,7 +34,6 @@ use betterlite_openai::response_events::event_decode::{
 use betterlite_openai::volcengine_responses::error::VolcengineResponsesError;
 use betterlite_openai::volcengine_responses::stream::decode_stream_event;
 use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
-use betterlite_router::chat_stream_fallback::usage::UsageError;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
@@ -47,8 +46,8 @@ mod state;
 mod success;
 use self::cost::StreamCost;
 use self::failure::logged_failure;
-use self::state::{StreamEvents, stream_state};
-use self::success::StreamLog;
+use self::state::stream_state;
+use self::success::{StreamLog, log_terminal};
 
 use crate::app::inference::stream_generator::native::{ArmedStream, NativeLog};
 use crate::app::inference::stream_generator::stream_generator;
@@ -92,7 +91,10 @@ pub(super) async fn answer(
         request: called.log.clone(),
         parking: armed.as_ref().map(|stream| Arc::clone(&stream.parking)),
     };
-    let items = events(live, &state.server, request, log);
+    let server = Arc::clone(&state.server);
+    let tools = request_tool_calls(&server, Some(key));
+    let cost = StreamCost::new(&server, &live.setup, request.counter.cloned(), tools);
+    let items = events(live, server, request.context.cloned(), cost, log);
     let input = GeneratorInput {
         response: StreamSource {
             items,
@@ -150,17 +152,17 @@ async fn generate(
 
 fn events(
     live: CreateLive,
-    gateway: &Arc<ServerState>,
-    request: &AnswerRequest<'_>,
-    log: StreamLog,
+    server: Arc<ServerState>,
+    context: Option<AuthContext>,
+    mut cost: StreamCost,
+    mut log: StreamLog,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
     let CreateLive { setup, mut source } = live;
-    let mut events = StreamEvents::new(gateway, &setup, request, log);
-    let server = Arc::clone(gateway);
-    let context = request.context.cloned();
     async_stream::stream! {
+        let mut state = stream_state(&setup, server.shared.http.tracker.clone());
         let cipher = stored_cipher(server.config.general_settings.cipher.clone());
         let policy = ResponsesIdSecurity { settings: &server.config.sections.responses_id_security, cipher: &cipher, limits: ApiLimits::default() };
+        let mut rewritten = BTreeMap::new();
         let mut terminal = false;
         let mut broken = None;
         while let Some(payload) = source.next_payload().await {
@@ -170,22 +172,34 @@ fn events(
                 Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
-            let (whole, hidden) = events.cost.adopt(&mut events.log.request, &mut events.base).await;
+            let (whole, hidden) = cost.adopt(&mut log.request, &mut state).await;
             if whole {
-                let full = events.log.request.complete_backup(&bytes, &hidden, &policy, context.as_ref());
-                yield full.map(|body| StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }))
-                    .map_err(|error| stream_failure(error.to_string()));
+                let full = log.request.complete_backup(&bytes, hidden, &policy, context.as_ref());
+                yield full.map_err(|error| stream_failure(error.to_string()));
                 return;
             }
-            let (body, event_terminal) = match events.decode(&bytes, &policy, context.as_ref(), &server.executor.redactor).await {
+            // The chat iterator assembles at EOF, before the bridge yields its first done event.
+            state.completed_response_logged |= log.parking.is_some() && log.request.log_bridged();
+            let (mut fields, event_terminal) = match provider_event(&bytes, &cost.provider) {
                 Ok(decoded) => decoded,
                 Err(error) => { broken = Some(error.to_string()); break; }
             };
             terminal |= event_terminal;
+            // The cache needs the provider's ID, before this caller's response ID policy runs.
+            let completed = cost.stamp(&mut fields, &mut state).await;
+            let mut body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
+                Ok(body) => body,
+                Err(error) => { broken = Some(error.to_string()); break; }
+            };
+            if let Some(event) = completed {
+                log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
+                if let Err(error) = log.request.combine_usage(&mut body).await { broken = Some(error.to_string()); break; }
+            }
             yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden }));
         }
         if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
-        if let Some(message) = broken { yield Err(logged_failure(&events.log.request, &mut events.base, message, &server.executor.redactor).await); }
+        // _handle_failure runs on any error the iterator raises, after the terminal event too
+        if let Some(message) = broken { yield Err(logged_failure(&log.request, &mut state, message, &server.executor.redactor).await); }
     }.boxed()
 }
 
@@ -193,8 +207,6 @@ fn events(
 pub(super) enum EventError {
     #[error(transparent)]
     Decode(#[from] ResponseEventDecodeError),
-    #[error(transparent)]
-    Usage(#[from] UsageError),
     #[error(transparent)]
     Rewrite(#[from] ResponseRewriteError),
     #[error(transparent)]

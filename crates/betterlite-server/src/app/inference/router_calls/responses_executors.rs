@@ -2,10 +2,8 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater as _};
-use betterlite_sdk::call_wrapper::ports::CallTimes;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::call_wrapper::{error::plain_error, ports::CallTimes};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Answer as Outcome;
 use chrono::{DateTime, Utc};
@@ -57,9 +55,10 @@ pub(super) fn responses_executors(
 impl GenericCallExecutor for Create {
     async fn call(&self, request: GenericRequest) -> Outcome {
         let start = (self.clock)().fixed_offset();
-        let Some(server) = self.server.upgrade() else {
-            return Err(GenericError::from(plain_error("Responses server stopped")));
-        };
+        let server = self
+            .server
+            .upgrade()
+            .ok_or_else(|| plain_error("Responses server stopped"))?;
         let args = &request.args;
         let deployment = self.target.pick(args).map_err(|error| error.class)?;
         let model = deployment.litellm_model.clone();

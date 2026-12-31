@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::success_log::assembling_state;
-use super::{BARE_RESPONSE, BundledCatalog, runtime_counter};
+use super::{BARE_RESPONSE, BundledCatalog, CARRIED_RESPONSE, runtime_counter};
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_read::route::stored_cipher;
 use async_trait::async_trait;
@@ -344,6 +344,13 @@ fn assert_complete_backup(body: &str, config: &Config, logged: &SeenSuccesses) {
     assert_eq!(full["model"], Json::Text("backup".to_owned()));
     assert!(!full.contains_key("error"));
     assert!(!full.contains_key("incomplete_details"));
+    let Json::Object(usage) = &full["usage"] else {
+        panic!("{body}")
+    };
+    assert_eq!(usage["total_tokens"], Json::Number(Number::from(5_i64)));
+    assert!(!usage.contains_key("input_tokens_details"));
+    assert!(!usage.contains_key("output_tokens_details"));
+    assert!(!usage.contains_key("cost"));
     assert_protected_id(&full["id"], config, "resp_a");
     let records = logged.logged();
     assert_eq!(records.len(), 1);
@@ -643,7 +650,7 @@ fn failed_tokens(server: &ServerState) -> Arc<FailedTokens> {
 }
 
 #[rstest]
-#[case::carried(RESPONSE, 2, 3)]
+#[case::carried(CARRIED_RESPONSE, 2, 3)]
 #[case::estimated(BARE_RESPONSE, 8, 1)]
 #[tokio::test]
 async fn failed_response_usage_is_added_to_the_backup_terminal_event(
@@ -669,6 +676,7 @@ async fn failed_response_usage_is_added_to_the_backup_terminal_event(
     );
     let (frames, failed_log, successes) = usage_exchange(&config).await;
     let usage = super::terminal_usage(&frames);
+    assert_eq!(usage.len(), 3, "{usage:?}");
     assert_eq!(usage["input_tokens"], Json::Number(Number::from(input + 1)));
     assert_eq!(
         usage["output_tokens"],
@@ -679,12 +687,12 @@ async fn failed_response_usage_is_added_to_the_backup_terminal_event(
         Json::Number(Number::from(input + output + 3))
     );
     assert_eq!(*failed_log.0.lock().unwrap(), [(1, 2)]);
-    assert_logged_total(&successes, input + output);
+    assert_logged_usage(&successes, input, output);
     primary.finish().unwrap();
     backup.finish().unwrap();
 }
 
-fn assert_logged_total(successes: &SeenSuccesses, total: i64) {
+fn assert_logged_usage(successes: &SeenSuccesses, input: i64, output: i64) {
     let records = successes.logged();
     assert_eq!(records.len(), 1);
     let Some(Json::Object(reply)) = &records[0].response else {
@@ -693,7 +701,15 @@ fn assert_logged_total(successes: &SeenSuccesses, total: i64) {
     let Json::Object(own) = &reply["usage"] else {
         panic!("{reply:?}")
     };
-    assert_eq!(own["total_tokens"], Json::Number(Number::from(total)));
+    assert_eq!(own["prompt_tokens"], Json::Number(Number::from(input)));
+    assert_eq!(own["completion_tokens"], Json::Number(Number::from(output)));
+    assert_eq!(
+        own["total_tokens"],
+        Json::Number(Number::from(input + output))
+    );
+    assert!(matches!(own.get("cost"), Some(Json::Number(_))), "{own:?}");
+    assert!(own.contains_key("prompt_tokens_details"));
+    assert!(own.contains_key("completion_tokens_details"));
 }
 
 #[tokio::test]

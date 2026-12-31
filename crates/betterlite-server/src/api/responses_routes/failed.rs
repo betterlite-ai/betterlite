@@ -1,16 +1,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::app::inference::sdk_hooks::messages::status_class;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::envelope::WireField;
-use betterlite_error::error::class_message;
-use betterlite_logging::logging_failure::FailureClock as _;
-use betterlite_logging::logging_failure::FailureReport;
-use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::call_wrapper::error::class_name;
-use betterlite_sdk::router_call_contract::error::GenericError;
 
 use super::handler::CreateState;
 use crate::api::llm_api_exception::convert::RouteCallError;
@@ -121,26 +118,43 @@ pub(super) async fn pre_call_failed(
     Box::pin(route.route_step(LlmApiFailure::from(error.failure), failed)).await
 }
 
-// The wrapper logs each failed provider attempt. Only the exhausted route runs the failure hook.
-pub(super) async fn attempt_failed(
-    exit: &FailureExit,
-    state: &Arc<Mutex<LoggingState>>,
-    error: &GenericError,
-) {
-    let class = error.class();
-    let status = class.metadata().status_code;
-    let mut facts = failure_facts(class_name(&class), class_message(&class), Some(status));
-    if let GenericError::Failed(failure) = error {
-        let headers = failure.response_headers.as_ref();
-        facts.response_headers = headers.map(|values| values.0.clone());
-    }
-    let report = FailureReport {
-        exception: Arc::new(facts),
-        traceback: String::new(),
-        start_time: None,
-        end_time: Some(exit.runtime.clock.now()),
+// the status and the attributes _handle_llm_api_exception reads off what the create raised
+pub(super) fn raised_failure(error: DispatchError) -> ErrorClass {
+    let (status, message, error_type, param) = if let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        message,
+        ..
+    } = error
+    {
+        (
+            status,
+            message,
+            Some(error_type).filter(|kind| !kind.is_empty()),
+            param,
+        )
+    } else {
+        (500_u16, error.to_string(), None, None)
     };
-    exit.log_call(state, report).await;
+    // File-search model rounds have already supplied their wire type and param.
+    if error_type.is_none()
+        && param.is_none()
+        && let Some(class) = status_class(status, &message)
+    {
+        return class;
+    }
+    let context = ErrorContext {
+        message,
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: error_type,
+        body_param: param,
+        body_code: None,
+    };
+    ErrorClass::Api(Box::new(ApiDetails { context, status }))
 }
 
 // the polling worker only reads the status off this answer to record the failure

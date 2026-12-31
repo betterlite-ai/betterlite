@@ -31,14 +31,22 @@ impl GenericAttempt for Hop {
         if let Some((_, run, _)) = &mut self.1.state.lock().await.walk {
             run.request.extend(request.clone());
         }
-        let reply = self.0.call(request).await?;
-        let GenericOutcome::Stream(reader) = reply else {
-            return Ok(reply);
-        };
-        let params = Json::Object(reader.hidden_params());
-        self.1.state.lock().await.reader = Some(reader);
-        let marker = RequestMap::from([("_hidden_params".to_owned(), params)]);
-        Ok(GenericOutcome::Json(Json::Object(marker)))
+        let group = request.get("model").cloned();
+        let mut reply = self.0.call(request).await?;
+        if let GenericOutcome::Stream(reader) = reply {
+            let params = Json::Object(reader.hidden_params());
+            self.1.state.lock().await.reader = Some(reader);
+            let marker = RequestMap::from([("_hidden_params".to_owned(), params)]);
+            reply = GenericOutcome::Json(Json::Object(marker));
+        }
+        if let Some(model) = group
+            && let GenericOutcome::Json(Json::Object(body)) = &mut reply
+            && let Some(Json::Object(hidden)) = body.get_mut("_hidden_params")
+            && let Some(Json::Object(headers)) = hidden.get_mut("additional_headers")
+        {
+            headers.insert("x-litellm-model-group".to_owned(), model);
+        }
+        Ok(reply)
     }
 }
 
@@ -49,7 +57,6 @@ impl GenericFallbacks for Walks {
     }
     async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
         if text(run.request.get("original_generic_function")) == Some(CALL_TYPE)
-            && matches!(run.request.get("stream"), Some(Json::Bool(true)))
             && let Some(steps) = Context::current().get::<Arc<Attempts>>()
         {
             let walk = (Arc::clone(&self.0), run, attempt);
@@ -61,15 +68,14 @@ impl GenericFallbacks for Walks {
 
 async fn launch(steps: &Arc<Attempts>, walk: Walk, pending: Option<Trigger>) -> Answer {
     let (engine, mut run, attempt) = walk;
-    if let Some((_, text)) = &pending
-        && !text.is_empty()
-    {
-        let input = continuation_input(run.request.get("input"), text)
-            .map_err(|error| plain_error(&error.to_string()))?;
-        run.request.insert("input".to_owned(), input);
-    }
-    if pending.is_some() {
-        let mut log = steps.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, text)) = &pending {
+        if !text.is_empty() {
+            let input = continuation_input(run.request.get("input"), text)
+                .map_err(|error| plain_error(&error.to_string()))?;
+            run.request.insert("input".to_owned(), input);
+        }
+        let logging = &steps.logging.state;
+        let mut log = logging.lock().unwrap_or_else(PoisonError::into_inner);
         log.model_call_details.shift_remove("combined_usage_object");
         log.model_call_details.shift_remove("response_cost");
     }

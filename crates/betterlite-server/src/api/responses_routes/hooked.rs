@@ -15,10 +15,9 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::pre_call_deployment_hook;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
+use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
+use betterlite_sdk::router_call_contract::{GenericRequest, error::GenericError};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use opentelemetry::{Context, context::FutureExt as _};
 use tokio::sync::Mutex as AsyncMutex;
@@ -41,62 +40,6 @@ use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked};
 use crate::state::ServerState;
 
-struct Direct(Arc<dyn GenericCallExecutor>, AttemptScope);
-
-#[async_trait]
-impl MessagesDispatch for Direct {
-    async fn dispatch(
-        &self,
-        mut data: Object,
-        _logging: Option<Arc<Mutex<LoggingState>>>,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        // Only a router pick may identify a startup row.
-        data.remove("model_info");
-        let request = GenericRequest {
-            call_type: CALL_TYPE.to_owned(),
-            args: converted(data).map_err(|class| class_failure(&class))?,
-            logging: self.1.logging.clone(),
-            caller: self.1.caller.clone(),
-        };
-        let outcome = self.0.call(request).await.map_err(generic_failure)?;
-        routed(outcome, false).await
-    }
-}
-
-fn steps(
-    server: &Arc<ServerState>,
-    hooked: &Hooked,
-) -> Result<(MessagesCallSteps, AttemptScope), Box<Response>> {
-    let calls = router_calls(server).map_err(|error| Box::new(internal(&error.to_string())))?;
-    let scope = AttemptScope {
-        caller: Some(Arc::new(hooked.hooks.key.clone())),
-        logging: Some(LoggingHandle {
-            state: Arc::clone(&hooked.logging),
-            correlation: Arc::default(),
-            deferred: Arc::default(),
-        }),
-    };
-    let shared = &server.shared;
-    let executors = &calls.call_types.executors;
-    let executor = executors
-        .executor(CALL_TYPE)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let read_through = server.model_read_through.read_through.clone();
-    let direct = ["api_key", "api_base", "router_settings_override"]
-        .iter()
-        .any(|key| hooked.data.contains_key(*key));
-    let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
-        .then(|| responses_routing(Arc::clone(&shared.router), &calls, scope.clone()));
-    let parts = MessagesCallParts {
-        dispatch: Arc::new(Direct(executor, scope.clone())),
-        routing,
-        read_through,
-        mock: server.config.sections.mock_testing_params,
-        user_model: None,
-    };
-    Ok((MessagesCallSteps::new(CALL_TYPE, parts), scope))
-}
-
 type Served = Result<(ResponsesResult, CalledRequest, Object), Box<Response>>;
 
 pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &CreateState) -> Served {
@@ -105,14 +48,18 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         hooks,
         failure,
     } = planned;
-    let (id, mut hooked) = hooks.attach(prepared);
+    let (call_id, mut hooked) = hooks.attach(prepared);
     let attempts = Arc::new(Attempts {
         chat: state.chat.clone(),
         cache: Arc::clone(&state.cache),
-        logging: Arc::clone(&hooked.logging),
+        logging: LoggingHandle {
+            state: Arc::clone(&hooked.logging),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        },
         failure: Arc::clone(&failure.exit),
         state: AsyncMutex::default(),
-        call_id: id,
+        call_id,
     });
     let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
@@ -120,19 +67,20 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
     let Some(kept) = attempts.state.lock().await.kept.take() else {
         return Err(Box::new(internal("missing Responses attempt")));
     };
+    let stream_cache = kept.cache;
     let log = RequestLog {
         state: Arc::clone(&hooked.logging),
         exit,
         failure: failure.exit,
         attempts,
         bridged: kept.bridged,
-        cache: kept.cache.write,
+        cache: stream_cache.write,
     };
     let called = CalledRequest {
         log,
         hooked,
         headers: HeaderMap::new(),
-        cache_key: kept.cache.key,
+        cache_key: stream_cache.key,
     };
     served(outcome, kept.shape, called)
 }
@@ -144,7 +92,7 @@ async fn invoke(
     streaming: bool,
 ) -> Result<MessagesOutcome, Box<Response>> {
     let id = &attempts.call_id;
-    let (route, scope) = steps(&failure.server, ended)?;
+    let (route, scope) = steps(&failure.server, ended, &attempts.logging)?;
     let admin = auth_is_proxy_admin(&ended.hooks.key);
     let context = Context::current_with_value(Arc::clone(attempts));
     let data = ended.data.clone();
@@ -217,4 +165,55 @@ fn served(outcome: MessagesOutcome, shape: Shape, called: CalledRequest) -> Serv
             Err(Box::new(internal("unexpected Responses answer shape")))
         }
     }
+}
+
+struct Direct(Arc<RouterCallTypes>, AttemptScope);
+
+#[async_trait]
+impl MessagesDispatch for Direct {
+    async fn dispatch(
+        &self,
+        mut data: Object,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        // Only a router pick may identify a startup row.
+        data.remove("model_info");
+        let request = GenericRequest {
+            call_type: CALL_TYPE.to_owned(),
+            args: converted(data).map_err(|class| class_failure(&class))?,
+            logging: self.1.logging.clone(),
+            caller: self.1.caller.clone(),
+        };
+        let executors = &self.0.executors;
+        let direct = executors.executor(CALL_TYPE).map_err(generic_failure)?;
+        let outcome = direct.call(request).await.map_err(generic_failure)?;
+        routed(outcome, false).await
+    }
+}
+
+fn steps(
+    server: &Arc<ServerState>,
+    hooked: &Hooked,
+    logging: &LoggingHandle,
+) -> Result<(MessagesCallSteps, AttemptScope), Box<Response>> {
+    let calls = router_calls(server).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let scope = AttemptScope {
+        caller: Some(Arc::new(hooked.hooks.key.clone())),
+        logging: Some(logging.clone()),
+    };
+    let shared = &server.shared;
+    let read_through = server.model_read_through.read_through.clone();
+    let direct = ["api_key", "api_base", "router_settings_override"]
+        .iter()
+        .any(|key| hooked.data.contains_key(*key));
+    let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
+        .then(|| responses_routing(Arc::clone(&shared.router), &calls, scope.clone()));
+    let parts = MessagesCallParts {
+        dispatch: Arc::new(Direct(calls.call_types, scope.clone())),
+        routing,
+        read_through,
+        mock: server.config.sections.mock_testing_params,
+        user_model: None,
+    };
+    Ok((MessagesCallSteps::new(CALL_TYPE, parts), scope))
 }

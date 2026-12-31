@@ -1,4 +1,4 @@
-use super::attempt::Attempts;
+use super::attempt::{Attempts, events::combine};
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
 use super::stream::cache::StreamWrite;
@@ -13,6 +13,7 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
 use crate::routes::chat::call_hooks::Hooked;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem, serialize::serialize_chunk};
 use axum::http::HeaderMap;
 use axum::{
     Json,
@@ -29,6 +30,7 @@ use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::chat_stream_fallback::usage::UsageError;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
@@ -138,26 +140,46 @@ impl RequestLog {
         })
     }
 
+    pub(super) async fn combine_usage(&self, body: &mut JsonObject) -> Result<(), UsageError> {
+        if let Some(LogValue::Object(response)) = body.get_mut("response")
+            && let Some(LogValue::Object(usage)) = response.get_mut("usage")
+        {
+            combine(usage, &self.attempts.state.lock().await.usage)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn complete_backup<N: NonceSource, D: SecretDiagnostics>(
         &self,
         bytes: &[u8],
-        hidden: &JsonObject,
+        hidden: JsonObject,
         policy: &ResponsesIdSecurity<'_, N, D>,
         context: Option<&AuthContext>,
-    ) -> Result<JsonObject, stream::EventError> {
+    ) -> Result<StreamItem, stream::EventError> {
+        #[derive(serde::Deserialize)]
+        struct Completed {
+            response: JsonObject,
+        }
         let mut response = serde_json::from_slice(bytes)?;
         let answered = self.failure.runtime.clock.now();
-        let reply = self.full_reply(&response, &transcode(hidden)?, answered)?;
-        let cache_hit = if let Some(LogValue::Bool(hit)) = hidden.get("cache_hit") {
-            Some(*hit)
-        } else {
-            None
-        };
-        self.log_stream_reply(reply, cache_hit);
+        let params: Object = transcode(&hidden)?;
+        let reply = self.full_reply(&response, &params, answered)?;
+        self.log_stream_reply(reply, params.get("cache_hit").and_then(JsonValue::as_bool));
         if let Some(auth) = context {
             policy.encrypt_response(&mut response, &auth.principal)?;
         }
-        Ok(transcode(&response)?)
+        // Select the serializer's nested Responses model rules, then emit the model on its own.
+        let event = LogValue::Text("response.completed".to_owned());
+        let mut chunk = StreamChunk {
+            body: JsonObject::from([
+                ("type".to_owned(), event),
+                ("response".to_owned(), transcode(&response)?),
+            ]),
+            kind: ChunkKind::Event,
+            hidden,
+        };
+        chunk.body = serde_json::from_str::<Completed>(&serialize_chunk(&chunk))?.response;
+        Ok(StreamItem::Chunk(chunk))
     }
 
     fn take_bridged(&self) -> Option<FullReply> {

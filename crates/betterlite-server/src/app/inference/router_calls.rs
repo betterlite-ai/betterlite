@@ -150,7 +150,15 @@ fn assemble(
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
     let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
-    let (batch, generic) = generic_calls(state, seam, &mut ports, &listed)?;
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
+    let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed.clone())
+            .map_err(RouterCallsError::Executors)?,
+    );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
     assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
@@ -174,24 +182,6 @@ fn assemble(
         semantic,
         embedding,
     })
-}
-
-fn generic_calls(
-    state: &ServerState,
-    seam: &RouterSeam<'_>,
-    ports: &mut CallPorts,
-    listed: &CallExecutors,
-) -> Result<(RouterBatchCalls, Arc<RouterGeneric>), RouterCallsError> {
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
-    let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    Ok((batch, generic))
 }
 
 fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {

@@ -146,26 +146,6 @@ async fn complete(
     response
 }
 
-pub(super) fn provider(
-    server: Arc<ServerState>,
-    deployment: ChatDeployment,
-    caller: Option<&UserAPIKeyAuth>,
-    attempts: Option<&Attempts>,
-) -> Result<Provider, GenericError> {
-    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
-        .map_err(|error| plain_error(&error.to_string()))?;
-    Ok(Provider {
-        stream_headers: Arc::default(),
-        auth: default_management_auth(caller).map_err(|error| plain_error(&error.to_string()))?,
-        chat: attempts.map_or_else(|| server.chat_calls(), |steps| steps.chat.clone()),
-        tool_calls: request_tool_calls(&server, caller),
-        server,
-        deployment,
-        bridged: BridgedReply::default(),
-        sdk: Arc::new(sdk),
-    })
-}
-
 fn plan(
     state: &CreateState,
     data: &mut Object,
@@ -190,6 +170,27 @@ fn plan(
             server: Arc::clone(server),
             polled: caller.polled,
         },
+    })
+}
+
+pub(super) fn provider(
+    server: Arc<ServerState>,
+    deployment: ChatDeployment,
+    source_key: Option<&UserAPIKeyAuth>,
+    attempts: Option<&Attempts>,
+) -> Result<Provider, GenericError> {
+    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
+        .map_err(|error| plain_error(&error.to_string()))?;
+    Ok(Provider {
+        stream_headers: Arc::default(),
+        auth: default_management_auth(source_key)
+            .map_err(|error| plain_error(&error.to_string()))?,
+        chat: attempts.map_or_else(|| server.chat_calls(), |steps| steps.chat.clone()),
+        tool_calls: request_tool_calls(&server, source_key),
+        server,
+        deployment,
+        bridged: BridgedReply::default(),
+        sdk: Arc::new(sdk),
     })
 }
 

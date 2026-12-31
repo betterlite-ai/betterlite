@@ -19,7 +19,6 @@ use betterlite_sdk::call_setup::RequestMap;
 
 use super::dispatch::Dispatched;
 use super::stream::cache::StreamWrite;
-
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};

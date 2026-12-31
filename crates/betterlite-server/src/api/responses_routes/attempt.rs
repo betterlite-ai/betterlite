@@ -1,33 +1,28 @@
-use std::sync::{Arc, Mutex};
-use std::{collections::VecDeque, mem::take};
+use std::{collections::VecDeque, mem::take, sync::Arc};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
-use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_core::routes::CallType;
-use betterlite_logging::{logging_state::LoggingState, payload::response::object_or_empty};
+use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use betterlite_redact::secret::Redactor;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use betterlite_sdk::router_call_contract::{GenericRequest, GenericStream, error::GenericError};
 use opentelemetry::Context;
 use tokio::sync::Mutex as AsyncMutex;
 
+use self::events::Events;
 use super::cached::{self, Looked, Lookup, StreamCache};
-use super::{chat::BridgedReply, continuation, dispatch::Dispatched};
-use super::{failed::attempt_failed, hooked::deployment_hooked, provider::Provider};
-use super::{handler, processing, stream};
+use super::{chat::BridgedReply, continuation, dispatch::Dispatched, handler, processing, stream};
+use super::{hooked::deployment_hooked, provider::Provider};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
-use crate::sse_data_generator::types::StreamFailure;
-use crate::state::ServerState;
 use crate::{routes::chat::streaming::ChatCalls, server::error::ChatCallsError};
+use crate::{sse_data_generator::types::StreamFailure, state::ServerState};
 
 pub(super) mod events;
 pub(crate) mod policy;
 mod tests;
-use self::events::Events;
 
 // The cache write, stream setup and bridged reply cannot travel in router kwargs or client headers.
 pub(super) struct Attempts {
@@ -36,7 +31,7 @@ pub(super) struct Attempts {
     pub(super) failure: Arc<FailureExit>,
     pub(super) state: AsyncMutex<State>,
     pub(super) call_id: String,
-    pub(super) logging: Arc<Mutex<LoggingState>>,
+    pub(super) logging: LoggingHandle,
 }
 
 #[derive(Default)]
@@ -76,12 +71,8 @@ pub(crate) async fn create(
     request: &GenericRequest,
 ) -> Reply {
     let context = Context::current();
-    let attempts = context.get::<Arc<Attempts>>().map(Arc::as_ref);
-    let provider = handler::provider(server, deployment, request.caller.as_deref(), attempts)?;
-    send(provider, request, attempts).await
-}
-
-async fn send(provider: Provider, request: &GenericRequest, scope: Option<&Attempts>) -> Reply {
+    let scope = context.get::<Arc<Attempts>>().map(Arc::as_ref);
+    let provider = handler::provider(server, deployment, request.caller.as_deref(), scope)?;
     let (call, args, data) = deployment_hooked(&provider, &request.args).await?;
     let logging = request.logging.as_ref().map(|log| Arc::clone(&log.state));
     let looked = if let Some(steps) = scope {
@@ -91,22 +82,18 @@ async fn send(provider: Provider, request: &GenericRequest, scope: Option<&Attem
             data: &data,
             streaming: call.stream == Some(true),
         };
-        cached::look_up(input, &steps.logging).await
+        cached::look_up(input, &steps.logging.state).await
     } else {
         Looked::Call(None)
     };
-    let seed = continuation::logging(
-        &provider.server,
-        &call.model,
-        CallType::Aresponses,
-        scope.map(|steps| steps.call_id.as_str()),
-    )
-    .map_err(|error| plain_error(&error.to_string()))?;
+    let call_id = scope.map(|steps| steps.call_id.as_str());
+    let seed = continuation::logging(&provider.server, &call.model, CallType::Aresponses, call_id)
+        .map_err(|error| plain_error(&error.to_string()))?;
     let dispatched = Dispatched::new(provider.clone(), seed, logging);
     let looked_cache = looked.stream_cache();
     let result = cached::create(looked, &dispatched, call, &provider.sdk, &args)
         .await
-        .map_err(|error| dispatched.raised(&error))?;
+        .map_err(|error| dispatched.raised(error))?;
     finish(provider, result, looked_cache, scope, &data).await
 }
 
@@ -125,7 +112,15 @@ async fn finish(
     let mut hidden = HiddenParams::new();
     let redactor = Arc::clone(&server.redactor);
     let (answer, mut shape) = project_reply(priced, redactor, &mut hidden).await?;
-    stamp_headers(&provider, &mut hidden)?;
+    if let Some(headers) = provider.stream_headers.get() {
+        let additional = Json::Object(headers.clone());
+        hidden.insert("additional_headers".to_owned(), additional);
+    }
+    hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
+    hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
+    let timeout =
+        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?;
+    hidden.insert("timeout".to_owned(), timeout);
     if let Some(steps) = attempts {
         let mut state = steps.state.lock().await;
         state.whole = matches!(shape, Shape::Body(_));
@@ -141,22 +136,6 @@ async fn finish(
         });
     }
     Ok((answer, hidden))
-}
-
-fn stamp_headers(provider: &Provider, hidden: &mut HiddenParams) -> Result<(), GenericError> {
-    let row = &provider.deployment;
-    let additional = hidden.get("additional_headers");
-    let upstream = provider.stream_headers.get().cloned();
-    let mut headers = upstream.unwrap_or_else(|| object_or_empty(additional));
-    let group = Json::Text(row.model_group.clone());
-    headers.insert("x-litellm-model-group".to_owned(), group);
-    hidden.insert("additional_headers".to_owned(), Json::Object(headers));
-    hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
-    hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
-    let timeout =
-        transcode(&row.timeout_seconds).map_err(|error| plain_error(&error.to_string()))?;
-    hidden.insert("timeout".to_owned(), timeout);
-    Ok(())
 }
 
 async fn project_reply(

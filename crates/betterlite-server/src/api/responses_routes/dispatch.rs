@@ -1,6 +1,6 @@
+use super::failed::raised_failure;
 use super::processing::text;
 use super::provider::Provider;
-use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -18,13 +18,12 @@ use betterlite_core::dispatch::{
 use betterlite_core::operation::responses::{
     ResponsesCall, ResponsesFailure, ResponsesRequest, ResponsesResult,
 };
-use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::{
     context::LogContext,
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use chrono::{DateTime, FixedOffset};
@@ -36,7 +35,7 @@ struct Pipeline {
     provider: Provider,
     logging: Mutex<Option<LoggingState>>,
     shared: Option<Arc<Mutex<LoggingState>>>,
-    rejection: OnceLock<(ErrorClass, Option<ResponseHeaders>)>,
+    rejection: OnceLock<(ErrorClass, ResponseHeaders)>,
 }
 
 // one create through the core dispatch, and the request's logging state the pipeline hands back after it
@@ -86,22 +85,11 @@ impl Dispatched {
         responses::execute(request, &context).await
     }
 
-    pub(super) fn raised(&self, error: &DispatchError) -> GenericError {
-        if let Some((class, headers)) = self.pipeline.rejection.get() {
-            let raised = GenericError::from(class.clone());
-            return match headers {
-                Some(values) => raised.with_response_headers(values.clone()),
-                None => raised,
-            };
-        }
-        if let DispatchError::Rejected {
-            status, message, ..
-        } = error
-            && let Some(class) = status_class(*status, message)
-        {
-            return GenericError::from(class);
-        }
-        GenericError::from(plain_error(&error.to_string()))
+    pub(super) fn raised(&self, error: DispatchError) -> GenericError {
+        let Some((class, headers)) = self.pipeline.rejection.get() else {
+            return GenericError::from(raised_failure(error));
+        };
+        GenericError::from(class.clone()).with_response_headers(headers.clone())
     }
 }
 
@@ -176,7 +164,6 @@ impl Pipeline {
                 };
             }
             if let Some(rejection) = model_rejection(cause) {
-                self.keep_model_rejection(error, &rejection);
                 return rejection;
             }
         }
@@ -189,25 +176,6 @@ impl Pipeline {
             code: projected.code,
             not_built: None,
         }
-    }
-
-    fn keep_model_rejection(&self, error: &AsyncCreateError, rejection: &ResponsesFailure) {
-        // Classifying a nested rejection by status again would replace its wire type and param.
-        let context = ErrorContext {
-            message: rejection.message.clone(),
-            model: Some(error.model.clone()),
-            provider: Some(error.provider.clone()),
-            max_retries: None,
-            num_retries: None,
-            body_type: rejection.error_type.clone(),
-            body_param: rejection.param.clone(),
-            body_code: rejection.code.clone(),
-        };
-        let class = ErrorClass::Api(Box::new(ApiDetails {
-            context,
-            status: rejection.status,
-        }));
-        let _previous = self.rejection.set((class, None));
     }
 
     fn keep_rejection(&self, error: &AsyncCreateError) {
@@ -223,7 +191,7 @@ impl Pipeline {
                 &error.model,
                 &self.provider.server.executor.redactor,
             );
-            let _previous = self.rejection.set((class, Some(headers.collect())));
+            let _previous = self.rejection.set((class, headers.collect()));
         }
     }
 }

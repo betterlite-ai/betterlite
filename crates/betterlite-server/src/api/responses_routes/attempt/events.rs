@@ -1,6 +1,7 @@
 use std::mem::take;
 use std::sync::{Arc, PoisonError};
 
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::router_routing::failure::stream_failure;
 use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::proxy_logging::deferred_stream::bill_partial_usage;
@@ -25,7 +26,7 @@ use futures_util::StreamExt as _;
 use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::Number;
 
-use super::{Answer, Attempts, Shape, attempt_failed, processing::text};
+use super::{Answer, Attempts, Shape, processing::text};
 use crate::api::responses_routes::chat::ChatChunks;
 use crate::sse_data_generator::types::{FailureType, ItemStream};
 use crate::stream_chunks::StreamItem;
@@ -56,18 +57,22 @@ impl Events {
     }
 
     async fn rejected(&mut self, class: ErrorClass, body: Option<Json>) -> GenericError {
-        let setup = &self.setup;
         let text = take(&mut self.generated);
         let meta = class.metadata();
         let eligible = failure::mid_stream_fallback_eligible(&class, Some(meta.status_code));
-        let provider = Some(setup.custom_llm_provider.as_str());
-        let model = &setup.model;
+        let provider = Some(self.setup.custom_llm_provider.as_str());
+        let model = &self.setup.model;
         let trigger =
             mid_stream_failure(class.clone(), text.clone(), !self.started, model, provider);
         if let Some(attempts) = Context::current().get::<Arc<Attempts>>() {
             let mut failure = stream_failure(class_message(&class));
-            let original = GenericError::from(class);
-            attempt_failed(&attempts.failure, &attempts.logging, &original).await;
+            let logging = &attempts.logging;
+            let locked = logging.state.lock();
+            let started = locked.unwrap_or_else(PoisonError::into_inner).start_time;
+            let recorder = AttemptLogging {
+                exit: Arc::clone(&attempts.failure),
+            };
+            recorder.failed(logging, &class, None, started).await;
             failure.status_code = Some(meta.status_code);
             failure.code = meta.openai_code.map(|code| Box::new(ErrorCode::Text(code)));
             failure.error_type = match meta.error_type {
@@ -82,7 +87,7 @@ impl Events {
             if eligible && let Some(walk) = state.walk.take() {
                 state.pending = Some((walk, (trigger.class, text)));
             }
-            return original;
+            return GenericError::from(class);
         }
         GenericError::from(trigger.class)
     }
@@ -144,7 +149,7 @@ async fn error_body(
     {
         if let Ok(chat) = logging_usage(&usage) {
             response.insert("usage".to_owned(), usage_json(&chat));
-            let logging = &attempts.logging;
+            let logging = &attempts.logging.state;
             let mut log = logging.lock().unwrap_or_else(PoisonError::into_inner);
             let costs = attempts.failure.costs.as_deref();
             bill_partial_usage(&mut log, costs, &Json::Object(response));
@@ -157,22 +162,27 @@ async fn error_body(
 }
 
 pub(crate) fn combine(usage: &mut HiddenParams, prior: &HiddenParams) -> Result<(), UsageError> {
-    for key in ["input_tokens", "output_tokens", "total_tokens"] {
-        if let (Some(count), Some(earlier)) = (integer(usage.get(key)), integer(prior.get(key))) {
-            let field = key.to_owned();
-            let Some(sum) = count.checked_add(earlier) else {
-                return Err(UsageError::Overflow { field });
-            };
-            usage.insert(field, Json::Number(Number::from(sum)));
-        }
+    if prior.is_empty() {
+        return Ok(());
     }
+    let mut combined = HiddenParams::new();
+    for key in ["input_tokens", "output_tokens", "total_tokens"] {
+        let count = integer(usage.get(key)).unwrap_or_default();
+        let earlier = integer(prior.get(key)).unwrap_or_default();
+        let field = key.to_owned();
+        let Some(sum) = count.checked_add(earlier) else {
+            return Err(UsageError::Overflow { field });
+        };
+        combined.insert(field, Json::Number(Number::from(sum)));
+    }
+    *usage = combined;
     Ok(())
 }
 
 #[async_trait]
 impl GenericStream for Events {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        let Some(source) = self.source.as_mut() else {
+        let Some(source) = &mut self.source else {
             return Ok(None);
         };
         let ended = "Responses stream ended before a terminal event";
@@ -181,16 +191,13 @@ impl GenericStream for Events {
             Some(Err(SourceFailure::Decode(message))) => {
                 return Err(GenericError::from(plain_error(&message)));
             }
-            Some(Err(SourceFailure::Transport(transport))) => {
-                if !transport.is_transport() {
-                    return Err(GenericError::from(plain_error(&transport.message)));
-                }
-                if self.terminal {
-                    return Ok(None);
-                }
-                (transport.message, 503)
+            Some(Err(SourceFailure::Transport(error))) if !error.is_transport() => {
+                return Err(GenericError::from(plain_error(&error.message)));
             }
-            Some(Ok(_)) | None if self.terminal => return Ok(None),
+            Some(Ok(_) | Err(SourceFailure::Transport(_))) | None if self.terminal => {
+                return Ok(None);
+            }
+            Some(Err(SourceFailure::Transport(error))) => (error.message, 503),
             Some(Ok(_)) | None => (ended.to_owned(), 500),
         };
         let class = status_class(status, &message).unwrap_or_else(|| plain_error(&message));

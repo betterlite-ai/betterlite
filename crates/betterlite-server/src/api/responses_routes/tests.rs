@@ -932,6 +932,18 @@ async fn router_create_checks_the_request_router_configuration() {
 }
 
 #[tokio::test]
+async fn router_create_uses_the_specific_deployment_name_for_the_group_header() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let state = routed_server(upstream.address, None);
+    let app = router(state, Router::new(), Router::new());
+    let response = answer_for(app, "openai/gpt-4o").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "primary-id");
+    assert_eq!(response.headers()["x-litellm-model-group"], "openai/gpt-4o");
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
 async fn router_create_direct_uses_supplied_credentials_without_a_router() {
     let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
     let config = ConfigLoader {
@@ -952,6 +964,7 @@ async fn router_create_direct_uses_supplied_credentials_without_a_router() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-litellm-model-group"));
     let captured = upstream.finish().unwrap();
     assert!(captured.head.contains("Bearer sk-direct"));
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");

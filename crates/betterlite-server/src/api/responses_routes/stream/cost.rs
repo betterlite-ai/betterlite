@@ -46,7 +46,7 @@ use std::mem::take;
 pub(super) struct StreamCost {
     server: Arc<ServerState>,
     model: String,
-    provider: String,
+    pub(super) provider: String,
     tokenization: Option<StreamTokenization>,
 }
 
