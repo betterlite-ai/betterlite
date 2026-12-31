@@ -2,6 +2,7 @@ use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::chat::response::PROVIDER_MODEL;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter;
@@ -99,8 +100,8 @@ fn items_value(items: Vec<BatchAnswer>) -> Option<JsonValue> {
     items
         .into_iter()
         .map(|item| match item {
-            BatchAnswer::Answer(MessagesOutcome::Message { body, .. }) => {
-                Some(JsonValue::Object(dumped(body)))
+            BatchAnswer::Answer(MessagesOutcome::Message { body, hidden }) => {
+                Some(JsonValue::Object(dumped(body, &hidden)))
             }
             BatchAnswer::Failed(fields) => Some(JsonValue::Object(fields)),
             BatchAnswer::Answer(MessagesOutcome::Stream { .. }) => None,
@@ -110,7 +111,11 @@ fn items_value(items: Vec<BatchAnswer>) -> Option<JsonValue> {
 }
 
 // An item is the whole ModelResponse with its unset fields as null, and never its _hidden_params
-fn dumped(mut body: JsonMap) -> JsonMap {
+fn dumped(mut body: JsonMap, hidden: &JsonMap) -> JsonMap {
+    // _override_openai_response_model skips a list, so an item keeps the model the provider answered with
+    if let Some(JsonValue::String(model)) = hidden.get(PROVIDER_MODEL) {
+        body.insert("model".to_owned(), JsonValue::String(model.clone()));
+    }
     fill(&mut body, &RESPONSE_NULLS);
     if let Some(JsonValue::Object(usage)) = body.get_mut("usage") {
         fill(usage, &[COMPLETION_DETAILS, PROMPT_DETAILS]);

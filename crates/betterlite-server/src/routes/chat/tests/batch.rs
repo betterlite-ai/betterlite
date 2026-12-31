@@ -123,6 +123,21 @@ async fn a_comma_model_answers_the_json_list_of_every_model() {
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
+// _override_openai_response_model skips a list, so each item names the model the provider answered with
+#[tokio::test]
+async fn a_list_item_keeps_the_model_the_provider_answered_with() {
+    let renamed = ANSWER.replace(r#""model":"oracle-model""#, r#""model":"oracle-model-v2""#);
+    let answer = reply("200 OK", &JSON_HEADERS, &renamed);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let got = answered(app, &chat("alpha,beta", "")).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    assert_eq!(got.body[0]["model"], "oracle-model-v2", "{}", got.text);
+    assert_eq!(got.body[1]["model"], "oracle-model-v2", "{}", got.text);
+    assert!(got.body[0].get("_hidden_params").is_none(), "{}", got.text);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
 // a detail object the provider sent keeps its values and gains every field its wrapper declares, as null
 #[tokio::test]
 async fn a_list_item_fills_the_fields_of_each_token_detail_object_it_carries() {
