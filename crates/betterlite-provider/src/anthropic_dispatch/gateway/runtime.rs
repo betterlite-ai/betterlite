@@ -21,6 +21,7 @@ use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::reload::CatalogInput;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
@@ -120,14 +121,15 @@ impl AnthropicRuntime {
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
 
-    pub fn new(
+    pub fn new<Source: CatalogInput>(
         config: &Config,
         media_source: &dyn MediaSource,
-        model_cost: Arc<CatalogStore>,
+        catalog: Arc<Source>,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
         let media = media_source.media_client(config);
+        let model_cost = catalog.into_store();
         let snapshot = model_cost.load();
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);

@@ -23,8 +23,9 @@ use uuid::Uuid;
 
 impl ProductionHandlers {
     pub fn new(credentials: CredentialCache) -> Result<Self, CatalogLookupError> {
+        let patterns = CandidatePatterns::new()?;
         Ok(Self {
-            patterns: CandidatePatterns::new()?,
+            patterns,
             raw: CatalogDerived::default(),
             credentials,
         })

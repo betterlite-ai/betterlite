@@ -261,7 +261,6 @@ const MODEL_COSTS: &str = r#"{
     "minimax/speech-02-hd": {"litellm_provider": "minimax", "mode": "audio_speech"}
 }"#;
 
-// litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.
 #[test]
 fn regional_runtime_follows_a_swapped_cost_map() {
     let snapshot = |bytes: &[u8]| {
@@ -299,6 +298,7 @@ fn regional_runtime_follows_a_swapped_cost_map() {
     );
 }
 
+// litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.
 #[test]
 fn the_cost_map_answers_supports_reasoning() {
     let catalog = ModelCatalog::parse(MODEL_COSTS.as_bytes(), UnknownFields::Reject)
