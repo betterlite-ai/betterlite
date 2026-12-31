@@ -498,31 +498,33 @@ const TIER_INPUT: &str = r#","tiered_pricing":[{"range":[0,3],"input_cost_per_to
 const RELAY_TOKENS: &str = r#""prompt_tokens":3,"completion_tokens":9,"total_tokens":12"#;
 
 #[rstest]
-#[case::explicit((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", "", "2.1")]
-#[case::discount((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", DISCOUNT, "1.89")]
-#[case::margin((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", ADJUSTED, "1.94")]
-#[case::info_rates(("", r#""id":"openai/east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", "2.1")]
-#[case::azure_params((QUALIFIED_RATES, AZURE, ""), "", "gpt-4o", "", "2.1")]
-#[case::azure_info(("", r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", "0.0000975")]
-#[case::azure_input((TEXT_INPUT_RATE, r#""id":"azure/gpt-4o-mini","output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", "0.0000975")]
-#[case::registered_base((r#","base_model":"west""#, EAST, ""), WEST, "gpt-4o", "", "2.1")]
-#[case::base_schedule((r#","base_model":"west""#, EAST, ""), WEST_PEAK, "gpt-4o", "", "1.803")]
-#[case::reported_id(("", EAST, ""), WEST, "west", "", "2.1")]
-#[case::openai_mini((QUALIFIED_RATES, r#""id":"openai/gpt-4o-mini""#, ""), "", "gpt-4o", "", "0.0000975")]
-#[case::azure_info_key(("", r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
-#[case::azure_params_key((QUALIFIED_RATES, AZURE, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
-#[case::input_only_key(("", r#""id":"east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller","input_cost_per_token":0.3"#), "", "gpt-4o", "", "2.1")]
-#[case::azure_constraint_key(("", r#""id":"east","litellm_provider":"azure","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "0.0000975")]
-#[case::lone_rate_key((TEXT_INPUT_RATE, r#""id":"east","output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", "2.1")]
+#[case::explicit((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", "", Some("2.1"))]
+#[case::discount((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", DISCOUNT, Some("1.89"))]
+#[case::margin((QUALIFIED_RATES, EAST, ""), "", "gpt-4o", ADJUSTED, Some("1.94"))]
+#[case::info_rates(("", r#""id":"openai/east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", Some("2.1"))]
+#[case::azure_params((QUALIFIED_RATES, AZURE, ""), "", "gpt-4o", "", Some("2.1"))]
+#[case::azure_info(("", r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", Some("0.0000975"))]
+#[case::azure_input((TEXT_INPUT_RATE, r#""id":"azure/gpt-4o-mini","output_cost_per_token":0.2"#, ""), "", "gpt-4o", "", Some("0.0000975"))]
+#[case::registered_base((r#","base_model":"west""#, EAST, ""), WEST, "gpt-4o", "", Some("2.1"))]
+#[case::base_schedule((r#","base_model":"west""#, EAST, ""), WEST_PEAK, "gpt-4o", "", Some("1.803"))]
+#[case::reported_id(("", EAST, ""), WEST, "west", "", Some("2.1"))]
+#[case::openai_mini((QUALIFIED_RATES, r#""id":"openai/gpt-4o-mini""#, ""), "", "gpt-4o", "", Some("0.0000975"))]
+#[case::azure_info_key(("", r#""id":"azure/gpt-4o-mini","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", Some("2.1"))]
+#[case::azure_params_key((QUALIFIED_RATES, AZURE, r#","api_key":"sk-caller""#), "", "gpt-4o", "", Some("2.1"))]
+#[case::input_only_key(("", r#""id":"east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller","input_cost_per_token":0.3"#), "", "gpt-4o", "", Some("2.1"))]
+#[case::azure_constraint_key(("", r#""id":"east","litellm_provider":"azure","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", None)]
+#[case::lone_rate_key((TEXT_INPUT_RATE, r#""id":"east","output_cost_per_token":0.2"#, r#","api_key":"sk-caller""#), "", "gpt-4o", "", Some("2.1"))]
+#[case::caller_rates_key(("", r#""id":"east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller","input_cost_per_token":0.3,"output_cost_per_token":0.4"#), "", "gpt-4o", "", Some("4.5"))]
+#[case::caller_seconds_key(("", r#""id":"east","input_cost_per_token":0.1,"output_cost_per_token":0.2"#, r#","api_key":"sk-caller","input_cost_per_token":0.3,"cost_per_second":0.5"#), "", "gpt-4o", "", Some("2.7"))]
 #[tokio::test]
 async fn endpoint_text_stream_qualified(
     #[case] deployment: (&str, &str, &str),
     #[case] extra: &str,
     #[case] reported: &str,
     #[case] costs: &str,
-    #[case] expected: &str,
+    #[case] expected: Option<&str>,
 ) {
-    qualified_stream(deployment, extra, (3, reported), costs, Some(expected)).await;
+    qualified_stream(deployment, extra, (3, reported), costs, expected).await;
 }
 
 // An unresolved backend and a per-second price both keep catalog token rates out.
@@ -578,12 +580,11 @@ async fn qualified_stream(
     );
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{caller}}}"#);
     let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
-    let chunks = text_chunks(&answer.unwrap());
-    let report = chunks.last().unwrap();
+    let report = text_chunks(&answer.unwrap()).pop().unwrap();
     let usage = report.usage.as_ref().unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (prompt, 9));
     match expected {
-        Some(amount) => assert_stream_charge(report, "", amount),
+        Some(amount) => assert_stream_charge(&report, "", amount),
         None => assert_eq!(usage.cost, None),
     }
     let sent = server.finish().unwrap();
