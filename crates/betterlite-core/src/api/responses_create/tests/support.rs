@@ -37,7 +37,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use super::builders::env_vars;
-use crate::api::response_id_traversal::response_id::transcode;
+use crate::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use crate::api::responses_agentic_execution::executor::{
     AnthropicContinuation, ContinuationExecutor, ResponsesContinuation,
 };
@@ -769,9 +769,8 @@ impl Gateway {
         }
         handled(label)
             .map(|created| Interception::Handled(Box::new(created)))
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })
+            .map_err(ResponseRewriteError::from)
+            .map_err(InterceptionError::caused_by)
     }
 
     fn record_mcp(&self, args: &DispatchArgs<'_>) {

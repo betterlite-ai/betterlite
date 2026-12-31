@@ -1,5 +1,6 @@
 pub mod calls;
 pub mod route;
 pub mod types;
+pub mod user_config;
 
-mod tests;
+pub(crate) mod tests;
