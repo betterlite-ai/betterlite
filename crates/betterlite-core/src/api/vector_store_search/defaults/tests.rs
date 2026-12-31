@@ -1,17 +1,19 @@
 #![cfg(test)]
 
-use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
-use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag;
-use betterlite_core::api::vector_search_execution::config::Params;
-use betterlite_core::api::vector_store_http_write::config::WriteParams;
-use betterlite_core::api::vector_store_search::service::{
+use crate::api::vector_search_execution::config::Params;
+use crate::api::vector_store_http_write::config::WriteParams;
+use crate::api::vector_store_search::service::{
     OptionalParamFilters as _, VectorStoreConfigs as _,
 };
+use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
+use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{Configs, Filters, globals};
+use super::{Configs, Executors, Filters, Unavailable};
+use crate::api::vector_search_execution::{config::EmbeddingEntry, openai::globals};
+use crate::api::vector_store_search::executor::{EmbeddingExecutorSource as _, SelectedExecutor};
 
 #[test]
 fn create_params_keeps_the_declared_non_null_fields() {
@@ -42,11 +44,11 @@ fn search_params_keeps_the_declared_non_null_fields() {
 
 #[test]
 fn configs_serve_openai_and_refuse_the_other_tags() {
-    let configs = Configs::new(
-        OpenAiCredentialsSettings::default(),
-        LiteLlmGlobals::default(),
-        None,
-    );
+    let configs = Configs {
+        credentials: OpenAiCredentialsSettings::default(),
+        globals: LiteLlmGlobals::default(),
+        env_api_key: None,
+    };
     assert!(
         configs
             .create_config(VectorStoresConfigTag::OpenAI)
@@ -77,7 +79,11 @@ fn configs_resolve_the_module_api_base_globally() {
         openai_key: None,
         organization: None,
     };
-    let configs = Configs::new(OpenAiCredentialsSettings::default(), module_globals, None);
+    let configs = Configs {
+        credentials: OpenAiCredentialsSettings::default(),
+        globals: module_globals,
+        env_api_key: None,
+    };
     let create = configs
         .create_config(VectorStoresConfigTag::OpenAI)
         .expect("openai has a create config");
@@ -111,4 +117,23 @@ fn globals_copies_every_credential_field() {
         Some("sk-key")
     );
     assert!(copied.openai_key.is_none());
+}
+
+#[tokio::test]
+async fn executor_selection() {
+    let absent = Executors.select(None, &Params::new());
+    assert!(matches!(absent, SelectedExecutor::Built(_)));
+    let selected = Executors.select(Some(absent.as_executor()), &Params::new());
+    assert!(matches!(selected, SelectedExecutor::Supplied(_)));
+    let failure = selected
+        .as_executor()
+        .embed(
+            EmbeddingEntry::Aembedding,
+            "embed",
+            "question",
+            &Params::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(failure.is::<Unavailable>());
 }
