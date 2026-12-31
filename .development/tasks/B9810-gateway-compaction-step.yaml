@@ -76,6 +76,7 @@ description: >-
   only generated ids and timestamps at their pointers. Add one http_case corpus seed for it.
 scope:
   paths:
+    - "crates/betterlite-server/src/routing/automatic_router_pipeline.rs"
     - crates/betterlite-server/src/app/inference/gateway_compaction.rs
     - crates/betterlite-server/src/app/inference/gateway_compaction/**
     - crates/betterlite-server/src/routes/chat.rs
