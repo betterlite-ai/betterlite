@@ -1,0 +1,18 @@
+# A legacy string link and an object link with index and an extra member come back as configured, in order, and neither URL is fetched.
+name: public-hub-composition-info-mixed-links
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    public_model_groups_links:
+      Docs: https://docs.example.test
+      Status: {url: https://status.example.test, index: 2, owner: platform}
+env: {DOCS_TITLE: Acme Models}
+request: {method: GET, path: /public/model_hub/info, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /litellm_version, why: betterlite reports its own version under LiteLLM's field name (docs/deviations/B077.yaml)}

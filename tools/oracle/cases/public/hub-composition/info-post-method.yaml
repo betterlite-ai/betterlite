@@ -1,0 +1,13 @@
+# The info route is GET-only, so a keyed POST gets FastAPI's 405 with its Allow header.
+name: public-hub-composition-info-post-method
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /public/model_hub/info, headers: {authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare:
+  headers: [content-type, allow]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

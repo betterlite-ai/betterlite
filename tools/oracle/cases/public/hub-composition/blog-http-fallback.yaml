@@ -1,0 +1,16 @@
+# A 503 from the configured feed falls back to the bundled posts after one GET.
+name: public-hub-composition-blog-http-fallback
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    blog_posts_url: "{{upstream}}/blog/rss.xml"
+env: {}
+request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+upstream:
+  - {status: 503, headers: {content-type: text/plain}, body: unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
