@@ -27,7 +27,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
-use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -40,13 +39,12 @@ use opentelemetry::Context;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::vector_store::vector_store_router;
-use super::{RerankTarget, SdkRuntime, router_metadata};
+use super::{SdkRuntime, rerank_target};
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
@@ -693,24 +691,26 @@ async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
 #[tokio::test]
 async fn rerank_retry_requires_query() {
     let state = state_for(&empty_config());
-    let target = RerankTarget {
-        direct: DirectRerank::from_server(&state),
-        metadata: router_metadata(&state).unwrap(),
-        clock: Arc::new(SdkRuntime {
-            start: Instant::now(),
-        }),
-        cache: Arc::new(OnceCell::new()),
-        api_base: RuntimeApiBase::bundled(),
-    };
+    let start = Instant::now();
+    let target = rerank_target(&state, Arc::new(SdkRuntime { start })).unwrap();
     let request =
         serde_json::from_str(r#"{"model":"hosted_vllm/primary-rerank","documents":["a"]}"#)
             .unwrap();
     let error = target.retry(request, None).await.unwrap_err();
     assert!(error.to_string().contains("query"), "{error}");
-    // with no cache in the slot the target never builds its cache step
     let attempt = target.cache_attempt(&IndexMap::new(), None, "rerank-model");
     assert!(attempt.await.is_none());
     assert!(target.cache.get().is_none());
+}
+
+#[tokio::test]
+async fn rerank_targets_share_one_cache_step() {
+    let state = state_for(&empty_config());
+    let start = Instant::now();
+    let clock = Arc::new(SdkRuntime { start });
+    let first = rerank_target(&state, Arc::clone(&clock)).unwrap();
+    let second = rerank_target(&state, clock).unwrap();
+    assert!(Arc::ptr_eq(&first.cache, &second.cache));
 }
 
 #[tokio::test]

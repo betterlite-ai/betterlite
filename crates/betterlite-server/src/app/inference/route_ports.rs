@@ -31,7 +31,6 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use tokio::sync::OnceCell;
 
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::cached::{hit_response, store_rerank};
@@ -74,15 +73,7 @@ pub(crate) fn rerank_executor(
     let start = Instant::now();
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime { start });
     let callbacks = DeploymentCallbacks {
-        inner: Arc::new(RerankTarget {
-            direct: DirectRerank::from_server(state),
-            metadata: router_metadata(state)?,
-            clock: Arc::clone(&clock),
-            cache: Arc::new(OnceCell::new()),
-            api_base: RuntimeApiBase {
-                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
-            },
-        }),
+        inner: Arc::new(rerank_target(state, Arc::clone(&clock))?),
         source: Arc::<RouterHandle>::clone(&seam.router),
         cooldowns: Arc::clone(&runtime.cooldowns),
         counters: Arc::clone(&runtime.counters),
@@ -93,6 +84,21 @@ pub(crate) fn rerank_executor(
         callbacks.name().to_owned(),
         Arc::new(RerankExecutor { callbacks }),
     ))
+}
+
+fn rerank_target(
+    state: &Arc<ServerState>,
+    clock: Arc<dyn WrapperClock>,
+) -> Result<RerankTarget, RouterCallsError> {
+    Ok(RerankTarget {
+        direct: DirectRerank::from_server(state),
+        metadata: router_metadata(state)?,
+        clock,
+        cache: Arc::clone(&state.shared.chat_calls.1),
+        api_base: RuntimeApiBase {
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
+        },
+    })
 }
 
 // the update_response_metadata step a router executor runs, over the server's cost service and its own token counter
@@ -231,7 +237,7 @@ impl RerankTarget {
         Some((attempt, held))
     }
 
-    // a user router is built for each request, so its step is built only once a cache is on, and off the async worker
+    // the shared step is built once a cache is on, off the async worker
     async fn step(&self) -> Option<&ResponseCacheStep> {
         let server = &self.direct.server;
         let built = self
