@@ -131,12 +131,17 @@ impl Scenario {
     }
 }
 
-pub(in crate::app::inference::user_router) fn document(name: &str, model: &str) -> Json {
+// the primary row carries the given litellm_params entry, and a backup group sits behind it as its fallback
+pub(in crate::app::inference::user_router) fn document(
+    name: &str,
+    model: &str,
+    primary: &str,
+) -> Json {
     let config = format!(
         r#"{{
         "num_retries":0,"fallbacks":[{{"{name}":["backup"]}}],
         "model_list":[
-            {{"model_name":"{name}","litellm_params":{{"model":"{model}","api_key":"sk-user"}}}},
+            {{"model_name":"{name}","litellm_params":{{"model":"{model}",{primary}}}}},
             {{"model_name":"backup","litellm_params":{{"model":"{model}","api_key":"sk-backup"}}}}
         ]
     }}"#
@@ -156,7 +161,11 @@ async fn video_port_generates_on_the_users_row(#[case] scenario: Scenario) {
     let source = proxy_source("movies", "openai/sora-2", proxy.address).await;
     let factory = video_ports(&source.state, &scenario.caller("movies"));
     let port = factory
-        .for_config(document("movies", "openai/sora-2"))
+        .for_config(document(
+            "movies",
+            "openai/sora-2",
+            r#""api_key":"sk-user""#,
+        ))
         .await
         .unwrap();
     let args = VideoCallArgs {
@@ -206,17 +215,6 @@ pub(in crate::app::inference::user_router) async fn refused<Port>(
     ));
 }
 
-pub(in crate::app::inference::user_router) fn redirect(
-    model: &str,
-    field: &str,
-    target: SocketAddr,
-) -> Json {
-    let config = format!(
-        r#"{{"model_list":[{{"model_name":"primary","litellm_params":{{"model":"{model}","{field}":"http://{target}/v1"}}}}]}}"#
-    );
-    serde_json::from_str(&config).unwrap()
-}
-
 #[rstest]
 #[case::api_base("api_base")]
 #[case::base_url("base_url")]
@@ -226,7 +224,8 @@ async fn video_port_refuses_destination(#[case] field: &str) {
     let source = proxy_source("primary", "openai/sora-2", target.address).await;
     let caller = master_caller().principal.source_key.0.unwrap();
     let factory = video_ports(&source.state, &caller);
-    let config = redirect("openai/sora-2", field, target.address);
+    let destination = format!(r#""{field}":"http://{}/v1""#, target.address);
+    let config = document("primary", "openai/sora-2", &destination);
     refused(factory.as_ref(), config, field, target).await;
 }
 

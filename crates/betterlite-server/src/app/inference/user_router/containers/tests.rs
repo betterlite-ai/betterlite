@@ -14,9 +14,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use rstest::rstest;
 
 use super::ContainerSource;
-use crate::app::inference::user_router::video::tests::{
-    Scenario, document, proxy_source, redirect, refused,
-};
+use crate::app::inference::user_router::video::tests::{Scenario, document, proxy_source, refused};
 use crate::auth_context::testing::master_caller;
 
 fn upstream() -> Serving {
@@ -39,7 +37,11 @@ async fn container_port_creates_on_the_users_row(#[case] scenario: Scenario) {
         caller: Arc::new(scenario.caller("proxy-model")),
     };
     let port = factory
-        .for_config(document("proxy-model", "openai/gpt-4o"))
+        .for_config(document(
+            "proxy-model",
+            "openai/gpt-4o",
+            r#""api_key":"sk-user""#,
+        ))
         .await
         .unwrap();
     let args = ContainerCallArgs {
@@ -72,6 +74,7 @@ async fn container_port_refuses_destination(#[case] field: &str) {
         source: proxy_source("primary", "openai/gpt-4o", target.address).await,
         caller: Arc::new(master_caller().principal.source_key.0.unwrap()),
     };
-    let config = redirect("openai/gpt-4o", field, target.address);
+    let destination = format!(r#""{field}":"http://{}/v1""#, target.address);
+    let config = document("primary", "openai/gpt-4o", &destination);
     refused(&factory, config, field, target).await;
 }
