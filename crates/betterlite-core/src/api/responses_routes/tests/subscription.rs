@@ -7,7 +7,7 @@ use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_context::non_default_params::Params;
@@ -31,6 +31,7 @@ use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::Json as BodyJson;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap as HttpHeaders, Method};
@@ -39,6 +40,7 @@ use serde_json::Number;
 use url::Url;
 
 use super::super::configs::{ResponsesConfigs, ResponsesProviderConfig};
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
 use crate::api::responses_create_http::config::{
     CreateConfig, CreateParams, CreateTransformRequest, Headers,
@@ -59,18 +61,10 @@ const COMPLETED: &str = concat!(
     r#"{"id":"resp_1","created_at":1700000000,"object":"response","output":[]}}"#,
 );
 
-struct Environment(BTreeMap<String, String>);
-
-impl EnvironmentLookup for Environment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0.get(name).cloned()
-    }
-}
-
-struct Subscriptions {
+pub(super) struct Subscriptions {
     root: tempfile::TempDir,
-    environment: Environment,
-    runtime: SubscriptionRuntime,
+    secrets: LiveSecrets,
+    pub(super) runtime: SubscriptionRuntime,
     client: ProxiedClient,
 }
 
@@ -117,7 +111,7 @@ fn seed_token_dirs(root: &Path) -> (PathBuf, PathBuf) {
 fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
     let root = tempfile::tempdir().expect("a temp dir");
     let (chatgpt_dir, copilot_dir) = seed_token_dirs(root.path());
-    let environment = Environment(BTreeMap::from([
+    let environment = BTreeMap::from([
         (String::from("CHATGPT_TOKEN_DIR"), path_text(&chatgpt_dir)),
         (
             String::from("GITHUB_COPILOT_TOKEN_DIR"),
@@ -128,9 +122,9 @@ fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
             String::from("GITHUB_COPILOT_API_BASE"),
             String::from(COPILOT_ENV_BASE),
         ),
-    ]));
+    ]);
     let config: Config = ConfigLoader {
-        lookup: environment.0.clone(),
+        lookup: environment.clone(),
     }
     .load("{}")
     .expect("an empty config");
@@ -140,13 +134,13 @@ fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     Subscriptions {
         root,
-        environment,
+        secrets: live_environment(environment),
         runtime,
         client,
     }
 }
 
-fn subscriptions() -> Subscriptions {
+pub(super) fn subscriptions() -> Subscriptions {
     subscriptions_for(CHATGPT_BASE)
 }
 
@@ -156,7 +150,7 @@ fn provider<'env>(
     copilot_native: bool,
 ) -> ResponsesProviderConfig<'env> {
     let configs = ResponsesConfigs {
-        environment: &subscriptions.environment,
+        secrets: &subscriptions.secrets,
         subscription: &subscriptions.runtime,
         copilot_native,
         normalize: Ok,
@@ -182,7 +176,7 @@ fn headers(pairs: &[(&str, &str)]) -> Headers {
 fn the_lookup_answers_chatgpt_always_and_copilot_only_when_native() {
     let subscriptions = subscriptions();
     let plain = ResponsesConfigs {
-        environment: &subscriptions.environment,
+        secrets: &subscriptions.secrets,
         subscription: &subscriptions.runtime,
         copilot_native: false,
         normalize: Ok,
@@ -197,7 +191,7 @@ fn the_lookup_answers_chatgpt_always_and_copilot_only_when_native() {
             .is_none()
     );
     let native = ResponsesConfigs {
-        environment: &subscriptions.environment,
+        secrets: &subscriptions.secrets,
         subscription: &subscriptions.runtime,
         copilot_native: true,
         normalize: Ok,
