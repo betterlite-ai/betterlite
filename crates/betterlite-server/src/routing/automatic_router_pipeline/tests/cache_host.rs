@@ -43,6 +43,7 @@ const ADMIN: Authority<'static> = Authority {
 };
 
 // can_serve's answer; None is a probe the router fails
+#[derive(Clone, Copy)]
 struct Probe(Option<bool>);
 
 #[async_trait]
