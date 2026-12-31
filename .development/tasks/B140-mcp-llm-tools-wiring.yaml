@@ -27,6 +27,34 @@ description: >-
   Playground MCP tools. The dashboard playground's chat request turns MCP selection into tools of type "mcp" with server_label "litellm" and server_url "litellm_proxy/mcp" for all servers, "litellm_proxy/mcp/<alias or server_name>" with allowed_tools for one server, or server_label <toolset name> and "litellm_proxy/mcp/<encoded toolset name>" for a toolset, all with require_approval "never". Add tools/oracle/cases/ui/playground/chat-mcp-tools.yaml: one POST /v1/chat/completions per form against a mock MCP server, with B860's Postgres fixture with B9942's bootstrap. B9694 proves the playground's other inference bodies.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_completion/identity.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/selection.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/deadlines.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools/tests.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/arm.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/input.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/input/fields.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/live.rs"
+    - "crates/betterlite-core/src/api/responses_create/tests/support.rs"
+    - "crates/betterlite-server/src/app/mcp/identity/access.rs"
+    - "crates/betterlite-server/src/app/mcp/identity/access/registry.rs"
+    - "crates/betterlite-server/src/app/mcp/state.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools.rs"
+    - "crates/betterlite-sdk/src/router_completion/acompletion.rs"
+    - "crates/betterlite-sdk/src/router_completion/completion.rs"
+    - "crates/betterlite-sdk/src/router_completion/prompt_calls.rs"
+    - "crates/betterlite-sdk/src/router_completion/answer_metadata.rs"
+    - "crates/betterlite-sdk/src/call_wrapper/target.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target.rs"
+    - "crates/betterlite-server/src/app/admin/usage_chat/model.rs"
+    - "crates/betterlite-server/src/app/admin/usage_chat/stream.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception.rs"
+    - "crates/betterlite-core/src/api/responses_create/error.rs"
+    - "crates/betterlite-server/src/api/responses_routes/dispatch.rs"
+    - "crates/betterlite-server/src/api/responses_routes/handler.rs"
+    - "crates/betterlite-sdk/src/mcp_loop/runner.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/app/mcp/llm_tools.rs
     - crates/betterlite-server/src/app/mcp/llm_tools/**
@@ -45,6 +73,7 @@ scope:
     - tools/oracle/cases/mcp-llm-tools/**
     - tools/oracle/fuzz/corpus/http_case/mcp-llm-tools-*
     - tools/oracle/cases/ui/playground/chat-mcp-tools.yaml
+    - crates/betterlite-python/src/responses/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5258-L5300
@@ -118,6 +147,8 @@ oracle_cases:
   - tools/oracle/cases/ui/playground/chat-mcp-tools.yaml
 deviations: []
 out_of_scope:
+  - "Copying provider_specific_fields keys onto the streamed chunk root (citations, hidden_params, id and created overrides, the reset of root fields on nonempty chunks, LiteLLM streaming_handler.py 814-816 and 983-992): B10699. This task keeps nested provider_specific_fields in the relayed delta and main's root fields."
+  - "Keeping the status and fields of in-band provider errors on follow-up calls through the shared streaming error path (ChatStreamAnswer, chat/streaming/items.rs, completions/streaming/chunks.rs, server/error.rs, http error.rs, core operation/chat.rs): B10682."
   - "litellm/responses/mcp/chat_completions_handler.py: B956 owns _add_mcp_metadata_to_response L24-L82 and acompletion_with_mcp L85-L327, B957 owns L328-L651."
   - "litellm/responses/mcp/litellm_proxy_mcp_handler.py and request_context.py: B948, B949, B950, B951, B10121, B10122, B10123 and B10124. litellm/responses/mcp/mcp_streaming_iterator.py: B952, B953 and B954. responses/main.py's MCP dispatch: B955."
   - "litellm/experimental_mcp_client/client.py and tools.py: B4740 to B4746 and B9651 to B9654; Readme.md has no code."
@@ -138,5 +169,5 @@ pitfalls:
   - "LiteLLM lists alpha's tools a second time after a finished follow-up (responses/main.py L404-L421), and the mock answers requests in arrival order, so responses-auto-execute scripts that listing after the follow-up model reply."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2350
   max_new_expects: 0
