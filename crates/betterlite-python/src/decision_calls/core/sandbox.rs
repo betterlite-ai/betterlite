@@ -5,6 +5,7 @@ use betterlite_models::sandbox_dispatch::sandbox_tool_entries;
 use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry;
 use betterlite_provider::sandbox_dispatch::request::SandboxContainer;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use pyo3_async_runtimes::tokio::get_runtime;
 
 use super::super::convert::{Arguments, CallWire, ConvertError, encode};
 use super::super::error::SessionFailure;
@@ -21,7 +22,12 @@ pub(super) fn register_tools(
     let entries = sandbox_tool_entries(arguments.tools.clone())?;
     let environment = arguments.environment.clone().unwrap_or_default();
     let lookup = SecretLookup::environment_only();
-    let resolved = SandboxToolRegistry::resolve_tool_entries(&entries, &lookup, &environment)?;
+    // the sync Python call is the boundary where the async secret reads are driven
+    let resolved = get_runtime().block_on(SandboxToolRegistry::resolve_tool_entries(
+        &entries,
+        &lookup,
+        &environment,
+    ))?;
     let mut tools = core.tools.lock().unwrap_or_else(PoisonError::into_inner);
     tools.tools = resolved;
     drop(tools);

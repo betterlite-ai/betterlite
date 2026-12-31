@@ -17,7 +17,9 @@ use betterlite_provider::opensandbox::helpers::{MonotonicClock, OpenSandbox};
 use betterlite_provider::opensandbox::transport::ProxiedOpenSandboxHttp;
 use betterlite_provider::sandbox_dispatch::error::SandboxLifecycleError;
 use betterlite_provider::sandbox_dispatch::lifecycle::SandboxDispatch;
-use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry as ConfiguredTools;
+use betterlite_provider::sandbox_dispatch::registry::{
+    SandboxTool, SandboxToolRegistry as ConfiguredTools,
+};
 use betterlite_provider::sandbox_dispatch::request::{
     CreateSandbox, DeleteSandbox, RunCode, SandboxCall, SandboxContainer, SandboxContainerRef,
 };
@@ -240,18 +242,31 @@ pub struct ToolRegistry {
     pub environment: BTreeMap<String, String>,
 }
 
-impl SandboxToolRegistry for ToolRegistry {
-    fn resolve(&self, sandbox_tool_name: &str) -> Option<ToolFields> {
+impl ToolRegistry {
+    // the references read through the async lookup before the sandbox provider looks a tool up
+    pub async fn resolved(&self) -> ResolvedTools {
         let tools = ConfiguredTools::resolve_tool_entries(
             &self.entries,
             &self.secrets,
             &self.environment,
         )
+        .await
         .inspect_err(|error| {
             tracing::error!(%error, "CodeInterpreterInterception: the sandbox tools could not be read");
         })
-        .ok()?;
-        let tool = tools.get(sandbox_tool_name)?;
+        .unwrap_or_default();
+        ResolvedTools { tools }
+    }
+}
+
+// the registered tools with their secrets read, which the sync tool lookup answers from
+pub struct ResolvedTools {
+    tools: BTreeMap<String, SandboxTool>,
+}
+
+impl SandboxToolRegistry for ResolvedTools {
+    fn resolve(&self, sandbox_tool_name: &str) -> Option<ToolFields> {
+        let tool = self.tools.get(sandbox_tool_name)?;
         let answer = ToolAnswer {
             sandbox_provider: &tool.provider,
             api_key: tool.api_key.as_ref().map(ExposeSecret::expose_secret),
