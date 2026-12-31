@@ -83,10 +83,10 @@ async fn resolve_api_key(
                 .api_key
                 .filter(|key| !key.expose_secret().is_empty())
         });
-    match explicit {
-        Some(key) => Ok(Some(key.clone())),
-        None => secret_text(input, API_KEY_ENV).await,
+    if let Some(key) = explicit {
+        return Ok(Some(key.clone()));
     }
+    secret_text(input, API_KEY_ENV).await
 }
 
 async fn secret_text(

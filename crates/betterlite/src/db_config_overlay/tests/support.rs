@@ -459,30 +459,34 @@ pub(super) struct BlockingOidc {
     release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
+impl BlockingOidc {
+    async fn answer(&self) -> Result<OidcResponse, OidcHttpError> {
+        let started = self
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(sender) = started {
+            let _sent = sender.send(());
+        }
+        let release = self
+            .release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(receiver) = release {
+            let _released = receiver.await;
+        }
+        Ok(OidcResponse {
+            status: 200,
+            body: b"google-token".to_vec(),
+        })
+    }
+}
+
 impl OidcHttp for BlockingOidc {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            let started = self
-                .started
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(sender) = started {
-                let _sent = sender.send(());
-            }
-            let release = self
-                .release
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(receiver) = release {
-                let _released = receiver.await;
-            }
-            Ok(OidcResponse {
-                status: 200,
-                body: b"google-token".to_vec(),
-            })
-        })
+        Box::pin(self.answer())
     }
 }
 

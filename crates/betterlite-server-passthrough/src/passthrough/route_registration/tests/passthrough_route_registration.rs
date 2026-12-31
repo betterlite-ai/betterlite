@@ -17,14 +17,17 @@ mod missing_target;
 mod stale_removal;
 mod trailing_slash;
 
+async fn set_headers(custom: &JsonObject, pairs: &[(&str, &str)]) -> JsonObject {
+    set_env_variables_in_header(&secrets(), &environment(pairs), Some(custom))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn resolve_os_environ_in_headers_replaces_a_whole_value() {
     let custom = raw_headers(r#"{"Authorization":"os.environ/ANTHROPIC_API_KEY"}"#);
-    let environment = environment(&[("ANTHROPIC_API_KEY", "sk-from-env")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("ANTHROPIC_API_KEY", "sk-from-env")]).await;
     assert_eq!(
         resolved.get("Authorization"),
         Some(&Json::Text("sk-from-env".to_owned()))
@@ -34,11 +37,7 @@ async fn resolve_os_environ_in_headers_replaces_a_whole_value() {
 #[tokio::test]
 async fn resolve_os_environ_in_headers_replaces_an_embedded_reference() {
     let custom = raw_headers(r#"{"Authorization":"Bearer os.environ/COHERE_API_KEY"}"#);
-    let environment = environment(&[("COHERE_API_KEY", "sk-cohere")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("COHERE_API_KEY", "sk-cohere")]).await;
     assert_eq!(
         resolved.get("Authorization"),
         Some(&Json::Text("Bearer sk-cohere".to_owned()))
@@ -57,11 +56,7 @@ async fn resolve_os_environ_in_headers_keeps_a_missing_variable() {
 #[tokio::test]
 async fn resolve_os_environ_in_headers_keeps_a_boolean_environment_value() {
     let custom = raw_headers(r#"{"X-Feature":"os.environ/FEATURE_FLAG"}"#);
-    let environment = environment(&[("FEATURE_FLAG", "true")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("FEATURE_FLAG", "true")]).await;
     assert_eq!(resolved, custom);
 }
 
@@ -96,11 +91,7 @@ async fn resolve_os_environ_in_headers_returns_an_empty_map_for_empty_headers() 
 #[tokio::test]
 async fn resolve_os_environ_in_headers_takes_the_reference_to_the_end_of_the_value() {
     let custom = raw_headers(r#"{"X-Token":"prefix os.environ/NAME suffix"}"#);
-    let environment = environment(&[("NAME suffix", "TAIL")]);
-    let resolved = set_env_variables_in_header(&secrets(), &environment, Some(&custom))
-        .await
-        .unwrap()
-        .unwrap();
+    let resolved = set_headers(&custom, &[("NAME suffix", "TAIL")]).await;
     assert_eq!(
         resolved.get("X-Token"),
         Some(&Json::Text("prefix TAIL".to_owned()))

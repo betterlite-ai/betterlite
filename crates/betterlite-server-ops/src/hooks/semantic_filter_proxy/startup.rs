@@ -190,10 +190,27 @@ async fn field<T>(
     let value = match fields.get(rule.name) {
         None | Some(ConfigValue::Null) => return Ok(None),
         Some(ConfigValue::Text(reference)) if reference.starts_with(ENVIRON_PREFIX) => {
-            let Some(resolved) = environment_value(reference, sources, rule).await? else {
+            let secret = sources
+                .secrets
+                .get_secret(&sources.environment, reference, None)
+                .await
+                .map_err(|source| FilterBlockError::Lookup {
+                    field: rule.name,
+                    source,
+                })?;
+            let name = reference.strip_prefix(ENVIRON_PREFIX).unwrap_or(reference);
+            // get_secret answers true and false as a bool, and any other text goes through the field's own parser
+            let resolved = match secret {
+                None => None,
+                Some(SecretValue::Bool(flag)) => Some(ConfigValue::Bool(flag)),
+                Some(SecretValue::Text(text)) => {
+                    (rule.from_environment)(name, text.expose_secret())?
+                }
+            };
+            let Some(given) = resolved else {
                 return Ok(None);
             };
-            resolved
+            given
         }
         Some(given) => given.clone(),
     };
@@ -203,26 +220,4 @@ async fn field<T>(
             field: rule.name,
             expected: rule.expected,
         })
-}
-
-// get_secret answers true and false as a bool, and any other text goes through the field's own parser
-async fn environment_value<T>(
-    reference: &str,
-    sources: &BlockSources,
-    rule: &FieldRule<T>,
-) -> Result<Option<ConfigValue>, FilterBlockError> {
-    let secret = sources
-        .secrets
-        .get_secret(&sources.environment, reference, None)
-        .await
-        .map_err(|source| FilterBlockError::Lookup {
-            field: rule.name,
-            source,
-        })?;
-    let name = reference.strip_prefix(ENVIRON_PREFIX).unwrap_or(reference);
-    match secret {
-        None => Ok(None),
-        Some(SecretValue::Bool(flag)) => Ok(Some(ConfigValue::Bool(flag))),
-        Some(SecretValue::Text(text)) => Ok((rule.from_environment)(name, text.expose_secret())?),
-    }
 }

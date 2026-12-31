@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_context::cloud_storage::CloudStorageError;
 use secrecy::ExposeSecret as _;
+use tokio::runtime::Builder;
 
 use crate::aws_settings::AUTHENTICATION_PARAMS;
 use crate::s3_access::decode::decode_managed_file_id;
@@ -35,16 +36,12 @@ use super::support::{
 #[case::foreign_bucket_rejected(foreign_bucket_rejected)]
 #[case::legacy_id_opt_in(legacy_id_opt_in)]
 #[case::request_credentials_rejected(request_credentials_rejected)]
+#[case::kms_owner_precedence(kms_owner_precedence)]
 #[case::s3_model_helpers(s3_model_helpers)]
 #[case::plain_s3_uri_parser(plain_s3_uri_parser)]
 #[case::files_handler_initialization(files_handler_initialization)]
 fn s3_access_cases(#[case] case: fn()) {
     case();
-}
-
-#[tokio::test]
-async fn s3_access_cases_kms_owner_precedence() {
-    kms_owner_precedence().await;
 }
 
 const BUCKET_NAME_ENV: &str = "AWS_S3_BUCKET_NAME";
@@ -308,7 +305,11 @@ fn assert_malformed_snapshot_is_rejected(variables: &BTreeMap<String, String>) {
     assert_eq!(store(&error), "output_bucket_name_type");
 }
 
-async fn kms_owner_precedence() {
+fn kms_owner_precedence() {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the fixture runtime builds");
     let params_map = settings(&[
         ("s3_encryption_key_id", "params-key"),
         ("s3_bucket_owner", ""),
@@ -329,16 +330,16 @@ async fn kms_owner_precedence() {
         environment: &variables,
     };
     assert_eq!(
-        resolve_s3_setting(S3Setting::EncryptionKeyId, &sources)
-            .await
+        runtime
+            .block_on(resolve_s3_setting(S3Setting::EncryptionKeyId, &sources))
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),
         Some("params-key")
     );
     assert_eq!(
-        resolve_s3_setting(S3Setting::BucketOwner, &sources)
-            .await
+        runtime
+            .block_on(resolve_s3_setting(S3Setting::BucketOwner, &sources))
             .expect("the fixture lookup cannot fail")
             .map(|value| value.expose_secret().to_owned())
             .as_deref(),

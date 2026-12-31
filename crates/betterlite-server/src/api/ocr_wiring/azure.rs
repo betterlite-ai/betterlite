@@ -7,7 +7,7 @@ use betterlite_azure::azure_client_secret::SecretResolver;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{
-    CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
+    CallableTokenProvider, CredentialSources, SourceFailure,
 };
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_config::sections::azure_default_chain::AzureCredentialType;
@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use super::auth_failure;
 use crate::redis_cloud_auth::azure_http::AzureHttp;
 use crate::redis_cloud_auth::azure_runtime::ProductionClock;
-use crate::shared_ports::secrets::azure::ProductionAzureTokens;
+use crate::shared_ports::secrets::azure::{EntraTokens, ProductionAzureTokens};
 use crate::state::ServerState;
 
 pub(super) struct Azure {
@@ -78,23 +78,6 @@ pub(super) struct Sources {
     pub(super) environment: BTreeMap<String, String>,
 }
 
-pub(super) struct Provider {
-    pub(super) tokens: ProductionAzureTokens,
-    pub(super) scope: String,
-}
-
-impl CallableTokenProvider for Provider {
-    fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.blocking_token(&self.scope) {
-            Some(token) => Ok(TokenReply::Text(token)),
-            None => Err(ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: "Azure token unavailable".to_owned(),
-            }),
-        }
-    }
-}
-
 impl SecretResolver for Sources {
     fn get_secret_str<'borrowed>(
         &'borrowed self,
@@ -117,7 +100,7 @@ pub(super) enum Grant<'input> {
 }
 
 impl Sources {
-    pub(super) fn provider(&self, grant: Grant<'_>) -> Provider {
+    pub(super) fn provider(&self, grant: Grant<'_>) -> EntraTokens {
         let mut environment = self.environment.clone();
         let (scope, credential) = match grant {
             Grant::Client(record) => {
@@ -150,7 +133,7 @@ impl Sources {
         if let Some(kind) = credential {
             environment.insert("AZURE_CREDENTIAL".to_owned(), kind.as_str().to_owned());
         }
-        Provider {
+        EntraTokens {
             tokens: ProductionAzureTokens { environment },
             scope: scope.to_owned(),
         }

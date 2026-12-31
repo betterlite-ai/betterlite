@@ -10,7 +10,20 @@ use crate::secret_contracts::options::SecretOptions;
 use crate::vault::HashicorpSecretManager;
 use crate::vault::transport::VaultTransport;
 
-// Both managers own the cached read, the namespace handling and the failure log LiteLLM performs
+// Both managers own the cached read, the namespace handling and the failure log LiteLLM performs; a failed read answers None
+fn base_read<'borrowed, M: BaseSecretManager>(
+    manager: &'borrowed M,
+    secret_name: &'borrowed str,
+) -> ReaderFuture<'borrowed> {
+    Box::pin(async move {
+        manager
+            .async_read_secret(secret_name, SecretOptions::default())
+            .await
+            .ok()
+            .flatten()
+    })
+}
+
 impl<T: VaultTransport + 'static> ManagerSecretReader for HashicorpSecretManager<T> {
     fn vault_client(self: Arc<Self>) -> Option<VaultProbe> {
         TypeEq::<Arc<Self>, VaultProbe>::with_any().map(|same| same.to_right(self))
@@ -20,16 +33,7 @@ impl<T: VaultTransport + 'static> ManagerSecretReader for HashicorpSecretManager
         &'borrowed self,
         secret_name: &'borrowed str,
     ) -> ReaderFuture<'borrowed> {
-        Box::pin(async move {
-            <Self as BaseSecretManager>::async_read_secret(
-                self,
-                secret_name,
-                SecretOptions::default(),
-            )
-            .await
-            .ok()
-            .flatten()
-        })
+        base_read(self, secret_name)
     }
 }
 
@@ -42,15 +46,6 @@ impl<T: ConjurTransport + 'static> ManagerSecretReader for CyberArkSecretManager
         &'borrowed self,
         secret_name: &'borrowed str,
     ) -> ReaderFuture<'borrowed> {
-        Box::pin(async move {
-            <Self as BaseSecretManager>::async_read_secret(
-                self,
-                secret_name,
-                SecretOptions::default(),
-            )
-            .await
-            .ok()
-            .flatten()
-        })
+        base_read(self, secret_name)
     }
 }

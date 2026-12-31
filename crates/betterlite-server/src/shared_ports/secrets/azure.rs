@@ -53,9 +53,9 @@ pub struct EntraTokens {
 
 impl CallableTokenProvider for EntraTokens {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.tokens.blocking_token(&self.scope) {
-            Some(token) => Ok(TokenReply::Text(token)),
-            None => Err(ProviderFailure {
+        match with_runtime(|handle| self.tokens.fetch(handle, &self.scope)) {
+            Ok(Ok(token)) => Ok(TokenReply::Text(token)),
+            Ok(Err(_)) | Err(_) => Err(ProviderFailure {
                 class: "ClientAuthenticationError".to_owned(),
                 message: "Azure token unavailable".to_owned(),
             }),
@@ -190,11 +190,6 @@ fn oidc_exchange(
 }
 
 impl ProductionAzureTokens {
-    // the sync read the Azure SDK's token providers make; a failure reads as no token
-    pub(crate) fn blocking_token(&self, scope: &str) -> Option<SecretString> {
-        with_runtime(|handle| self.fetch(handle, scope)).ok()?.ok()
-    }
-
     fn fetch(&self, handle: Handle, scope: &str) -> Result<SecretString, AzureProviderError> {
         let pieces = AzurePieces::build(&self.environment, handle)?;
         let grants = pieces.grants();

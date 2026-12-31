@@ -14,6 +14,7 @@ use betterlite_secret_managers::secret_lookup::ports::{
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
+use tokio::runtime::Builder;
 
 use super::endpoint::{AgentEndpoint, endpoint_url};
 use super::error::{AgentRequestError, check_response};
@@ -296,9 +297,13 @@ fn url_trimming() {
     assert_eq!(complete_url(Some("")).unwrap(), "");
 }
 
-async fn default_api_version() {
+fn default_api_version() {
     version_defaults();
-    provider_lookup().await;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the fixture runtime builds");
+    runtime.block_on(provider_lookup());
     url_trimming();
 }
 
@@ -626,6 +631,7 @@ fn agent_stream_flags() {
 #[rstest]
 #[case::agent_model_id(agent_model_id)]
 #[case::assistant_id_override(assistant_id_override)]
+#[case::default_api_version(default_api_version)]
 #[case::existing_thread(existing_thread)]
 #[case::message_content_conversion(message_content_conversion)]
 #[case::thread_and_run_paths(thread_and_run_paths)]
@@ -634,11 +640,6 @@ fn agent_stream_flags() {
 #[case::agent_stream_flags(agent_stream_flags)]
 fn agent_requests_cases(#[case] check: fn()) {
     check();
-}
-
-#[tokio::test]
-async fn agent_requests_default_api_version() {
-    default_api_version().await;
 }
 
 fn prepared_identity_isolation() {

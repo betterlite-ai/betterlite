@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::future::ready;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,10 +54,7 @@ impl OidcHttp for NoOidc {
 }
 
 impl AzureOidcTokens for NoOidc {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _scope: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
         Box::pin(async move { Ok(None) })
     }
 }
@@ -185,44 +183,29 @@ fn json_of(text: &str) -> Json {
     serde_json::from_str(text).expect("the fixture is valid JSON")
 }
 
+// the request builds read the secret lookup and await it; the signing scenarios block on their own runtime
+enum Scenario {
+    Sync(fn()),
+    Async(Pin<Box<dyn Future<Output = ()>>>),
+}
+
 #[rstest]
-#[case::create_status_mapping(create_status_mapping)]
-#[case::metadata_sanitization(metadata_sanitization)]
-#[case::create_signed_request(create_signed_request)]
-#[case::create_reply_defaults(create_reply_defaults)]
-#[case::titan_batch_token_usage(titan_batch_token_usage)]
-fn batch_create_cases(#[case] scenario: fn()) {
-    scenario();
-}
-
-#[tokio::test]
-async fn batch_create_cases_batch_role_required() {
-    batch_role_required().await;
-}
-
-#[tokio::test]
-async fn batch_create_cases_output_bucket_fallback() {
-    output_bucket_fallback().await;
-}
-
-#[tokio::test]
-async fn batch_create_cases_tags_validation() {
-    tags_validation().await;
-}
-
-#[tokio::test]
-async fn batch_create_cases_input_24h_window() {
-    input_24h_window().await;
-}
-
-#[tokio::test]
-async fn batch_create_cases_generated_job_name() {
-    generated_job_name().await;
-}
-
-#[tokio::test]
-async fn batch_create_cases_owner_and_kms() {
-    owner_and_kms().await;
+#[case::batch_role_required(Scenario::Async(Box::pin(batch_role_required())))]
+#[case::output_bucket_fallback(Scenario::Async(Box::pin(output_bucket_fallback())))]
+#[case::tags_validation(Scenario::Async(Box::pin(tags_validation())))]
+#[case::input_24h_window(Scenario::Async(Box::pin(input_24h_window())))]
+#[case::create_status_mapping(Scenario::Sync(create_status_mapping))]
+#[case::metadata_sanitization(Scenario::Sync(metadata_sanitization))]
+#[case::generated_job_name(Scenario::Async(Box::pin(generated_job_name())))]
+#[case::owner_and_kms(Scenario::Async(Box::pin(owner_and_kms())))]
+#[case::create_signed_request(Scenario::Sync(create_signed_request))]
+#[case::create_reply_defaults(Scenario::Sync(create_reply_defaults))]
+#[case::titan_batch_token_usage(Scenario::Sync(titan_batch_token_usage))]
+fn batch_create_cases(#[case] scenario: Scenario) {
+    match scenario {
+        Scenario::Sync(run) => run(),
+        Scenario::Async(run) => runtime().block_on(run),
+    }
 }
 
 async fn batch_role_required() {

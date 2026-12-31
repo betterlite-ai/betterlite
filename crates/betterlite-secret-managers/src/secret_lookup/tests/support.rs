@@ -204,8 +204,7 @@ impl CustomSecretManager for FakeManager {
         secret_name: &'borrowed str,
         optional_params: Option<&'borrowed CustomParams>,
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
+        Box::pin(ready(self.sync_read_secret(secret_name, optional_params)))
     }
 
     fn sync_read_secret(

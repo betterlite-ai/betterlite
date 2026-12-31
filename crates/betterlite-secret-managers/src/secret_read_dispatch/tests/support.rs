@@ -172,22 +172,26 @@ pub(super) fn azure_failing_fake() -> Arc<AzureFake> {
     })
 }
 
+impl AzureFake {
+    fn answer(&self, secret_name: &str) -> Result<AzureSecret, AzureKeyVaultError> {
+        self.record(secret_name);
+        if self.fail {
+            return Err(AzureKeyVaultError::Transport(io::Error::other(
+                "azure transport failed",
+            )));
+        }
+        Ok(AzureSecret {
+            value: self.value.clone(),
+        })
+    }
+}
+
 impl AzureKeyVaultClient for AzureFake {
     fn get_secret<'borrowed>(
         &'borrowed self,
         secret_name: &'borrowed str,
     ) -> SecretFuture<'borrowed, AzureSecret, AzureKeyVaultError> {
-        self.record(secret_name);
-        let answer = if self.fail {
-            Err(AzureKeyVaultError::Transport(io::Error::other(
-                "azure transport failed",
-            )))
-        } else {
-            Ok(AzureSecret {
-                value: self.value.clone(),
-            })
-        };
-        Box::pin(ready(answer))
+        Box::pin(ready(self.answer(secret_name)))
     }
 }
 
@@ -254,18 +258,22 @@ pub(super) fn aws_kms_fake(plaintext: Option<&[u8]>) -> Arc<AwsKmsFake> {
     })
 }
 
+impl AwsKmsFake {
+    fn answer(&self, ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError> {
+        self.blobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ciphertext_blob.to_vec());
+        self.plaintext.clone().ok_or(AwsKmsError::ClientState)
+    }
+}
+
 impl AwsKmsClient for AwsKmsFake {
     fn decrypt<'borrowed>(
         &'borrowed self,
         ciphertext_blob: &'borrowed [u8],
     ) -> SecretFuture<'borrowed, Vec<u8>, AwsKmsError> {
-        self.blobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(ciphertext_blob.to_vec());
-        Box::pin(ready(
-            self.plaintext.clone().ok_or(AwsKmsError::ClientState),
-        ))
+        Box::pin(ready(self.answer(ciphertext_blob)))
     }
 }
 
@@ -317,14 +325,13 @@ impl AwsSecretsManagerClient for AwsSecretsFake {
         primary_secret_name: Option<&'borrowed str>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, AwsSecretsManagerError> {
         self.record(secret_name, primary_secret_name);
-        let answer = if self.fail {
+        Box::pin(ready(if self.fail {
             Err(AwsSecretsManagerError::Transport(io::Error::other(
                 "aws secrets transport failed",
             )))
         } else {
             Ok(self.value.clone())
-        };
-        Box::pin(ready(answer))
+        }))
     }
 }
 
@@ -359,24 +366,28 @@ pub(super) fn google_secrets_failing_fake() -> Arc<GoogleSecretsFake> {
     })
 }
 
+impl GoogleSecretsFake {
+    fn answer(&self, secret_name: &str) -> Result<Option<SecretString>, GoogleSecretManagerError> {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        if self.fail {
+            return Err(GoogleSecretManagerError::Status {
+                secret_name: secret_name.to_owned(),
+                status: 500,
+            });
+        }
+        Ok(self.value.clone())
+    }
+}
+
 impl GoogleSecretManagerClient for GoogleSecretsFake {
     fn get_secret_from_google_secret_manager<'borrowed>(
         &'borrowed self,
         secret_name: &'borrowed str,
     ) -> SecretFuture<'borrowed, Option<SecretString>, GoogleSecretManagerError> {
-        self.names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        let answer = if self.fail {
-            Err(GoogleSecretManagerError::Status {
-                secret_name: secret_name.to_owned(),
-                status: 500,
-            })
-        } else {
-            Ok(self.value.clone())
-        };
-        Box::pin(ready(answer))
+        Box::pin(ready(self.answer(secret_name)))
     }
 }
 
@@ -527,22 +538,28 @@ pub(super) fn infisical_failing_fake() -> Arc<InfisicalFake> {
     })
 }
 
-impl InfisicalClient for InfisicalFake {
-    fn get_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-    ) -> SecretFuture<'borrowed, InfisicalSecret, InfisicalError> {
+impl InfisicalFake {
+    fn answer(&self, secret_name: &str) -> Result<InfisicalSecret, InfisicalError> {
         self.names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(secret_name.to_owned());
-        Box::pin(ready(self.failure.map_or_else(
+        self.failure.map_or_else(
             || {
                 Ok(InfisicalSecret {
                     secret_value: self.value.clone(),
                 })
             },
             |message| Err(InfisicalError::Transport(io::Error::other(message))),
-        )))
+        )
+    }
+}
+
+impl InfisicalClient for InfisicalFake {
+    fn get_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> SecretFuture<'borrowed, InfisicalSecret, InfisicalError> {
+        Box::pin(ready(self.answer(secret_name)))
     }
 }
