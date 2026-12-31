@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
@@ -15,17 +16,14 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use betterlite_vertex::model_policy::partners::is_vertex_partner_model;
 use betterlite_vertex::studio_identity::{AuthValue, Headers};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 
-use super::TokenCountRequest;
-use super::TokenCountResponse;
-use super::UtilityRouteError;
-use super::error_response;
-use super::internal;
 use super::local_count::count_local;
 use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token_counter};
 use super::token_counter as route_token_counter;
+use super::{TokenCountRequest, TokenCountResponse, UtilityRouteError, error_response, internal};
 use crate::app::inference::router_calls::load_credentials;
 use crate::app::inference::router_routing::request_calls;
 use crate::state::ServerState;
@@ -163,6 +161,7 @@ impl Picked {
             row,
             params: &self.litellm_params,
             gemini_api_key: None,
+            repeated: Vec::new(),
         };
         let mut choice = provider_token_counter(state, &selected);
         let partner = choice.model.as_deref().is_some_and(is_vertex_partner_model);
@@ -172,12 +171,15 @@ impl Picked {
         if choice.provider.as_deref() == Some("gemini")
             && selected.row.litellm_params.api_key.is_none()
         {
-            selected.gemini_api_key = self.gemini_auth()?;
+            selected.gemini_api_key = self.gemini_auth(&mut selected.repeated)?;
         }
         Ok((selected, choice))
     }
 
-    fn gemini_auth(&self) -> Result<Option<AuthValue>, UtilityRouteError> {
+    fn gemini_auth(
+        &self,
+        repeated: &mut Vec<(HeaderName, HeaderValue)>,
+    ) -> Result<Option<AuthValue>, UtilityRouteError> {
         let fields = match self.credential("gemini_api_key")? {
             None => return Ok(None),
             Some(Credential::Text(key)) => {
@@ -186,11 +188,22 @@ impl Picked {
             Some(Credential::Object(fields)) => fields,
         };
         let mut headers = Headers::new();
+        // Studio supplies Content-Type first. Only the exact spelling replaces its default.
+        let mut seen = HashSet::from([CONTENT_TYPE]);
         for (name, value) in fields {
             let ModelJson::Text(text) = value else {
                 return Err(internal(&"gemini_api_key header values must be strings"));
             };
-            headers.insert(name.clone(), SecretString::from(text.clone()));
+            let header = HeaderName::try_from(name)
+                .map_err(|error| internal(&format!("gemini_api_key: {error}")))?;
+            if name == "Content-Type" || seen.insert(header.clone()) {
+                headers.insert(name.clone(), SecretString::from(text.clone()));
+            } else {
+                let mut extra = HeaderValue::try_from(text)
+                    .map_err(|error| internal(&format!("gemini_api_key: {error}")))?;
+                extra.set_sensitive(true);
+                repeated.push((header, extra));
+            }
         }
         Ok(Some(AuthValue::Headers(headers)))
     }

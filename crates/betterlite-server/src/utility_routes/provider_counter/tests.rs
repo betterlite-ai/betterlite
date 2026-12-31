@@ -201,24 +201,39 @@ async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credential
 }
 
 #[rstest]
-#[case::key(r#""gemini_api_key":"studio-key""#, Some("studio-key"), &[])]
+#[case::key(r#""gemini_api_key":"studio-key""#, Some("studio-key"), &[], &["application/json"])]
 #[case::headers(
     r#""gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#,
     None,
-    &["tenant-a"]
+    &["tenant-a"],
+    &["application/json"]
 )]
 #[case::repeated_headers(
     r#""gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a","x-tenant":"tenant-b"}"#,
     None,
-    &["tenant-a", "tenant-b"]
+    &["tenant-a", "tenant-b"],
+    &["application/json"]
 )]
-#[case::explicit(r#""api_key":"explicit","gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a"}"#, Some("explicit"), &[])]
-#[case::environment(r#""gemini_api_key":null"#, Some("environment"), &[])]
+#[case::mixed_case_order(
+    r#""gemini_api_key":{"Authorization":"Bearer studio-map","x-tenant":"first","X-TENANT":"second","X-Tenant":"third","content-type":"other"}"#,
+    None,
+    &["first", "second", "third"],
+    &["application/json", "other"]
+)]
+#[case::content_override(
+    r#""gemini_api_key":{"Authorization":"Bearer studio-map","Content-Type":"custom","content-type":"other"}"#,
+    None,
+    &[],
+    &["custom", "other"]
+)]
+#[case::explicit(r#""api_key":"explicit","gemini_api_key":{"Authorization":"Bearer studio-map","X-Tenant":"tenant-a","x-tenant":"tenant-b"}"#, Some("explicit"), &[], &["application/json"])]
+#[case::environment(r#""gemini_api_key":null"#, Some("environment"), &[], &["application/json"])]
 #[tokio::test]
 async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
     #[case] auth: &str,
     #[case] key: Option<&str>,
     #[case] tenants: &[&str],
+    #[case] content_types: &[&str],
 ) {
     let upstream = serve(
         reply(
@@ -254,6 +269,7 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
             .collect::<Vec<_>>()
     };
     assert_eq!(values("x-tenant: "), tenants);
+    assert_eq!(values("content-type: "), content_types);
     assert_eq!(values("x-goog-api-key: "), key.as_slice());
     assert_eq!(
         headers.contains("authorization: bearer studio-map"),
@@ -264,6 +280,12 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
 #[rstest]
 #[case::invalid_shape("gemini", "gemini_api_key", "17")]
 #[case::invalid_header("gemini", "gemini_api_key", r#"{"Authorization":true}"#)]
+#[case::invalid_name("gemini", "gemini_api_key", r#"{"bad name":"first"}"#)]
+#[case::invalid_repeat(
+    "gemini",
+    "gemini_api_key",
+    r#"{"X-Tenant":"first","x-tenant":"bad\nvalue"}"#
+)]
 #[case::invalid_document("vertex_ai", "vertex_credentials", "false")]
 #[case::invalid_alias("vertex_ai", "vertex_ai_credentials", "[]")]
 #[tokio::test]
