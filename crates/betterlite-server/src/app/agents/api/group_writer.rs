@@ -113,16 +113,16 @@ async fn submit(
         groups,
         running,
     };
-    // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
-    let task = if let Some(backing) = &store.state.database
+    // The request owns the waits before the spawn. Persistence, refresh read included, keeps its slot until the task finishes.
+    let task = if let Some(backing) = store.state.database.clone()
         && staged.store_model_in_db_enabled()
     {
-        let view = publication
-            .refreshed_groups(&loaded.values, &staged.litellm_settings, backing)
-            .await?;
         let saver = writer.clone();
         writer.shared.http.tracker.spawn(async move {
             let _slot = slot;
+            let view = publication
+                .refreshed_groups(&loaded.values, &staged.litellm_settings, &backing)
+                .await?;
             saver.save_database(publication, staged, view, turn).await
         })
     } else {
