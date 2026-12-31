@@ -61,11 +61,11 @@ fn routed_registration_uses_only_the_picked_id() {
         assert!(shared.contains_key("input_cost_per_token"));
         let router = calls.get_item("router").unwrap().unwrap();
         let register_call = router.getattr("registration").unwrap();
-        let routed = REQUEST
+        let primary_request = REQUEST
             .replace("openai/gpt-4o", "primary")
             .replace("0.1", "0.5");
         register_call
-            .call_method1("register_prices", (routed,))
+            .call_method1("register_prices", (primary_request,))
             .unwrap();
         let east = retained.registered_pricing("east");
         assert!(east.contains_key("input_cost_per_token"));

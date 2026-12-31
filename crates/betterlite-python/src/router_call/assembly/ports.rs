@@ -73,7 +73,6 @@ impl Wiring {
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(input: AssemblyInput, calls: CallSource) -> Result<Self, BuildError> {
         let AssemblyInput {
-            pricing: _,
             config: parsed,
             client,
             caches,
@@ -81,6 +80,7 @@ impl Wiring {
             scheduler,
             clock,
             runtime,
+            ..
         } = input;
         let RouterConfig {
             config,
