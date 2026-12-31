@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -6,22 +7,27 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Entry, Operation};
+use betterlite_core::routes::CallType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::{RESPONSE_COST_HEADER, cost_value};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
-use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::api::response_tail::header_input;
+use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
 
 use super::{ImageState, Incoming, error};
 
@@ -65,44 +71,8 @@ pub(super) async fn execute(
         (body, cost)
     });
     // image_generation gives get_custom_headers only the cost, never the provider's additional headers.
-    respond(state, answer, result, &AdditionalHeaders::new()).await
-}
-
-// The router merges deployment defaults under request values before either SDK validates options.
-fn openrouter_defaults(operation: &mut Operation, deployment: &ChatDeployment) {
-    let options = if let Operation::ImageGeneration(call) = operation {
-        &mut call.optional_params
-    } else if let Operation::ImageEdit(call) = operation {
-        &mut call.options
-    } else {
-        return;
-    };
-    let defaults = &deployment.request_params;
-    if let Some(count) = defaults.choice_count {
-        fill_default(options, "n", || Json::Number(Number::from(count)));
-    }
-    if let Some(user) = &defaults.user {
-        fill_default(options, "user", || Json::Text(user.clone()));
-    }
-    let policy = &deployment.drop_policy;
-    if let Some(drop) = policy.drop_params {
-        fill_default(options, "drop_params", || Json::Bool(drop));
-    }
-    let names = &policy.additional_drop_params;
-    if !names.is_empty() {
-        fill_default(options, "additional_drop_params", || {
-            Json::List(names.iter().cloned().map(Json::Text).collect())
-        });
-    }
-}
-
-fn fill_default<Make>(options: &mut IndexMap<String, Json>, name: &str, default: Make)
-where
-    Make: FnOnce() -> Json,
-{
-    if matches!(options.get(name), None | Some(Json::Null)) {
-        options.insert(name.to_owned(), default());
-    }
+    let headers = AdditionalHeaders::new();
+    respond(state, answer, result, &headers, CallType::AimageGeneration).await
 }
 
 pub(super) async fn dispatch(
@@ -117,7 +87,11 @@ pub(super) async fn dispatch(
         privacy: false,
     });
     if answer.deployment.litellm_model.starts_with("openrouter/") {
-        openrouter_defaults(&mut operation, answer.deployment);
+        if let Operation::ImageGeneration(call) = &mut operation {
+            answer.apply_defaults(&mut call.optional_params);
+        } else if let Operation::ImageEdit(call) = &mut operation {
+            answer.apply_defaults(&mut call.options);
+        }
     }
     let entry = operation.entry();
     let result = state.dispatch.execute(operation, &context).await?;
@@ -141,14 +115,18 @@ pub(super) async fn respond(
     answer: &Answer<'_>,
     executed: Result<(Json, Option<JsonValue>), DispatchError>,
     headers: &AdditionalHeaders,
+    call_type: CallType,
 ) -> Response {
-    let (reply, cost) = match executed {
+    let (reply, mut cost) = match executed {
         Ok(outputs) => outputs,
         Err(source) => {
             let failure = error::dispatch_failure(&source);
             return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
+    if cost.is_none() && answer.deployment.litellm_model.starts_with("openrouter/") {
+        cost = deployment_cost(answer, &reply, call_type).await;
+    }
     let hooks = state.hooks.as_ref();
     hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));
     let final_body = match hooks.post_success(&answer.data, reply).await {
@@ -197,6 +175,44 @@ pub(super) async fn failure_response(
 ) -> Response {
     state.hooks.failure(data, failure).await;
     error::render(failure, call_id, state.include_call_id)
+}
+
+// Key auth installs the same server and live deployment prices used for other inference routes.
+async fn deployment_cost(
+    answer: &Answer<'_>,
+    reply: &Json,
+    call_type: CallType,
+) -> Option<JsonValue> {
+    let server = answer.incoming.parts.extensions.get::<Arc<ServerState>>()?;
+    let deployment = answer.deployment;
+    let slot = server
+        .executor
+        .deployments
+        .iter()
+        .position(|row| row.model_id == deployment.model_id)?;
+    let hidden = IndexMap::from([(
+        CUSTOM_LLM_PROVIDER.to_owned(),
+        Json::Text(String::from("openrouter")),
+    )]);
+    let view = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Image,
+        model: None,
+        usage: BillingUsage::Absent,
+        service_tier: None,
+        hidden_params: Some(&hidden),
+    });
+    // Billing takes prices from the selected deployment, never from request metadata.
+    let mut params = IndexMap::new();
+    for field in ["size", "quality"] {
+        if let Some(value) = answer.data.get(field).and_then(JsonValue::as_str) {
+            params.insert(field.to_owned(), Json::Text(value.to_owned()));
+        }
+    }
+    let inputs = CostInputs::new(params, reply.clone(), view);
+    let empty = IndexMap::new();
+    let bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
+    let price = calculate(server, slot, bill).await?;
+    reported_cost(decimal_json(price.amount))
 }
 
 // Generation still carries its metadata in the body. Remove it before the hooks and public reply.

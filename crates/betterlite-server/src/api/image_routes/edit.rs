@@ -9,6 +9,7 @@ use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFil
 use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_edit::ImageEditRequest as DispatchEditRequest;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::routes::CallType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -155,7 +156,7 @@ async fn finish(
     let dispatched = dispatch(state, operation, &answer).await;
     let (headers, price) = edit_headers(&calls, deployment);
     let result = dispatched.map(|body| (body, price));
-    respond(state, &answer, result, &headers).await
+    respond(state, &answer, result, &headers, CallType::AimageEdit).await
 }
 
 fn edit_headers(
