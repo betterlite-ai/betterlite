@@ -2,10 +2,8 @@ use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -19,8 +17,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{
     JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream, Stream};
+use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
@@ -254,6 +251,7 @@ impl ProviderOrigin {
 pub(crate) struct Projected {
     pub(crate) chunk: Chunk,
     pub(crate) extensions: Vec<JsonObject>,
+    pub(crate) provider_fields: Option<JsonObject>,
 }
 
 impl Projected {
@@ -263,16 +261,17 @@ impl Projected {
             return Ok(reply);
         };
         let provider = "provider_specific_fields";
-        let mut metadata = JsonObject::new();
+        let grafted = matches!(mode, UsageMode::Grafted);
+        let mut metadata = self.provider_fields.take();
+        let mut trace = None;
         let deltas = choices.iter_mut().filter_map(delta_fields);
         for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
-            let grafted = matches!(mode, UsageMode::Grafted);
             if grafted
                 && let Some(Json::Object(fields)) = extension.get_mut(provider)
                 && fields.contains_key("trace")
             {
-                metadata.extend(fields.clone());
-                fields.shift_remove("trace");
+                metadata.get_or_insert_default().extend(fields.clone());
+                trace = fields.shift_remove_entry("trace");
             }
             if grafted
                 && matches!(extension.get(provider), Some(Json::Object(fields)) if fields.is_empty())
@@ -281,9 +280,9 @@ impl Projected {
             }
             delta.extend(extension);
         }
-        if let Some(trace) = metadata.get("trace") {
-            reply.insert("trace".to_owned(), trace.clone());
-            reply.insert(provider.to_owned(), Json::Object(metadata));
+        reply.extend(trace);
+        if let Some(fields) = metadata {
+            reply.insert(provider.to_owned(), Json::Object(fields));
         }
         Ok(reply)
     }
