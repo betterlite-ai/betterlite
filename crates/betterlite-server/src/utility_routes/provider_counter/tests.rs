@@ -1,11 +1,14 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_auth::auth_errors::request_state::ReceivedClock;
 use betterlite_bedrock::aws_endpoints::live_reads::AWS_BEARER_TOKEN_BEDROCK;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use chrono::{DateTime, TimeZone as _, Utc};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -18,6 +21,9 @@ use super::super::token_count::select;
 use super::super::token_counter;
 use super::count::ProviderCounter;
 use crate::app::inference::router_calls::realtime_executors::tests::{add_deployment, configured};
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
+use crate::routes::tests::state_for;
 
 const BEDROCK_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"inputTokens\": 12}";
 
@@ -133,6 +139,14 @@ async fn live_vertex_document_takes_precedence_over_global_credentials(#[case] k
     );
 }
 
+struct SigningClock;
+
+impl ReceivedClock for SigningClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2025, 1, 2, 3, 4, 5).unwrap()
+    }
+}
+
 #[tokio::test]
 async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credentials() {
     let upstream = serve(
@@ -144,7 +158,12 @@ async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credential
         Duration::ZERO,
     )
     .unwrap();
-    let state = configured("127.0.0.1:1".parse().unwrap());
+    let mut state = state_for(&config(
+        "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
+    ));
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.clock = Arc::new(SigningClock);
+    assert!(install_router(&state, false));
+    router_calls(&state).unwrap();
     let params = format!(
         r#"{{"model":"bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0","aws_bedrock_runtime_endpoint":"http://{}","aws_region_name":"eu-west-2","aws_access_key_id":"live-access","aws_secret_access_key":"live-secret","aws_session_token":"live-session"}}"#,
         upstream.address
@@ -157,7 +176,8 @@ async fn live_bedrock_selection_keeps_the_endpoint_region_and_signing_credential
     let received = upstream.finish().unwrap();
     assert!(received.line.contains("/count-tokens"));
     let headers = received.head.to_ascii_lowercase();
-    assert!(headers.contains("credential=live-access/"));
+    assert!(headers.contains("x-amz-date: 20250102t030405z"));
+    assert!(headers.contains("credential=live-access/20250102/"));
     assert!(headers.contains("/eu-west-2/bedrock/aws4_request"));
     assert!(headers.contains("x-amz-security-token: live-session"));
 }

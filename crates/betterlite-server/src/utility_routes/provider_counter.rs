@@ -19,6 +19,7 @@ use betterlite_openai::count_tokens::counter::OpenAiTokenCounter;
 use betterlite_openai::count_tokens::handler::CountTokensHandler as OpenAiHandler;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
+use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::to_raw_value;
@@ -223,6 +224,16 @@ impl SelectedDeployment<'_> {
         }
         let messages = list_json(request.messages.as_ref());
         let tools = list_json(request.tools.as_ref());
+        let elapsed = state
+            .virtual_key_auth
+            .clock
+            .now()
+            .signed_duration_since(DateTime::<Utc>::UNIX_EPOCH)
+            .to_std()
+            .map_err(|error| internal(&error))?;
+        let now = SystemTime::UNIX_EPOCH
+            .checked_add(elapsed)
+            .ok_or_else(|| internal(&"the Bedrock signing time is out of range"))?;
         let call = CountTokensCall {
             deployment: Some(&deployment),
             request_model: &request.model,
@@ -230,7 +241,7 @@ impl SelectedDeployment<'_> {
             messages: messages.as_ref(),
             tools: tools.as_ref(),
             system: request.system.as_ref(),
-            now: SystemTime::now(),
+            now,
         };
         // Keep the AWS SDK future out of the route's Send check, as in ProviderCounter::count.
         let response = bedrock.count_tokens(&call).boxed().await;
