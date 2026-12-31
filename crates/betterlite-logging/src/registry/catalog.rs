@@ -64,6 +64,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
+use betterlite_config::sections::focus_export_schedule::Settings as FocusSchedule;
 use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -76,6 +77,12 @@ use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_config::{error::ValidationError, options::callback_config_error};
 use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::otel::logger_runtime::LoggerRuntime;
+
+#[must_use]
+pub fn valid_clickhouse_url(value: &str) -> bool {
+    url::Url::parse(value)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+}
 
 pub fn validate_callback_vars(
     callback_name: Option<&str>,
@@ -171,6 +178,13 @@ impl LoggerCatalog {
         };
         if let Some(logger) = self.existing(name) {
             return Ok(Some(logger));
+        }
+        // FocusLogger and VantageLogger parse FOCUS_CRON_OFFSET in __init__, so a bad offset builds neither
+        if matches!(callback, CallbackName::Focus | CallbackName::Vantage)
+            && let Err(error) = FocusSchedule::from_environment(self.inputs.env.as_ref())
+        {
+            tracing::error!(%error, "[Non-Blocking Error] Error initializing custom logger");
+            return Ok(None);
         }
         let shared = self.shared();
         let mut in_memory = self

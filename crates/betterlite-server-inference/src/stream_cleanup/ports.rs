@@ -1,16 +1,32 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use tokio::task::JoinError;
 
 pub type CleanupFuture<'call, Output> = Pin<Box<dyn Future<Output = Output> + Send + 'call>>;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CleanupError {
     #[error("{0}")]
     Port(String),
+    #[error("stream cleanup task failed: {0}")]
+    Join(#[source] Arc<JoinError>),
 }
+
+impl PartialEq for CleanupError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Port(left), Self::Port(right)) => left == right,
+            (Self::Join(left), Self::Join(right)) => Arc::ptr_eq(left, right),
+            (Self::Port(_), Self::Join(_)) | (Self::Join(_), Self::Port(_)) => false,
+        }
+    }
+}
+
+impl Eq for CleanupError {}
 
 pub trait RequestLogging: Send + Sync {
     fn call_details(&self, request_data: &JsonObject) -> Option<JsonObject>;

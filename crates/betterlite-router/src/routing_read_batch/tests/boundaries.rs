@@ -593,7 +593,7 @@ fn reservation_renewal() {
     assert_eq!(reads.prepare(&due_again).reservation.due, due_again);
     clock.set(11.0_f64);
     let renewal = reads.prepare(slice::from_ref(&second));
-    assert_eq!(renewal.reservation.due, [second.clone()]);
+    assert_eq!(renewal.reservation.due.as_slice(), slice::from_ref(&second));
     let dropped = [second.clone(), third.clone()];
     assert!(reads.state.lock().unwrap().last_reads.keys().eq(&dropped));
     let refill = reads.prepare(slice::from_ref(&first)).reservation.due;
@@ -733,10 +733,11 @@ fn write_during_shared_miss() {
     let clock = TestClock::new();
     let memory = promoted(&clock);
     let missing = key("a");
-    let pending = memory.prepare(slice::from_ref(&missing));
-    assert_eq!(pending.reservation.due, [missing.clone()]);
+    let requested = slice::from_ref(&missing);
+    let pending = memory.prepare(requested);
+    assert_eq!(pending.reservation.due.as_slice(), requested);
     memory.store(&missing, &record_at(3.0_f64, 20.0_f64), 20.0_f64, 3.0_f64);
-    let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
+    let merged = memory.apply(requested, &pending.local, &BTreeMap::new());
     assert_eq!(merged, [None]);
     let state = memory.state.lock().unwrap();
     assert!(state.entries.get(&key("z0")).is_none());

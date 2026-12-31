@@ -736,7 +736,10 @@ async fn specific_and_blocked(
     #[case] expected: StatusCode,
 ) {
     let (app, upstream, runtime) = routed_character(None, blocked);
-    assert_eq!(runtime.resolve("dep1").unwrap().as_deref(), Some("m1"));
+    assert_eq!(
+        runtime.resolve_model_name("dep1").unwrap().as_deref(),
+        Some("m1")
+    );
     assert!(runtime.view.deployment_names_has("openai/sora-2"));
     let flag = upstream::specific_flag(&runtime, model).await;
     assert_eq!(flag, model == "openai/sora-2");

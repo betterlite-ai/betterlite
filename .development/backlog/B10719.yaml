@@ -1,13 +1,13 @@
 id: B10719
 milestone: R2 bug fixes
 title: SDK chat calls send the caller's provider-specific kwargs and extra_body
-status: todo
+status: done
 depends_on: [B10713]
 file: tasks/B10719-sdk-provider-params.yaml
 covers: []
 parent: null
 split_from: B10702
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4978

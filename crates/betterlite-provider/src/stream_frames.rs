@@ -3,9 +3,10 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatUsage;
-use betterlite_openai::stream::chunk::ChunkError;
+use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
@@ -22,21 +23,15 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
 
-use crate::bedrock_dispatch::frames::projection::typed_frame;
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
 
 mod reasoning;
+pub mod reported_usage;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
-enum Source<S> {
-    Reading(S),
-    Finishing,
-    Done,
-}
-
-struct Frames<S> {
-    source: Source<S>,
+struct Frames {
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
@@ -98,67 +93,51 @@ impl WrapperSource<'_> {
             wrapper.usage_delivery = UsageDelivery::AsReported;
         }
         let frames = Frames {
-            source: Source::Reading(chunks),
             wrapper,
             model: self.model.to_owned(),
             include_usage: include_usage || self.request.retain_stream_usage,
             provider: self.provider.to_owned(),
         };
-        stream::unfold(frames, |mut state| async move {
-            let item = next_frame(&mut state).await;
-            item.map(|frame| (frame, state))
-        })
-        .boxed()
+        encode_frames(chunks, frames)
     }
 }
 
-async fn next_frame<S, E>(frames: &mut Frames<S>) -> Option<Result<Vec<u8>, HttpError>>
+fn encode_frames<S, E>(chunks: S, initial: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
 where
-    S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
-    E: Display,
+    S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
+    E: Display + 'static,
 {
-    loop {
-        match step(frames).await {
-            Step::Frame(bytes) => return Some(Ok(bytes)),
-            Step::Fail(error) => return Some(Err(error)),
-            Step::Retry => {}
-            Step::End => return None,
+    let state = (Some(chunks), initial);
+    stream::try_unfold(state, |(mut source, mut frames)| async move {
+        while let Some(upstream) = &mut source {
+            let chunk = match upstream.next().await {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(error)) => return Err(failed(&frames.provider, &error, "source")),
+                None => break,
+            };
+            let written = match frames.wrapper.push(&chunk) {
+                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
+                Ok(Some(written)) => written,
+                Ok(None) => continue,
+                Err(error) => return Err(failed(&frames.provider, &error, "shaped")),
+            };
+            if let Some(bytes) = frame(&frames, &written, "written")? {
+                return Ok(Some((bytes, (source, frames))));
+            }
         }
-    }
+        drop(source);
+        while let Some(result) = frames.wrapper.finish() {
+            let ended = result.map_err(|error| failed(&frames.provider, &error, "ended"))?;
+            if let Some(bytes) = frame(&frames, &ended, "ended")? {
+                return Ok(Some((bytes, (None, frames))));
+            }
+        }
+        Ok(None)
+    })
+    .boxed()
 }
 
-enum Step {
-    Frame(Vec<u8>),
-    Retry,
-    End,
-    Fail(HttpError),
-}
-
-async fn step<S, E>(frames: &mut Frames<S>) -> Step
-where
-    S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
-    E: Display,
-{
-    let source = match &mut frames.source {
-        Source::Reading(stream) => stream,
-        Source::Finishing => return ending(frames),
-        Source::Done => return Step::End,
-    };
-    let chunk = match source.next().await {
-        Some(Ok(chunk)) => chunk,
-        Some(Err(error)) => return failed(frames, &error, "source"),
-        None => return ending(frames),
-    };
-    match frames.wrapper.push(&chunk) {
-        Ok(Some(written)) => frame(frames, &written, "written"),
-        Ok(None) => Step::Retry,
-        // CustomStreamWrapper treats the wrapper's StopIteration as the end of the source and finalizes.
-        Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => ending(frames),
-        Err(error) => failed(frames, &error, "shaped"),
-    }
-}
-
-fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
+fn frame(frames: &Frames, chunk: &StreamChunk, stage: &str) -> Result<Option<Vec<u8>>, HttpError> {
     let counted = matches!(frames.wrapper.usage_delivery, UsageDelivery::ClosingTotal)
         .then(|| reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks))
         .flatten();
@@ -178,31 +157,13 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
         }
         None => frame.as_ref().map(serde_json::to_string).transpose(),
     });
-    match encoded {
-        Ok(Some(text)) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
-        Ok(None) => Step::Retry,
-        Err(error) => failed(frames, &error, stage),
-    }
+    let text = encoded.map_err(|error| failed(&frames.provider, &error, stage))?;
+    Ok(text.map(|data| format!("data: {data}\n\n").into_bytes()))
 }
 
-fn ending<S>(frames: &mut Frames<S>) -> Step {
-    // The wrapper can yield a finish reason and then usage on separate polls.
-    let Some(ended) = frames.wrapper.finish() else {
-        frames.source = Source::Done;
-        return Step::End;
-    };
-    frames.source = Source::Finishing;
-    match ended {
-        Ok(chunk) => frame(frames, &chunk, "ended"),
-        Err(error) => failed(frames, &error, "ended"),
-    }
-}
-
-fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
-    let provider = &frames.provider;
+fn failed(provider: &str, error: &dyn Display, stage: &str) -> HttpError {
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
-    frames.source = Source::Done;
-    Step::Fail(HttpError::Timeout)
+    HttpError::Timeout
 }
 
 #[derive(Debug, Default)]
@@ -288,4 +249,53 @@ impl ProviderOrigin {
             &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
         )
     }
+}
+
+pub(crate) struct Projected {
+    pub(crate) chunk: Chunk,
+    pub(crate) extensions: Vec<JsonObject>,
+}
+
+impl Projected {
+    pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
+        let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
+        let Some(Json::List(choices)) = reply.get_mut("choices") else {
+            return Ok(reply);
+        };
+        let provider = "provider_specific_fields";
+        let mut metadata = JsonObject::new();
+        let deltas = choices.iter_mut().filter_map(delta_fields);
+        for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
+            let grafted = matches!(mode, UsageMode::Grafted);
+            if grafted
+                && let Some(Json::Object(fields)) = extension.get_mut(provider)
+                && fields.contains_key("trace")
+            {
+                metadata.extend(fields.clone());
+                fields.shift_remove("trace");
+            }
+            if grafted
+                && matches!(extension.get(provider), Some(Json::Object(fields)) if fields.is_empty())
+            {
+                extension.shift_remove(provider);
+            }
+            delta.extend(extension);
+        }
+        if let Some(trace) = metadata.get("trace") {
+            reply.insert("trace".to_owned(), trace.clone());
+            reply.insert(provider.to_owned(), Json::Object(metadata));
+        }
+        Ok(reply)
+    }
+}
+
+fn for_log(event: &[u8], body: Option<&JsonObject>, model: &str) -> serde_json::Result<JsonObject> {
+    let mut raw: JsonObject = serde_json::from_slice(event)?;
+    if let Some(fields) = body {
+        raw.extend(fields.clone());
+    } else {
+        raw.shift_remove("service_tier");
+        raw.insert("model".to_owned(), Json::Text(model.to_owned()));
+    }
+    Ok(raw)
 }

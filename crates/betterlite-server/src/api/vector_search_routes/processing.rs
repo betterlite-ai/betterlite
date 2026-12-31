@@ -1,15 +1,15 @@
-use super::router_port::VectorStoreRouter;
 use super::sdk::{Arguments, InvokeError};
 use super::{Routes, Stores, sdk, timeout_response};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_store_routes::projection::{self, FailureReply, error_response};
+use crate::app::inference::route_ports::vector_store::user_vector_stores;
 use crate::messages_call::plan::route_input;
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::sse_error_frames::{ErrorFields, exception_detail_parts};
 use crate::state::ServerState;
 use axum::http::request::Parts;
@@ -17,12 +17,14 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_core::api::vector_search_execution::error::SearchError;
 use betterlite_core::api::vector_store_http_create_read::error::CreateReadError;
 use betterlite_core::api::vector_store_http_write::error::{HeaderMap, WriteError};
 use betterlite_core::api::vector_store_search::error::{
     SdkRaise, VectorStoreSearchError as SdkError, failure,
 };
+use betterlite_error::envelope::WireField;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -33,6 +35,9 @@ use betterlite_models::decisions::Json as Field;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_path_to_error::Segment;
+use std::sync::Arc;
+
+const USER_CONFIG: &str = "user_config";
 
 pub(super) async fn run(
     state: &Routes,
@@ -50,27 +55,36 @@ pub(super) async fn run(
         model: None,
         skip_guardrails: false,
     };
-    let mut processed = match state.step.pre_call(input).await {
+    let processed = match state.step.pre_call(input).await {
         Ok(admitted) => admitted,
         Err(error) => return pre_call_failure(error),
     };
+    let call = dispatch(state, stores, key, request, (route_type, processed));
+    Box::pin(call).await
+}
+
+async fn dispatch(
+    state: &Routes,
+    stores: &Stores,
+    key: &UserAPIKeyAuth,
+    request: &Parts,
+    (route_type, mut processed): (RouteType, PreCallOutput),
+) -> Response {
     let reply = FailureReply {
         state,
         key,
         id: &processed.logging.litellm_call_id,
     };
-    let (args, merged) = match arguments(&reply, request, stores, &processed.data) {
+    let (args, merged, user_config) = match arguments(&reply, request, stores, &processed.data) {
         Ok(built) => built,
         Err(response) => return *response,
     };
-    if let Some(router) = state.router.as_deref()
-        && let Some(answer) =
-            Box::pin(routed(router, route_type, &processed.data, merged, key)).await
-    {
-        return match answer {
-            Ok(body) => projection::success(state, key, route_type, &processed, body),
-            Err(error) => router_failure(&reply, request, &error),
-        };
+    let routing = (route_type, &processed.data, merged);
+    match Box::pin(route_call(&reply, request, routing, user_config)).await {
+        Ok(Some(Ok(body))) => return projection::success(state, key, route_type, &processed, body),
+        Ok(Some(Err(error))) => return router_failure(&reply, request, &error),
+        Ok(None) => {}
+        Err(response) => return *response,
     }
     let logging = &mut processed.logging;
     let result = Box::pin(invoke(&state.server, stores, route_type, args, logging)).await;
@@ -85,7 +99,7 @@ fn arguments(
     request: &Parts,
     stores: &Stores,
     prepared: &Object,
-) -> Result<(Arguments, Object), Box<Response>> {
+) -> Result<(Arguments, Object, Option<JsonValue>), Box<Response>> {
     let sections = &reply.state.server.config.sections;
     let allowed = sections.mock_testing_params.allowed;
     if let Err(error) = mock_params_disallowed(prepared, allowed) {
@@ -101,47 +115,73 @@ fn arguments(
     }
     let mut data = prepared.clone();
     data.remove("enable_tag_filtering");
-    if ["api_key", "api_base", "user_config"]
-        .into_iter()
-        .all(|name| !data.contains_key(name))
-    {
-        merge_overrides(&mut data);
-    }
+    let user_config = take_user_config(&mut data);
     match stores.credentials.fill_missing(&mut data) {
         Ok(Some(name)) => tracing::debug!(credential = %name, "the credential matched none"),
         Ok(None) => {}
         Err(error) => return Err(Box::new(detail_response(400, &error.to_string()))),
     }
-    let parsed = serde_path_to_error::deserialize(JsonValue::Object(data.clone()));
-    parsed.map(|args| (args, data)).map_err(|error| {
-        let detail = if let Some(Segment::Map { key }) = error.path().iter().next() {
-            format!("the {key} field has an invalid type")
-        } else {
-            "a vector store request field has an invalid type".to_owned()
-        };
-        Box::new(detail_response(400, &detail))
-    })
+    serde_path_to_error::deserialize(JsonValue::Object(data.clone()))
+        .map(|args| (args, data, user_config))
+        .map_err(|error| {
+            let detail = if let Some(Segment::Map { key }) = error.path().iter().next() {
+                format!("the {key} field has an invalid type")
+            } else {
+                "a vector store request field has an invalid type".to_owned()
+            };
+            Box::new(detail_response(400, &detail))
+        })
 }
 
-// route_request's llm_router branch; None while the proxy holds no router, so the route calls the SDK itself
-async fn routed(
-    router: &dyn VectorStoreRouter,
-    route: RouteType,
-    prepared: &Object,
-    data: Object,
-    key: &UserAPIKeyAuth,
-) -> Option<Result<Field, GenericError>> {
+// route_request's api_key branch comes first and hands user_config to the router with the rest
+fn take_user_config(data: &mut Object) -> Option<JsonValue> {
+    if data.contains_key("api_key") || data.contains_key("api_base") {
+        return None;
+    }
+    let config = data.remove(USER_CONFIG);
+    if config.is_none() {
+        merge_overrides(data);
+    }
+    config
+}
+
+// a refused user_config answers as _handle_llm_api_exception does, with the field it names as param
+fn refused(reply: &FailureReply<'_>, request: &Parts, refusal: UserConfigRefusal) -> Response {
+    let mut failure = ProviderFailure::status(refusal.status(), refusal.to_string());
+    if let UserConfigRefusal::Invalid { param, .. } = refusal {
+        failure.param = param.map_or(WireField::Null, WireField::Text);
+    }
+    let fields = ErrorFields::new();
+    error_response(reply, request, &failure, None, fields)
+}
+
+// route_request's user_config branch, then its llm_router branch; None while neither runs, so the route calls the SDK itself
+async fn route_call(
+    reply: &FailureReply<'_>,
+    request: &Parts,
+    (route, prepared, data): (RouteType, &Object, Object),
+    user_config: Option<JsonValue>,
+) -> Result<Option<Result<Field, GenericError>>, Box<Response>> {
     // Route on the original overrides and caller credentials, before filling named credentials.
     let input = route_input(
         <&str>::from(route),
         prepared,
-        auth_is_proxy_admin(key),
+        auth_is_proxy_admin(reply.key),
         None,
     );
+    let router = if let Some(config) = user_config {
+        user_vector_stores(&reply.state.server, config, reply.key)
+            .await
+            .map_err(|refusal| Box::new(refused(reply, request, refusal)))?
+    } else if let Some(proxy) = &reply.state.router {
+        Arc::clone(proxy)
+    } else {
+        return Ok(None);
+    };
     if route == RouteType::VectorStoreCreate {
-        return router.create(data, &input).await;
+        return Ok(router.create(data, &input).await);
     }
-    router.search(data, &input).await
+    Ok(router.search(data, &input).await)
 }
 
 // a router failure answers as the SDK's own failure does: the status and fields its class carries, and the provider headers it kept

@@ -105,7 +105,7 @@ fn lookup() -> CatalogLookup {
     )
     .expect("the fixture catalog parses")
 }
-fn settings() -> LookupSettings {
+pub(super) fn settings() -> LookupSettings {
     LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),

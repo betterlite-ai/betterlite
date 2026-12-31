@@ -1,54 +1,43 @@
-use std::{collections::BTreeMap, io::Cursor, sync::Arc, time::Duration};
+mod providers;
+
+use std::collections::BTreeMap;
 
 use betterlite_config::sections::{
-    settings::JsonValue, studio_identity::Settings, vertex_credential_sources::VertexSettings,
+    studio_identity::Settings, vertex_credential_sources::VertexSettings,
 };
-use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_core::api::video_generation_call::VideoGenerationRequest;
-use betterlite_core::api::video_generation_call::call::VideoGenerationCaller;
-use betterlite_core::api::video_generation_call::handler::TransportGenerationHandler;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
 // ast-grep-ignore: no-long-names - shared generation options type
 use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as Options;
 use betterlite_core::api::video_records::VideoObject;
-use betterlite_core::api::video_router_calls::calls::VideoRouterError;
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource,
 };
-use betterlite_core::api::videos_http_transport::params::optional_headers;
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
     VideoRequestContext,
 };
-use betterlite_http::proxy::outbound::text_headers;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as Field;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_redact::secret::Redactor;
 use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use betterlite_vertex::studio_veo_operation::records::{VideoContext, create_response};
 use betterlite_vertex::studio_veo_request::create::{CreateInput, create_request};
 use betterlite_vertex::studio_veo_request::error::StudioVeoError;
-use betterlite_vertex::studio_veo_request::image::gemini_image;
 use betterlite_vertex::studio_veo_request::params::{
     MapInput, MappedParams, Reference, map_openai_params,
 };
 use betterlite_vertex::studio_veo_request::url::complete_url;
 use betterlite_vertex::vertex_veo_request::image::{B1120Mime, ImageInput};
-use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::{Prepared, Providers, client};
+use super::{Providers, client};
 
 #[derive(Deserialize)]
 pub(crate) struct Creation {
@@ -90,84 +79,6 @@ struct Studio<'call> {
     image: Option<Field>,
     headers: Headers,
     overrides: Params,
-}
-
-impl Providers {
-    fn generation(
-        &self,
-        input: Creation,
-        upload: Option<VideoUpload>,
-    ) -> Result<(Studio<'_>, VideoGenerationRequest), VideoRouterError> {
-        let mut request = VideoGenerationRequest::new(input.prompt);
-        request.model = Some(input.model);
-        request.custom_llm_provider = Some("gemini".to_owned());
-        request.user = input.user;
-        request.timeout = input.timeout.or(request.timeout);
-        request.kwargs = input.kwargs;
-        // The SDK's extra_body record is string-only. Keep typed overrides on this call's config.
-        let mut overrides = input.extra_body.unwrap_or_default();
-        overrides
-            .retain(|name, value| !matches!(value, Field::Null) && !is_litellm_owned_kwarg(name));
-        // Validate the final header set before the SDK's infallible environment callback.
-        let mapped = optional_headers(&overrides)
-            .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-        let extra = mapped.into_iter().collect();
-        let headers = self.headers(input.api_key.as_ref(), &extra, input.extra_headers)?;
-        request.kwargs.extend(overrides.clone());
-
-        let image = if let Some(file) = upload {
-            request.kwargs.shift_remove("input_reference");
-            let mut reader = Cursor::new(file.bytes);
-            let fields = gemini_image(ImageInput::File(&mut reader), &B1120Mime)
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
-            Some(Field::from(&Json::Object(fields)))
-        } else {
-            None
-        };
-        let providers = Studio {
-            identity: &self.state.config.sections.studio_identity,
-            vertex: &self.state.config.sections.vertex_credential_sources,
-            clients: self,
-            headers: text_headers(&headers),
-            image,
-            overrides,
-        };
-        Ok((providers, request))
-    }
-
-    pub(super) async fn create(&self, args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
-        let Prepared {
-            input,
-            mut logging,
-            env,
-        } = self.other.prepare_generation(args.fields)?;
-        let (providers, request) = self.generation(input, args.uploads.into_iter().next())?;
-        let settings = &self.state.config.sections;
-        let caller = VideoGenerationCaller {
-            providers,
-            handler: TransportGenerationHandler,
-            redactor: Redactor::clone(&self.state.redactor),
-            request_timeout: Duration::try_from_secs_f64(settings.routing_timeouts.global.seconds)
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?,
-            drop_params: settings.drop_params.policy.global_drop_params,
-        };
-        let tables = CatalogTables::new(Arc::clone(&self.state.shared.model_cost));
-        let snapshot = tables.model_cost.load();
-        let resolution = tables.context(&snapshot);
-        let context = LogContext {
-            state: logging.state()?,
-            env: &env,
-        };
-        let video = caller
-            .avideo_generation(request, None, &resolution, context)
-            .boxed()
-            .await
-            .map_err(|error| VideoRouterError::Mapped {
-                class: error.class,
-                message: error.error.to_string(),
-            })?;
-        serde_json::to_value(video).map_err(|error| self.failure(error, "ValueError", None))
-    }
 }
 
 impl VideoGenerationProviders for Studio<'_> {

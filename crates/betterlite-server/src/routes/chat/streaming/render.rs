@@ -1,10 +1,24 @@
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_foundry::model_router::is_model_router_call;
+use betterlite_http::{error::HttpError, proxy::timed_out};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::stream::SseParser;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
+use betterlite_tokenizer::count::Counter;
+use futures_util::stream::BoxStream;
 use std::sync::Arc;
 use std::time::SystemTime;
+use std::{io, mem};
+use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
 
+use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use futures_util::StreamExt as _;
 
@@ -18,6 +32,10 @@ use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
 use crate::routes::chat::{CallContext, ChatRouteState, PreparedChat, Stepped};
 use crate::routes::completions::streaming::chunks::{Origin, first_answer};
+use crate::stream_chunks::fallback::{FallbackMeta, fallback_metadata};
+use crate::stream_chunks::frames::sse_data_frame;
+use crate::stream_chunks::restamp::{RestampInput, restamp_chunk_model};
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 pub(crate) async fn render_stream(
     answer: ChatStreamAnswer,
@@ -26,18 +44,15 @@ pub(crate) async fn render_stream(
     state: &ChatRouteState,
     prepared: PreparedChat,
 ) -> Response {
-    let PreparedChat {
-        request,
-        stream,
-        stepped,
-        ..
-    } = prepared;
+    let request = prepared.request;
+    let (stepped, stream) = (prepared.stepped, prepared.stream);
     let mut resolved = route_headers(&answer, deployment, call);
     let built = match Box::pin(resolved_caller(stepped, stream, &mut resolved)).await {
         Ok(built) => built,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
-    // the bare route has no server to build the generator from, so it keeps the plain relay
+    let executor = Arc::clone(&state.executor);
+    let counter = Arc::clone(&state.counter);
     let frames = match built {
         Some(caller) => {
             let input = ChatStreamInput {
@@ -46,25 +61,59 @@ pub(crate) async fn render_stream(
                 caller,
                 deployment,
                 request: &request,
-                executor: Arc::clone(&state.executor),
+                executor,
                 call_id: call.id,
                 now: SystemTime::now,
-                counter: Arc::clone(&state.counter),
+                counter,
             };
             match Box::pin(chat_stream(input)).await {
                 Ok(frames) => frames,
                 Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
             }
         }
-        None => relay_bytes(
-            answer.body,
-            &request,
-            Origin::from(deployment),
-            Arc::clone(&state.executor),
-        )
-        .boxed(),
+        None => relay_bytes(answer, &request, deployment, executor, counter).boxed(),
     };
     first_answer(frames, &resolved, call.include_in_body).await
+}
+
+#[derive(Default)]
+pub(super) struct RelayModel {
+    pub(super) requested: String,
+    data: JsonObject,
+    fallback: FallbackMeta,
+    mismatch_logged: bool,
+}
+
+impl RelayModel {
+    pub(super) fn new(request: &ChatRequest, group: &str, hidden: &JsonObject) -> Self {
+        let model = request.model.as_deref().unwrap_or(group);
+        let data = transcode(&request.passthrough)
+            .inspect_err(|error| tracing::warn!(%error, "cannot read stream model options"))
+            .unwrap_or_default();
+        Self {
+            requested: model.to_owned(),
+            data,
+            fallback: fallback_metadata(hidden),
+            mismatch_logged: false,
+        }
+    }
+
+    pub(super) fn frame(&mut self, body: JsonObject, wrapper: Option<String>) -> io::Result<Bytes> {
+        let mut item = stream_chunk(body, JsonObject::new(), wrapper);
+        let input = RestampInput {
+            requested_model: &self.requested,
+            request_data: &self.data,
+            fallback_attempted: self.fallback.attempted,
+            fallback_model: self.fallback.model.as_deref(),
+            is_model_router: |model| is_model_router_call(Some(model), None),
+        };
+        self.mismatch_logged = restamp_chunk_model(&mut item, &input, self.mismatch_logged);
+        let StreamItem::Chunk(chunk) = item else {
+            return Err(io::Error::other("expected a chat stream chunk"));
+        };
+        let text = serde_json::to_string(&chunk.body)?;
+        Ok(Bytes::from(sse_data_frame(&text)))
+    }
 }
 
 fn route_headers(
@@ -135,5 +184,58 @@ async fn stepped_caller(
         logging: Some(logging),
         cache,
         failure: Some(failure),
+    })
+}
+
+// A final unterminated SSE event can still carry the provider's last usage report.
+pub(super) async fn next_batch(
+    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    parser: &mut SseParser,
+    origin: &Origin,
+    usage: &Accumulator,
+) -> io::Result<Vec<Vec<u8>>> {
+    let read = upstream.next().await.transpose().map_err(timed_out);
+    if let (Err(error), Origin::Provider(provider)) = (&read, origin)
+        && usage.is_terminal_reset(&provider.slug, error)
+    {
+        return Ok(vec![b"[DONE]".to_vec()]);
+    }
+    if let Some(bytes) = read.map_err(io::Error::other)? {
+        return parser.push(&bytes).map_err(io::Error::other);
+    }
+    let mut last = parser.finish();
+    last.push(b"[DONE]".to_vec());
+    Ok(last)
+}
+
+pub(super) async fn close(
+    usage: &mut Accumulator,
+    counter: &Arc<Counter>,
+    tracker: &TaskTracker,
+) -> io::Result<(Vec<JsonObject>, Option<String>)> {
+    let tokens = Arc::clone(counter);
+    let mut collected = mem::take(usage);
+    let wrapper = collected.frame_model(true).map(str::to_owned);
+    let frames = tracker
+        .spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+    Ok((frames, wrapper))
+}
+
+pub(super) fn stream_chunk(
+    mut body: JsonObject,
+    hidden: JsonObject,
+    wrapper: Option<String>,
+) -> StreamItem {
+    if let Some(name) = wrapper {
+        body.insert("model".to_owned(), Json::Text(name));
+    }
+    body.shift_remove("_hidden_params");
+    StreamItem::Chunk(StreamChunk {
+        body,
+        kind: ChunkKind::ModelStream,
+        hidden,
     })
 }

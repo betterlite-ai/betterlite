@@ -957,14 +957,20 @@ async fn retained_usage() {
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .collect();
-    assert_eq!(events.len(), 4, "{text}");
-    assert!(events[0].contains("answer"));
-    assert!(events[1].contains("stop"));
-    let usage = events[2].as_bytes();
+    assert_eq!(events.len(), 5, "{text}");
+    let held = events[0].as_bytes();
+    assert!(Chunk::parse(held, "client", false).unwrap().is_none());
+    let report = Chunk::parse(held, "client", true).unwrap().unwrap();
+    let counts = report.usage.unwrap();
+    assert_eq!((counts.prompt_tokens, counts.completion_tokens), (3, 2));
+    assert!(events[1].contains("answer"));
+    assert!(events[2].contains("stop"));
+    let usage = events[3].as_bytes();
     assert!(Chunk::parse(usage, "client", false).unwrap().is_none());
     let chunk = Chunk::parse(usage, "client", true).unwrap().unwrap();
     assert_eq!(chunk.id, "first");
     assert_eq!(chunk.usage.unwrap().total_tokens, 5);
+    assert_eq!(events[4], "[DONE]");
 }
 
 #[tokio::test]
