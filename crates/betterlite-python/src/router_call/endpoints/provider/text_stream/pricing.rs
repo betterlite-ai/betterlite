@@ -186,7 +186,7 @@ impl Route {
         };
         let parts = AnswerParts::read(&request).map_err(internal)?;
         let args = parts.completion_args(&request);
-        engine.charge_at(catalog, &args, now).await
+        charge_at(engine, catalog, &args, now).await
     }
 }
 
@@ -197,25 +197,23 @@ fn entry(map: &ModelCostMap, name: &str) -> Result<RequestMap, GenericError> {
     serde_json::from_str(raw.get()).map_err(internal)
 }
 
-impl Engine {
-    async fn charge_at(
-        &self,
-        catalog: Arc<CatalogSnapshot>,
-        args: &CompletionArgs<'_>,
-        now: DateTime<Utc>,
-    ) -> Result<Decimal, GenericError> {
-        let settings = &self.settings;
-        let local = Settings {
-            lookup: settings.lookup.over(catalog),
-            pattern: SizePattern::new().map_err(internal)?,
-            models: settings.models.clone(),
-            database: settings.database.clone(),
-            discount: settings.discount.clone(),
-            margin: settings.margin.clone(),
-        };
-        Self { settings: local }
-            .charge(args, &mut || SystemTime::from(now), None::<&mut Capture>)
-            .await
-            .map_err(internal)
-    }
+async fn charge_at(
+    engine: &Engine,
+    catalog: Arc<CatalogSnapshot>,
+    args: &CompletionArgs<'_>,
+    now: DateTime<Utc>,
+) -> Result<Decimal, GenericError> {
+    let settings = &engine.settings;
+    let local = Settings {
+        lookup: settings.lookup.over(catalog),
+        pattern: SizePattern::new().map_err(internal)?,
+        models: settings.models.clone(),
+        database: settings.database.clone(),
+        discount: settings.discount.clone(),
+        margin: settings.margin.clone(),
+    };
+    Engine { settings: local }
+        .charge(args, &mut || SystemTime::from(now), None::<&mut Capture>)
+        .await
+        .map_err(internal)
 }
