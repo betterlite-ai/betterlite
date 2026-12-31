@@ -189,6 +189,7 @@ async fn completions(
         .and_then(|_server| request_data(&body));
     if let Some(data) = stepped {
         let request = StepRequest {
+            body: &body,
             parts: &parts,
             path_model,
             data,
