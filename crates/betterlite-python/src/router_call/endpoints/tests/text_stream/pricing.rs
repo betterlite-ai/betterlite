@@ -761,7 +761,7 @@ fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) 
     }
     let frame = runtime.block_on(stream.next_chunk()).unwrap().unwrap();
     assert!(frame.starts_with(br#"{"_router_text_failure":{"cause":{"family""#));
-    let sent = String::from_utf8_lossy(&frame);
+    let sent = str::from_utf8(&frame).unwrap();
     let connection = sent.contains(r#""family":"api_connection""#);
     assert_eq!(connection, partial.is_empty(), "{sent}");
     let failure = runtime.block_on(stream.next_chunk()).unwrap_err();

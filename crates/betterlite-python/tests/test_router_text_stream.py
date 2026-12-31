@@ -533,15 +533,42 @@ def test_text_stream_adjustments(rates: dict[str, JsonValue], expected: float) -
     assert usage.cost == pytest.approx(expected)
 
 
-async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -> Usage:
+def priced_deployment(server: text.TextServer, rates: dict[str, JsonValue]) -> dict[str, JsonValue]:
     params: dict[str, JsonValue] = {
         "model": f"openai/{text.CHAT_MODEL}", "api_base": server.url, "api_key": text.GOOD_KEY,
         "stream_options": {"include_usage": True}, **rates,
     }
-    deployment: dict[str, JsonValue] = {"model_name": "public", "litellm_params": params}
-    router = Router(model_list=[deployment], num_retries=0)
-    answer = await router.atext_completion("public", "hello", stream=True)
-    chunks = [chunk async for chunk in require_text_stream(answer)]
+    return {"model_name": "public", "litellm_params": params, "model_info": {"id": "east"}}
+
+
+async def final_usage(stream: TextCompletionStreamWrapper) -> Usage:
+    chunks = [chunk async for chunk in stream]
     usage = chunks[-1].usage
     assert usage is not None
     return usage
+
+
+async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -> Usage:
+    router = Router(model_list=[priced_deployment(server, rates)], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True)
+    return await final_usage(require_text_stream(answer))
+
+
+def test_text_stream_rates_follow_set_model_list() -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = AdjustedUsageHandler
+        usage = asyncio.run(updated_usage(server))
+    assert (usage.prompt_tokens, usage.completion_tokens) == (3, 9)
+    assert usage.cost == pytest.approx(4.5)
+
+
+async def updated_usage(server: text.TextServer) -> Usage:
+    low: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
+    router = Router(model_list=[priced_deployment(server, low)], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True)
+    stream = require_text_stream(answer)
+    first = await anext(stream)
+    assert first.choices[0].text == "hi"
+    high: dict[str, JsonValue] = {"input_cost_per_token": 0.3, "output_cost_per_token": 0.4}
+    router.set_model_list([priced_deployment(server, high)])
+    return await final_usage(stream)

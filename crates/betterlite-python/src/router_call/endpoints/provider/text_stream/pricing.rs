@@ -1,8 +1,9 @@
-use super::super::{EndpointError, convert, fields::text_at, resources::cost_engine, text_options};
+use super::super::{EndpointError, convert, fields::text_at, text_options};
 use super::{GenericError, Json, RequestMap, TextSession, chat, internal, object_field};
 use crate::cost::engine::Engine;
-use crate::cost::settings::SettingsWire;
+use crate::cost::settings::Settings;
 use betterlite_core::cost::context::response_time::ResponseTiming;
+use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_core::cost::recording::{
@@ -34,6 +35,7 @@ pub(in crate::router_call::endpoints) struct Route {
     provider: String,
     base: Option<String>,
     router: Weak<ProxyRouter>,
+    opened: Option<Arc<ModelCostMap>>,
     deployment: Option<String>,
     custom: bool,
     options: RequestMap,
@@ -61,7 +63,6 @@ impl Route {
             .get("model_info")
             .and_then(|data| object_field(data, "id"));
         let deployment = info.and_then(as_text).map(str::to_owned);
-        let custom = uses_custom_pricing(args).map_err(EndpointError::Invalid)?;
         let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
         // LiteLLM registers the call's provider over the deployment's entry only for these rates.
         if (rate("input_cost_per_token") && rate("output_cost_per_token"))
@@ -69,17 +70,19 @@ impl Route {
         {
             prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
         }
-        let base = base_model(args).map_err(EndpointError::Invalid)?;
+        let router = Weak::clone(&registered.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let live = router.upgrade();
         Ok(Some(Self {
+            custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
+            base: base_model(args).map_err(EndpointError::Invalid)?,
             chat: (provider == "openai")
                 .then(|| chat::policy(session, args, &model))
                 .transpose()?,
-            base,
-            router: Weak::clone(&registered.0.lock().unwrap_or_else(PoisonError::into_inner)),
+            opened: live.as_deref().map(ProxyRouter::cost_map_snapshot),
+            router,
             model,
             provider,
             deployment,
-            custom,
             options,
             prices,
             start: Moment::DateTime(clock().fixed_offset()),
@@ -88,30 +91,44 @@ impl Route {
     }
 
     fn engine(&self, shared: &Arc<Engine>) -> Result<Arc<Engine>, GenericError> {
-        let router = self.router.upgrade();
-        let registered = router.as_deref().map(ProxyRouter::cost_map_snapshot);
-        let overlay = self.deployment.as_ref().filter(|_| self.custom);
-        if registered.is_none() && overlay.is_none() {
+        let current = self
+            .router
+            .upgrade()
+            .as_deref()
+            .map(ProxyRouter::cost_map_snapshot);
+        let store = &shared.settings.lookup.model_cost;
+        let mut catalog = store.load();
+        if let Some(map) = current.filter(|map| !Arc::ptr_eq(map, &catalog.cost_map)) {
+            // Every stream of a router prices over its current registered map, as LiteLLM reads litellm.model_cost.
+            Arc::make_mut(&mut catalog).cost_map = map;
+            store.store(Arc::clone(&catalog));
+        }
+        let entry =
+            |map: &ModelCostMap, name: &str| map.entries.get(name).map(|raw| raw.get().to_owned());
+        // The request's own registration holds until the router registers the deployment again.
+        let overlay = self.deployment.as_ref().filter(|name| {
+            let kept =
+                |opened: &ModelCostMap| entry(opened, name) == entry(&catalog.cost_map, name);
+            self.custom && self.opened.as_deref().is_none_or(kept)
+        });
+        let Some(name) = overlay else {
             return Ok(Arc::clone(shared));
-        }
-        // The router's map is read at the charge, and neither it nor a caller override reaches another stream.
-        let mut catalog = shared.settings.lookup.model_cost.load();
-        let snapshot = Arc::make_mut(&mut catalog);
-        let mut map = registered.unwrap_or_else(|| Arc::clone(&snapshot.cost_map));
-        if let Some(name) = overlay {
-            let mut entries = map.entries.clone();
-            entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
-            let vertex = map.vertex.clone();
-            map = Arc::new(ModelCostMap { entries, vertex });
-        }
-        snapshot.cost_map = map;
-        let mut engine = cost_engine(catalog, SettingsWire::default())?;
-        engine
-            .settings
-            .discount
-            .clone_from(&shared.settings.discount);
-        engine.settings.margin.clone_from(&shared.settings.margin);
-        Ok(Arc::new(engine))
+        };
+        let mut entries = catalog.cost_map.entries.clone();
+        entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
+        let vertex = catalog.cost_map.vertex.clone();
+        Arc::make_mut(&mut catalog).cost_map = Arc::new(ModelCostMap { entries, vertex });
+        // A caller's override stays in this charge's own lookup, built from the shared settings without parsing them again.
+        let settings = &shared.settings;
+        let local = Settings {
+            lookup: settings.lookup.over(catalog),
+            pattern: SizePattern::new().map_err(internal)?,
+            models: settings.models.clone(),
+            database: settings.database.clone(),
+            discount: settings.discount.clone(),
+            margin: settings.margin.clone(),
+        };
+        Ok(Arc::new(Engine { settings: local }))
     }
 
     pub(super) async fn cost(
