@@ -466,4 +466,5 @@ async fn text_headers() {
     assert!(signature.contains("x-amz-meta-trace"));
     assert_eq!(headers["x-amz-meta-trace"], "signed-trace");
     fixture::wire(&headers, &serde_json::to_vec(&body).unwrap());
+    execution::release_buffered_converse_plan().await;
 }

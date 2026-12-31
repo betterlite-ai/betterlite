@@ -34,7 +34,7 @@ use std::{fmt, ptr};
 pub(crate) struct Prepared {
     pub(crate) completion: Completion, pub(crate) chat: ChatOperation, pub(crate) shared: Arc<AnthropicRuntime>, pub(crate) index: usize,
     text_headers: Option<Arc<TextHeaders>>,
-    // The signed plan and mapped JSON mode reach decode, which runs after execute returned.
+    // The stream decoder still needs the Converse tool mappings after execute returns.
     pub(crate) carried: Arc<Mutex<Carried>>,
 }
 #[derive(Default)]
@@ -242,6 +242,7 @@ impl Adapter for BedrockChat {
             let data = serde_json::from_slice(&request.http.body).map_err(rejected)?;
             raw.body = reply::decode(&inputs, shared, raw, data, &state).boxed().await?;
         }
+        if matches!(upstream, Upstream::Buffered(_)) { state.plan = None; }
         *inner.carried.lock().unwrap_or_else(PoisonError::into_inner) = state;
         Ok(upstream)
     }
