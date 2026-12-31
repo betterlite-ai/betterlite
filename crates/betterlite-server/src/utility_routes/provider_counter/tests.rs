@@ -75,6 +75,7 @@ async fn selected_provider_and_vertex_pins_override_the_startup_row() {
             "vertex_ai_project":"other-project",
             "vertex_location":"",
             "vertex_ai_location":"europe-west1",
+            "vertex_count_tokens_location":"us-east5",
             "vertex_ai_credentials":"selected-credentials"
         }"#,
     )

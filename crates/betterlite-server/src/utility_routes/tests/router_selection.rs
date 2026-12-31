@@ -1,8 +1,10 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -10,7 +12,9 @@ use tower::ServiceExt as _;
 
 use super::super::{TokenCountResponse, routes};
 use super::{config, counted, message, request, state_for, token_counter};
-use crate::app::inference::router_calls::realtime_executors::tests::{add_live, configured};
+use crate::app::inference::router_calls::realtime_executors::tests::{
+    add_deployment, add_live, configured,
+};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::state::ServerState;
@@ -91,23 +95,78 @@ async fn router_named_credentials_fill_only_missing_fields() {
     assert!(upstream.finish().unwrap().head.contains("Bearer late-key"));
 }
 
+async fn post_count(state: &Arc<ServerState>, body: &'static str) -> TokenCountResponse {
+    let app = routes().with_state(Arc::clone(state));
+    let incoming = Request::post("/utils/token_counter?call_endpoint=true")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 #[tokio::test]
 async fn router_absent_counts_locally_even_for_a_configured_group() {
     let state = state_for(&config(
         "model_list:\n  - model_name: group\n    litellm_params:\n      model: openai/gpt-4o\n",
     ));
     assert!(state.shared.router_calls.get().is_none());
-    let app = routes().with_state(Arc::clone(&state));
-    let incoming = Request::post("/utils/token_counter?call_endpoint=true")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"group","prompt":"hello"}"#))
-        .unwrap();
-    let response = app.oneshot(incoming).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let result: TokenCountResponse = serde_json::from_slice(&bytes).unwrap();
+    let result = post_count(&state, r#"{"model":"group","prompt":"hello"}"#).await;
     assert!(state.shared.router.get().is_none());
     assert!(state.shared.router_calls.get().is_none());
     assert_eq!(result.model_used, "group");
     assert!(result.total_tokens > 0);
+}
+
+fn add_partner(state: &ServerState, address: SocketAddr) {
+    let key = include_str!("../provider_counter/vertex/fixtures/service_account_key.pem")
+        .replace('\n', "\\n");
+    let params = format!(
+        r#"{{
+            "model":"vertex_ai/claude-3-5-sonnet-v2@20241022","api_base":"http://{address}",
+            "vertex_project":"live-project","vertex_location":"global","vertex_count_tokens_location":"europe-west1",
+            "vertex_credentials":{{"type":"service_account","project_id":"live-project",
+              "private_key_id":"key-id","private_key":"{key}","client_email":"sa@live-project.iam.gserviceaccount.com","universe_domain":"oracle.example"}}
+        }}"#
+    );
+    add_deployment(state, serde_json::from_str(&params).unwrap());
+}
+
+#[tokio::test]
+async fn router_live_vertex_partner_uses_its_count_location() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"input_tokens":11}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut initial = config(
+        "model_list:\n  - model_name: group\n    litellm_params:\n      model: openai/gpt-4o\n",
+    );
+    initial.sections.vertex_credential_sources.credentials =
+        Some(ConfiguredCredentials::from_text("global.json".to_owned()).unwrap());
+    let state = state_for(&initial);
+    assert!(install_router(&state, false));
+    add_partner(&state, upstream.address);
+    assert!(state.shared.router_calls.get().is_none());
+    let body = r#"{"model":"fresh","messages":[{"role":"user","content":"hello"}]}"#;
+    let result = post_count(&state, body).await;
+    assert_eq!(result.total_tokens, 11);
+    let received = upstream.finish().unwrap();
+    assert!(
+        received
+            .line
+            .contains("/live-project/locations/europe-west1/")
+    );
+    assert!(
+        received
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer ey")
+    );
 }
