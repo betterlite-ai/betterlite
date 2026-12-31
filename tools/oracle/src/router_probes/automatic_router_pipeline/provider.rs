@@ -10,7 +10,7 @@ use betterlite_router::llm_classifier::call::{
 };
 use betterlite_router::router_predicates::JsonMap;
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Recorded {
@@ -24,11 +24,9 @@ pub(super) struct Recorded {
     session: JsonMap,
 }
 
-#[derive(Default)]
 pub(super) struct Provider {
     pub(super) sent: Mutex<Vec<Recorded>>,
-    pub(super) cancel: bool,
-    pub(super) started: Notify,
+    pub(super) cancel: Option<CancellationToken>,
 }
 
 #[async_trait]
@@ -51,8 +49,8 @@ impl ClassifierCompletion for Provider {
             });
             sent.len() == 1
         };
-        if first && self.cancel {
-            self.started.notify_one();
+        if let Some(token) = self.cancel.as_ref().filter(|_| first) {
+            token.cancel();
             return pending().await;
         }
         Ok(ClassifierReply {

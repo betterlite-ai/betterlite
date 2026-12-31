@@ -1,8 +1,9 @@
 import asyncio
 import json
 from collections.abc import Sized
-from typing import Final, Literal, Never, Protocol, TypedDict, overload
+from typing import Final, Literal, Protocol, TypedDict, overload
 
+from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
 from litellm.types.router import PreRoutingHookResponse
@@ -71,28 +72,32 @@ class PreRoutingHook(Protocol):
 
 
 class RecordingRouter(Router):
-    def __init__(self, case: Input) -> None:
-        super().__init__(model_list=case["model_list"])
-        self.sent: list[Recorded] = []
-        self.cancel_first = case["mode"] == "cancel_first"
+    sent: list[Recorded]
+    cancel_first: bool
 
     @overload
     async def acompletion(
         self, model: str, messages: Sized, stream: Literal[True],
         **kwargs: JsonValue,
-    ) -> Never: ...
+    ) -> CustomStreamWrapper: ...
 
     @overload
     async def acompletion(
-        self, model: str, messages: Sized, stream: Literal[True, False] = False,
+        self, model: str, messages: Sized, stream: Literal[False] = ...,
         **kwargs: JsonValue,
     ) -> ModelResponse: ...
 
+    @overload
+    async def acompletion(
+        self, model: str, messages: Sized, stream: Literal[True, False] = ...,
+        **kwargs: JsonValue,
+    ) -> CustomStreamWrapper | ModelResponse: ...
+
     @override
     async def acompletion(
-        self, model: str, messages: Sized, stream: Literal[True, False] = False,
+        self, model: str, messages: Sized, stream: bool = False,
         **kwargs: JsonValue,
-    ) -> ModelResponse:
+    ) -> CustomStreamWrapper | ModelResponse:
         if stream or not messages:
             raise ValueError("the judge requires a non-streaming classification prompt")
         session_keys = ("litellm_session_id", "litellm_trace_id")
@@ -111,7 +116,8 @@ class RecordingRouter(Router):
         await asyncio.sleep(0)
         if self.cancel_first and len(self.sent) == 1:
             raise asyncio.CancelledError
-        return ModelResponse(choices=[{"message": {"content": '{"tier":"SIMPLE"}'}}])
+        choices = [{"message": {"content": '{"tier":"SIMPLE"}'}}]
+        return ModelResponse(choices=choices)
 
 
 async def attempt(
@@ -157,6 +163,8 @@ async def drive(hook: PreRoutingHook, case: Input) -> list[Outcome]:
 
 
 def run(input_value: Input) -> Trace:
-    router = RecordingRouter(input_value)
+    router = RecordingRouter(model_list=input_value["model_list"])
+    router.sent = []
+    router.cancel_first = input_value["mode"] == "cancel_first"
     outcomes = asyncio.run(drive(router, input_value))
     return Trace(outcomes=outcomes, provider_requests=router.sent)

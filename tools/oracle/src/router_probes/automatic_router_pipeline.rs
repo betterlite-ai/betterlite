@@ -2,7 +2,7 @@ mod provider;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -24,11 +24,12 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::shared_state::shared_from_startup;
 use betterlite_server::state::ServerState;
-use futures_util::future::{Either, join_all, select};
+use futures_util::future::join_all;
 use rand::{SeedableRng as _, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::runtime::Builder;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use self::provider::{Provider, Recorded};
@@ -80,7 +81,7 @@ pub(crate) struct Trace {
 #[serde(transparent)]
 pub struct Output(Box<Outcome>);
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Outcome {
     model: Option<String>,
@@ -145,8 +146,8 @@ async fn setup(
 
 async fn drive(input: &Script) -> Result<Trace, OperationError> {
     let provider = Arc::new(Provider {
-        cancel: input.mode == Mode::CancelFirst,
-        ..Provider::default()
+        sent: Mutex::new(Vec::new()),
+        cancel: (input.mode == Mode::CancelFirst).then(CancellationToken::new),
     });
     let state = setup(&input.model_list, Arc::clone(&provider)).await?;
     let Some(router) = state.shared.router.get() else {
@@ -162,7 +163,7 @@ async fn drive(input: &Script) -> Result<Trace, OperationError> {
         compaction: None,
         model_hop_armed: false,
     };
-    let outcomes = turns(&service, input, &provider).await?;
+    let outcomes = turns(&service, input, provider.cancel.as_ref()).await?;
     let provider_requests = provider
         .sent
         .lock()
@@ -177,7 +178,7 @@ async fn drive(input: &Script) -> Result<Trace, OperationError> {
 async fn turns(
     service: &ServerHook<'_>,
     input: &Script,
-    provider: &Provider,
+    cancel: Option<&CancellationToken>,
 ) -> Result<Vec<Output>, OperationError> {
     let mut outcomes: Vec<Output> = Vec::new();
     for (index, turn) in input.turns.iter().enumerate() {
@@ -196,8 +197,7 @@ async fn turns(
             Some(previous) if input.mode == Mode::Attempts => previous.0.request_kwargs.clone(),
             Some(_) | None => turn.request_kwargs.clone(),
         };
-        let cancel = (index == 0 && provider.cancel).then_some(provider);
-        outcomes.push(attempt(service, turn, kwargs, cancel).await?);
+        outcomes.push(attempt(service, turn, kwargs, cancel.filter(|_| index == 0)).await?);
     }
     Ok(outcomes)
 }
@@ -206,7 +206,7 @@ async fn attempt(
     service: &ServerHook<'_>,
     turn: &Turn,
     mut kwargs: JsonMap,
-    cancel: Option<&Provider>,
+    cancel: Option<&CancellationToken>,
 ) -> Result<Output, OperationError> {
     let request = Request::default();
     let call = HookCall {
@@ -218,22 +218,17 @@ async fn attempt(
         request: &request,
     };
     let future = Box::pin(service.hook(call, None));
-    let result = if let Some(provider) = cancel {
-        match select(future, Box::pin(provider.started.notified())).await {
-            Either::Left((answer, _)) => Some(answer),
-            Either::Right(((), pending)) => {
-                drop(pending);
-                None
-            }
-        }
-    } else {
-        Some(future.await)
+    let result = match cancel {
+        Some(token) => token.run_until_cancelled(future).await,
+        None => Some(future.await),
     };
     let mut outcome = Outcome {
         headers: decision_headers(&kwargs)?,
         request_kwargs: kwargs,
         status: result.as_ref().map(|_| 200),
-        ..Outcome::default()
+        model: None,
+        messages_kept: None,
+        code: None,
     };
     match result.transpose() {
         Ok(Some(Some(answer))) => {
@@ -260,7 +255,10 @@ fn decision_headers(kwargs: &JsonMap) -> Result<BTreeMap<String, String>, Operat
     Ok(headers)
 }
 
-fn invalid(error: impl Display) -> OperationError {
+fn invalid<E>(error: E) -> OperationError
+where
+    E: Display,
+{
     OperationError::InvalidRequest {
         message: error.to_string(),
     }
