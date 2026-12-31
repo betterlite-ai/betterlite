@@ -6,8 +6,14 @@ deviations:
   - what: The watsonx Orchestrate bearer tokens the A2A routes mint live in one bounded cache of 1024 entries built at mount, where LiteLLM's module dict grows without limit.
     why: Each distinct credential set adds an entry that LiteLLM never evicts, so a long running proxy leaks memory; B4807 already moved the dict into a bounded cache and this task picks its size.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L29
-  - what: An A2A stream's proxy hooks read the callback list each time a hook runs, where LiteLLM's async_streaming_data_generator reads litellm.callbacks once when the stream starts.
-    why: B8589's route state holds one shared stream generator for every stream, so the hooks can't be built per stream; the answers only differ when a callback is added or removed while a stream is open.
+  - what: A2A requests have a 30-second deadline through authentication, upload and handler setup. The deadline ends when the handler returns the headers.
+    why: A partial upload could otherwise keep the key check pending indefinitely. The proxy uses its existing authentication deadline so an open SSE response can still run longer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L566-L655
+  - what: The A2A generator stops with a stream error if appending a chunk would exceed 8 MiB of accumulated callback text.
+    why: A long subscription can deliver unlimited small content events. The SDK's retained-byte limit bounds the history that callbacks or streaming cost injection require.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3895-L3945
+  - what: A2A selects the per-chunk path at stream start and reads the callback list again when a hook runs. LiteLLM reads litellm.callbacks once at stream start.
+    why: B8589 shares one generator across streams. Each hook resolves its own callback state, which can differ if callbacks change while the stream is open.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L523-L531
   - what: When a streaming callback raises on an A2A chunk, post_call_failure_hook gets an error rebuilt from the stream failure (an HTTP error with its status and detail, else the message), not the exception object the callback raised.
     why: The chunk hook and the failure hook of a shared generator run on separate hook objects, so the raised exception can't be carried from one to the other.

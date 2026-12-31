@@ -43,6 +43,14 @@ mod spend;
 mod tests;
 mod vector;
 
+const A2A_PATHS: [&str; 5] = [
+    CARD_PATH,
+    LEGACY_CARD_PATH,
+    INVOKE_PATH,
+    SEND_PATH,
+    V1_SEND_PATH,
+];
+
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 
@@ -105,10 +113,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     let matched = request.extensions().get::<MatchedPath>();
     // Key auth buffers the upload, including on the legacy card path omitted from the permission tables.
-    if let Some(pattern @ (CARD_PATH | LEGACY_CARD_PATH | INVOKE_PATH | SEND_PATH | V1_SEND_PATH)) =
-        matched.map(MatchedPath::as_str)
-    {
-        if !route_matches_pattern(&RouteValue::Text(&route), pattern) {
+    if let Some(path) = matched.filter(|path| A2A_PATHS.contains(&path.as_str())) {
+        if !route_matches_pattern(&RouteValue::Text(&route), path.as_str()) {
             return RouteMatchError::Unrecognized.into_response();
         }
         return server_admin::with_auth_deadline(mark_admitted(request), next).await;

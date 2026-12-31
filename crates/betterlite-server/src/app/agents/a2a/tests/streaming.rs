@@ -1,0 +1,248 @@
+use std::collections::BTreeMap;
+use std::str::from_utf8;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_a2a::streaming_iterator::DEFAULT_MAX_RETAINED_BYTES;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use futures_util::{FutureExt as _, StreamExt as _, stream};
+use rstest::rstest;
+use tower::ServiceExt as _;
+
+use super::{
+    MASTER_KEY, PARAMS, RecordingProxyHooks, agent, empty_config, install_hooks_service, json, key,
+    keyed_state, route_state, routes, state_for, state_in, with_key_auth,
+};
+use crate::app::agents::a2a::events::check_history;
+use crate::app::inference::shared_stream_ports::stream_ptu;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
+    StreamingHooks,
+};
+use crate::proxy_logging::state::CallbackEntry;
+use crate::sse_data_generator::types::StreamHooks as _;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+
+struct Callback(StreamingHooks);
+
+#[async_trait]
+impl ProxyCallback for Callback {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides {
+            streaming: self.0,
+            apply_guardrail: false,
+            filter_listed_models: false,
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+        }
+    }
+
+    fn class_name(&self) -> &str {
+        "A2aCallback"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+}
+
+#[rstest]
+#[case::iterator(StreamingHooks {chunk:false, iterator:true})]
+#[case::chunk(StreamingHooks {chunk:true, iterator:false})]
+#[tokio::test]
+async fn per_stream_hooks_follow_the_installed_callbacks(#[case] streaming: StreamingHooks) {
+    let state = state_for(&empty_config());
+    let built = route_state(&state).unwrap();
+    let hooks = &built.generator.hooks;
+    let callback = CallbackEntry::Built(Arc::new(Callback(streaming)));
+    state
+        .shared
+        .proxy_logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(callback);
+    hooks.prepare().await;
+    assert_eq!(hooks.needs_iterator_wrap(), streaming.iterator);
+    assert_eq!(hooks.needs_per_chunk_hook(), streaming.chunk);
+}
+
+#[rstest]
+#[case::below_limit("a", true)]
+#[case::exact_limit("\u{e9}", true)]
+#[case::over_limit("\u{e9}a", false)]
+#[tokio::test]
+async fn hook_history_is_bounded_in_bytes_before_appending(
+    #[case] content: &str,
+    #[case] fits: bool,
+) {
+    assert_eq!(DEFAULT_MAX_RETAINED_BYTES, 0x80_0000_usize);
+    let built = route_state(&state_for(&empty_config())).unwrap();
+    let history = "a".repeat(DEFAULT_MAX_RETAINED_BYTES.saturating_sub(2));
+    let chunk = StreamItem::Chunk(StreamChunk {
+        kind: ChunkKind::Plain,
+        body: JsonObject::from([("content".to_owned(), Json::Text(content.to_owned()))]),
+        hidden: JsonObject::new(),
+    });
+    let outcome = built
+        .generator
+        .hooks
+        .chunk_hook(chunk.clone(), &key(), &JsonObject::new(), Some(&history))
+        .await;
+    if fits {
+        assert_eq!(outcome.unwrap(), chunk);
+    } else {
+        assert!(outcome.unwrap_err().message.contains("8388608"));
+    }
+}
+
+#[rstest]
+#[case::attributed("true", true)]
+#[case::off("false", false)]
+#[case::unset("", false)]
+#[tokio::test]
+async fn cost_injection_reads_the_live_ptu_setting(#[case] value: &str, #[case] attributed: bool) {
+    let mut config = empty_config();
+    config.sections.stream_usage_cost.enabled = true;
+    let state = state_in(&config, BTreeMap::new());
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned());
+    assert_eq!(stream_ptu(&state).await, attributed);
+    let built = route_state(&state).unwrap();
+    built.generator.hooks.prepare().await;
+    let cost = built.generator.cost.as_ref().unwrap();
+    let item = StreamItem::Text("plain".to_owned());
+    assert_eq!(cost.inject(item.clone(), "a2a_agent/helper"), item);
+}
+
+#[tokio::test]
+async fn disabled_cost_injection_does_not_read_secrets() {
+    let state = state_for(&empty_config());
+    let built = route_state(&state).unwrap();
+    let _locked = state.shared.live_secrets.environment.lock().await;
+    built.generator.hooks.prepare().now_or_never().unwrap();
+    assert!(built.generator.cost.is_none());
+}
+
+#[tokio::test]
+async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
+    let state = keyed_state();
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    let configured = r#"{"agent_id":"bridge","agent_name":"bridged","agent_card_params":{"name":"bridged"},"litellm_params":{"custom_llm_provider":"openai","model":123}}"#;
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent(configured));
+    let application = with_key_auth(routes(&state), &state);
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let request = Request::post("/a2a/bridge")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(format!(
+            r#"{{"jsonrpc":"2.0","id":"stream-id","method":"message/stream","params":{PARAMS}}}"#
+        )))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = response.into_body().into_data_stream();
+    let frame = frames.next().await.unwrap().unwrap();
+    let payload = from_utf8(&frame).unwrap().strip_prefix("data: ").unwrap();
+    let answer = json(payload);
+    assert_eq!(answer["id"], "stream-id");
+    assert_eq!(answer["error"]["code"], -32_603_i64);
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("model")
+    );
+    assert!(frames.next().await.is_none());
+    assert_eq!(hooks.calls().failures, 1);
+}
+
+#[rstest]
+#[case::absent(ChunkKind::Plain, "{}", 0)]
+#[case::null(ChunkKind::Event, r#"{"content":null}"#, 0)]
+#[case::array(ChunkKind::Plain, r#"{"content":[1]}"#, 3)]
+#[case::full(
+    ChunkKind::ModelFull,
+    r#"{"choices":[{"message":{"content":"hi"}}]}"#,
+    2
+)]
+#[case::partial(
+    ChunkKind::ModelStream,
+    r#"{"choices":[{"delta":{"content":"hi"}}]}"#,
+    2
+)]
+fn hook_history_counts_the_edited_chunk_shape(
+    #[case] kind: ChunkKind,
+    #[case] json: &str,
+    #[case] bytes: usize,
+) {
+    let chunk = StreamItem::Chunk(StreamChunk {
+        kind,
+        body: serde_json::from_str(json).unwrap(),
+        hidden: JsonObject::new(),
+    });
+    let exact = DEFAULT_MAX_RETAINED_BYTES.saturating_sub(bytes);
+    check_history(&chunk, exact).unwrap();
+    if bytes > 0 {
+        check_history(&chunk, exact.saturating_add(1)).unwrap_err();
+    }
+}
+
+#[rstest]
+#[case::message("message/stream", -32_603, true)]
+#[case::v1("SendStreamingMessage", -32_603, true)]
+#[case::invalid_params("message/stream", -32_602, false)]
+#[case::subscription("tasks/resubscribe", -32_603, false)]
+#[tokio::test]
+async fn subscriptions_keep_upstream_error_events(
+    #[case] method: &str,
+    #[case] code: i64,
+    #[case] failed: bool,
+) {
+    let built = route_state(&state_for(&empty_config())).unwrap();
+    let data = JsonObject::from([("method".to_owned(), Json::Text(method.to_owned()))]);
+    let body = format!(r#"{{"error":{{"code":{code},"message":"provider failed"}}}}"#);
+    let event = StreamItem::Chunk(StreamChunk {
+        kind: ChunkKind::Plain,
+        body: serde_json::from_str(&body).unwrap(),
+        hidden: JsonObject::new(),
+    });
+    let items = stream::iter([Ok(event.clone())]).boxed();
+    let mut wrapped = built.generator.hooks.wrap_iterator(items, &key(), &data);
+    let result = wrapped.next().await.unwrap();
+    if failed {
+        assert!(result.unwrap_err().message.contains("provider failed"));
+    } else {
+        assert_eq!(result.unwrap(), event);
+    }
+}

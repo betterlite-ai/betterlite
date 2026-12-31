@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::error::Error as _;
 use std::future::{Future, ready};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,7 +22,10 @@ use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatc
 use betterlite_a2a::watsonx_credentials::token_cache::TokenStore as _;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
+use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
+use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::agents::json::AgentJson;
@@ -48,23 +52,25 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
 use tokio::time::{advance, sleep, timeout};
-use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+mod budget;
+mod streaming;
+
 use super::hooks::{A2aLogging, hook_failure};
 use super::lookup::A2aAccess;
-use super::routes;
+use super::reservation::StreamBudget;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
 use super::state::route_state;
-use super::stream::{A2aUpstream, stream_call, stream_error};
+use super::stream::{A2aUpstream, StreamIssue, stream_call};
+use super::{routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
 use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
-use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -73,6 +79,7 @@ use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{empty_config, state_for, state_in};
+use crate::spend::settlement::ports::ReservationSettlement;
 use crate::sse_data_generator::types::{
     CleanupOutcome, FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
     StreamHooks as _,
@@ -564,14 +571,14 @@ async fn agentcore_reads_the_bedrock_bearer_token_only_when_set(
 async fn native_and_bridge_ports_use_the_mounted_sources() {
     let mut runtime = a2a_runtime(&keyed_state()).unwrap();
     assert!(runtime.environment.is_empty());
-    runtime.source.uuid = Uuid::nil;
-    runtime.source.wall = || DateTime::<Utc>::UNIX_EPOCH;
+    runtime.source.uuid = || Uuid::from_u128(42);
+    runtime.source.wall = || DateTime::<Utc>::MAX_UTC;
     let mut source = runtime.source;
     let trace = || (runtime.source.uuid)().to_string();
     let (native, bridge) = runtime.send_ports(&mut source, &trace);
-    assert_eq!((native.trace_ids)(), Uuid::nil().to_string());
-    assert_eq!(bridge.source.next_uuid(), Uuid::nil());
-    assert_eq!(bridge.source.now(), DateTime::<Utc>::UNIX_EPOCH);
+    assert_eq!((native.trace_ids)(), Uuid::from_u128(42).to_string());
+    assert_eq!(bridge.source.next_uuid(), Uuid::from_u128(42));
+    assert_eq!(bridge.source.now(), DateTime::<Utc>::MAX_UTC);
     let start = (runtime.source.monotonic)();
     let elapsed = Duration::from_secs(3);
     advance(elapsed).await;
@@ -623,17 +630,36 @@ async fn push_urls_follow_the_allowed_hosts(#[case] yaml: &str, #[case] allowed:
     assert_eq!(validated.is_ok(), allowed);
 }
 
-#[rstest]
-#[case::call(SendEntryError::Call(SendCallError::MissingClient), MISSING_CLIENT)]
-#[case::bridge(
-    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
-    "the A2A client could not be created"
-)]
-fn stream_errors_travel_as_agent_errors(#[case] error: EntryError, #[case] expected: &str) {
-    let StreamError::Agent(failed) = stream_error(error) else {
+#[tokio::test]
+async fn stream_errors_travel_as_agent_errors() {
+    let state = keyed_state();
+    let issue = StreamIssue::from(SendEntryError::Call(SendCallError::MissingClient));
+    let failure = issue.wire(&AgentJson::Null, &state.redactor).unwrap_err();
+    let StreamError::Agent(failed) = failure else {
         panic!("a send failure travels as StreamError::Agent");
     };
-    assert_eq!(failed.to_string(), expected);
+    assert_eq!(failed.to_string(), MISSING_CLIENT);
+}
+
+#[tokio::test]
+async fn a_bridge_stream_error_keeps_the_provider_cause_until_framing() {
+    let state = keyed_state();
+    let error = SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery));
+    let issue = StreamIssue::from(error);
+    let StreamIssue::Bridge(source) = &issue else {
+        panic!("the bridge error must retain its cause");
+    };
+    assert!(matches!(
+        **source,
+        BridgeError::Provider(A2aProviderError::Delivery)
+    ));
+    assert_eq!(issue.source().unwrap().to_string(), source.to_string());
+    let event = issue
+        .wire(&AgentJson::from(42_i64), &state.redactor)
+        .unwrap();
+    assert_eq!(event["error"]["code"], -32_603_i64);
+    assert_eq!(event["error"]["message"], "the A2A provider config failed");
+    assert_eq!(event["id"], 42_i64);
 }
 
 fn text(value: &str) -> StreamItem {
@@ -641,17 +667,18 @@ fn text(value: &str) -> StreamItem {
 }
 
 #[tokio::test]
-async fn per_stream_hooks_offer_every_stream_and_chunk_to_the_proxy_hooks() {
+async fn the_generator_skips_chunk_accumulation_without_callbacks_or_cost() {
     let built = route_state(&state_for(&empty_config())).unwrap();
-    assert!(built.generator.hooks.needs_iterator_wrap());
-    assert!(built.generator.hooks.needs_per_chunk_hook());
+    built.generator.hooks.prepare().await;
+    assert!(!built.generator.hooks.needs_iterator_wrap());
+    assert!(!built.generator.hooks.needs_per_chunk_hook());
+    assert!(built.generator.cost.is_none());
 }
 
 #[tokio::test]
 async fn per_stream_hooks_pass_items_through_without_callbacks() {
-    let hooks = PerStreamHooks {
-        state: state_for(&empty_config()),
-    };
+    let built = route_state(&state_for(&empty_config())).unwrap();
+    let hooks = &built.generator.hooks;
     let items: ItemStream = stream::iter([Ok(text("one")), Ok(text("two"))]).boxed();
     let wrapped: Vec<_> = hooks
         .wrap_iterator(items, &key(), &JsonObject::new())
@@ -679,7 +706,8 @@ async fn per_stream_hooks_hand_a_stream_failure_to_the_proxy_hooks() {
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&recording),
     );
-    let hooks = PerStreamHooks { state };
+    let built = route_state(&state).unwrap();
+    let hooks = &built.generator.hooks;
     let failure = StreamFailure {
         message: "boom".to_owned(),
         error_type: FailureType::Missing,
@@ -721,43 +749,71 @@ async fn per_stream_cleanup_releases_the_stash_of_the_call_its_request_data_name
     .unwrap();
 }
 
-// the edge layer's releaser, counting what it releases
+type Reconciliation = (
+    ReservationHandle,
+    Decimal,
+    ReservationFinality,
+    AdjustmentMode,
+);
+
 #[derive(Default)]
-struct CountingReleaser {
+struct Settlements {
     released: AtomicUsize,
+    reconciled: Mutex<Vec<Reconciliation>>,
 }
 
 #[async_trait]
-impl ReservationReleaser for CountingReleaser {
+impl ReservationReleaser for Settlements {
     type Reservation = ReservationHandle;
-    type Error = Infallible;
+    type Error = SettlementError;
 
-    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), Infallible> {
+    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
         self.released.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
 
-// what auth does for a budgeted key: an open reservation in the slot the edge layer put on the request
-async fn stamp(request: Request<Body>, next: Next) -> Response {
-    if let Some(slot) = request
-        .extensions()
-        .get::<ReservationSlot<ReservationHandle>>()
-    {
-        slot.set(ReservationHandle::new(
-            Decimal::from(5_i64),
-            Vec::new(),
-            Decimal::from(2_i64),
-        ));
+#[async_trait]
+impl ReservationSettlement for Settlements {
+    async fn reconcile(
+        &self,
+        reservation: &ReservationHandle,
+        actual_cost: Decimal,
+        finality: ReservationFinality,
+        mode: AdjustmentMode,
+    ) -> Result<(), SettlementError> {
+        self.reconciled
+            .lock()
+            .unwrap()
+            .push((reservation.clone(), actual_cost, finality, mode));
+        Ok(())
     }
+
+    async fn release(&self, _: &ReservationHandle) -> Result<(), SettlementError> {
+        panic!("cancel must charge the input")
+    }
+
+    async fn invalidate(&self, _: &ReservationHandle) -> Result<(), SettlementError> {
+        panic!("cancel must reconcile the reservation")
+    }
+}
+
+async fn stamp(request: Request<Body>, next: Next) -> Response {
+    let extensions = request.extensions();
+    let slot = extensions
+        .get::<ReservationSlot<ReservationHandle>>()
+        .unwrap();
+    slot.set(extensions.get::<ReservationHandle>().unwrap().clone());
     next.run(request).await
 }
 
-#[tokio::test]
-async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once() {
-    let agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let agent_url = format!("http://{}/agent", agent_listener.local_addr().unwrap());
-    let state = keyed_state();
+async fn reserved_response(
+    state: &Arc<ServerState>,
+    settlements: &Arc<Settlements>,
+    reservation: &ReservationHandle,
+    listener: &TcpListener,
+) -> Response {
+    let agent_url = format!("http://{}/agent", listener.local_addr().unwrap());
     let registered = format!(
         r#"{{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{{"name":"helper","url":"{agent_url}"}}}}"#
     );
@@ -766,34 +822,62 @@ async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once()
         .agents
         .registry
         .register_agent(agent(&registered));
-    let releaser = Arc::new(CountingReleaser::default());
-    let tasks = TaskTracker::new();
-    let application = with_key_auth(routes(&state), &state)
+    let budget = StreamBudget {
+        settlement: Arc::<Settlements>::clone(settlements),
+        releaser: Arc::<Settlements>::clone(settlements),
+        tracker: state.shared.http.tracker.clone(),
+    };
+    let application = with_key_auth(routes_with_budget(state, budget), state)
         .layer(from_fn(stamp))
         .layer(BudgetReleaseLayer {
-            releaser: Arc::clone(&releaser),
-            tasks: tasks.clone(),
+            releaser: Arc::clone(settlements),
+            tasks: state.shared.http.tracker.clone(),
         });
     let request = Request::post("/a2a/helper")
+        .extension(reservation.clone())
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {MASTER_KEY}"))
         .body(Body::from(format!(
             r#"{{"jsonrpc":"2.0","id":"req-5","method":"message/stream","params":{PARAMS}}}"#
         )))
         .unwrap();
-    let response = application.oneshot(request).await.unwrap();
+    application.oneshot(request).await.unwrap()
+}
+
+#[rstest]
+#[case::unpolled(false)]
+#[case::waiting_for_agent(true)]
+#[tokio::test]
+async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once(#[case] poll: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = keyed_state();
+    let settlements = Arc::new(Settlements::default());
+    let input = Decimal::new(213, 2);
+    let reservation = ReservationHandle::new(Decimal::from(5_i64), Vec::new(), input);
+    let response = reserved_response(&state, &settlements, &reservation, &listener).await;
     assert_eq!(response.status(), StatusCode::OK);
     let mut frames = response.into_body().into_data_stream();
-    // Drop only after the SDK connects, with the agent still holding its first response.
-    let connected = select(Box::pin(agent_listener.accept()), frames.next());
-    let Either::Left((accepted, _pending)) =
-        timeout(Duration::from_secs(5), connected).await.unwrap()
-    else {
-        panic!("the stream ended or emitted an event before the agent connected");
+    let _socket = if poll {
+        let connected = select(Box::pin(listener.accept()), frames.next());
+        let Either::Left((accepted, _pending)) =
+            timeout(Duration::from_secs(5), connected).await.unwrap()
+        else {
+            panic!("the stream ended or emitted an event before the agent connected");
+        };
+        Some(accepted.unwrap())
+    } else {
+        None
     };
-    let _socket = accepted.unwrap();
+    assert_eq!(settlements.released.load(Ordering::SeqCst), 0);
+    assert!(settlements.reconciled.lock().unwrap().is_empty());
     drop(frames);
-    tasks.close();
-    tasks.wait().await;
-    assert_eq!(releaser.released.load(Ordering::SeqCst), 1);
+    drain_tasks(&state).await;
+    assert_eq!(settlements.released.load(Ordering::SeqCst), 0);
+    let calls = settlements.reconciled.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let (settled, cost, finality, mode) = &calls[0];
+    assert!(Arc::ptr_eq(&settled.0, &reservation.0));
+    assert_eq!(*cost, input);
+    assert_eq!(*finality, ReservationFinality::Finalize);
+    assert_eq!(*mode, AdjustmentMode::Apply);
 }

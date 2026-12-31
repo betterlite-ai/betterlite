@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use axum::http::request::Parts;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::Redactor;
@@ -18,6 +18,7 @@ use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use tokio::sync::OnceCell;
 
 use self::cost::cost_injection;
 use self::release::ProxyReservationRelease;
@@ -25,9 +26,12 @@ use super::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use super::stream_generator::hooks::ProxyStreamHooks;
 use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::MessagesStreams;
+use crate::app::agents::a2a::events::{check_history, message_result};
+use crate::guardrails::callback_caps::caps::CallbackCapabilities;
+use crate::proxy_logging::state::{callbacks, listed_callbacks};
 use crate::shared_stream::call::{SharedCall, StreamAbort};
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
-use crate::shared_stream::ports::CostInjection;
+use crate::shared_stream::ports::{CostInjection, ReservationRelease};
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{
     CleanupOutcome, ItemStream, StreamCleanup, StreamFailure, StreamHooks,
@@ -71,19 +75,20 @@ pub(crate) fn route_stream_generator(
 ) -> SharedStreamGenerator<UserAPIKeyAuth, PerStreamHooks> {
     let hooks = Arc::new(PerStreamHooks {
         state: Arc::clone(state),
+        counter: Arc::clone(counter),
+        injection: OnceCell::new(),
     });
-    // read once here, since a secret manager read blocks
-    let ptu = load_ptu_cost_flag(&state.shared.secrets, &state.shared.environment);
+    let cost = state
+        .config
+        .sections
+        .stream_usage_cost
+        .enabled
+        .then(|| -> Arc<dyn CostInjection> { Arc::<PerStreamHooks>::clone(&hooks) });
     SharedStreamGenerator {
         hooks: Arc::clone(&hooks),
-        cleanup: hooks,
-        // The edge layer takes the request's slot before the body streams.
-        reservation: Arc::new(ProxyReservationRelease {
-            settlement: state.shared.budget.settlement(),
-            tracker: state.shared.http.tracker.clone(),
-            reservation: None,
-        }),
-        cost: cost_injection(state, Some(counter), ptu),
+        cleanup: Arc::<PerStreamHooks>::clone(&hooks),
+        reservation: hooks,
+        cost,
         redactor: Some(Arc::clone(&state.redactor)),
         limits: DEFAULT_LIMITS,
         // The A2A relay owns its keepalive frames.
@@ -91,21 +96,68 @@ pub(crate) fn route_stream_generator(
     }
 }
 
-// B8632's hooks over the callbacks listed when each hook runs, since one generator serves every stream of the route
 pub(crate) struct PerStreamHooks {
-    pub(crate) state: Arc<ServerState>,
+    state: Arc<ServerState>,
+    counter: Arc<Counter>,
+    injection: OnceCell<Option<Arc<dyn CostInjection>>>,
+}
+
+pub(crate) async fn stream_ptu(state: &ServerState) -> bool {
+    matches!(
+        state
+            .shared
+            .live_secrets
+            .secret_bool(PTU_COST_ATTRIBUTION_ENV_VAR)
+            .await,
+        Ok(Some(true))
+    )
+}
+
+impl PerStreamHooks {
+    // The mount is synchronous. Resolve the injector before the first generator poll, under the request deadline.
+    pub(crate) async fn prepare(&self) {
+        let _listed = callbacks::callbacks(&self.state.shared.proxy_logging).await;
+        if self.state.config.sections.stream_usage_cost.enabled {
+            self.injection
+                .get_or_init(|| async {
+                    let ptu = stream_ptu(&self.state).await;
+                    cost_injection(&self.state, Some(&self.counter), ptu)
+                })
+                .await;
+        }
+    }
+
+    fn capabilities(&self) -> Arc<CallbackCapabilities> {
+        let logging = &self.state.shared.proxy_logging;
+        logging
+            .core
+            .capability_cache
+            .capabilities(&listed_callbacks(logging))
+    }
+}
+
+impl CostInjection for PerStreamHooks {
+    fn inject(&self, item: StreamItem, model_name: &str) -> StreamItem {
+        match self.injection.get() {
+            Some(Some(injector)) => injector.inject(item, model_name),
+            None | Some(None) => item,
+        }
+    }
+}
+
+impl ReservationRelease<UserAPIKeyAuth> for PerStreamHooks {
+    // The body owns the request's ProxyReservationRelease, including the interval before the generator starts.
+    fn release_on_cancel(&self, _key: &UserAPIKeyAuth) {}
 }
 
 #[async_trait]
 impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
-    // the callbacks are only read inside the hooks, so the generator offers every stream to the wrapper
     fn needs_iterator_wrap(&self) -> bool {
-        true
+        self.capabilities().streaming.has_iterator_override
     }
 
-    // and every chunk to the chunk hook, which passes a chunk through when no callback edits it
     fn needs_per_chunk_hook(&self) -> bool {
-        true
+        self.capabilities().needs_per_chunk_hook
     }
 
     fn wrap_iterator(
@@ -117,9 +169,15 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
         let state = Arc::clone(&self.state);
         let caller = key.clone();
         let data = request_data.clone();
+        let source = if matches!(data.get("method"), Some(Json::Text(method)) if matches!(method.as_str(), "message/stream" | "SendStreamingMessage"))
+        {
+            items.map(|item| item.and_then(message_result)).boxed()
+        } else {
+            items
+        };
         stream! {
             let hooks = proxy_stream_hooks(&state, None).await;
-            let mut wrapped = hooks.wrap_iterator(items, &caller, &data);
+            let mut wrapped = hooks.wrap_iterator(source, &caller, &data);
             while let Some(item) = wrapped.next().await {
                 yield item;
             }
@@ -135,7 +193,11 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
         str_so_far: Option<&str>,
     ) -> Result<StreamItem, StreamFailure> {
         let hooks = proxy_stream_hooks(&self.state, None).await;
-        hooks.chunk_hook(item, key, request_data, str_so_far).await
+        let edited = hooks
+            .chunk_hook(item, key, request_data, str_so_far)
+            .await?;
+        check_history(&edited, str_so_far.unwrap_or_default().len())?;
+        Ok(edited)
     }
 
     async fn failure_hook(
