@@ -8,6 +8,7 @@ use betterlite_provider::api::file_contracts::config::{
 };
 use betterlite_provider::manus_files::ManusFilesConfig;
 use betterlite_provider::manus_files::create::upload_plan;
+use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -21,20 +22,21 @@ fn request_view(request: (String, FileParams)) -> Value {
 }
 
 pub(super) async fn headers_and_url(call: &HeadersAndUrl) -> Value {
-    let mut validated = Vec::with_capacity(call.validation.len());
-    for case in &call.validation {
-        let config = fixture::config(&case.environment, &case.sdk, 0);
-        let key = case.api_key.as_deref().map(SecretString::from);
-        let mut headers = case.headers.clone();
-        let value = config
-            .validate_environment(&mut headers, key.as_ref())
-            .await
-            .map_or_else(
-                |_| json!({"raised": true}),
-                |()| json!({"headers": headers}),
-            );
-        validated.push(value);
-    }
+    let validated: Vec<Value> = stream::iter(&call.validation)
+        .then(|case| async move {
+            let config = fixture::config(&case.environment, &case.sdk, 0);
+            let key = case.api_key.as_deref().map(SecretString::from);
+            let mut headers = case.headers.clone();
+            config
+                .validate_environment(&mut headers, key.as_ref())
+                .await
+                .map_or_else(
+                    |_| json!({"raised": true}),
+                    |()| json!({"headers": headers}),
+                )
+        })
+        .collect()
+        .await;
     let mut urls = Vec::with_capacity(call.urls.len());
     for case in &call.urls {
         let config = fixture::config(&case.environment, &case.sdk, 0);

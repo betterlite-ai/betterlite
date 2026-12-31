@@ -17,13 +17,14 @@ pub(super) fn flow(input: &FlowInput) -> HelperResult {
     let secrets = secrets();
     let key = input.provider.api_key.as_deref().map(SecretString::from);
     let runtime = Builder::new_current_thread().build().or_config_error()?;
+    let provider = provider_info(
+        input.provider.api_base.as_deref(),
+        key.as_ref(),
+        &secrets,
+        &input.provider.environment,
+    );
     let info = runtime
-        .block_on(provider_info(
-            input.provider.api_base.as_deref(),
-            key.as_ref(),
-            &secrets,
-            &input.provider.environment,
-        ))
+        .block_on(provider)
         .map_err(|error| failure(&error))?;
     Ok(json!({
         "supported": SUPPORTED_OPENAI_PARAMS,

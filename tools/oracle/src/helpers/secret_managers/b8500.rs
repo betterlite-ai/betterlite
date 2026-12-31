@@ -15,7 +15,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
-use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use tokio::runtime::Builder;
 
@@ -106,8 +106,11 @@ fn output(result: Result<Option<SecretValue>, SecretLookupError>) -> Value {
 
 pub(crate) struct Op;
 
-impl Op {
-    async fn read(input: &Input) -> Result<Option<SecretValue>, SecretLookupError> {
+impl Helper for Op {
+    type Input = Input;
+
+    fn run(input: &Self::Input) -> HelperResult {
+        let runtime = Builder::new_current_thread().build().or_config_error()?;
         let lookup = SecretLookup {
             manager: Arc::default(),
             oidc_http: Arc::new(NoOidcHttp),
@@ -116,50 +119,27 @@ impl Op {
             oidc_cache: OidcTokenCache::default(),
         };
         let fallback = input.default_value.as_ref();
-        match input.function {
-            Function::GetSecret => {
-                lookup
-                    .get_secret(
-                        &input.environment,
-                        &input.secret_name,
-                        fallback.map(DefaultValue::to_secret_value),
-                    )
-                    .await
-            }
-            Function::Str => lookup
-                .get_secret_str(
+        let result = match input.function {
+            Function::GetSecret => runtime.block_on(lookup.get_secret(
+                &input.environment,
+                &input.secret_name,
+                fallback.map(DefaultValue::to_secret_value),
+            )),
+            Function::Str => runtime
+                .block_on(lookup.get_secret_str(
                     &input.environment,
                     &input.secret_name,
                     fallback.map(DefaultValue::to_secret_value),
-                )
-                .await
+                ))
                 .map(|value| value.map(SecretValue::Text)),
-            Function::Bool => lookup
-                .get_secret_bool(
+            Function::Bool => runtime
+                .block_on(lookup.get_secret_bool(
                     &input.environment,
                     &input.secret_name,
                     fallback.and_then(DefaultValue::as_bool),
-                )
-                .await
+                ))
                 .map(|value| value.map(SecretValue::Bool)),
-        }
-    }
-}
-
-impl Helper for Op {
-    type Input = Input;
-
-    fn run(input: &Self::Input) -> HelperResult {
-        let runtime = Builder::new_current_thread().build().map_err(|error| {
-            Box::new(HelperError {
-                class: "RuntimeError".to_owned(),
-                status: None,
-                error_type: None,
-                param: None,
-                code: None,
-                message: error.to_string(),
-            })
-        })?;
-        Ok(output(runtime.block_on(Self::read(input))))
+        };
+        Ok(output(result))
     }
 }

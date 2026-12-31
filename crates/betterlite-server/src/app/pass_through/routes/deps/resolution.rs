@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
@@ -29,17 +30,14 @@ struct Deadline {
 
 impl OidcHttp for Deadline {
     fn get(&self, mut request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            let left = self
-                .end
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| OidcHttpError::Request {
-                    message: "header lookup timed out".to_owned(),
-                })?;
-            request.timeouts.connect = request.timeouts.connect.min(left);
-            request.timeouts.read = request.timeouts.read.min(left);
-            self.source.get(request).await
-        })
+        let Some(left) = self.end.checked_duration_since(Instant::now()) else {
+            return Box::pin(ready(Err(OidcHttpError::Request {
+                message: "header lookup timed out".to_owned(),
+            })));
+        };
+        request.timeouts.connect = request.timeouts.connect.min(left);
+        request.timeouts.read = request.timeouts.read.min(left);
+        self.source.get(request)
     }
 }
 
