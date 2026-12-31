@@ -24,7 +24,9 @@ use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::ChatStream;
-use betterlite_sdk::router_completion::ports::{Schedulers as _, StreamWrappers as _};
+use betterlite_sdk::router_completion::ports::{
+    ErrorStamps as _, Schedulers as _, StreamWrappers as _,
+};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, DeploymentSlot, FallbackRun, RouterError, RouterStream,
     StreamTakeover,
@@ -32,14 +34,15 @@ use betterlite_sdk::router_completion::types::{
 use futures_util::FutureExt as _;
 use rstest::rstest;
 
-use super::NO_ROUTER;
 use super::support::{
     Absent, chat_request, fallbacks_adapter, lock, router_timeouts, server_error, text,
     two_deployments,
 };
+use super::{NO_ROUTER, stamped_deployment};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::{fallback_error, provider_failure};
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
+use crate::completion_ports::stamps::StampsAdapter;
 use crate::completion_ports::stream_wrapper::{PrimarySource, RouterFallbackStream};
 use crate::completion_ports::streams::StreamsAdapter;
 
@@ -486,4 +489,25 @@ async fn missing_router_releases_slot(#[values(false, true)] close_first: bool) 
     assert_eq!(releases.load(Ordering::SeqCst), 1);
     stream.close().await;
     assert_eq!(releases.load(Ordering::SeqCst), 1);
+}
+
+#[rstest]
+#[case::absent(None, "45.5")]
+#[case::existing(Some("12"), "12")]
+fn provider_timeout_defaults_to_the_selected_attempt(
+    #[case] prior: Option<&str>,
+    #[case] expected: &str,
+) {
+    let stamps = StampsAdapter {
+        source: Arc::new(two_deployments()),
+    };
+    let mut request = chat_request("chat");
+    request.insert("timeout".to_owned(), serde_json::from_str("45.5").unwrap());
+    let mut error = RouterError::from(server_error());
+    error.timeout = prior.map(|raw| Box::new(serde_json::from_str(raw).unwrap()));
+    stamps.stamp(&mut error, &stamped_deployment(None), &request);
+    assert_eq!(
+        error.timeout.as_deref(),
+        Some(&serde_json::from_str::<Json>(expected).unwrap())
+    );
 }

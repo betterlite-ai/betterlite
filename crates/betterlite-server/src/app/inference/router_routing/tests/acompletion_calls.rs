@@ -20,8 +20,9 @@ use rstest::rstest;
 use tokio_util::task::TaskTracker;
 
 use super::{
-    CHAT, CHAT_ANSWER, COOLDOWN_MESSAGE, JSON_HEADERS, SSE_HEADERS, api_class, call_failure,
-    generic, installed, model_id, upstream,
+    CHAT, CHAT_ANSWER, COOLDOWN_MESSAGE, GEMINI_ANSWER, JSON_HEADERS, SSE_HEADERS, api_class,
+    call_failure, fallback_state, generic, installed, model_id, request as google_request,
+    upstream,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::RouterRouting;
@@ -370,4 +371,19 @@ async fn acompletion_stream_preserves_typed_failures(#[case] started: bool) {
     assert_eq!(failure.param, FailureParam::Text("input".to_owned()));
     assert_eq!(failure.message, "try again");
     assert_eq!(closes.load(Ordering::SeqCst), 1_usize);
+}
+
+#[tokio::test]
+async fn acompletion_keeps_generic_specific_deployment_boolean() {
+    let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = completion_routing("agenerate_content", &state);
+    let outcome = routing
+        .route_call(google_request("gemini/gemini-1.5-flash"), true, None)
+        .await
+        .unwrap();
+    assert_eq!(model_id(&outcome), Some("backup-one"));
+    assert!(backup.finish().unwrap().line.contains("gemini-1.5-flash"));
+    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
 }
