@@ -22,12 +22,12 @@ use betterlite_core::api::responses_mcp_dispatch::{
 use betterlite_core::api::responses_mcp_stream_round::log::NoLog;
 use betterlite_core::api::vector_search_execution::config::{Params, SearchQuery};
 use betterlite_core::api::vector_store_search::service::{Entry, SearchCall};
+use betterlite_core::routes::CallType;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_mcp::{server_record::MCPServer, tools::schemas::McpTool};
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use betterlite_sdk::mcp_loop::responses_ports::ResponsesMcpPorts;
 use rust_decimal::Decimal;
-use uuid::Uuid;
 
 use super::continuation::{ContinuationError, logging};
 use super::dispatch::environment;
@@ -74,7 +74,7 @@ impl VectorStoreSearches for RouteSearches<'_> {
             executor: None,
             entry: Entry::Asynchronous,
         };
-        let mut state = logging(self.server, "", "asearch", &Uuid::new_v4().to_string())?;
+        let mut state = logging(self.server, "", CallType::Asearch, None)?;
         let env = environment(self.server, state.start_time);
         let mut log = LogContext {
             state: &mut state,

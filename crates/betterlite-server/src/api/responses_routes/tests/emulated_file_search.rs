@@ -22,13 +22,16 @@ use betterlite_core::api::responses_mcp_dispatch::{
 };
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::routes::CallType;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
 use chrono::Utc;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
+use crate::api::responses_routes::continuation::{ContinuationError, logging};
 use crate::api::responses_routes::dispatch::model_rejection;
 use crate::api::responses_routes::file_search::{SearchListing, discovery};
 use crate::app::mcp::llm_tools::McpLlmTools;
@@ -421,6 +424,28 @@ fn rejection_keeps_provider_fields() {
 }
 
 #[test]
+fn empty_rejection_type_is_absent() {
+    let rejected = DispatchError::Rejected {
+        status: 429,
+        error_type: String::new(),
+        param: None,
+        code: "429".to_owned(),
+        message: "slow down".to_owned(),
+    };
+    let failed = FileSearchLoopError::FirstCall(RoundError::Dispatch(rejected));
+    let source = InterceptionCause::Dispatch(ResponsesMcpDispatchError::FileSearch(failed));
+    let rejection = InterceptionError {
+        message: source.to_string(),
+        source: Some(Box::new(source)),
+    };
+    let failure = model_rejection(&rejection).unwrap();
+    assert!(failure.error_type.is_none());
+    assert!(failure.param.is_none());
+    assert_eq!(failure.status, 429);
+    assert_eq!(failure.code.as_deref(), Some("429"));
+}
+
+#[test]
 fn other_errors_keep_sdk_projection() {
     let failed = FileSearchLoopError::FirstCall(RoundError::Dispatch(DispatchError::NotBuilt {
         entry: "example",
@@ -437,4 +462,37 @@ fn other_errors_keep_sdk_projection() {
     assert!(model_rejection(&error).is_none());
     error.source = None;
     assert!(model_rejection(&error).is_none());
+}
+
+#[tokio::test]
+async fn nested_logs_use_gateway_sources() {
+    let mut server = state_for(&empty_config());
+    let state = Arc::get_mut(&mut server).unwrap();
+    let executor = Arc::get_mut(&mut state.executor).unwrap();
+    executor.clock = || 1_706_745_600;
+    executor.next_id = || Uuid::from_u128(42);
+    let expected = Uuid::from_u128(42).to_string();
+    let search = logging(&server, "", CallType::Asearch, None).unwrap();
+    assert_eq!(search.call_type, "asearch");
+    assert_eq!(search.start_time.timestamp(), 1_706_745_600);
+    assert_eq!(search.litellm_call_id, expected);
+    assert_eq!(search.function_id, expected);
+    assert_eq!(search.litellm_trace_id, expected);
+    let continuation = logging(&server, "gpt-4o", CallType::Aresponses, Some("parent")).unwrap();
+    assert_eq!(continuation.call_type, "aresponses");
+    assert_eq!(continuation.start_time, search.start_time);
+    assert_eq!(continuation.litellm_call_id, "parent");
+    assert_eq!(continuation.function_id, expected);
+    assert_eq!(continuation.litellm_trace_id, expected);
+}
+
+#[tokio::test]
+async fn invalid_log_time_is_an_error() {
+    let mut server = state_for(&empty_config());
+    let state = Arc::get_mut(&mut server).unwrap();
+    Arc::get_mut(&mut state.executor).unwrap().clock = || u64::MAX;
+    assert!(matches!(
+        logging(&server, "", CallType::Asearch, None),
+        Err(ContinuationError::Timestamp)
+    ));
 }

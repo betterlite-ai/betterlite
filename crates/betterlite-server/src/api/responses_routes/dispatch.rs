@@ -26,7 +26,6 @@ use betterlite_logging::{logging_privacy::request::Decision, logging_state::Logg
 use chrono::{DateTime, FixedOffset};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
-use uuid::Uuid;
 
 struct Pipeline {
     provider: Provider,
@@ -64,9 +63,10 @@ impl Dispatched {
             call: Box::new(call),
             calls: Arc::<Pipeline>::clone(&self.pipeline),
         };
+        let server = &self.pipeline.provider.server;
         let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
+            now: || SystemTime::from(server.shared.gateway_requests.clock.utc_now()),
+            id: server.executor.next_id,
             deadline: None,
             privacy: false,
         });
