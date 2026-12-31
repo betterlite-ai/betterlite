@@ -581,35 +581,45 @@ async fn answered_over_http() -> &'static str {
     "over http"
 }
 
-// LiteLLM's HTTP routes never match a WebSocket scope, so an upgrade on a response item the application answers over HTTP takes a session of the one socket port like every OpenAI upgrade, however its path is spelled, while its other requests and the realtime upgrade stay with the application
-#[tokio::test]
-async fn an_upgrade_on_a_response_item_takes_a_socket_session() {
-    let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
-    let ps = PassThroughState::new(&state).unwrap();
+const RESPONSE_ITEM: &str = "/openai/v1/%72esponses/resp-1";
+
+fn item_application(state: &Arc<ServerState>, ps: &PassThroughState) -> Router {
     let answered = get(answered_over_http).delete(answered_over_http);
     let application = Router::new()
         .route("/openai/v1/responses/{response_id}", answered.clone())
         .route("/openai/v1/responses/{response_id}/input_items", answered)
         .route("/openai/v1/realtime", get(answered_over_http));
-    let app = guarded(
-        with_key_auth(mount(application, &ps), &state),
+    guarded(
+        with_key_auth(mount(application, ps), state),
         &state.config,
         &state.shared,
-    );
-    let item = "/openai/v1/%72esponses/resp-1";
-    let plain: &[(&str, &str)] = &[];
-    for (method, path, headers) in [
-        (Method::GET, item, plain),
-        (Method::DELETE, item, UPGRADE.as_slice()),
-        (Method::GET, "/openai/v1/realtime", UPGRADE.as_slice()),
-    ] {
-        let reply = send(app.clone(), sent(method, path, headers, true)).await;
-        assert_eq!(
-            String::from_utf8(reply.body).unwrap(),
-            "over http",
-            "{path}"
-        );
-    }
+    )
+}
+
+// only a GET upgrade on a response item leaves the application, so a plain read, a DELETE with upgrade headers and the realtime upgrade still reach its handlers
+#[rstest]
+#[case::plain_read(Method::GET, RESPONSE_ITEM, &[])]
+#[case::delete_with_upgrade(Method::DELETE, RESPONSE_ITEM, &UPGRADE)]
+#[case::realtime_upgrade(Method::GET, "/openai/v1/realtime", &UPGRADE)]
+#[tokio::test]
+async fn other_requests_on_a_response_item_stay_with_the_application(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] headers: &[(&str, &str)],
+) {
+    let state = master_state("", &[]);
+    let ps = PassThroughState::new(&state).unwrap();
+    let app = item_application(&state, &ps);
+    let reply = send(app, sent(method, path, headers, true)).await;
+    assert_eq!(String::from_utf8(reply.body).unwrap(), "over http");
+}
+
+// LiteLLM's HTTP routes never match a WebSocket scope, so an upgrade on a response item the application answers over HTTP takes a session of the one socket port like every OpenAI upgrade, however its path is spelled
+#[tokio::test]
+async fn an_upgrade_on_a_response_item_takes_a_socket_session() {
+    let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
+    let ps = PassThroughState::new(&state).unwrap();
+    let app = item_application(&state, &ps);
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let mounted = listener.local_addr().unwrap();
     let mut serving = JoinSet::new();
@@ -619,13 +629,13 @@ async fn an_upgrade_on_a_response_item_takes_a_socket_session() {
     let session = Arc::clone(&ps.sockets.capacity)
         .try_acquire_owned()
         .unwrap();
-    let (_item, refused) = RawClient::upgrade(mounted, item, &key).await;
+    let (_item, refused) = RawClient::upgrade(mounted, RESPONSE_ITEM, &key).await;
     assert_eq!(refused.status, 503);
     let listing = "/openai/v1/responses/resp-1/input_items";
     let (_listing, listed) = RawClient::upgrade(mounted, listing, &key).await;
     assert_eq!(listed.status, 503);
     drop(session);
-    let (_next, accepted) = RawClient::upgrade(mounted, item, &key).await;
+    let (_next, accepted) = RawClient::upgrade(mounted, RESPONSE_ITEM, &key).await;
     assert_eq!(accepted.status, 101);
 }
 
