@@ -93,40 +93,58 @@ pub(super) struct SignCall<'call> {
 }
 
 impl SignCall<'_> {
-    #[rustfmt::skip]
-    pub(super) async fn send(self) -> Result<Signed, OperationError> {
-        let Self { shared, inputs, snapshot } = self;
-        let runtime = inputs.runtime;
-        let settings = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
-        let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
-        let (request, json_mode, fake, warnings) = if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
-            let credentials = &runtime.credentials;
-            let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
-            let (signed, simulated) = agent::sign(inputs, settings, region_inputs, resolve).await?;
-            (signed, None, simulated, Vec::new())
+    async fn payload(&self) -> Result<(Payload, Option<String>), OperationError> {
+        let call = self.inputs.call;
+        let mantle = if call.target.is_none() {
+            Some(MantleEndpoint {
+                api_base: call.api_base.clone().ok_or_else(unavailable)?,
+                api_key: call.api_key.clone(),
+                base_model: call.model.clone(),
+            })
         } else {
-            let call = inputs.call;
-            let mantle = if call.target.is_none() {
-                Some(MantleEndpoint {
-                    api_base: call.api_base.clone().ok_or_else(unavailable)?,
-                    api_key: call.api_key.clone(),
-                    base_model: call.model.clone(),
-                })
-            } else {
-                None
-            };
-            let mantle_url = mantle.as_ref().map(|endpoint| complete_url(Some(&endpoint.api_base)));
-            match shared.bedrock_payload(inputs, snapshot, mantle).await? {
-                Payload::Body(mut body) => {
-                    let warnings = take(&mut body.warnings);
-                    let mode = body.json_mode;
-                    let simulated = body.fake_stream;
-                    let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
-                    (signed, mode, simulated, warnings)
-                }
-                Payload::Signed(signed) => return Ok(signed),
-            }
+            None
         };
+        let url = mantle
+            .as_ref()
+            .map(|endpoint| complete_url(Some(&endpoint.api_base)));
+        let payload = self
+            .shared
+            .bedrock_payload(self.inputs, self.snapshot, mantle)
+            .await?;
+        Ok((payload, url))
+    }
+
+    pub(super) async fn send(self) -> Result<Signed, OperationError> {
+        let inputs = self.inputs;
+        let runtime = inputs.runtime;
+        let deployments = &runtime.settings.deployments;
+        let settings = deployments.get(inputs.index).ok_or_else(unavailable)?;
+        let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
+        let (request, json_mode, fake, warnings) =
+            if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
+                let credentials = &runtime.credentials;
+                let resolve = |_: &AwsSettings, region: &str| {
+                    credentials
+                        .resolve(settings.clone(), region.to_owned())
+                        .boxed()
+                };
+                let (signed, simulated) =
+                    agent::sign(inputs, settings, region_inputs, resolve).await?;
+                (signed, None, simulated, Vec::new())
+            } else {
+                let (payload, url) = self.payload().await?;
+                let mut body = match payload {
+                    Payload::Signed(signed) => return Ok(signed),
+                    Payload::Body(body) => body,
+                };
+                let warnings = take(&mut body.warnings);
+                let mode = body.json_mode;
+                let simulated = body.fake_stream;
+                let signed = sign(inputs, settings, region_inputs, body, url.as_deref())
+                    .boxed()
+                    .await?;
+                (signed, mode, simulated, warnings)
+            };
         Ok(Signed {
             request,
             warnings,

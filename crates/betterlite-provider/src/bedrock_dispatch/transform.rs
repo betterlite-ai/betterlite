@@ -157,7 +157,6 @@ async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, models: &ModelCa
     let call = input.call;
     let options = convert(&call.optional)?;
     let parent = content(input, &options);
-
     // Both OpenAI transforms need policy-checked media before they read the message blocks.
     let fetched = parent
         .fetch_media(&shared.fetcher)
@@ -218,47 +217,41 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
 async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<IndexMap<String, Json>, OperationError> {
     let mut template = claude(input, shared)?;
     template.catalog = env.metadata.resolution.catalog;
-    let matrix = shared.beta.matrix().await;
-    let prompts = PromptDeps {
-        fetcher: &shared.fetcher,
-        blocks: &RemoteFileBlocks {
-            fetcher: &shared.fetcher,
-        },
-        new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
-    };
-    let lookup = CatalogLookup(env.metadata.model_cost);
+    let fetcher = &shared.fetcher;
     let mut sources = TransformSources {
+        matrix: &shared.beta.matrix().await,
+        lookup: &CatalogLookup(env.metadata.model_cost),
         environment: env,
         catalogs,
-        prompts: &prompts,
-        matrix: &matrix,
-        lookup: &lookup,
+        prompts: &PromptDeps {
+            fetcher,
+            blocks: &RemoteFileBlocks { fetcher },
+            new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
+        },
         packaged: template.catalog,
     };
-    if input.call.tag == Tag::Mantle {
-        return convert(
-            request::transform_request(&template, &mut sources)
-                .await
-                .map_err(rejected)?,
-        );
-    }
-    let (mut call, cohere) = invoke_call(input, &template)?;
-    let classic = input.runtime.legacy.resolve(input.index, shared.max_tokens);
-    #[rustfmt::skip]
-    let defaults = Defaults { classic: &classic, cohere: &cohere, prompts: &shared.prompt_factory, now: DateTime::<Utc>::from((input.runtime.sources.now)()) };
-    let options = call.optional_params.clone();
-    let mut families = Families {
-        claude: &template,
-        sources,
-        nova_settings: settings,
-        model_cost: &input.call.price_map,
-        remote: &input.runtime.remote,
-        openai: &content(input, &options),
+    let result = if input.call.tag == Tag::Mantle {
+        request::transform_request(&template, &mut sources).await.map_err(rejected)?
+    } else {
+        let (mut call, cohere) = invoke_call(input, &template)?;
+        let classic = input.runtime.legacy.resolve(input.index, shared.max_tokens);
+        let defaults = Defaults {
+            classic: &classic,
+            cohere: &cohere,
+            prompts: &shared.prompt_factory,
+            now: DateTime::<Utc>::from((input.runtime.sources.now)()),
+        };
+        let options = call.optional_params.clone();
+        let mut families = Families {
+            claude: &template,
+            sources,
+            nova_settings: settings,
+            model_cost: &input.call.price_map,
+            remote: &input.runtime.remote,
+            openai: &content(input, &options),
+        };
+        families.transform_request(&mut call, &defaults).await.map_err(rejected)?
     };
-    let result = families
-        .transform_request(&mut call, &defaults)
-        .await
-        .map_err(rejected)?;
     convert(result)
 }
 
