@@ -1,4 +1,7 @@
+use betterlite_config::sections::logging_privacy::Settings;
+use betterlite_logging::logging_privacy::PrivacySource;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -58,23 +61,80 @@ fn has_secret(span: &SpanData) -> bool {
         .any(|attribute| format!("{:?}", attribute.value).contains("secret request"))
 }
 
+#[derive(Default)]
+struct EventPrivacy(AtomicUsize);
+
+impl PrivacySource for EventPrivacy {
+    fn current(&self) -> Settings {
+        Settings {
+            turn_off_message_logging: self.0.fetch_add(1, Ordering::SeqCst) != 1,
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+fn chat_event(id: &str) -> LoggerEvent {
+    let mut request = event(id);
+    Arc::make_mut(&mut request.payload).response = Some(
+        serde_json::from_str(
+            r#"{"choices":[{"message":{"role":"assistant","content":"private reply"}}]}"#,
+        )
+        .unwrap(),
+    );
+    request
+}
+
+#[rstest::rstest]
+#[case::generic(None)]
+#[case::arize(Some("arize"))]
+#[case::phoenix(Some("arize_phoenix"))]
+#[case::weave(Some("weave_otel"))]
+fn global_turn_off_redacts(#[case] callback: Option<&str>) {
+    let rig = Rig::new();
+    let reads = Arc::new(EventPrivacy::default());
+    let logger = LegacyOtelLogger::new(
+        Arc::new(rig.in_memory(callback)),
+        Arc::<EventPrivacy>::clone(&reads),
+    );
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+    logger.log_success_event(&chat_event("first")).unwrap();
+    assert_eq!(rig.names(), ["litellm_request"]);
+    logger.log_success_event(&chat_event("second")).unwrap();
+    logger.log_failure_event(&chat_event("third")).unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 3);
+    let spans = rig.spans();
+    assert_eq!(spans.len(), 4);
+    assert_eq!(spans[2].name, "raw_gen_ai_request");
+    assert!(!has_secret(&spans[0]));
+    assert!(!format!("{:?}", spans[0].attributes).contains("private reply"));
+    assert!(has_secret(&spans[1]));
+    assert!(format!("{:?}", spans[1].attributes).contains("private reply"));
+    assert!(!has_secret(&spans[3]));
+    assert!(!format!("{:?}", spans[3].attributes).contains("private reply"));
+}
+
 #[test]
 fn callback_logger_exposes_its_name_and_logging_flags() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     assert_eq!(logger.callback_name(), "opentelemetry");
     assert!(logger.message_logging());
     assert!(!logger.turn_off_message_logging());
     assert!(!logger.redacts_messages_itself());
 
-    let named = LegacyOtelLogger::new(Arc::new(rig.in_memory(Some("arize"))));
+    let named = LegacyOtelLogger::new(
+        Arc::new(rig.in_memory(Some("arize"))),
+        Arc::new(Settings::default()),
+    );
     assert_eq!(named.callback_name(), "arize");
 }
 
 #[test]
 fn callback_logger_success_event_writes_primary_and_raw_spans() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     logger.log_success_event(&event("call-1")).expect("success");
     assert_eq!(rig.names(), vec!["litellm_request", "raw_gen_ai_request"]);
     let primary = rig.span("litellm_request");
@@ -86,7 +146,8 @@ fn callback_logger_success_event_writes_primary_and_raw_spans() {
 #[test]
 fn callback_logger_failure_event_writes_error_span() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     logger.log_failure_event(&event("call-1")).expect("failure");
     let spans = rig.spans();
     assert_eq!(spans.len(), 1);
@@ -111,7 +172,8 @@ fn callback_logger_failure_records_exception_event(
     #[case] stacktrace: &str,
 ) {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     let mut request = event("failed-call");
     Arc::make_mut(&mut request.payload).error_information =
         Some(serde_json::from_str(information).expect("error information"));
@@ -139,7 +201,7 @@ fn callback_logger_preserves_generation_and_proxy_metadata() {
     let rig = Rig::new();
     let lifecycle = rig.in_memory(None);
     let proxy = rig.parent(&lifecycle, PROXY);
-    let logger = LegacyOtelLogger::new(Arc::new(lifecycle));
+    let logger = LegacyOtelLogger::new(Arc::new(lifecycle), Arc::new(Settings::default()));
     let mut request = event("metadata-call");
     request.litellm_metadata = Arc::new(
         serde_json::from_str(&format!(
@@ -178,7 +240,8 @@ fn callback_logger_preserves_generation_and_proxy_metadata() {
 #[tokio::test]
 async fn callback_logger_async_events_use_the_lifecycle_handlers() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     logger
         .async_log_success_event(Arc::new(event("call-1")))
         .await
@@ -193,7 +256,8 @@ async fn callback_logger_async_events_use_the_lifecycle_handlers() {
 #[test]
 fn callback_logger_sync_success_dedupes_repeat() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     let request = event("call-1");
     logger.log_success_event(&request).expect("first");
     logger.log_success_event(&request).expect("repeat");
@@ -203,7 +267,8 @@ fn callback_logger_sync_success_dedupes_repeat() {
 #[test]
 fn callback_logger_sync_failure_dedupes_repeat() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     let request = event("call-1");
     logger.log_failure_event(&request).expect("first");
     logger.log_failure_event(&request).expect("repeat");
@@ -212,7 +277,8 @@ fn callback_logger_sync_failure_dedupes_repeat() {
 
 fn success_redacts(value: Json) {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     let mut request = event("call-redacted");
     request.dynamic_params = Arc::new(Json::Object(IndexMap::from([(
         "turn_off_message_logging".to_owned(),
@@ -225,7 +291,8 @@ fn success_redacts(value: Json) {
 #[test]
 fn callback_logger_bool_turn_off_redacts_span_content() {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     logger
         .log_success_event(&event("call-visible"))
         .expect("success");
@@ -238,7 +305,8 @@ fn callback_logger_bool_turn_off_redacts_span_content() {
 #[case::non_streaming(false, "False")]
 fn callback_logger_preserves_request_attributes(#[case] stream: bool, #[case] expected: &str) {
     let rig = Rig::new();
-    let logger = LegacyOtelLogger::new(Arc::new(rig.in_memory(None)));
+    let logger =
+        LegacyOtelLogger::new(Arc::new(rig.in_memory(None)), Arc::new(Settings::default()));
     let mut request = event("request-attributes");
     request.stream = stream;
     let payload = Arc::make_mut(&mut request.payload);
@@ -277,7 +345,10 @@ fn callback_logger_preserves_semconv_provider() {
     config
         .semconv_stability_opt_in
         .insert(OTELSemconvCategory::GenAiLatestExperimental);
-    let logger = LegacyOtelLogger::new(Arc::new(rig.with_options(config, None, None, false)));
+    let logger = LegacyOtelLogger::new(
+        Arc::new(rig.with_options(config, None, None, false)),
+        Arc::new(Settings::default()),
+    );
     let mut request = event("semconv-provider");
     request.stream = true;
     Arc::make_mut(&mut request.payload).custom_llm_provider = Some("openai".to_owned());

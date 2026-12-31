@@ -4,7 +4,7 @@ use secrecy::ExposeSecret as _;
 
 use super::otel::shared::SharedOtel;
 use super::otel::{legacy, maybe};
-use super::{CatalogError, CatalogInputs};
+use super::{CatalogError, CatalogInputs, CatalogSources};
 use crate::callback_logger::CallbackLogger;
 use crate::otel::callbacks::weave::weave_lifecycle;
 use crate::otel::integrations::weave_settings::WeaveOtelConfig;
@@ -15,24 +15,27 @@ use crate::otel::logger_runtime::LoggerRuntime;
 pub const CALLBACK_NAME: &str = "weave_otel";
 
 // litellm_logging's weave_otel arm: V2 first, then B3863's WeaveOtelLogger over the WANDB_* variables
-pub fn build(
-    inputs: &CatalogInputs,
+pub fn build<'inputs, Sources>(
+    sources: Sources,
     runtime: Option<&LoggerRuntime>,
     shared: &SharedOtel,
     in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
-) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    if let Some(logger) = maybe::v2(inputs, runtime, CALLBACK_NAME, in_memory)? {
+) -> Result<Arc<dyn CallbackLogger>, CatalogError>
+where
+    CatalogSources<&'inputs CatalogInputs>: From<Sources>,
+{
+    let context = CatalogSources::<&'inputs CatalogInputs>::from(sources);
+    if let Some(logger) = maybe::v2(context.inputs, runtime, CALLBACK_NAME, in_memory)? {
         return Ok(logger);
     }
-    let mut prepared = legacy::prepare(
-        inputs,
-        shared,
-        legacy_config(inputs, shared)?,
-        Some(CALLBACK_NAME),
-    )?;
+    let config = legacy_config(context.inputs, shared)?;
+    let mut prepared = legacy::prepare(context, shared, config, Some(CALLBACK_NAME))?;
     let options = prepared.options()?;
     let lifecycle = weave_lifecycle(prepared.otel, options);
-    Ok(Arc::new(LegacyOtelLogger::new(Arc::new(lifecycle))))
+    Ok(Arc::new(LegacyOtelLogger::new(
+        Arc::new(lifecycle),
+        prepared.privacy,
+    )))
 }
 
 // the Weave traces URL and the Authorization,project_id header pair get_weave_otel_config builds

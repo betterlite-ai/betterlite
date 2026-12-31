@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
 use opentelemetry::trace::Span;
 
@@ -41,12 +42,35 @@ pub fn set_attributes<S>(
 where
     S: Span,
 {
+    set_event_attributes(
+        span,
+        context,
+        kwargs,
+        response,
+        redact_messages(kwargs, Settings::default().turn_off_message_logging),
+    )
+}
+
+pub(crate) fn set_event_attributes<S>(
+    span: &mut S,
+    context: &AttributeContext<'_>,
+    kwargs: &MetadataMap,
+    response: Option<&OtelModelValue>,
+    redact: bool,
+) -> Result<(), LegacyAttributesError>
+where
+    S: Span,
+{
     let vendor = context
         .callback_name
         .filter(|name| VENDOR_NAMES.contains(name));
     if let Some(name) = vendor {
         LastWins::write(span, |buffered| {
-            write_vendor_attributes(buffered, name, kwargs, response);
+            if redact {
+                write_private_attributes(buffered, name, kwargs, response);
+            } else {
+                write_vendor_attributes(buffered, name, kwargs, response, false);
+            }
         });
         return Ok(());
     }
@@ -69,7 +93,7 @@ where
         response,
     };
     set_request_attributes(span, context, &call);
-    if !context.capture_mode.capture_in_span() {
+    if redact || !context.capture_mode.capture_in_span() {
         return Ok(());
     }
     set_content_attributes(span, context, &call);
@@ -77,11 +101,36 @@ where
     Ok(())
 }
 
+// Vendor writers also serialize chat messages and whole responses outside their passthrough checks.
+fn write_private_attributes<S>(
+    span: &mut S,
+    name: &str,
+    kwargs: &MetadataMap,
+    response: Option<&OtelModelValue>,
+) where
+    S: Span,
+{
+    let mut request = kwargs.clone();
+    request.remove("messages");
+    if let Some(OtelModelValue::Object(options)) = request.get_mut("optional_params") {
+        options.remove("messages");
+    }
+    let identity = response.and_then(OtelModelValue::as_object).map(|fields| {
+        let retained = ["id", "model", "usage", "system_fingerprint"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), fields.get(key)?.clone())))
+            .collect();
+        OtelModelValue::Object(retained)
+    });
+    write_vendor_attributes(span, name, &request, identity.as_ref(), true);
+}
+
 fn write_vendor_attributes<S>(
     span: &mut S,
     name: &str,
     kwargs: &MetadataMap,
     response: Option<&OtelModelValue>,
+    redact: bool,
 ) where
     S: Span,
 {
@@ -94,9 +143,7 @@ fn write_vendor_attributes<S>(
             None => write_langtrace_request(span, kwargs),
         },
         "langfuse_otel" => {
-            // the legacy logger carries no environment snapshot; only the dynamic param applies
             let environment: BTreeMap<String, String> = BTreeMap::new();
-            let redact = redact_messages(kwargs);
             // LiteLLM runs the shared Arize attribute writer first, with the Langfuse message layout
             set_arize_attributes::<LangfuseLLMObsOTELAttributes, S>(
                 span,
@@ -111,7 +158,7 @@ fn write_vendor_attributes<S>(
                 span,
                 kwargs,
                 response.unwrap_or(&OtelModelValue::Null(())),
-                redact_messages(kwargs),
+                redact,
             );
         }
         // ArizeLogger.set_attributes routes both Arize callbacks to _utils.set_attributes
@@ -119,7 +166,7 @@ fn write_vendor_attributes<S>(
             span,
             kwargs,
             response.unwrap_or(&OtelModelValue::Null(())),
-            redact_messages(kwargs),
+            redact,
         ),
         _ => {}
     }
@@ -148,10 +195,10 @@ where
     LangtraceAttributes::set_request_attributes(span, &options, vendor);
 }
 
-fn redact_messages(kwargs: &MetadataMap) -> bool {
+pub(crate) fn redact_messages(kwargs: &MetadataMap, global: bool) -> bool {
     let litellm_params = json_fields(kwargs.get("litellm_params"));
     let dynamic_params = json_fields(kwargs.get("standard_callback_dynamic_params"));
-    should_redact_message_logging(litellm_params.as_ref(), dynamic_params.as_ref(), false)
+    should_redact_message_logging(litellm_params.as_ref(), dynamic_params.as_ref(), global)
 }
 
 fn json_fields(value: Option<&OtelModelValue>) -> Option<Fields> {

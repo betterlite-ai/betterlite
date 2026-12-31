@@ -7,7 +7,7 @@ use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use rstest::rstest;
 
-use super::set_attributes;
+use super::{redact_messages, set_attributes, set_event_attributes};
 use crate::otel::legacy_attributes::context::AttributeContext;
 use crate::otel::legacy_attributes::error::LegacyAttributesError;
 use crate::otel::legacy_policy::capture::CaptureMode;
@@ -268,6 +268,78 @@ fn missing_standard_logging_object_returns_the_error_without_attributes() {
         Err(LegacyAttributesError::MissingStandardLoggingObject)
     ));
     assert!(attributes.is_empty());
+}
+
+#[rstest]
+#[case::global_only("{}", "{}", (false, true))]
+#[case::explicit_off(r#"{"turn_off_message_logging":false}"#, "{}", (false, false))]
+#[case::request_only(r#"{"turn_off_message_logging":true}"#, "{}", (true, true))]
+#[case::header("{}", r#"{"x-litellm-enable-message-redaction":true}"#, (true, true))]
+#[case::disable("{}", r#"{"litellm-disable-message-redaction":true}"#, (false, false))]
+fn request_precedence(
+    #[case] dynamic: &str,
+    #[case] headers: &str,
+    #[case] expected: (bool, bool),
+) {
+    let kwargs = map(&format!(
+        r#"{{"litellm_params":{{"metadata":{{"headers":{headers}}}}},"standard_callback_dynamic_params":{dynamic}}}"#,
+    ));
+    assert_eq!(redact_messages(&kwargs, false), expected.0);
+    assert_eq!(redact_messages(&kwargs, true), expected.1);
+}
+
+#[test]
+fn langtrace_drops_prompts_from_both_message_sources() {
+    let config = OpenTelemetryConfig::default();
+    let kwargs = map(r#"{
+        "messages":[{"role":"user","content":"first secret"}],
+        "optional_params":{"messages":[{"role":"user","content":"second secret"}]},
+        "standard_callback_dynamic_params":{"turn_off_message_logging":true}
+    }"#);
+    let context = context(&config, Some("langtrace"));
+    assert!(event_names(&context, &kwargs).is_empty());
+}
+
+#[test]
+fn request_redaction_overrides_span_capture() {
+    let mut kwargs = chat_kwargs();
+    kwargs.insert(
+        "standard_callback_dynamic_params".to_owned(),
+        value(r#"{"turn_off_message_logging":true}"#),
+    );
+    let config = OpenTelemetryConfig::default();
+    let (attributes, result) = run(&context(&config, None), &kwargs, Some(&chat_response()));
+    result.unwrap();
+    assert!(attributes.contains_key("litellm.call_id"));
+    assert!(!attributes.contains_key("gen_ai.input.messages"));
+    assert!(!attributes.contains_key("gen_ai.output.messages"));
+}
+
+#[rstest]
+#[case::off(false)]
+#[case::on(true)]
+fn global_turn_off_redacts(#[case] global: bool) {
+    let config = OpenTelemetryConfig::default();
+    let context = context(&config, Some("arize"));
+    let kwargs = map(r#"{
+        "litellm_params":{"custom_llm_provider":"anthropic"},
+        "additional_args":{"complete_input_dict":{"messages":[{"role":"user","content":"private input"}]}},
+        "standard_logging_object":{"call_type":"anthropic_passthrough"}
+    }"#);
+    let response = value(r#"{"content":[{"type":"text","text":"private output"}]}"#);
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let mut span = provider.tracer("privacy").start("passthrough");
+    let redact = redact_messages(&kwargs, global);
+    set_event_attributes(&mut span, &context, &kwargs, Some(&response), redact).unwrap();
+    span.end();
+    let spans = exporter.get_finished_spans().unwrap();
+    let attributes = format!("{:?}", spans[0].attributes);
+    assert!(attributes.contains("openinference.span.kind"));
+    assert_eq!(attributes.contains("private input"), !global);
+    assert_eq!(attributes.contains("private output"), !global);
 }
 
 #[test]

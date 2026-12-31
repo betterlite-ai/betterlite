@@ -1,4 +1,3 @@
-use super::lifecycle::LifecycleEvent;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -12,12 +11,14 @@ use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_privacy::PrivacySource;
+use crate::otel::legacy_attributes::dispatch::redact_messages;
 use crate::otel::legacy_policy::capture::LoggingFlags;
 use crate::otel::legacy_policy::error_recording::RecordedException;
 use crate::otel::legacy_policy::span_time::SpanTime;
 use crate::otel::model::metadata::wire::MetadataMap;
 
-use super::lifecycle::{DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall};
+use super::lifecycle::{DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall, LifecycleEvent};
 
 #[derive(Serialize)]
 struct EventKwargs<'event> {
@@ -42,18 +43,20 @@ struct RequestParams<'event> {
 // the legacy OpenTelemetry logger as the callback trait sees it: one event payload per lifecycle call
 pub struct LegacyOtelLogger {
     lifecycle: Arc<LegacyLifecycle>,
+    privacy: Arc<dyn PrivacySource>,
     callback_name: String,
 }
 
 impl LegacyOtelLogger {
     #[must_use]
-    pub fn new(lifecycle: Arc<LegacyLifecycle>) -> Self {
+    pub fn new(lifecycle: Arc<LegacyLifecycle>, privacy: Arc<dyn PrivacySource>) -> Self {
         let callback_name = lifecycle
             .callback_name
             .clone()
             .unwrap_or_else(|| DEFAULT_CALLBACK_NAME.to_owned());
         Self {
             lifecycle,
+            privacy,
             callback_name,
         }
     }
@@ -65,6 +68,7 @@ impl LegacyOtelLogger {
             None => None,
         };
         let exception = failure_exception(event, failure);
+        let global = self.privacy.current().turn_off_message_logging;
         let call = LifecycleCall {
             kwargs: &kwargs,
             response: response.as_ref(),
@@ -80,7 +84,7 @@ impl LegacyOtelLogger {
                 .map_or(SpanTime::Missing, SpanTime::Seconds),
             exception: exception.as_ref(),
             flags: LoggingFlags {
-                turn_off_message_logging: dynamic_turn_off(event),
+                turn_off_message_logging: redact_messages(&kwargs, global),
                 // CustomLogger's deprecated flag defaults to true, and the class never overrides it
                 message_logging: true,
             },
@@ -177,15 +181,4 @@ fn failure_exception(event: &LoggerEvent, failure: bool) -> Option<RecordedExcep
             .unwrap_or_default(),
         stacktrace: information.traceback.clone().flatten().unwrap_or_default(),
     })
-}
-
-// the request-level kill switch redacts the payload before the span carries any content
-fn dynamic_turn_off(event: &LoggerEvent) -> bool {
-    match &*event.dynamic_params {
-        Json::Object(fields) => matches!(
-            fields.get("turn_off_message_logging"),
-            Some(Json::Bool(true))
-        ),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => false,
-    }
 }
