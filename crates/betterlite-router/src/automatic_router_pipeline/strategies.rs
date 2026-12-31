@@ -30,10 +30,7 @@ where
             .semantic(&entry.router, call)
             .await
             .map_err(HookError::from),
-        Strategy::Complexity(found) => ports
-            .complexity(found, marker, call)
-            .await
-            .map_err(HookError::from),
+        Strategy::Complexity(found) => Ok(ports.complexity(found, marker, call).await?),
         Strategy::Adaptive(AdaptiveEntry::Complexity(found)) => ports
             .complexity(found.as_ref(), marker, call)
             .await
