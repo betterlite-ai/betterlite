@@ -1,23 +1,24 @@
 #![cfg(test)]
 
+use std::io::Error;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use betterlite_db::auth_reconnect::clock::SystemClock;
-use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::serving::{
+    ReaderRecreate, ReaderRecreateFailure, ServingEngine, ServingReconnect,
+};
 use betterlite_db::auth_reconnect::settings::ReconnectSettings;
-use betterlite_db::combined_key_read::error::{DatabaseFailure, KeyReadError};
+use betterlite_db::combined_key_read::error::KeyReadError;
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::combined_key_read::ports::{FailureHook, HookFuture, KeyFailureHook};
-use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::handle::{PoolFuture, PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use chrono::{TimeDelta, Utc};
@@ -27,7 +28,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 
-use super::{DatabaseKeySource, ReadFailures};
+use super::DatabaseKeySource;
+use crate::auth_key_lookup::error::transport_fault;
 use crate::auth_key_lookup::reader::KeySource as _;
 
 const LIVE_KEY: &str = "sk-source-live";
@@ -50,6 +52,7 @@ struct Environment {
 struct Database {
     pool: Arc<NativePool>,
     fixture: PostgresFixture,
+    replica: Option<Arc<dyn ReaderRecreate>>,
 }
 
 impl Database {
@@ -71,11 +74,11 @@ impl KeyFailureHook for NoHook {
 }
 
 #[derive(Default)]
-struct Alerts(Mutex<Vec<String>>);
+struct Alerts(Mutex<Vec<KeyReadError>>);
 
 impl KeyFailureHook for Alerts {
     fn schedule(&self, hook: FailureHook) -> HookFuture {
-        self.0.lock().unwrap().push(hook.message);
+        self.0.lock().unwrap().push(hook.failure);
         Box::pin(async {})
     }
 }
@@ -83,38 +86,36 @@ impl KeyFailureHook for Alerts {
 #[tokio::test]
 async fn later_data_failure_clears_the_transport_fault_and_both_alerts_run() {
     let database = database().await;
+    let stored = hash_token(LIVE_KEY);
+    database.execute(INSERT_KEY, &[&stored, &USER_ID]).await;
     let client = database.pool.session().await.unwrap();
-    let driver = client
-        .batch_execute("DO $$ BEGIN RAISE EXCEPTION 'lost' USING ERRCODE = '08006'; END; $$;")
+    client
+        .batch_execute(
+            r#"
+        CREATE SEQUENCE attempts;
+        CREATE FUNCTION fail_read() RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval('attempts') = 1 THEN
+                RAISE EXCEPTION 'lost' USING ERRCODE = '08006';
+            END IF;
+            RAISE EXCEPTION 'invalid' USING ERRCODE = '22000';
+        END; $$;
+        ALTER TABLE "LiteLLM_VerificationToken" RENAME TO original_tokens;
+        CREATE VIEW "LiteLLM_VerificationToken" AS SELECT * FROM original_tokens WHERE fail_read();
+    "#,
+        )
         .await
-        .unwrap_err();
-    assert_eq!(driver.code().unwrap().code(), "08006");
-    let alerts = Alerts::default();
-    let failures = ReadFailures {
-        hook: &alerts,
-        driver: Mutex::new(None),
-    };
-    let hook = |failure: KeyReadError| FailureHook {
-        call_type: "get_data",
-        message: failure.class().to_owned(),
-        traceback: String::new(),
-        duration: Duration::ZERO,
-        failure,
-    };
-    let transport = DatabaseFailure::Driver(Arc::new(DriverError { driver }));
-    failures
-        .schedule(hook(KeyReadError::Database(transport)))
-        .await;
-    assert!(failures.driver.lock().unwrap().is_some());
-    failures.schedule(hook(KeyReadError::MissingToken)).await;
-    assert!(matches!(
-        failures.into_error(KeyReadError::MissingToken),
-        KeyReadError::MissingToken
-    ));
-    assert_eq!(
-        alerts.0.into_inner().unwrap(),
-        ["database", "missing_token"]
-    );
+        .unwrap();
+    let alerts = Arc::new(Alerts::default());
+    let mut source = key_source(&database, cache());
+    source.hook = Arc::<Alerts>::clone(&alerts);
+    let failure = source.read_key(&stored, false, None).await.unwrap_err();
+    assert!(transport_fault(&failure).is_none());
+    let calls = alerts.0.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(transport_fault(&calls[0]).is_some());
+    assert!(transport_fault(&calls[1]).is_none());
+    assert!(transport_fault(&calls[2]).is_none());
 }
 
 async fn database() -> Database {
@@ -135,6 +136,7 @@ async fn database() -> Database {
     Database {
         pool: Arc::new(pool),
         fixture,
+        replica: None,
     }
 }
 
@@ -147,7 +149,7 @@ fn key_source(writer: &Database, deprecated: Arc<Mutex<DeprecatedKeyCache>>) -> 
     let engine = ServingEngine {
         pool: Arc::clone(&writer.pool),
         availability: Arc::clone(&stores.availability),
-        reader: None,
+        reader: writer.replica.clone(),
     };
     DatabaseKeySource {
         stores,
@@ -208,6 +210,39 @@ async fn key_source_recreates_a_stale_plan_through_the_serving_reconnect() {
         .await
         .unwrap();
     assert_eq!(reads.get::<_, i64>(0), 2);
+}
+
+struct FailedReplica;
+
+impl ReaderRecreate for FailedReplica {
+    fn recreate(&self) -> PoolFuture<'_, (), ReaderRecreateFailure> {
+        Box::pin(async {
+            Err(ReaderRecreateFailure {
+                source: Arc::new(Error::other("replica unavailable")),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn cached_plan_retry_uses_the_writer_after_replica_recreation_fails() {
+    let mut writer = database().await;
+    writer.replica = Some(Arc::new(FailedReplica));
+    let reader = database().await;
+    let hash = hash_token(LIVE_KEY);
+    writer.execute(INSERT_KEY, &[&hash, &"writer"]).await;
+    reader.execute(INSERT_KEY, &[&hash, &"replica"]).await;
+    let client = reader.pool.session().await.unwrap();
+    client.batch_execute(STALE_PLAN).await.unwrap();
+    let mut source = key_source(&writer, cache());
+    source.stores.reader = Arc::new(reader.pool.store());
+    let result = source.read_key(&hash, false, None).await.unwrap().unwrap();
+    assert_eq!(result.token.user_id.as_deref(), Some("writer"));
+    let reads = client
+        .query_one("SELECT last_value FROM key_reads", &[])
+        .await
+        .unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 1);
 }
 
 #[tokio::test]
