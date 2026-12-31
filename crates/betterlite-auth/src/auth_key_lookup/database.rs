@@ -13,7 +13,6 @@ use betterlite_db::combined_key_read::reader::{KeyReader, ReadServices};
 use betterlite_db::combined_key_read::request::{CombinedKeyRequest, KeyQueryType};
 use betterlite_db::combined_key_read::system::{TracingDbSink, TracingKeyDiagnostics};
 use betterlite_db::combined_key_read::view::CombinedKeyView;
-use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_hash::KeyHash;
@@ -106,10 +105,6 @@ impl KeyReadDatabase for KeyQueries<'_> {
 
 #[async_trait]
 impl KeySource for DatabaseKeySource {
-    fn reconnect_client(&self) -> Option<Box<dyn DbReconnect + Send>> {
-        Some(Box::new(Arc::clone(&self.reconnect)))
-    }
-
     async fn read_key(
         &self,
         hashed_token: &str,

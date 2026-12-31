@@ -581,10 +581,10 @@ async fn agent_and_mcp_readers_use_the_serving_database_and_auth_timeouts() {
         .unwrap()
         .unwrap();
     assert_eq!(view.token.user_id.as_deref(), Some(key.user_id));
-    let client = reader.reconnect.as_ref().unwrap().lock().await;
+    let factory = reader.reconnect.as_ref().unwrap();
+    let client = factory();
     assert_eq!(client.reconnect_timeout_seconds(), Some(7.0_f64));
     assert_eq!(client.reconnect_lock_timeout_seconds(), Some(0.25_f64));
-    drop(client);
     fixture.close_async().await.unwrap();
 }
 
@@ -618,8 +618,6 @@ async fn concurrent_failures_on_one_reader_observe_the_serving_lock_timeout() {
     let mut first = pin!(reader.fetch("sk-first", false, None));
     timeout(window, first.as_mut()).await.unwrap_err();
     assert_eq!(pool.status().waiting, 1);
-    let shared_client = reader.reconnect.as_ref().unwrap();
-    drop(shared_client.try_lock().unwrap());
     let second = timeout(window, reader.fetch("sk-second", false, None))
         .await
         .expect("the second request is bounded by the serving lock timeout");

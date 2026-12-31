@@ -16,10 +16,8 @@ use betterlite_config::sections::database_failures::Settings;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::database_failures::gate::LoopBoundSemaphore;
-use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::error::InstallError;
@@ -102,7 +100,7 @@ impl Shared {
         reconnect: &Arc<ServingReconnect>,
         tasks: &TaskTracker,
     ) -> Result<Arc<KeyReader>, LockError> {
-        let transport: Box<dyn DbReconnect + Send> = Box::new(Arc::clone(reconnect));
+        let transport = Arc::clone(reconnect);
         Ok(Arc::new(KeyReader {
             source: Arc::new(DatabaseKeySource {
                 stores,
@@ -112,7 +110,7 @@ impl Shared {
                 tasks: tasks.clone(),
                 deprecated: Arc::new(Mutex::new(DeprecatedKeyCache::default())),
             }),
-            reconnect: Some(Arc::new(AsyncMutex::new(transport))),
+            reconnect: Some(Arc::new(move || Box::new(Arc::clone(&transport)))),
             gate: Arc::new(LoopBoundSemaphore {
                 value: limits.max_concurrency,
                 slot: Mutex::new(None),

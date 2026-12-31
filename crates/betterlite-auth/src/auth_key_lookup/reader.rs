@@ -10,7 +10,6 @@ use betterlite_db::database_failures::gate::{
 use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use opentelemetry::trace::SpanContext;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::error::{KeyLookupError, PARKED_FAULT, transport_fault};
@@ -24,11 +23,6 @@ pub const RECONNECT_LOCK_SECONDS: f64 = 0.1;
 // B2320's get_data branch, reached by the caller with the supplied hash and the requested table.
 #[async_trait]
 pub trait KeySource: Send + Sync {
-    // Sources that own a shared reconnect can lend each attempt its own mutable handle.
-    fn reconnect_client(&self) -> Option<Box<dyn DbReconnect + Send>> {
-        None
-    }
-
     async fn read_key(
         &self,
         hashed_token: &str,
@@ -37,10 +31,13 @@ pub trait KeySource: Send + Sync {
     ) -> Result<Option<CombinedKeyView>, KeyReadError>;
 }
 
+// Each attempt needs its own mutable handle so only the policy's timed lock serializes probes.
+pub type ReconnectFactory = Arc<dyn Fn() -> Box<dyn DbReconnect + Send> + Send + Sync>;
+
 // one deadline bounds the gate, the read, the reconnect and the single retry.
 pub struct KeyReader {
     pub source: Arc<dyn KeySource>,
-    pub reconnect: Option<Arc<AsyncMutex<Box<dyn DbReconnect + Send>>>>,
+    pub reconnect: Option<ReconnectFactory>,
     pub gate: Arc<LoopBoundSemaphore>,
     pub tracker: Arc<DbLookupStallTracker<SystemClock>>,
     pub tasks: TaskTracker,
@@ -82,7 +79,7 @@ impl KeyReader {
 
 struct ReadCall {
     source: Arc<dyn KeySource>,
-    reconnect: Option<Arc<AsyncMutex<Box<dyn DbReconnect + Send>>>>,
+    reconnect: Option<ReconnectFactory>,
     gate: Arc<LoopBoundSemaphore>,
     parked: Arc<Mutex<Option<KeyReadError>>>,
     token: String,
@@ -121,25 +118,16 @@ async fn read(call: ReadCall) -> Result<Option<CombinedKeyView>, DbLookupError> 
 }
 
 async fn reconnect_after_failure(call: &ReadCall, fault: DbError) -> Result<(), DbLookupError> {
-    let Some(reconnect) = call.reconnect.as_ref() else {
+    let Some(factory) = call.reconnect.as_ref() else {
         return Err(DbLookupError::Database(fault));
     };
-    let mut shared = reconnect.lock().await;
-    let timeout_seconds = shared
+    let mut client = factory();
+    let timeout_seconds = client
         .reconnect_timeout_seconds()
         .unwrap_or(RECONNECT_TIMEOUT_SECONDS);
-    let lock_timeout_seconds = shared
+    let lock_timeout_seconds = client
         .reconnect_lock_timeout_seconds()
         .unwrap_or(RECONNECT_LOCK_SECONDS);
-    let mut local = call.source.reconnect_client();
-    let client = match local.as_deref_mut() {
-        Some(handle) => {
-            // Only the serving policy's timed lock should serialize probes.
-            drop(shared);
-            handle
-        }
-        None => shared.as_mut(),
-    };
     let outcome = client
         .attempt_db_reconnect(AUTH_RECONNECT_REASON, timeout_seconds, lock_timeout_seconds)
         .await;
