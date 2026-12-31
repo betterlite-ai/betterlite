@@ -449,8 +449,7 @@ const PREFIX_BODY: &str = r#"{"max_tokens":20000,"messages":[{"role":"user","con
     {"type":"text","text":"What is 2 + 2?"}
 ]}]}"#;
 
-// The public deployment endpoints qualify for predictions. Only token counting uses the
-// configured Anthropic base, a loopback provider that reports a 50k-token cached prefix.
+// Only token counting uses the loopback provider. Predictions require public deployment endpoints.
 async fn cache_state(tasks: &mut JoinSet<()>) -> Arc<ServerState> {
     use axum::Router;
     use axum::routing::post;

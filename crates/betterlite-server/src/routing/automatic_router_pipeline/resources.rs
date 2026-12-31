@@ -1,3 +1,4 @@
+use std::ptr::addr_eq;
 use std::sync::{Arc, PoisonError, Weak};
 
 use betterlite_config::sections::complexity_turn_overrides::KeywordMatching;
@@ -52,7 +53,7 @@ pub(super) fn registered(
         .get(&strategy.model_name)
         .and_then(|rows| {
             rows.iter()
-                .find(|row| std::ptr::eq(row.strategy.as_ref(), strategy))
+                .find(|row| addr_eq(row.strategy.as_ref(), strategy))
         })
         .ok_or_else(|| internal("missing registered complexity router"))?;
     Ok(slot(attempt.live, &entry.strategy))

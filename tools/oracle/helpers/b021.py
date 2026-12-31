@@ -14,6 +14,7 @@ from typing_extensions import override
 
 _KWARGS: Final = TypeAdapter(dict[str, JsonValue])
 _HEADERS: Final = TypeAdapter(dict[str, str])
+_CONCURRENT_TURNS: Final = 2
 
 
 class Rejection(BaseModel):
@@ -133,8 +134,9 @@ class RecordingRouter(Router):
                 session={key: kwargs[key] for key in session_keys if key in kwargs},
             )
         )
-        if self.barrier is not None and len(self.sent) <= 2:
-            _ = await asyncio.wait_for(self.barrier.wait(), timeout=5)
+        if self.barrier is not None and len(self.sent) <= _CONCURRENT_TURNS:
+            async with asyncio.timeout(5):
+                _ = await self.barrier.wait()
         await asyncio.sleep(0)
         if self.cancel_first and len(self.sent) == 1:
             raise asyncio.CancelledError
@@ -182,15 +184,15 @@ async def drive(router: RecordingRouter, cache: Cache, case: Input) -> Trace:
     turns = case["turns"]
     pin: Pin | None = None
     if case["mode"] == "concurrent":
-        calls = [attempt(router, row, row["request_kwargs"]) for row in turns[:2]]
+        calls = [attempt(router, row, row["request_kwargs"]) for row in turns[:_CONCURRENT_TURNS]]
         outcomes.extend(await asyncio.gather(*calls))
         key = case.get("pin_key")
         if key is None:
             raise ValueError("concurrent turns need a pin key")
         pin = await cache.async_get_cache(key=key)
-        if pin is None or len(router.sent) != 2:
+        if pin is None or len(router.sent) != _CONCURRENT_TURNS:
             raise ValueError("the overlapping calls must establish a shared pin")
-        turns = turns[2:]
+        turns = turns[_CONCURRENT_TURNS:]
     for turn in turns:
         kwargs = turn["request_kwargs"]
         if case["mode"] == "attempts" and outcomes:
@@ -203,5 +205,5 @@ def run(input_value: Input) -> Trace:
     router = RecordingRouter(model_list=input_value["model_list"])
     router.sent = []
     router.cancel_first = input_value["mode"] == "cancel_first"
-    router.barrier = asyncio.Barrier(2) if input_value["mode"] == "concurrent" else None
+    router.barrier = asyncio.Barrier(_CONCURRENT_TURNS) if input_value["mode"] == "concurrent" else None
     return asyncio.run(drive(router, router.cache, input_value))
