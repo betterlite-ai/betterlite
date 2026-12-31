@@ -125,8 +125,7 @@ pub fn into_call_error(
     call_error.sent_body = sent.map(Box::new);
     call_error
 }
-// openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON.
-// The second part is the type, param and code openai.APIError reads off that body; its message stays out, so the class message stays the one dispatch builds.
+// openai's _make_status_error body as sent, and the type, param and code openai.APIError reads off it without its message
 #[must_use]
 pub fn answer_body(bytes: &[u8]) -> Option<(Json, Option<RawExceptionBody>)> {
     let text = std::str::from_utf8(bytes).ok()?;
