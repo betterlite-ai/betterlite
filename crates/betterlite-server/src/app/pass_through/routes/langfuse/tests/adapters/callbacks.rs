@@ -25,7 +25,8 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tracing::subscriber::set_default;
+use tokio::runtime::Builder;
+use tracing::subscriber::with_default;
 
 use super::super::super::adapters::{CallbackError, CallbackVarsAdapter, LoggingSettings};
 use super::super::super::callbacks::variables;
@@ -137,7 +138,7 @@ async fn callback_source_precedence(#[case] data: &str, #[case] expected: Option
     assert_eq!(
         vars.as_ref()
             .and_then(|values| values.get("langfuse_public_key"))
-            .map(|value| value.expose_secret()),
+            .map(SecretString::expose_secret),
         expected
     );
 }
@@ -258,8 +259,8 @@ impl ManagerSecretReader for TeamVault {
     }
 }
 
-#[tokio::test]
-async fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
+#[test]
+fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let literal = "PRIVATE_KEY_NOT_IN_VAULT";
     let config = loaded(&format!(
         "litellm_settings:
@@ -276,13 +277,15 @@ async fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    let probe = {
-        let _traced = set_default(subscriber);
-        let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let probe = with_default(subscriber, || {
+        let vars = runtime
+            .block_on(adapter.callback_vars(&auth(TEAM_KEY)))
+            .unwrap();
         assert_eq!(vars["langfuse_public_key"].expose_secret(), "pk-blue");
         assert_eq!(vars["langfuse_secret_key"].expose_secret(), literal);
-        secrets.get_secret("PROBE").await.unwrap()
-    };
+        runtime.block_on(secrets.get_secret("PROBE")).unwrap()
+    });
     assert!(probe.is_none());
     let records = fs::read_to_string(log.path()).unwrap();
     assert!(records.contains("key=PROBE"));

@@ -441,9 +441,11 @@ async fn oidc_github_invalid_document_is_an_error(#[case] body: &str) {
 }
 
 // Keep synchronous file setup and TempDir cleanup outside the single worker.
-fn read_file_reference(environment: &BTreeMap<String, String>, name: &str) -> SecretResult {
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(base_lookup().get_secret(environment, name, None))
+fn file_runtime() -> Runtime {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a current-thread runtime for OIDC file reads")
 }
 
 #[test]
@@ -455,7 +457,8 @@ fn oidc_azure_reads_the_federated_token_file_outside_the_allowlist() {
         "AZURE_FEDERATED_TOKEN_FILE",
         path.to_str().expect("a UTF-8 path"),
     )]);
-    let value = read_file_reference(&environment, "oidc/azure/audience")
+    let value = file_runtime()
+        .block_on(base_lookup().get_secret(&environment, "oidc/azure/audience", None))
         .expect("the Azure file provider should succeed");
     assert_eq!(
         text_value(value.as_ref()).as_deref(),
@@ -528,8 +531,9 @@ fn oidc_file_reads_a_path_inside_the_allowed_directories() {
         directory.path().to_str().expect("a UTF-8 path"),
     )]);
     let secret_name = format!("oidc/file/{}", path.to_str().expect("a UTF-8 path"));
-    let value =
-        read_file_reference(&environment, &secret_name).expect("the file provider should succeed");
+    let value = file_runtime()
+        .block_on(base_lookup().get_secret(&environment, &secret_name, None))
+        .expect("the file provider should succeed");
     assert_eq!(text_value(value.as_ref()).as_deref(), Some("file-token"));
 }
 
@@ -544,7 +548,8 @@ fn oidc_file_outside_the_allowed_directories_is_an_error() {
         allowed.path().to_str().expect("a UTF-8 path"),
     )]);
     let secret_name = format!("oidc/file/{}", path.to_str().expect("a UTF-8 path"));
-    let error = read_file_reference(&environment, &secret_name)
+    let error = file_runtime()
+        .block_on(base_lookup().get_secret(&environment, &secret_name, None))
         .expect_err("a path outside the allowlist is an error");
     assert!(
         error
@@ -581,7 +586,8 @@ fn oidc_env_path_reads_the_file_named_by_the_variable() {
     let path = directory.path().join("token-file");
     fs::write(&path, "path-token").expect("the token file");
     let environment = environment(&[("OIDC_TOKEN_FILE", path.to_str().expect("a UTF-8 path"))]);
-    let value = read_file_reference(&environment, "oidc/env_path/OIDC_TOKEN_FILE")
+    let value = file_runtime()
+        .block_on(base_lookup().get_secret(&environment, "oidc/env_path/OIDC_TOKEN_FILE", None))
         .expect("the env_path provider should succeed");
     assert_eq!(text_value(value.as_ref()).as_deref(), Some("path-token"));
 }
@@ -652,7 +658,8 @@ fn an_oidc_file_token_reads_on_a_current_thread_runtime() {
         directory.path().to_str().expect("a UTF-8 path"),
     )]);
     let secret_name = format!("oidc/file/{}", path.to_str().expect("a UTF-8 path"));
-    let value = read_file_reference(&environment, &secret_name)
+    let value = file_runtime()
+        .block_on(base_lookup().get_secret(&environment, &secret_name, None))
         .expect("the file provider should succeed on one thread");
     assert_eq!(
         text_value(value.as_ref()).as_deref(),
@@ -677,7 +684,9 @@ fn oidc_file_rejects_a_symlink_escaping_the_allowed_directory() {
         allowed.to_str().unwrap(),
     )]);
     let reference = format!("os.environ/oidc/file/{}", link.display());
-    let error = read_file_reference(&env, &reference).unwrap_err();
+    let error = file_runtime()
+        .block_on(base_lookup().get_secret(&env, &reference, None))
+        .unwrap_err();
     assert!(
         error
             .to_string()

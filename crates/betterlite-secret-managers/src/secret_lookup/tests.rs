@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 
 use crate::custom_interface::{
     CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretFuture,
@@ -21,7 +21,7 @@ use crate::secret_contracts::SecretFuture;
 use crate::secret_lookup::SecretValue;
 use crate::secret_lookup::manager::{ManagerState, SharedManager};
 use crate::secret_lookup::ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse};
-use crate::secret_lookup::{ManagerSource, SecretLookup, SecretRequest, SecretResult, TokenScope};
+use crate::secret_lookup::{ManagerSource, SecretLookup, SecretRequest, TokenScope};
 use crate::secret_read_dispatch::SecretManagerClient;
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
