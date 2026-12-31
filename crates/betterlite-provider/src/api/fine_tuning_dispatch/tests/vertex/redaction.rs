@@ -249,8 +249,10 @@ fn vertex_keeps_the_prefix_of_non_secret_binary_content() {
 #[case::decoded_query(b"/callback#https://user:private&part%3Fx&more@login.example/")]
 #[case::decoded_at_sign(b"/callback#https://user:private&part%40x&more@login.example/")]
 fn vertex_keeps_masking_a_password_with_a_decoded_boundary_between_ampersands(#[case] text: &[u8]) {
-    let masked = masked_content(text);
-    assert!(!String::from_utf8(masked).unwrap().contains("private"));
+    let masked = String::from_utf8(masked_content(text)).unwrap();
+    for leaked in ["private", "part", "more"] {
+        assert!(!masked.contains(leaked), "{leaked} leaked in {masked}");
+    }
 }
 
 #[test]

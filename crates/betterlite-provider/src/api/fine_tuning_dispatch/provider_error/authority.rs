@@ -55,19 +55,13 @@ pub(super) fn safe_assignment(name: &str, value: &str) -> bool {
         && !layers(name).any(|part| in_authority(&part) || has_userinfo(&part))
 }
 
-// A literal ampersand may also belong to a nested password. Look only up to the next literal URL boundary.
-fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &'text str)> {
-    let mut end = input.len().checked_sub(rest.len())?;
+// Offset of the end of the first field that closes the user information, up to the next literal boundary.
+fn closing_piece(rest: &str, closes: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut end = 0_usize;
     for piece in rest.split('&') {
         end = end.checked_add(piece.len())?;
-        // An encoded separator in a later field may still be the end of the user information.
-        if layers(piece).any(|part| {
-            part.split(BOUNDARIES)
-                .next()
-                .unwrap_or_default()
-                .contains('@')
-        }) {
-            return input.split_at_checked(end);
+        if closes(piece) {
+            return Some(end);
         }
         // Only a literal boundary ends the password. A decoded one belongs to it.
         if piece.contains(BOUNDARIES) {
@@ -76,6 +70,30 @@ fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &
         end = end.checked_add(1)?;
     }
     None
+}
+
+// A literal ampersand may also belong to a nested password. The raw userinfo runs to the last literal at-sign
+// before a boundary, so an encoded one counts only when no literal one closes it.
+fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &'text str)> {
+    let start = input.len().checked_sub(rest.len())?;
+    let offset = closing_piece(rest, |piece| {
+        piece
+            .split(BOUNDARIES)
+            .next()
+            .unwrap_or_default()
+            .contains('@')
+    })
+    .or_else(|| {
+        closing_piece(rest, |piece| {
+            layers(piece).any(|part| {
+                part.split(BOUNDARIES)
+                    .next()
+                    .unwrap_or_default()
+                    .contains('@')
+            })
+        })
+    })?;
+    input.split_at_checked(start.checked_add(offset)?)
 }
 
 pub(super) struct QueryFields<'text>(pub(super) Option<&'text str>);
