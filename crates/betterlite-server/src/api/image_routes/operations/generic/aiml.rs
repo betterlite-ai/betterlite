@@ -1,11 +1,11 @@
-use betterlite_config::sections::compatible_image_credentials::{Host, Settings};
-use betterlite_core::api::image_generation_call::error::value_failure;
+use betterlite_config::sections::compatible_image_credentials::Host;
+use betterlite_core::api::image_generation_call::error::{provider_failure, value_failure};
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
 use betterlite_openai::compatible_image_hosts::credentials::{complete_url, validate_environment};
 use betterlite_openai::compatible_image_hosts::error::{
-    CompatibleImageReplyError, ImageOptionError,
+    CompatibleImageReplyError, ImageCredentialError, ImageOptionError,
 };
 use betterlite_openai::compatible_image_hosts::options::{request_body, supported_params};
 use betterlite_openai::compatible_image_hosts::reply::decode_compatible_image_reply;
@@ -14,12 +14,9 @@ use betterlite_provider::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
-use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, configured_secret};
-
-const API_KEY_SECRETS: [&str; 2] = ["AIML_API_KEY", "AIMLAPI_KEY"];
+use super::super::seam::{RouteImageOperations, text_param};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum AimlCallError {
@@ -33,7 +30,7 @@ pub(super) enum AimlCallError {
 
 // AimlImageGenerationConfig behind B2450's handler, with the Bearer and Content-Type headers its key check built before the handler ran
 pub(super) struct AimlGeneration {
-    settings: Settings,
+    url: String,
     auth: ImageHeaders,
 }
 
@@ -58,8 +55,8 @@ impl BaseImageGenerationConfig for AimlGeneration {
         optional_params
     }
 
-    fn get_complete_url(&self, request: ImageUrlRequest<'_>) -> String {
-        complete_url(Host::Aiml, &self.settings, request.api_base)
+    fn get_complete_url(&self, _request: ImageUrlRequest<'_>) -> String {
+        self.url.clone()
     }
 
     fn validate_environment(&self, request: ImageEnvironment<'_>) -> ImageHeaders {
@@ -100,32 +97,29 @@ pub(super) async fn resolved_config(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<AimlGeneration, Box<RawException>> {
-    let own_key = request
-        .api_key
-        .filter(|key| !key.expose_secret().is_empty());
-    let secret_key = configured_secret(
-        operations,
-        own_key.is_none(),
-        &API_KEY_SECRETS,
-        request.model,
-        request.provider,
-    );
-    let settings = Settings {
-        // get_llm_provider already answered api_base, AIML_API_BASE or AIML's default, so the config never reads the base again
-        aiml_api_base: None,
-        aiml_api_key: secret_key.await?,
-        cometapi_api_base: None,
-        cometapi_api_key: None,
-    };
-    let auth = validate_environment(Host::Aiml, &settings, own_key, &ImageHeaders::new()).map_err(
-        |missing| {
-            let message = missing.to_string();
-            Box::new(value_failure(
+    let secrets = &operations.calls.generation.secrets;
+    let failure = |error: ImageCredentialError| {
+        let message = error.to_string();
+        Box::new(match error {
+            ImageCredentialError::Secret { .. } => provider_failure(
+                500,
                 &message,
-                request.model,
-                Some(request.provider),
-            ))
-        },
-    )?;
-    Ok(AimlGeneration { settings, auth })
+                request.model.unwrap_or_default(),
+                request.provider,
+                "Exception",
+            ),
+            ImageCredentialError::MissingAimlKey | ImageCredentialError::MissingCometApiKey => {
+                value_failure(&message, request.model, Some(request.provider))
+            }
+        })
+    };
+    let auth = validate_environment(Host::Aiml, secrets, request.api_key, &ImageHeaders::new())
+        .await
+        .map_err(failure)?;
+    // The sync handler takes its ImageUrlRequest base from this same parameter.
+    let api_base = text_param(request.litellm_params, "api_base");
+    let url = complete_url(Host::Aiml, secrets, api_base)
+        .await
+        .map_err(failure)?;
+    Ok(AimlGeneration { url, auth })
 }

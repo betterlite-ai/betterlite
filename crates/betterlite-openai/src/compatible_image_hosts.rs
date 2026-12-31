@@ -7,6 +7,9 @@ mod tests;
 
 use betterlite_config::sections::compatible_image_credentials::Host;
 
+pub const AIML_DEFAULT_API_BASE: &str = "https://api.aimlapi.com";
+pub const COMETAPI_DEFAULT_API_BASE: &str = "https://api.cometapi.com";
+
 #[must_use]
 pub const fn host_provider(host: Host) -> &'static str {
     match host {

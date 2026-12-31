@@ -3633,6 +3633,7 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-provider",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "chrono",

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::compatible_image_credentials::{Host, Settings};
+use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_openai::api::image_contracts::records::{
     ImageData, ImageHeaders, ImageHttpResponse, ImageParams, ImageResponse,
@@ -12,9 +11,13 @@ use betterlite_openai::compatible_image_hosts::options::{
 };
 use betterlite_openai::compatible_image_hosts::pricing::{ImageBilling, compatible_image_cost};
 use betterlite_openai::compatible_image_hosts::reply::decode_compatible_image_reply;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -81,7 +84,13 @@ impl Helper for Op {
                 Ok(Value::Array(options.iter().map(options_value).collect()))
             }
             Input::Request { requests } => {
-                Ok(Value::Array(requests.iter().map(request_value).collect()))
+                let runtime = Builder::new_current_thread().build()?;
+                Ok(Value::Array(
+                    requests
+                        .iter()
+                        .map(|call| request_value(&runtime, call))
+                        .collect(),
+                ))
             }
             Input::Price { prices } => Ok(Value::Array(prices.iter().map(price_value).collect())),
         }
@@ -107,8 +116,8 @@ fn options_value(call: &OptionsCall) -> Value {
     }
 }
 
-fn request_value(call: &RequestCall) -> Value {
-    let Some((url, headers, body)) = prepared_request(call) else {
+fn request_value(runtime: &Runtime, call: &RequestCall) -> Value {
+    let Some((url, headers, body)) = prepared_request(runtime, call) else {
         return json!({"ok": false, "status": null, "value": null});
     };
     let reply = ImageHttpResponse {
@@ -137,18 +146,26 @@ fn request_value(call: &RequestCall) -> Value {
     }
 }
 
-fn prepared_request(call: &RequestCall) -> Option<(String, ImageHeaders, ImageParams)> {
-    let Ok(config) = (ConfigLoader {
-        lookup: call.env.clone(),
-    })
-    .load("") else {
-        return None;
+fn prepared_request(
+    runtime: &Runtime,
+    call: &RequestCall,
+) -> Option<(String, ImageHeaders, ImageParams)> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(Mutex::new(call.env.clone())),
     };
-    let settings: Settings = config.sections.compatible_image_credentials;
-    let url = complete_url(call.host, &settings, call.api_base.as_deref());
     let key = call.api_key.as_deref().map(SecretString::from);
-    let headers =
-        validate_environment(call.host, &settings, key.as_ref(), &ImageHeaders::new()).ok()?;
+    let headers = runtime
+        .block_on(validate_environment(
+            call.host,
+            &secrets,
+            key.as_ref(),
+            &ImageHeaders::new(),
+        ))
+        .ok()?;
+    let url = runtime
+        .block_on(complete_url(call.host, &secrets, call.api_base.as_deref()))
+        .ok()?;
     let body = request_body(call.host, &call.model, &call.prompt, &call.optional_params).ok()?;
     Some((url, headers, body))
 }
