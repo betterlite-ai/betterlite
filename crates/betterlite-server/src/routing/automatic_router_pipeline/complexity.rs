@@ -9,7 +9,7 @@ use betterlite_logging::datadog_llm_obs::values::mapping_field;
 use betterlite_models::decisions::Json;
 use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::complexity::{
-    ComplexityCall, ComplexityPorts, decide, placement,
+    ComplexityCall, ComplexityPorts, ResolveItem, decide, placement,
 };
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
@@ -29,7 +29,8 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::{
-    Attempt, RouterRouteEmbedder, ServerHook, baseline, caller_request, failure, internal, messages,
+    Attempt, RouterRouteEmbedder, ServerHook, Surface, baseline, caller_request, failure, internal,
+    messages,
 };
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
@@ -174,6 +175,16 @@ fn cache_settings(
 }
 
 impl Attempt<'_> {
+    fn observations(&self, kwargs: &JsonMap) -> Result<Observations<'_>, ErrorClass> {
+        Ok(Observations {
+            caller: caller_context(&caller_request(kwargs), self.privacy).map_err(internal)?,
+            compaction: Some(self.service),
+            translations: None,
+            encrypted_task: None,
+            deadline: Some(self.service.deadline),
+        })
+    }
+
     async fn classify(
         &self,
         call: HookCall<'_>,
@@ -182,13 +193,7 @@ impl Attempt<'_> {
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
         let resolved = messages::resolve(self.service, &call).await?;
         let kwargs = &*call.request_kwargs;
-        let observations = Observations {
-            caller: caller_context(&caller_request(kwargs), self.privacy).map_err(internal)?,
-            compaction: Some(self.service),
-            translations: None,
-            encrypted_task: None,
-            deadline: Some(self.service.deadline),
-        };
+        let observations = self.observations(kwargs)?;
         let body = mapping_field(kwargs, "proxy_server_request")
             .and_then(|proxy| mapping_field(proxy, "body"));
         let field = |key: &str| body.and_then(|payload| payload.get(key)).cloned();
@@ -211,10 +216,13 @@ impl Attempt<'_> {
             },
             request_kwargs: call.request_kwargs,
         };
+        let resolve = |item: &Json| messages::item(self.service, item);
         let mut random = self.random.lock().await;
         let turn = ComplexityCall {
             request,
-            observations: &observations,
+            observations,
+            resolve_item: (self.service.surface == Surface::Responses)
+                .then_some::<&ResolveItem<'_>>(&resolve),
             random: *random,
         };
         Box::pin(decide(strategy, ports, turn))

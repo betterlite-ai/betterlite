@@ -1,5 +1,5 @@
 use std::future::pending;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -12,6 +12,9 @@ use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::llm_classifier::call::{
+    ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
+};
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_predicates::JsonMap;
 use chrono::{DateTime, Utc};
@@ -22,7 +25,7 @@ use tokio::time::{Instant, timeout};
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::{empty_config, state_for};
 use crate::routing::automatic_router_pipeline::ServerHook;
-use crate::routing::strategy_registration::start;
+use crate::routing::strategy_registration::{start, start_with_classifier};
 use crate::state::ServerState;
 
 const MODELS: &str = r#"[
@@ -172,4 +175,75 @@ async fn baseline_uses_billing_time(#[case] when: &str, #[case] expected: &str) 
         answer.routing_decision.unwrap()["savings_baseline_deployment_id"],
         Json::Text(expected.to_owned())
     );
+}
+
+#[derive(Default)]
+struct Judge(Mutex<Vec<Option<Json>>>);
+
+#[async_trait]
+impl ClassifierCompletion for Judge {
+    async fn complete(
+        &self,
+        call: &ClassifierCall,
+    ) -> Result<ClassifierReply, ClassifierCallError> {
+        let task = call.native.as_ref().map(|payload| {
+            assert!(payload.require_encrypted_task_support);
+            assert!(!payload.store);
+            payload.input.last().unwrap().clone()
+        });
+        self.0.lock().unwrap().push(task);
+        Ok(ClassifierReply {
+            content: r#"{"tier":"SIMPLE"}"#.to_owned(),
+            cost: None,
+        })
+    }
+}
+
+#[rstest]
+#[case::current(true)]
+#[case::earlier(false)]
+#[tokio::test]
+async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+        {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"},"classifier_type":"llm","classifier_llm_config":{"model":"judge","timeout_ms":10000}}}},
+        {"model_name":"judge","litellm_params":{"model":"openai/gpt-4o"}},
+        {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+        {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"}}
+    ]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    let judge = Arc::new(Judge::default());
+    start_with_classifier(&state, Arc::<Judge>::clone(&judge), None)
+        .await
+        .unwrap();
+    let encrypted: Json = serde_json::from_str(
+        r#"{"type":"agent_message","content":[
+        {"type":"input_text","text":"Investigate this issue."},
+        {"type":"encrypted_content","encrypted_content":"opaque"}
+    ]}"#,
+    )
+    .unwrap();
+    let mut items = vec![encrypted.clone()];
+    if !current {
+        items.push(
+            serde_json::from_str(r#"{"role":"user","content":"Explain the answer."}"#).unwrap(),
+        );
+    }
+    let input = Json::List(items);
+    let answer = route(
+        &state,
+        Surface::Responses,
+        None,
+        Some(&input),
+        &Health(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.model, "fast");
+    assert_eq!(*judge.0.lock().unwrap(), [current.then_some(encrypted)]);
 }

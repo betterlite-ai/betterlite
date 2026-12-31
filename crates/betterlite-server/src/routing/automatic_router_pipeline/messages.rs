@@ -3,14 +3,19 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_input_messages::InputRequest;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::complexity_pipeline::PipelineError;
 use betterlite_router::router_predicates::JsonMap;
+use serde::de::Error as _;
 
 use super::{ServerHook, Surface, failure, internal};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routing::classifier_context::{anthropic_messages, responses_messages};
+use crate::routing::classifier_context::{
+    RequestMessagesError, anthropic_messages, responses_messages,
+};
 use crate::routing::semantic_router::CallerRequest;
 
 pub(super) fn caller_request(fields: &JsonMap) -> CallerRequest<'_> {
@@ -35,12 +40,6 @@ pub(super) async fn resolve(
         Surface::Chat => return transcode(messages).map_err(internal),
         Surface::Responses if !messages.is_empty() => return transcode(messages).map_err(internal),
         Surface::Responses => {
-            let state = service.state;
-            let cache = caller_tool_calls(
-                &state.shared.tool_calls,
-                state.config.general_settings.master_key.is_some(),
-                service.caller,
-            );
             let input = InputRequest {
                 input: call.input.or_else(|| kwargs.get("input")).cloned(),
                 instructions: kwargs
@@ -48,7 +47,7 @@ pub(super) async fn resolve(
                     .and_then(as_text)
                     .map(str::to_owned),
             };
-            responses_messages(&input, false, ApiLimits::default(), &cache)
+            responses(service, &input)
         }
         Surface::Messages => {
             let mut fields: Object = transcode(kwargs).map_err(internal)?;
@@ -60,4 +59,27 @@ pub(super) async fn resolve(
         }
     }
     .map_err(|error| failure(400, error.to_string()))
+}
+
+fn responses(
+    service: &ServerHook<'_>,
+    input: &InputRequest,
+) -> Result<Vec<ChatMessage>, RequestMessagesError> {
+    let state = service.state;
+    let cache = caller_tool_calls(
+        &state.shared.tool_calls,
+        state.config.general_settings.master_key.is_some(),
+        service.caller,
+    );
+
+    responses_messages(input, false, ApiLimits::default(), &cache)
+}
+
+pub(super) fn item(service: &ServerHook<'_>, item: &Json) -> Result<Vec<Json>, PipelineError> {
+    let input = InputRequest {
+        input: Some(Json::List(vec![item.clone()])),
+        instructions: None,
+    };
+    let messages = responses(service, &input).map_err(serde_json::Error::custom)?;
+    Ok(transcode(&messages).map_err(serde_json::Error::custom)?)
 }

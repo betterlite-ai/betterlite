@@ -58,7 +58,8 @@ async fn automatic_router_pipeline_behaviors(
     let mut kwargs = JsonMap::new();
     let call = ComplexityCall {
         request: first_turn(&body, &mut kwargs),
-        observations: &Observations::default(),
+        observations: Observations::default(),
+        resolve_item: None,
         random: &mut StdRng::seed_from_u64(42),
     };
     let decision = decide(strategy, &ports, call).await.unwrap().unwrap();
