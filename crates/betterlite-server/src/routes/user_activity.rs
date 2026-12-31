@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::routes::team_activity::routed::activity_repository;
+use crate::routes::team_activity::routed::read_activity;
 use axum::extract::{Extension, RawQuery};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -29,7 +29,6 @@ use betterlite_server_management::user_activity::query::{self, QueryIssue, UserA
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
     DailyActivityPageRequest, EntityMetadataFuture, EntityMetadataResolver, PageCallbacks,
-    get_daily_activity,
 };
 use betterlite_server_spend::daily_activity::pages::record::DailySpendRecord;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
@@ -151,14 +150,13 @@ impl UserActivityPages for SpendPages {
             .clone()
             .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(database.clone())));
         async move {
-            let repository = activity_repository(&stores);
             let users = Arc::new(PageUsers {
                 stores,
                 failure: Mutex::new(None),
             });
             let resolve = Arc::clone(&users).resolver();
             let daily_args = page_request(request, &resolve);
-            let page = get_daily_activity(&repository, &daily_args)
+            let page = read_activity(&users.stores, &daily_args)
                 .await
                 .map_err(page_failure)?;
             let failure = users

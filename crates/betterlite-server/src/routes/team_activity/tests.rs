@@ -11,12 +11,18 @@ use axum::{Extension, Router};
 use betterlite_analytics::canonical_date::InvalidDateRange;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
+use betterlite_db::daily_activity_contracts::{DailyActivityProxyReads as _, KeyMetadataRow};
+use betterlite_db::daily_activity_repository::DailyActivityRepository;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use betterlite_server_management::team_activity::scope::{ApiKeyFilter, TeamDailyActivityScope};
 use betterlite_server_management::team_request_contracts::spend::TeamUserSpendResponse;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
+use chrono::Utc;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -25,7 +31,7 @@ use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use crate::routes::{customer_read, organization_activity, tag_reads, user_activity};
 use crate::state::ServerState;
 
-use super::routed::activity_repository;
+use super::routed::Recovery;
 use super::{
     DailyActivityQuery, SpendByUserParams, TeamActivityState, caller_auth, daily_page,
     daily_page_request, pages_error, routes, scope_ids, team_daily_activity, team_spend_by_user,
@@ -374,21 +380,53 @@ async fn replica_page_recovers_alias_and_owner_on_writer(
 }
 
 #[tokio::test]
+async fn resolved_key_fields_and_tags_survive_daily_recovery() {
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let recovery = Recovery {
+        stores: &stores,
+        history: SpendLogHistory::default(),
+    };
+    let key = "stored".to_owned();
+    let row = KeyMetadataRow {
+        api_key: key.clone(),
+        key_alias: Some("alias".to_owned()),
+        team_id: Some("team".to_owned()),
+        user_id: Some("user".to_owned()),
+        user_email: Some("user@example.org".to_owned()),
+        key_exists: true,
+        tags: vec!["tag".to_owned()],
+    };
+    let resolved = BTreeMap::from([(key.clone(), row)]);
+    let result = recovery
+        .recover_key_metadata(resolved.clone(), &BTreeSet::from([key]), None)
+        .await;
+    assert_eq!(result, resolved);
+}
+
+const TOKEN_HISTORY: &str = r#"
+    INSERT INTO "LiteLLM_UserTable" (user_id, user_email) VALUES ('member', 'SIDE@example.org');
+    INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, metadata)
+    VALUES ('token', 'SIDE-alias', '{"tags":["active"]}');
+    INSERT INTO "LiteLLM_DeletedVerificationToken" (id, token, user_id, key_alias)
+    VALUES ('old', 'deleted', '', 'SIDE-old');
+    INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, updated_at)
+    VALUES ('active', 'wrong', '2026-07-01', 'token', '', NOW()),
+           ('old', 'SIDE-owner', '2026-07-01', 'deleted', '', NOW()),
+           ('cli', 'wrong', '2026-07-01', 'cli-session-member', '', NOW());
+"#;
+
+#[tokio::test]
 async fn token_and_session_recovery_follow_live_reader_health() {
     let pair = ReplicaPair::open().await;
-    pair.seed(
-        r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email) VALUES ('member', 'SIDE@example.org');
-           INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, metadata)
-           VALUES ('token', 'SIDE-alias', '{"tags":["active"]}');
-           INSERT INTO "LiteLLM_DeletedVerificationToken" (id, token, user_id, key_alias)
-           VALUES ('old', 'deleted', '', 'SIDE-old');
-           INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, updated_at)
-           VALUES ('active', 'wrong', '2026-07-01', 'token', '', NOW()),
-                  ('old', 'SIDE-owner', '2026-07-01', 'deleted', '', NOW()),
-                  ('cli', 'wrong', '2026-07-01', 'cli-session-member', '', NOW())"#,
-    )
-    .await;
-    let repository = activity_repository(&pair.stores);
+    pair.seed(TOKEN_HISTORY).await;
+    let repository = DailyActivityRepository {
+        database: pair.stores.clone(),
+        proxy_reads: Recovery {
+            stores: &pair.stores,
+            history: SpendLogHistory::default(),
+        },
+        clock: Utc::now,
+    };
     let digest = hash_token("token");
     let session = "cli-session-member";
     let keys = BTreeSet::from(["token", session, digest.as_str(), "deleted"].map(str::to_owned));

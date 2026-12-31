@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use crate::routes::team_activity::routed::{SpendRepository, activity_repository};
+use crate::routes::team_activity::routed::read_activity;
 use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_analytics::daily_metrics::DailySpendPage;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_server_management::customer_read::error::{
     CustomerActivityError, CustomerReadError,
@@ -24,7 +25,7 @@ use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::metadata::EntityMetadata;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, PageCallbacks,
 };
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use indexmap::IndexMap;
@@ -145,10 +146,7 @@ async fn daily_activity_response(
     let Some(stores) = state.database.as_ref() else {
         return activity_error(&CustomerActivityError::DatabaseNotConnected);
     };
-    let repository = activity_repository(stores);
-    let activity = SpendCustomerActivity {
-        repository: &repository,
-    };
+    let activity = SpendCustomerActivity { stores };
     let read_store = PostgresCustomerReadStore {
         store: stores.read_target(),
     };
@@ -159,7 +157,7 @@ async fn daily_activity_response(
 }
 
 struct SpendCustomerActivity<'db> {
-    repository: &'db SpendRepository,
+    stores: &'db RoutedStores,
 }
 
 impl CustomerDailyActivityService for SpendCustomerActivity<'_> {
@@ -167,13 +165,13 @@ impl CustomerDailyActivityService for SpendCustomerActivity<'_> {
         &self,
         request: CustomerDailyActivityRequest,
     ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send {
-        spend_customer_page(self.repository, request)
+        spend_customer_page(self.stores, request)
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
 async fn spend_customer_page(
-    repository: &SpendRepository,
+    stores: &RoutedStores,
     request: CustomerDailyActivityRequest,
 ) -> Result<DailySpendPage, DailyActivityFailure> {
     let entity_metadata = customer_metadata(&request.entity_metadata);
@@ -193,7 +191,7 @@ async fn spend_customer_page(
         entity_metadata: Some(&entity_metadata),
         callbacks: PageCallbacks::default(),
     };
-    get_daily_activity(repository, &page_request)
+    read_activity(stores, &page_request)
         .await
         .map_err(|error| pages_failure(&error))
 }

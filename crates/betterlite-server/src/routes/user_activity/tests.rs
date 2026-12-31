@@ -5,15 +5,17 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_analytics::daily_metrics::DailySpendPage;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::user_activity::pages::UserActivityPageRequest;
-use betterlite_server_spend::daily_activity::pages::read::get_daily_activity;
+use betterlite_server_spend::daily_activity::pages::read::EntityMetadataResolver;
 use betterlite_server_spend::daily_activity::pages::record::DailySpendRecord;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth_context::testing::master_caller;
-use crate::routes::team_activity::routed::activity_repository;
+use crate::routes::team_activity::routed::read_activity;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 
 use super::{PageUsers, page_request, routes};
@@ -32,7 +34,6 @@ const USERS: &str = r#"
 async fn user_metadata_checks_health_after_daily_rows(#[case] degrade: bool, #[case] side: &str) {
     let pair = ReplicaPair::open().await;
     pair.seed(USERS).await;
-    let repository = activity_repository(&pair.stores);
     let users = Arc::new(PageUsers {
         stores: pair.stores.clone(),
         failure: Mutex::new(None),
@@ -50,11 +51,7 @@ async fn user_metadata_checks_health_after_daily_rows(#[case] degrade: bool, #[c
         }
         lookup(records)
     };
-    let query = user_page();
-    let request = page_request(&query, &resolve);
-    let page = Box::pin(get_daily_activity(&repository, &request))
-        .await
-        .unwrap();
+    let page = user_page(&pair.stores, &resolve).await;
     assert!(users.failure.lock().unwrap().is_none());
     let fields = &page.results[0].breakdown.entities["user"].metadata;
     assert_eq!(
@@ -65,8 +62,8 @@ async fn user_metadata_checks_health_after_daily_rows(#[case] degrade: bool, #[c
     pair.close().await;
 }
 
-fn user_page() -> UserActivityPageRequest {
-    UserActivityPageRequest {
+async fn user_page(stores: &RoutedStores, resolve: &EntityMetadataResolver) -> DailySpendPage {
+    let query = UserActivityPageRequest {
         entity_ids: None,
         start_date: "2026-08-01".to_owned(),
         end_date: "2026-08-01".to_owned(),
@@ -76,7 +73,9 @@ fn user_page() -> UserActivityPageRequest {
         page_size: 10,
         timezone_offset_minutes: None,
         include_current_utc_day: false,
-    }
+    };
+    let request = page_request(&query, resolve);
+    Box::pin(read_activity(stores, &request)).await.unwrap()
 }
 
 #[tokio::test]

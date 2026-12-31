@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use self::routed::activity_repository;
+use self::routed::read_activity;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Query, State};
@@ -22,7 +22,7 @@ use betterlite_server_management::team_activity::scope::{
 use betterlite_server_management::team_activity::spend::team_user_spend_response;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, PageCallbacks,
 };
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Deserialize;
@@ -134,11 +134,8 @@ async fn daily_page(
         },
     )
     .await?;
-    let repository = activity_repository(stores);
     let request = daily_page_request(&scope, query);
-    get_daily_activity(&repository, &request)
-        .await
-        .map_err(pages_error)
+    read_activity(stores, &request).await.map_err(pages_error)
 }
 
 fn daily_page_request<'page>(

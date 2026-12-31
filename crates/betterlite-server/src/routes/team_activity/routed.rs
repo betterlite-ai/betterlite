@@ -1,42 +1,48 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::{
     DailyActivityProxyReads, KeyMetadataRow, SpendLogsWindow,
 };
 use betterlite_db::daily_activity_repository::DailyActivityRepository;
+use betterlite_db::daily_activity_repository::database::recover_token_digests;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::key_attribution::history::window::HistoryWindow;
 use betterlite_db::key_attribution::metadata::KeyMetadata;
 use betterlite_db::key_attribution::recovery::{
     attach_user_details, recover_cli_session_keys, recover_daily_spend_owners,
-    recover_double_hashed_keys,
 };
 use betterlite_db::key_attribution::rows::unresolved_digests;
+use betterlite_server_spend::daily_activity::pages::error::PagesError;
+use betterlite_server_spend::daily_activity::pages::read::{
+    DailyActivityPageRequest, get_daily_activity,
+};
 use chrono::{DateTime, Utc};
 
-pub(crate) type SpendRepository =
-    DailyActivityRepository<RoutedStores, Recovery, fn() -> DateTime<Utc>>;
-
-pub(crate) struct Recovery {
-    stores: RoutedStores,
-    history: SpendLogHistory,
+pub(super) struct Recovery<'db> {
+    pub(super) stores: &'db RoutedStores,
+    pub(super) history: SpendLogHistory,
 }
 
-pub(crate) fn activity_repository(stores: &RoutedStores) -> SpendRepository {
-    SpendRepository {
+pub(crate) async fn read_activity(
+    stores: &RoutedStores,
+    request: &DailyActivityPageRequest<'_>,
+) -> Result<DailySpendPage, PagesError> {
+    let repository = DailyActivityRepository {
         database: stores.clone(),
         proxy_reads: Recovery {
-            stores: stores.clone(),
+            stores,
             history: SpendLogHistory::default(),
         },
         clock: Utc::now,
-    }
+    };
+    get_daily_activity(&repository, request).await
 }
 
 type Evidence = BTreeMap<String, KeyMetadata>;
 
-impl DailyActivityProxyReads for Recovery {
+impl DailyActivityProxyReads for Recovery<'_> {
     async fn recover_key_metadata(
         &self,
         mut resolved: BTreeMap<String, KeyMetadataRow>,
@@ -44,14 +50,14 @@ impl DailyActivityProxyReads for Recovery {
         window: Option<SpendLogsWindow>,
     ) -> BTreeMap<String, KeyMetadataRow> {
         let mut evidence = Evidence::new();
-        for (key, row) in &resolved {
+        for (key, row) in &mut resolved {
             evidence.insert(
                 key.clone(),
                 KeyMetadata {
-                    key_alias: row.key_alias.clone(),
-                    team_id: row.team_id.clone(),
-                    user_id: row.user_id.clone(),
-                    user_email: row.user_email.clone(),
+                    key_alias: row.key_alias.take(),
+                    team_id: row.team_id.take(),
+                    user_id: row.user_id.take(),
+                    user_email: row.user_email.take(),
                     key_exists: Some(row.key_exists),
                 },
             );
@@ -82,23 +88,19 @@ impl DailyActivityProxyReads for Recovery {
     }
 }
 
-impl Recovery {
+impl Recovery<'_> {
     async fn recover_missing(
         &self,
         evidence: &mut Evidence,
         keys: &BTreeSet<String>,
         window: Option<SpendLogsWindow>,
     ) {
-        let sessions = unresolved_digests(evidence, keys);
-        match recover_cli_session_keys(self.stores.read_target(), &sessions).await {
+        let candidates = unresolved_digests(evidence, keys);
+        match recover_cli_session_keys(self.stores.read_target(), &candidates).await {
             Ok(found) => evidence.extend(found),
             Err(error) => tracing::warn!(%error, "could not recover daily session keys"),
         }
-        let hashes = unresolved_digests(evidence, keys);
-        match recover_double_hashed_keys(self.stores.read_target(), &hashes).await {
-            Ok(found) => evidence.extend(found),
-            Err(error) => tracing::warn!(%error, "could not recover daily key digests"),
-        }
+        recover_token_digests(self.stores, &candidates, evidence).await;
         // The two history queries set transaction-local timeouts, so both need the writer.
         let writer = self.stores.writer.as_ref();
         if let Some((start, end)) = window {

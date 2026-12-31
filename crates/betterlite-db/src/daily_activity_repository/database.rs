@@ -8,10 +8,14 @@ use super::rows::{DatabaseRow, RowError};
 use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use crate::daily_activity_contracts::{DailyActivityRow, SqlParameter, SqlQuery};
 use crate::database_replica::stores::RoutedStores;
+use crate::key_attribution::metadata::KeyMetadata;
+use crate::key_attribution::queries::{ACTIVE_TOKEN_DIGEST_SQL, DELETED_TOKEN_DIGEST_SQL};
+use crate::key_attribution::rows::{digest_keys, token_metadata, token_values};
 use crate::postgres_store::diagnostics::PoolFailure;
 use crate::postgres_store::errors::{DbError, backend};
 use deadpool_postgres::Client;
 use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::pin::Pin;
 use tokio_postgres::Row;
@@ -63,7 +67,7 @@ pub struct PostgresDailyActivityDatabase<'client> {
 }
 
 // A caller can lend an existing session or let each query check out its current read target.
-trait ActivitySource: Send + Sync {
+pub trait ActivitySource: Send + Sync {
     type Session: Borrow<Client> + Send + Sync;
 
     fn read_session(&self)
@@ -177,24 +181,46 @@ async fn count_daily_query(
     row.try_get::<_, i64>(0).map_err(backend)
 }
 
-fn token_rows<'database, Source>(
-    database: &'database Source,
-    tokens: &'database [String],
-    sql: &'static str,
-) -> DatabaseFuture<'database, Vec<Row>>
-where
+pub async fn recover_token_digests<Source>(
+    database: &Source,
+    keys: &BTreeSet<String>,
+    evidence: &mut BTreeMap<String, KeyMetadata>,
+) where
     Source: ActivitySource,
 {
-    Box::pin(async move {
-        if tokens.is_empty() {
-            return Ok(Vec::new());
+    let mut wanted = digest_keys(keys);
+    for sql in [ACTIVE_TOKEN_DIGEST_SQL, DELETED_TOKEN_DIGEST_SQL] {
+        // A deleted token can fill a gap, but never replace an active token.
+        wanted.retain(|key| !evidence.contains_key(key));
+        let tokens: Vec<_> = wanted.iter().map(String::as_str).collect();
+        let result = token_rows(database, &tokens, sql).await.and_then(|rows| {
+            rows.iter()
+                .map(token_values)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(backend)
+        });
+        match result {
+            Ok(rows) => evidence.extend(token_metadata(&rows, &wanted)),
+            Err(error) => tracing::warn!(%error, "could not recover daily key digests"),
         }
-        let values = tokens.to_vec();
-        let params: [&(dyn ToSql + Sync); 1] = [&values];
-        let session = database.read_session().await?;
-        let client: &Client = session.borrow();
-        client.query(sql, &params).await.map_err(backend)
-    })
+    }
+}
+
+async fn token_rows<Source, Token>(
+    database: &Source,
+    tokens: &[Token],
+    sql: &'static str,
+) -> Result<Vec<Row>, DbError<RowError>>
+where
+    Source: ActivitySource,
+    Token: ToSql + Sync,
+{
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let session = database.read_session().await?;
+    let client: &Client = session.borrow();
+    client.query(sql, &[&tokens]).await.map_err(backend)
 }
 
 fn decode_tokens(rows: &[Row]) -> Result<Vec<VerificationTokenRow>, DbError<RowError>> {

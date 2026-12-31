@@ -1,4 +1,4 @@
-use crate::routes::team_activity::routed::activity_repository;
+use crate::routes::team_activity::routed::read_activity;
 use async_trait::async_trait;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
@@ -8,7 +8,7 @@ use betterlite_server_management::tag_reads::ports::{TagDailyActivity, TagDailyA
 use betterlite_server_management::tag_reads::scope::TagApiKeyFilter;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, PageCallbacks,
 };
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 
@@ -26,9 +26,8 @@ impl TagDailyActivity for DatabaseTagDailyActivity {
         &self,
         request: TagDailyActivityRequest,
     ) -> Result<DailySpendPage, DailyActivityFailure> {
-        let repository = activity_repository(&self.stores);
         let page_request = daily_page_request(&request);
-        get_daily_activity(&repository, &page_request)
+        read_activity(&self.stores, &page_request)
             .await
             .map_err(activity_failure)
     }

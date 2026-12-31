@@ -3,17 +3,21 @@ use super::support::{PostgresRepository, insert, insert_all, repository, run, ru
 use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use crate::daily_activity_contracts::{DailyActivityScope, ExportType};
 use crate::daily_activity_repository::DailyActivityRepository;
-use crate::daily_activity_repository::database::DailyActivityDatabase as _;
+use crate::daily_activity_repository::database::{
+    ActivitySource, DailyActivityDatabase as _, recover_token_digests,
+};
+use crate::daily_activity_repository::rows::RowError;
 use crate::database_replica::availability::Availability;
 use crate::database_replica::stores::RoutedStores;
+use crate::key_user_writes::hash::hash_token;
 use crate::postgres_store::errors::DbError;
 use crate::postgres_store::session::PostgresStore;
-use deadpool_postgres::Pool;
+use deadpool_postgres::{Client, Pool};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const ROUTING_WRITER_SEED: &str = "INSERT INTO \"LiteLLM_DailyUserSpend\" (id, user_id, date, api_key, model, spend, prompt_tokens, completion_tokens, cache_read_input_tokens, api_requests, successful_requests, failed_requests, updated_at) VALUES
     ('w1', 'e1', '2026-08-01', 'k-writer', NULL, 7.0, 10, 5, 0, 1, 1, 0, NOW());
@@ -137,6 +141,118 @@ async fn raw_and_table_reads_route_to_the_reader() {
 async fn seed_pool(pool: &Pool, sql: &str) {
     let session = pool.get().await.unwrap();
     session.batch_execute(sql).await.unwrap();
+}
+
+struct FailoverAfterActive {
+    stores: RoutedStores,
+    active_checked_out: AtomicBool,
+}
+
+impl ActivitySource for FailoverAfterActive {
+    type Session = Client;
+
+    async fn read_session(&self) -> Result<Client, DbError<RowError>> {
+        if self.active_checked_out.swap(true, Ordering::SeqCst) {
+            let reader = self.stores.reader.pool.as_ref().unwrap();
+            let status = reader.status();
+            assert_eq!(status.available, status.size);
+            self.stores
+                .availability
+                .reader_unavailable
+                .store(true, Ordering::SeqCst);
+            reader.close();
+        }
+        self.stores.read_session().await
+    }
+}
+
+#[tokio::test]
+async fn deleted_digest_rechecks_health_after_the_active_query() {
+    run_pair(|writer, reader| async move {
+        seed_pool(
+            &reader,
+            r#"INSERT INTO "LiteLLM_VerificationToken" (token, key_alias)
+               VALUES ('current', 'replica-active')"#,
+        )
+        .await;
+        seed_pool(
+            &writer,
+            r#"INSERT INTO "LiteLLM_DeletedVerificationToken" (id, token, key_alias)
+               VALUES ('1', 'current', 'stale'), ('2', 'former', 'writer-deleted')"#,
+        )
+        .await;
+        let source = FailoverAfterActive {
+            stores: RoutedStores {
+                writer: Arc::new(PostgresStore { pool: Some(writer) }),
+                reader: Arc::new(PostgresStore { pool: Some(reader) }),
+                availability: Arc::new(Availability::default()),
+            },
+            active_checked_out: AtomicBool::new(false),
+        };
+        let digests = BTreeSet::from([hash_token("current"), hash_token("former")]);
+        let mut recovered = BTreeMap::new();
+        recover_token_digests(&source, &digests, &mut recovered).await;
+        assert_eq!(
+            recovered[&hash_token("current")].key_alias.as_deref(),
+            Some("replica-active")
+        );
+        assert_eq!(
+            recovered[&hash_token("former")].key_alias.as_deref(),
+            Some("writer-deleted")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resolved_and_non_digest_keys_need_no_further_checkout() {
+    run(|reader| async move {
+        seed_pool(
+            &reader,
+            r#"INSERT INTO "LiteLLM_VerificationToken" (token, key_alias)
+               VALUES ('current', 'replica-active')"#,
+        )
+        .await;
+        let source = FailoverAfterActive {
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(reader) })),
+            active_checked_out: AtomicBool::new(false),
+        };
+        let digests = BTreeSet::from([hash_token("current"), "unhashed".to_owned()]);
+        let mut recovered = BTreeMap::new();
+        recover_token_digests(&source, &digests, &mut recovered).await;
+        assert_eq!(recovered.len(), 1);
+        recover_token_digests(&source, &digests, &mut recovered).await;
+        assert!(
+            !source
+                .stores
+                .availability
+                .reader_unavailable
+                .load(Ordering::SeqCst)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn active_digest_query_failure_still_allows_deleted_evidence() {
+    run(|pool| async move {
+        seed_pool(
+            &pool,
+            r#"ALTER TABLE "LiteLLM_VerificationToken" RENAME TO "unavailable";
+               INSERT INTO "LiteLLM_DeletedVerificationToken" (id, token, key_alias)
+               VALUES ('1', 'former', 'old-alias')"#,
+        )
+        .await;
+        let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) }));
+        let digests = BTreeSet::from([hash_token("former")]);
+        let mut recovered = BTreeMap::new();
+        recover_token_digests(&stores, &digests, &mut recovered).await;
+        assert_eq!(
+            recovered[&hash_token("former")].key_alias.as_deref(),
+            Some("old-alias")
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
