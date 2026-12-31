@@ -124,7 +124,7 @@ pub enum StoreError {
 }
 
 pub struct RoutingValueStore {
-    cache: Mutex<LocalTtlCache>,
+    pub(crate) cache: Mutex<LocalTtlCache>,
 }
 
 pub fn local_store(

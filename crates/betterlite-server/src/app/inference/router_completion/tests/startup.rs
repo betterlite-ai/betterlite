@@ -18,16 +18,24 @@ use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 pub(crate) fn loaded_state(config: &Config, variables: &BTreeMap<String, String>) -> ServerState {
-    let executor = chat_executor(config, variables, StdRng::seed_from_u64(5)).unwrap();
+    let state = with_executor(config, config, variables);
+    assert!(state.token_limits.is_some(), "the routing runtime builds");
+    state
+}
+
+pub(super) fn with_executor(
+    config: &Config,
+    executor_config: &Config,
+    variables: &BTreeMap<String, String>,
+) -> ServerState {
+    let executor = chat_executor(executor_config, variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables.clone(),
     )
     .unwrap();
-    let state = ServerState::new(config, Arc::new(executor), Arc::new(memory));
-    assert!(state.token_limits.is_some(), "the routing runtime builds");
-    state
+    ServerState::new(config, Arc::new(executor), Arc::new(memory))
 }
 
 pub(crate) fn load_before_exports(yaml: &str) -> (Config, BTreeMap<String, String>) {

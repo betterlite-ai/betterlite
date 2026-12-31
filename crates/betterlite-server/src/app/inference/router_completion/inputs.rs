@@ -127,10 +127,12 @@ impl Inputs {
         let plans = &config.sections.fallback_plans;
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
-        // the pre-call checks in the order Router.__init__ registers them; B10424's v2 usage check goes in front of the model rate limits
+        // Router.__init__ registers the strategy before the optional model rate limits.
+        let mut checks = runtime.strategies.checks.clone();
         let rate_limits: Arc<dyn DeploymentPreCallCheck> = Arc::new(ModelRateLimitPreCall {
             services: Arc::clone(&self.router_services),
         });
+        checks.push(rate_limits);
         Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
@@ -138,7 +140,7 @@ impl Inputs {
             strategy: strategy_from_config(config.router_settings.routing_strategy),
             enable_pre_call_checks: config.sections.static_eligibility.enable_pre_call_checks,
             drop_params: config.sections.drop_params.policy.global_drop_params,
-            checks: vec![rate_limits],
+            checks,
             cooldown,
             cooldown_time: Seconds(config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
@@ -212,6 +214,7 @@ fn started_services(
         return Ok(started);
     };
     Ok(started
+        .with_strategy_state(&runtime.strategies)
         .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&seam.router))
         .with_health(Arc::clone(&runtime.health), seam.config))
 }

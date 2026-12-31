@@ -14,7 +14,7 @@ use rust_decimal::prelude::ToPrimitive as _;
 
 use crate::cooldown_decisions::failure::FailureClass;
 use crate::latency_sample_math;
-use crate::routing_value_store::{Clock, RouteKey};
+use crate::routing_value_store::{Clock, RouteKey, RoutingValueStore};
 
 use self::error::LatencyError;
 use self::event::{FailureEvent, SuccessEvent};
@@ -28,9 +28,9 @@ const MINUTE_FORMAT: &str = "%Y-%m-%d-%H-%M";
 
 // LowestLatencyLoggingHandler: the routing args it was built with, its clock, and the "{model_group}_map" cache
 pub struct LatencyObservations {
-    settings: Settings,
-    clock: Clock,
-    cache: Mutex<LocalTtlCache>,
+    pub settings: Settings,
+    pub clock: Clock,
+    pub store: Arc<RoutingValueStore>,
 }
 
 // the values one success callback records, once the batch, window and channel checks pass
@@ -49,7 +49,9 @@ impl LatencyObservations {
         Ok(Self {
             settings,
             clock,
-            cache: Mutex::new(cache),
+            store: Arc::new(RoutingValueStore {
+                cache: Mutex::new(cache),
+            }),
         })
     }
 
@@ -93,7 +95,11 @@ impl LatencyObservations {
 
     // the success callback's locked read, update and write of the model group's map
     fn store_success(&self, sample: &SuccessSample<'_>, limit: i64) -> Result<(), LatencyError> {
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = self
+            .store
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut stored = read(&mut cache, &sample.key)?;
         let deployment = stored
             .deployments
@@ -138,7 +144,11 @@ impl LatencyObservations {
         };
         let key = RouteKey::parse(&format!("{model_group}_map"))
             .map_err(|source| LatencyError::Key { source })?;
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = self
+            .store
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut samples = read(&mut cache, &key)?;
         let deployment = samples
             .deployments
@@ -154,7 +164,11 @@ impl LatencyObservations {
     pub fn samples(&self, model_group: &str) -> Result<ModelGroupSamples, LatencyError> {
         let key = RouteKey::parse(&format!("{model_group}_map"))
             .map_err(|source| LatencyError::Key { source })?;
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = self
+            .store
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         read(&mut cache, &key)
     }
 }
@@ -178,7 +192,7 @@ fn first_token_seconds(
     Ok(Some(first_token))
 }
 
-fn minute_key(seconds: f64) -> Result<String, LatencyError> {
+pub(crate) fn minute_key(seconds: f64) -> Result<String, LatencyError> {
     let elapsed =
         Duration::try_from_secs_f64(seconds).map_err(|_source| LatencyError::Clock { seconds })?;
     let whole =

@@ -13,7 +13,6 @@ use crate::strategy::StrategyContext;
 
 mod tests;
 
-// A route carries no model cost map or stored windows, so this arm ranks each deployment by its own mirrored prices over a cold minute
 pub(super) fn select<R>(
     context: &StrategyContext<'_>,
     _random: &mut R,
@@ -22,9 +21,8 @@ where
     R: Rng,
 {
     let costs = DeploymentCosts::from_deployments(context.deployments);
-    let router = CostRouter::new(ColdWindows, Arc::new(SystemTime::now));
     let request = Selection {
-        group: context.route.request.model,
+        group: context.model_group,
         deployments: context.deployments,
         // B365 already counted the request; a request it could not count holds the pinned fallback of no tokens
         input_tokens: context
@@ -35,9 +33,11 @@ where
             .map_or(0, |tokens| i64::try_from(tokens).unwrap_or(0)),
     };
     // the pinned selector answers None when no deployment is left, and the pipeline turns an index past the pool into no deployment
-    let selected = router
-        .select(&costs, &request)
-        .map(|choice| choice.unwrap_or(context.deployments.len()));
+    let selected = match context.route.services.cost() {
+        Some(service) => service.select(&costs, &request),
+        None => CostRouter::new(ColdWindows, Arc::new(SystemTime::now)).select(&costs, &request),
+    }
+    .map(|choice| choice.unwrap_or(context.deployments.len()));
     ready(selected.map_err(|error| RoutingError::Metric {
         field: error.field(),
     }))

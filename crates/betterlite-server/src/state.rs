@@ -183,6 +183,7 @@ impl ServerState {
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let settings = SettingsSlot::new(config, &shared);
+        let (routing, token_limits) = io_token_limits::server_routing(config, &shared);
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
@@ -191,14 +192,9 @@ impl ServerState {
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
-            // the loaded config's fallback_generalizations rules, which every route reads through the routing state
-            routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
+            routing,
             routing_budgets: Arc::clone(&shared.router.budgets),
-            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
-                .inspect_err(|error| {
-                    tracing::warn!(%error, "the routing counter cache is unavailable");
-                })
-                .ok(),
+            token_limits,
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
             anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),

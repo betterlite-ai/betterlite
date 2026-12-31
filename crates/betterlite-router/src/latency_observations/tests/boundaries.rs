@@ -295,6 +295,7 @@ fn a_cached_value_the_callback_did_not_write_is_an_error() {
     let clock = TestClock::at(0);
     let observations = service(Settings::default(), &clock);
     observations
+        .store
         .cache
         .lock()
         .expect("the test cache lock")

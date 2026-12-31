@@ -5,6 +5,7 @@ use rand::Rng;
 
 use crate::cost_routing::keys::minute_label;
 use crate::latency_observations::samples::ModelGroupSamples;
+use crate::latency_observations::{LatencyObservations, minute_key};
 use crate::latency_routing::service::{LatencyRouting, RoutingArgs, Selection};
 use crate::router_core::error::RoutingError;
 use crate::strategy::StrategyContext;
@@ -12,7 +13,6 @@ use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
 
 mod tests;
 
-// A route carries no latency sample store, so this arm reads an empty map; once the seam exists it reads the recorded one.
 pub(super) fn select<R>(
     context: &StrategyContext<'_>,
     random: &mut R,
@@ -20,20 +20,11 @@ pub(super) fn select<R>(
 where
     R: Rng,
 {
-    // the dispatch answers every strategy its own arguments, so the declared defaults only keep this arm total
-    let arguments = if let SelectorArgs::Latency(arguments) = context.dispatch.args {
-        arguments
-    } else {
-        LatencyArgs::default()
-    };
+    let service = context.route.services.latency();
     let router = LatencyRouting {
-        args: RoutingArgs {
-            lowest_latency_buffer: arguments.lowest_latency_buffer,
-            ttft_percentile: arguments.ttft_percentile,
-        },
+        args: arguments(context, service),
     };
-    let samples = ModelGroupSamples::default();
-    let minute = minute_label(SystemTime::now());
+    let (samples, minute) = snapshot(service, context.model_group);
     let selection = Selection {
         deployments: context.deployments,
         samples: &samples,
@@ -54,4 +45,44 @@ where
             // an index past the pool is how the pipeline reaches its no-deployment error
             .map(|choice| choice.unwrap_or(context.deployments.len())),
     )
+}
+
+fn snapshot(service: Option<&LatencyObservations>, group: &str) -> (ModelGroupSamples, String) {
+    if let Some(observations) = service {
+        let samples = observations.samples(group);
+        let minute = minute_key((observations.clock)());
+        match (samples, minute) {
+            (Ok(stored), Ok(current)) => return (stored, current),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!(%error, "the latency sample map is unreadable");
+            }
+        }
+    }
+    (
+        ModelGroupSamples::default(),
+        minute_label(SystemTime::now()),
+    )
+}
+
+fn arguments(context: &StrategyContext<'_>, service: Option<&LatencyObservations>) -> RoutingArgs {
+    if let Some(observations) = service
+        && context.resolution.selector == context.dispatch.default_selector
+    {
+        return RoutingArgs {
+            lowest_latency_buffer: observations.settings.lowest_latency_buffer,
+            ttft_percentile: observations.settings.ttft_percentile,
+        };
+    }
+    let args = service
+        .and(context.resolution.selector)
+        .and_then(|id| context.dispatch.selectors.get(id.0))
+        .map_or(context.dispatch.args, |selector| selector.args);
+    let latency = match args {
+        SelectorArgs::Latency(arguments) => arguments,
+        SelectorArgs::Fixed | SelectorArgs::Usage(_) => LatencyArgs::default(),
+    };
+    RoutingArgs {
+        lowest_latency_buffer: latency.lowest_latency_buffer,
+        ttft_percentile: latency.ttft_percentile,
+    }
 }
