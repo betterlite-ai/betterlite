@@ -48,6 +48,7 @@ description: |-
   Assert EOF with no later delta, [DONE] or private provider text.
 scope:
   paths:
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
     - "crates/betterlite-server/src/routes/completions/success_log.rs"
     - "crates/betterlite-server/src/routes/completions/streaming.rs"
     - "crates/betterlite-server/src/routes/completions/streaming/frames.rs"
