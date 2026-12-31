@@ -11,10 +11,10 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
 use tempfile::NamedTempFile;
-use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
@@ -199,9 +199,8 @@ async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
 
 #[tokio::test]
 async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_frames() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = closed.local_addr().unwrap();
-    drop(closed);
+    let closed = RefusedPort::bind().unwrap();
+    let address = closed.address;
     let secret = "sk-url-credential-7";
     let state = keyed_state();
     let configured = format!(
