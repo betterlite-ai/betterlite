@@ -107,7 +107,8 @@ impl CompletionExecutor {
         }
     }
 
-    fn sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<CompletionCatalog> {
+    #[must_use]
+    pub fn sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<CompletionCatalog> {
         let grown = self.model_cost.model_sets(snapshot);
         self.catalog.get(snapshot, |_, _| CompletionCatalog {
             chat_models: grown.openai_chat.clone(),
