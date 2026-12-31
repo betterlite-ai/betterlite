@@ -164,9 +164,11 @@ impl Transport {
     pub fn apply(self, mut prepared: PreparedRequest) -> Result<PreparedRequest, OperationError> {
         if let PreparedRequest::Embedding(chat) = &mut prepared {
             insert_headers(&mut chat.http.headers, Some(&self.headers))?;
-        } else if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
+        }
+        if let PreparedRequest::HostedPlatform(hosted) = &mut prepared {
             insert_headers(&mut hosted.chat.http.headers, Some(&self.headers))?;
-        } else if let PreparedRequest::EmbeddingRerank(call) = &mut prepared {
+        }
+        if let PreparedRequest::EmbeddingRerank(call) = &mut prepared {
             call.apply_headers(&self.headers)?;
         }
         Ok(prepared)

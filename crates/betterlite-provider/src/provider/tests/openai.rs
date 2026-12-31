@@ -572,6 +572,23 @@ fn the_transport_headers_reach_the_prepared_embedding() {
     );
 }
 
+#[test]
+fn embedding_headers_leave_prepared_chat_requests_unchanged() {
+    let prepared = chat_prepared(&deployment(), r#"{"model":"g","messages":[]}"#, false);
+    let transport = Transport {
+        token: None,
+        headers: BTreeMap::from([(String::from("x-row"), String::from("1"))]),
+    };
+    let PreparedRequest::Chat(chat) = transport.apply(prepared).unwrap() else {
+        panic!("expected the original chat request");
+    };
+    assert_eq!(header(&chat.http.headers, "x-row"), None);
+    assert_eq!(
+        header(&chat.http.headers, "authorization"),
+        Some("Bearer configured-key")
+    );
+}
+
 #[rstest]
 #[case::cohere("cohere", "embed-v4.0", true)]
 #[case::cohere_chat("cohere_chat", "embed-v4.0", true)]
@@ -631,7 +648,7 @@ fn check_embedding_log(debug: &str, outbound: OutboundRequest, forwarded: bool) 
     let log = format!("{outbound:?}");
     assert_eq!(log.contains("visible"), forwarded);
     let http = outbound.into_http().unwrap();
-    let body = String::from_utf8_lossy(http.body());
+    let body = str::from_utf8(http.body()).unwrap();
     assert!(!body.contains("headers"));
     let messages = format!("{debug} {log} {http:?} {body}");
     assert!(!messages.contains("configured-key"));

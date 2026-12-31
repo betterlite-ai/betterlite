@@ -58,10 +58,10 @@ pub fn merged_request(
     let mut merged = request.clone();
     row.fill_typed(&mut merged).map_err(supplied_error)?;
     let spread: IndexMap<String, _> = convert(&row)?;
-    let fields = &mut merged.passthrough;
     for (name, value) in spread {
-        if fields.get(&name).is_none_or(|current| current.is_null()) {
-            fields.insert(name, value);
+        let current = merged.passthrough.entry(name).or_default();
+        if current.is_null() {
+            *current = value;
         }
     }
     let transport = Transport::extract(&mut merged, row)?;

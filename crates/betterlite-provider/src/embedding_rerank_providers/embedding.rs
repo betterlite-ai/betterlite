@@ -70,7 +70,7 @@ fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     let mut mapped = cohere_request::map_openai_params(leaf.non_default, Object::new());
     // Native options take precedence over names mapped from OpenAI, as in utils.py:5081-5087.
     for (name, value) in leaf.non_default {
-        if !EXCLUDED.split_whitespace().any(|key| key == name) && !is_litellm_owned_kwarg(name) {
+        if !EXCLUDED.split_whitespace().any(|arg| arg == name) && !is_litellm_owned_kwarg(name) {
             mapped.insert(name.clone(), value.clone());
         }
     }
