@@ -15,4 +15,7 @@ deviations:
   - what: GET and DELETE on /openai/v1/responses/compact and /openai/v1/responses/input_tokens answer 405, where FastAPI reaches the earlier /openai/v1/responses/{response_id} routes with "compact" or "input_tokens" as the id.
     why: axum prefers the static native path over the {response_id} parameter and cannot fall back to the parameter route on a method mismatch, so only PUT and PATCH there reach the pass-through. Asking for a response named compact is not something a working client does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L678
+  - what: The key auth stages see /openai/v1/files, /openai/v1/files/{*openai_file}, /openai/v1/batches or /openai/v1/batches/{*openai_batch} as the route template of a native files or batches request under /openai, where LiteLLM's route template is /{provider}/v1/files or /{provider}/v1/batches. The native handler itself still matches its /{provider} template.
+    why: axum's static /openai prefix shadows the /{provider} routes, so these exact /openai paths take the request and hand the native methods to the application's router after the auth stages ran. A route policy written against the /{provider} template still matches the request path itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19964-L19965
 kept_bugs: []

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -70,6 +70,14 @@ async fn send(router: Router, request: Request<Body>) -> Reply {
         status,
         body: body.to_vec(),
     }
+}
+
+fn built(method: Method, path: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::empty()).unwrap()
 }
 
 fn error_message(reply: &Reply) -> String {

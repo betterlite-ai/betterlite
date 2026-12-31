@@ -6,8 +6,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
-use axum::http::header::ALLOW;
-use axum::http::{Method, Request as HttpRequest, StatusCode};
+use axum::http::header::{ALLOW, AUTHORIZATION};
+use axum::http::{HeaderValue, Method, Request as HttpRequest, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::any;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
 use super::super::guards::public_identity;
-use super::{MASTER_KEY, MISSING_OPENAI_KEY, error_message, master_state, send};
+use super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
 use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
 use crate::routes::tests::router;
@@ -48,15 +48,14 @@ struct Role {
     user_role: Option<UserRole>,
 }
 
-fn keyed(method: Method, path: &str, headers: &[(&str, &str)]) -> HttpRequest<Body> {
-    let mut builder = HttpRequest::builder()
-        .method(method)
-        .uri(path)
-        .header("authorization", format!("Bearer {MASTER_KEY}"));
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
+// bearer sends the master key in the Authorization header the key auth reads
+fn sent(method: Method, path: &str, headers: &[(&str, &str)], bearer: bool) -> HttpRequest<Body> {
+    let mut request = built(method, path, headers);
+    if bearer {
+        let value = HeaderValue::try_from(format!("Bearer {MASTER_KEY}")).unwrap();
+        request.headers_mut().insert(AUTHORIZATION, value);
     }
-    builder.body(Body::empty()).unwrap()
+    request
 }
 
 // every upstream points at a listener nobody accepts on, so a handler that ran would leave a connection behind
@@ -84,15 +83,7 @@ async fn head_is_refused_before_any_handler_runs(#[case] path: &str, #[case] key
             ("GEMINI_API_KEY", "gemini-upstream"),
         ],
     );
-    let request = if keyed_auth {
-        keyed(Method::HEAD, path, &[])
-    } else {
-        HttpRequest::builder()
-            .method(Method::HEAD)
-            .uri(path)
-            .body(Body::empty())
-            .unwrap()
-    };
+    let request = sent(Method::HEAD, path, &[], keyed_auth);
     let app = router(state, Router::new(), Router::new());
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
@@ -115,7 +106,7 @@ async fn an_upgrade_on_the_native_responses_path_reaches_the_socket_port() {
         ("sec-websocket-version", "13"),
         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
     ];
-    let request = keyed(Method::GET, "/openai/v1/responses", &headers);
+    let request = sent(Method::GET, "/openai/v1/responses", &headers, true);
     let app = router(master_state("", &[]), Router::new(), Router::new());
     let reply = send(app, request).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -127,10 +118,13 @@ async fn an_upgrade_on_the_native_responses_path_reaches_the_socket_port() {
 #[case::native_post(Method::POST, "/openai/v1/responses")]
 #[case::native_read(Method::GET, "/openai/v1/responses/resp-1")]
 #[case::native_cancel(Method::POST, "/openai/v1/responses/resp-1/cancel")]
+#[case::batch_create(Method::POST, "/openai/v1/batches")]
+#[case::batch_read(Method::GET, "/openai/v1/batches/batch-1")]
+#[case::file_delete(Method::DELETE, "/openai/v1/files/file-1")]
 #[tokio::test]
 async fn native_methods_keep_their_native_handlers(#[case] method: Method, #[case] path: &str) {
     let app = router(master_state("", &[]), Router::new(), Router::new());
-    let reply = send(app, keyed(method, path, &[])).await;
+    let reply = send(app, sent(method, path, &[], true)).await;
     assert_ne!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
     let text = String::from_utf8(reply.body).unwrap();
     assert!(!text.contains(MISSING_OPENAI_KEY), "{text}");
@@ -149,11 +143,7 @@ async fn a_configured_public_route_reaches_the_pass_through_as_a_viewer(
         Router::new(),
         Router::new(),
     );
-    let request = HttpRequest::builder()
-        .uri(path)
-        .body(Body::empty())
-        .unwrap();
-    let reply = send(app, request).await;
+    let reply = send(app, sent(Method::GET, path, &[], false)).await;
     assert_eq!(reply.status, status);
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         assert_eq!(error_message(&reply), MISSING_OPENAI_KEY);
@@ -188,11 +178,7 @@ async fn the_public_identity_is_a_viewer_only_for_a_plain_public_request(
     let app = Router::new()
         .route("/{*path}", any(echo_role))
         .route_layer(from_fn_with_state(public, public_identity));
-    let mut builder = HttpRequest::builder().method(method).uri(path);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let mut request = builder.body(Body::empty()).unwrap();
+    let mut request = sent(method, path, headers, false);
     if with_key {
         let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
         request.extensions_mut().insert(key);

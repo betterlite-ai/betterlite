@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Path, Request};
 use axum::http::{Method, Request as HttpRequest, StatusCode};
 use axum::response::Response;
+use axum::routing::any;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::passthrough_websocket::Settings;
 use betterlite_server_passthrough::passthrough_deepgram_ws::{ModelAuth, ModelSocketAuth as _};
@@ -21,8 +22,9 @@ use rstest::rstest;
 
 use super::super::deps::{common_deps, openai_deps};
 use super::super::factory::FactoryRoutes;
+use super::super::native::{NativeRoutes, native_router};
 use super::super::sockets::{ServedKey, SocketRoutes, socket_router};
-use super::{RecordingRoutes, error_message, master_state, send};
+use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
 
 const DEEPGRAM_MISSING_KEY: &str =
@@ -56,7 +58,10 @@ fn recording(path: &str, query: &str) -> Arc<RecordingServe> {
 }
 
 // the OpenAI key is set and the route factory records each call, so an HTTP request answers 200 with its endpoint recorded
-fn shared_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> Router {
+fn shared_routes(
+    serve: &Arc<RecordingServe>,
+    recorded: &Arc<RecordingRoutes>,
+) -> Arc<SocketRoutes> {
     let state = master_state("", &[("OPENAI_API_KEY", "sk-openai-upstream")]);
     let ps = PassThroughState::new(&state).unwrap();
     let mut deps = common_deps(&ps);
@@ -72,24 +77,21 @@ fn shared_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
         openai,
         catalog: Arc::clone(&ps.model_cost),
     };
-    socket_router(Arc::new(routes))
+    Arc::new(routes)
 }
 
 fn user_key() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 
-fn built(
+// the key stands for the identity the key auth stage leaves on the request
+fn sent(
     method: Method,
     path: &str,
     headers: &[(&str, &str)],
     key: Option<UserAPIKeyAuth>,
 ) -> HttpRequest<Body> {
-    let mut builder = HttpRequest::builder().method(method).uri(path);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let mut request = builder.body(Body::empty()).unwrap();
+    let mut request = built(method, path, headers);
     if let Some(found) = key {
         request.extensions_mut().insert(found);
     }
@@ -109,8 +111,8 @@ async fn an_upgrade_reaches_the_openai_websocket_route_with_its_key(
 ) {
     let serve = recording(path, "");
     let recorded = Arc::new(RecordingRoutes::default());
-    let request = built(Method::GET, path, headers, Some(user_key()));
-    send(shared_app(&serve, &recorded), request).await;
+    let request = sent(Method::GET, path, headers, Some(user_key()));
+    send(socket_router(shared_routes(&serve, &recorded)), request).await;
     assert_eq!(*serve.keyed.lock().unwrap(), vec![true]);
     let events = serve.socket.events();
     assert_eq!(events.first(), Some(&SocketEvent::Accepted(None)));
@@ -151,8 +153,8 @@ async fn every_other_request_reaches_the_openai_pass_through_with_its_endpoint(
 ) {
     let serve = recording(path, "");
     let recorded = Arc::new(RecordingRoutes::default());
-    let request = built(method, path, headers, Some(user_key()));
-    let reply = send(shared_app(&serve, &recorded), request).await;
+    let request = sent(method, path, headers, Some(user_key()));
+    let reply = send(socket_router(shared_routes(&serve, &recorded)), request).await;
     assert_eq!(reply.status, StatusCode::OK);
     let calls = recorded.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -177,8 +179,8 @@ async fn a_request_without_a_key_never_reaches_a_socket(
 ) {
     let serve = recording(path, "");
     let recorded = Arc::new(RecordingRoutes::default());
-    let request = built(Method::GET, path, headers, None);
-    let reply = send(shared_app(&serve, &recorded), request).await;
+    let request = sent(Method::GET, path, headers, None);
+    let reply = send(socket_router(shared_routes(&serve, &recorded)), request).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error_message(&reply), "the request was not authenticated");
     assert!(serve.keyed.lock().unwrap().is_empty());
@@ -190,13 +192,13 @@ async fn a_request_without_a_key_never_reaches_a_socket(
 async fn a_path_parameter_that_is_not_utf8_is_refused() {
     let serve = recording("/openai/v1/responses/x", "");
     let recorded = Arc::new(RecordingRoutes::default());
-    let request = built(
+    let request = sent(
         Method::POST,
         "/openai/v1/responses/%FF",
         &[],
         Some(user_key()),
     );
-    let reply = send(shared_app(&serve, &recorded), request).await;
+    let reply = send(socket_router(shared_routes(&serve, &recorded)), request).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert!(recorded.calls.lock().unwrap().is_empty());
 }
@@ -208,13 +210,13 @@ async fn a_path_parameter_that_is_not_utf8_is_refused() {
 async fn a_deepgram_socket_runs_the_listen_route_with_its_key(#[case] path: &str) {
     let serve = recording(path, "model=nova-3");
     let recorded = Arc::new(RecordingRoutes::default());
-    let request = built(
+    let request = sent(
         Method::GET,
         &format!("{path}?model=nova-3"),
         &UPGRADE,
         Some(user_key()),
     );
-    send(shared_app(&serve, &recorded), request).await;
+    send(socket_router(shared_routes(&serve, &recorded)), request).await;
     assert_eq!(*serve.keyed.lock().unwrap(), vec![true]);
     assert_eq!(
         serve.socket.events(),
@@ -236,4 +238,90 @@ async fn the_served_key_authenticates_the_deepgram_socket(
     let socket = ScriptedSocket::new("/deepgram/listen", "model=nova-3", None);
     let answer = ServedKey(served).authenticate(&socket, "nova-3").await;
     assert_eq!(matches!(answer, ModelAuth::Key(_)), authenticated);
+}
+
+async fn native_echo(matched: MatchedPath, Path(params): Path<BTreeMap<String, String>>) -> String {
+    format!("{} {params:?}", matched.as_str())
+}
+
+// stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched
+fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> Router {
+    let native = Router::new()
+        .route("/{provider}/v1/files", any(native_echo))
+        .route("/{provider}/v1/files/{*rest}", any(native_echo))
+        .route("/{provider}/v1/batches", any(native_echo))
+        .route("/{provider}/v1/batches/{*batch_id}", any(native_echo));
+    let routes = NativeRoutes {
+        native,
+        sockets: shared_routes(serve, recorded),
+    };
+    native_router(Arc::new(routes))
+}
+
+#[rstest]
+#[case::file_list(
+    Method::GET,
+    "/openai/v1/files",
+    r#"/{provider}/v1/files {"provider": "openai"}"#
+)]
+#[case::file_upload(
+    Method::POST,
+    "/openai/v1/files",
+    r#"/{provider}/v1/files {"provider": "openai"}"#
+)]
+#[case::file_content(Method::GET, "/openai/v1/files/file-1/content", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1/content", "provider": "openai", "rest": "file-1/content"}"#)]
+#[case::file_delete(Method::DELETE, "/openai/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1", "provider": "openai", "rest": "file-1"}"#)]
+#[case::batch_list(
+    Method::GET,
+    "/openai/v1/batches",
+    r#"/{provider}/v1/batches {"provider": "openai"}"#
+)]
+#[case::batch_create(
+    Method::POST,
+    "/openai/v1/batches",
+    r#"/{provider}/v1/batches {"provider": "openai"}"#
+)]
+#[case::batch_read(Method::GET, "/openai/v1/batches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "openai_batch": "batch-1", "provider": "openai"}"#)]
+#[case::batch_cancel(Method::POST, "/openai/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "openai_batch": "batch-1/cancel", "provider": "openai"}"#)]
+#[tokio::test]
+async fn native_file_and_batch_methods_reach_the_native_router(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] answer: &str,
+) {
+    let serve = recording(path, "");
+    let recorded = Arc::new(RecordingRoutes::default());
+    let request = sent(method, path, &[], Some(user_key()));
+    let reply = send(native_app(&serve, &recorded), request).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(String::from_utf8(reply.body).unwrap(), answer);
+    assert!(recorded.calls.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::file_put(Method::PUT, "/openai/v1/files", "v1/files")]
+#[case::file_patch(Method::PATCH, "/openai/v1/files/file-1", "v1/files/file-1")]
+#[case::file_post(Method::POST, "/openai/v1/files/file-1", "v1/files/file-1")]
+#[case::batches_delete(Method::DELETE, "/openai/v1/batches", "v1/batches")]
+#[case::batch_post(Method::POST, "/openai/v1/batches/batch-1", "v1/batches/batch-1")]
+#[case::bare_cancel(Method::POST, "/openai/v1/batches/cancel", "v1/batches/cancel")]
+#[case::cancel_put(
+    Method::PUT,
+    "/openai/v1/batches/batch-1/cancel",
+    "v1/batches/batch-1/cancel"
+)]
+#[tokio::test]
+async fn other_methods_on_the_native_paths_reach_the_pass_through(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] endpoint: &str,
+) {
+    let serve = recording(path, "");
+    let recorded = Arc::new(RecordingRoutes::default());
+    let request = sent(method, path, &[], Some(user_key()));
+    let reply = send(native_app(&serve, &recorded), request).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let calls = recorded.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].endpoint, endpoint);
 }

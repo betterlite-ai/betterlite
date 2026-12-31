@@ -78,7 +78,7 @@ pub fn socket_router(deps: Arc<SocketRoutes>) -> Router {
 }
 
 // RawPathParams refuses a path parameter that is not UTF-8 as axum's Path does, so the decoded tail is the endpoint FastAPI reads
-async fn openai_endpoint(
+pub(super) async fn openai_endpoint(
     State(deps): State<Arc<SocketRoutes>>,
     _params: RawPathParams,
     request: Request,

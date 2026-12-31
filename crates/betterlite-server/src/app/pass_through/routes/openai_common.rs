@@ -1,6 +1,7 @@
 pub mod deps;
 pub mod factory;
 pub mod guards;
+pub mod native;
 pub mod nvidia;
 pub mod sockets;
 
@@ -18,6 +19,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::router::openai_rou
 
 use self::deps::{common_deps, nvidia_deps, openai_deps, socket_routes};
 use self::guards::{bounded_intake, public_identity, refuse_head};
+use self::native::{NativeRoutes, native_router};
 use self::sockets::socket_router;
 use super::deps::PassThroughState;
 
@@ -25,10 +27,16 @@ use super::deps::PassThroughState;
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let common = Arc::new(common_deps(ps));
     let public_routes = Arc::new(ps.config.sections.auth_route_patterns.public_routes.clone());
+    let sockets = Arc::new(socket_routes(ps, Arc::clone(&common)));
+    let native = NativeRoutes {
+        native: router.clone(),
+        sockets: Arc::clone(&sockets),
+    };
     let mounted = common_routes_router(Arc::clone(&common))
         .merge(openai_router(openai_deps(ps, &common)))
         .merge(nvidia_nim_router(Arc::new(nvidia_deps(ps))))
-        .merge(socket_router(Arc::new(socket_routes(ps, common))))
+        .merge(socket_router(sockets))
+        .merge(native_router(Arc::new(native)))
         .route_layer(from_fn_with_state(public_routes, public_identity))
         .route_layer(from_fn(refuse_head));
     router.merge(mounted)
