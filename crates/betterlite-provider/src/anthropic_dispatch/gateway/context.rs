@@ -24,6 +24,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use futures_util::FutureExt as _;
+use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
@@ -111,6 +112,7 @@ impl Catalogs<'_> {
 
 // get_model_info(model, custom_llm_provider="bedrock"): the qualified name first, the provider match and the matched key
 pub(crate) struct CatalogLookup<'call> {
+    pub(crate) sources: CatalogSources<'call>,
     pub(crate) metadata: MetadataEnvironment<'call>,
     pub(crate) hf: &'call HfConfigClient<NoHfConfig>,
     pub(crate) keys: &'call Mutex<ModelCostKeys>,
@@ -149,12 +151,11 @@ impl ModelInfoLookup for CatalogLookup<'_> {
         )
         .now_or_never();
         drop(keys);
-        let pending = || ModelInfoError::Pending {
-            model: model.to_owned(),
-        };
         ready(
             found
-                .ok_or_else(pending)
+                .ok_or_else(|| ModelInfoError::Pending {
+                    model: model.to_owned(),
+                })
                 .and_then(|raw| Ok(ModelInfo::parse(&raw?)?)),
         )
     }
@@ -202,39 +203,54 @@ impl CapabilityCatalogs {
         })
     }
 
-    // LiteLLM's _expand_model_aliases: the aliases follow every canonical entry, in the order each entry lists them
     #[must_use]
     pub fn model_cost(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<LiveCostMap> {
-        self.cost.get(snapshot, |loaded, _previous| {
-            let source = &loaded.cost_map.entries;
-            let mut entries = source.clone();
-            for (name, raw) in source {
-                let declared: Option<Declared> = serde_json::from_str(raw.get()).ok();
-                for alias in declared
-                    .and_then(|listed| listed.aliases)
-                    .unwrap_or_default()
-                {
-                    // The catalog already gave a contested alias to its first claimant and kept literal entries.
-                    if loaded
-                        .catalog
-                        .lookup
-                        .get(&alias)
-                        .is_some_and(|owner| owner.as_ref() == name)
-                    {
-                        entries.entry(alias).or_insert_with(|| raw.clone());
-                    }
-                }
-            }
-            let vertex = VertexModelSets::build(&entries);
-            LiveCostMap {
-                map: Arc::new(ModelCostMap { entries, vertex }),
-                keys: Mutex::default(),
-            }
-        })
+        self.cost.get(snapshot, |loaded, _previous| expand(loaded))
+    }
+}
+
+// LiteLLM's _expand_model_aliases: each entry drops its aliases, then the aliases follow every canonical entry in listed order
+fn expand(loaded: &CatalogSnapshot) -> LiveCostMap {
+    let mut entries = loaded.cost_map.entries.clone();
+    let mut claims = Vec::new();
+    for (name, raw) in &mut entries {
+        let Ok(Declared {
+            aliases: Some(declared),
+        }) = serde_json::from_str(raw.get())
+        else {
+            continue;
+        };
+        let listed: Vec<String> = serde_json::from_str(declared.get()).unwrap_or_default();
+        // The catalog already gave a contested alias to its first claimant and kept literal entries.
+        let owned = listed.into_iter().filter(|alias| {
+            let owner = loaded.catalog.lookup.get(alias);
+            owner.is_some_and(|canonical| canonical.as_ref() == name.as_str())
+        });
+        claims.extend(owned.map(|alias| (alias, name.clone())));
+        let stripped = serde_json::from_str::<IndexMap<String, &RawValue>>(raw.get()).and_then(
+            |mut fields| {
+                fields.shift_remove("aliases");
+                serde_json::value::to_raw_value(&fields)
+            },
+        );
+        if let Ok(record) = stripped {
+            *raw = record;
+        }
+    }
+    for (alias, owner) in claims {
+        if let Some(record) = entries.get(&owner).cloned() {
+            entries.insert(alias, record);
+        }
+    }
+    let vertex = VertexModelSets::build(&entries);
+    LiveCostMap {
+        map: Arc::new(ModelCostMap { entries, vertex }),
+        keys: Mutex::default(),
     }
 }
 
 #[derive(Deserialize)]
-struct Declared {
-    aliases: Option<Vec<String>>,
+struct Declared<'raw> {
+    #[serde(borrow)]
+    aliases: Option<&'raw RawValue>,
 }

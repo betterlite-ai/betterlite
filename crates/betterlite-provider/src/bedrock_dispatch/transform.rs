@@ -11,7 +11,6 @@ use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::claude_invoke::request::{ClaudeInvokeRequest, TransformSources};
 use betterlite_bedrock::claude_platform_inputs::body::PlatformWarning;
@@ -92,11 +91,12 @@ fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, Op
 }
 
 #[rustfmt::skip]
-pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Payload, OperationError> {
+pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Payload, OperationError> {
+    let catalogs = &lookup.sources;
     if input.call.native.is_some() {
         return platform(input, shared, env, catalogs, false).boxed().await.map(Payload::Body);
     }
-    let mut mapped = mapping::parameters(input, shared, env, catalogs, lookup).boxed().await?;
+    let mut mapped = mapping::parameters(input, shared, env, lookup).boxed().await?;
     let fake_stream = if mapped.tag == Tag::Converse {
         false
     } else {
@@ -116,10 +116,10 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude
         | Tag::Llama | Tag::DeepSeekR1 | Tag::Ai21 | Tag::Cohere | Tag::Mistral
         | Tag::TwelveLabs | Tag::Nova | Tag::Invoke => {
-            invoke(&effective, shared, env, catalogs, settings, lookup)
+            invoke(&effective, shared, env, settings, lookup)
                 .boxed().await?
         }
-        Tag::Converse => return converse::prepare(&effective, shared, env, catalogs, settings, lookup)
+        Tag::Converse => return converse::prepare(&effective, shared, env, settings, lookup)
             .boxed()
             .await
             .map(Payload::Signed),
@@ -194,7 +194,7 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
 }
 
 #[rustfmt::skip]
-async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'_>, ) -> Result<IndexMap<String, Json>, OperationError> {
+async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'env>, ) -> Result<IndexMap<String, Json>, OperationError> {
     let mut template = claude(input, shared)?;
     template.catalog = env.metadata.resolution.catalog;
     let matrix = shared.beta.matrix().await;
@@ -206,7 +206,7 @@ async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut 
         new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
     };
     #[rustfmt::skip]
-    let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
+    let mut sources = TransformSources { environment: env, catalogs: &lookup.sources, prompts: &prompts,
         matrix: &matrix, lookup, packaged: &shared.catalogs.packaged_snapshot.catalog };
     if input.call.tag == Tag::Mantle {
         return convert(

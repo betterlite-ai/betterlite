@@ -145,10 +145,9 @@ impl AnthropicRuntime {
         let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
-        let catalogs = loaded.sources();
-        let lookup = CatalogLookup { metadata: loaded.metadata(&resolution), hf: &self.hf, keys: &loaded.cost.keys };
+        let lookup = CatalogLookup { sources: loaded.sources(), metadata: loaded.metadata(&resolution), hf: &self.hf, keys: &loaded.cost.keys };
         let mut capabilities = loaded.capability_environment(&resolution, &mut keys);
-        assemble(inputs, self, &mut capabilities, &catalogs, &lookup).await
+        assemble(inputs, self, &mut capabilities, &lookup).await
     }
 
     pub fn new<Source>(

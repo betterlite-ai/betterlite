@@ -272,10 +272,12 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
     let snapshot = runtime.model_cost.load();
     let raw = runtime.catalogs.current(&snapshot);
     assert!(Arc::ptr_eq(&before.anthropic.source, &raw));
-    assert!(Arc::ptr_eq(&before.anthropic.map, &snapshot.cost_map));
+    let expanded = runtime.catalogs.model_cost(&snapshot);
+    assert!(Arc::ptr_eq(&before.anthropic.map, &expanded.map));
     assert!(Arc::ptr_eq(&before.anthropic.catalog, &snapshot.catalog));
     state.shared.model_cost.store(Arc::default());
     let after = hosts.current();
+    assert!(!Arc::ptr_eq(&before.anthropic.map, &after.anthropic.map));
     assert!(Arc::ptr_eq(
         &before.anthropic.patterns,
         &after.anthropic.patterns

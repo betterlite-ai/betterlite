@@ -136,8 +136,22 @@ impl<'call> Runtime<'call> {
         }
     }
 
-    // Without live metadata or HF reads the lookup finishes on its first poll.
     pub(crate) fn supports(&self, request: &CapabilityRequest<'_>, kind: CapabilityKind) -> bool {
+        self.answer(|capabilities| match kind {
+            CapabilityKind::SystemMessages => capabilities
+                .supports_factory(request, NamedCapability::SystemMessages.key())
+                .now_or_never(),
+            CapabilityKind::ResponseSchema => capabilities
+                .supports_response_schema(request)
+                .now_or_never(),
+        })
+    }
+
+    // Without live metadata or HF reads the lookup finishes on its first poll.
+    pub(crate) fn answer<Ask>(&self, ask: Ask) -> bool
+    where
+        Ask: FnOnce(&mut CapabilityEnvironment<'_, NoDynamicMetadata, NoHfConfig>) -> Option<bool>,
+    {
         let resolution = self.resolution();
         let mut keys = self
             .cost
@@ -145,15 +159,7 @@ impl<'call> Runtime<'call> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = self.capabilities(&mut keys, &resolution);
-        let answer = match kind {
-            CapabilityKind::SystemMessages => capabilities
-                .supports_factory(request, NamedCapability::SystemMessages.key())
-                .now_or_never(),
-            CapabilityKind::ResponseSchema => capabilities
-                .supports_response_schema(request)
-                .now_or_never(),
-        };
-        answer.unwrap_or(false)
+        ask(&mut capabilities).unwrap_or(false)
     }
 
     pub(crate) fn new(snapshot: &'call CatalogSnapshot, cost: &'call LiveCostMap) -> Self {

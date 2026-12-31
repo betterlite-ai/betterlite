@@ -72,6 +72,14 @@ pub struct LiveLookup {
     pub cost: Arc<LiveCostMap>,
 }
 
+impl LiveLookup {
+    pub(super) fn load<Fetch>(runtime: &VertexChatRuntime<Fetch>) -> Self {
+        let snapshot = runtime.capabilities.catalog.load();
+        let cost = runtime.partner.catalogs.model_cost(&snapshot);
+        Self { snapshot, cost }
+    }
+}
+
 // supports_system_messages and supports_response_schema over one call's snapshot, through B2221's _supports_factory port
 impl ModelCapabilityLookup for LiveLookup {
     fn supports(

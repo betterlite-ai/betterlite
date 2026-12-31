@@ -80,7 +80,8 @@ fn split(input: &Inputs<'_>, names: &[&'static str]) -> Result<Requested, Operat
 }
 
 #[rustfmt::skip]
-pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Completion, OperationError> {
+pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, lookup: &'env CatalogLookup<'env>, ) -> Result<Completion, OperationError> {
+    let catalogs = &lookup.sources;
     // Direct Mantle maps max_completion_tokens to max_tokens and extends the GPT list with model capabilities.
     let direct_mantle = input.call.tag == Tag::Mantle && input.call.target.is_none();
     let config = MantleChatConfig::new(None).openai;

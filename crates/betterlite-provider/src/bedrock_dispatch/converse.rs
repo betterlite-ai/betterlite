@@ -18,7 +18,6 @@ use std::convert::Infallible;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::agentcore_stream::adapter::header_pairs;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::converse_call::{
@@ -128,7 +127,7 @@ impl RerankTransport for Buffered {
     }
 }
 #[rustfmt::skip]
-pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'_>, ) -> Result<Signed, OperationError> {
+pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'env>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
     let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let sources=runtime.sources; let now=(sources.now)();
@@ -144,7 +143,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
     let assembly = ConverseAssembly {
-        environment, lookup, catalogs, packaged: &shared.catalogs.packaged_snapshot.catalog, model_cost: &call.price_map,
+        environment, lookup, catalogs: &lookup.sources, packaged: &shared.catalogs.packaged_snapshot.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;

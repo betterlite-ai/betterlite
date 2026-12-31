@@ -209,7 +209,7 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
     }));
     let first = catalogs.current(&store.load());
     assert!(Arc::ptr_eq(&first, &catalogs.current(&store.load())));
-    assert!(exact_capability(&first, "malformed", "supports_sampling_params").is_err());
+    exact_capability(&first, "malformed", "supports_sampling_params").unwrap_err();
     store.store(Arc::default());
     let current = catalogs.current(&store.load());
     assert!(current.is_empty());
@@ -242,8 +242,9 @@ fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
     );
     let entry = |name: &str| expanded.map.entries[name].get().to_owned();
     assert_eq!(entry("second"), snapshot.cost_map.entries["second"].get());
+    assert_eq!(entry("first"), r#"{"mode":"chat"}"#);
     assert_eq!(entry("shared"), entry("first"));
-    assert_eq!(entry("alpha"), entry("third"));
+    assert_eq!(entry("alpha"), r#"{"mode":"completion"}"#);
     let raw = catalogs.current(&snapshot);
     assert!(raw.contains_key("zeta"));
 }
