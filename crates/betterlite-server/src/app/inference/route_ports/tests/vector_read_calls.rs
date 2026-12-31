@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -8,7 +9,11 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rstest::rstest;
 
-use super::{JSON_HEADERS, UNUSED_BASE, live_deployment, vector_server, vector_store_router};
+use super::{
+    JSON_HEADERS, UNUSED_BASE, live_deployment, master_caller, vector_server, vector_store_router,
+};
+use crate::api::vector_search_routes::router_port::StoreContext;
+use crate::api::video_content_remix_routes::tests::captured;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::plan::route_input;
@@ -46,7 +51,7 @@ async fn vector_read_call_types(
     };
     assert_eq!(body, serde_json::from_str::<Json>(answer).unwrap());
     assert_eq!(
-        upstream.finish().unwrap().line,
+        captured(upstream).await.unwrap().line,
         format!("{expected} HTTP/1.1")
     );
 }
@@ -80,7 +85,7 @@ async fn vector_read_logging_handle(#[case] name: &str, #[case] answer: &str) {
             .response_timing_metrics
             .contains_key("_response_ms")
     );
-    upstream.finish().unwrap();
+    captured(upstream).await.unwrap();
 }
 
 #[tokio::test]
@@ -116,7 +121,7 @@ async fn vector_read_stamps_hidden() {
     );
     assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
     assert_eq!(hidden.get("model_id"), Some(&Json::Text("kept".to_owned())));
-    upstream.finish().unwrap();
+    captured(upstream).await.unwrap();
 }
 
 #[rstest]
@@ -154,9 +159,19 @@ async fn vector_read_team_model() {
         serde_json::from_str(r#"{"model":null,"metadata":{"user_api_key_team_id":"owner"}}"#)
             .unwrap();
     let input = route_input("avector_store_list", &data, false, None);
-    let answer = router.list(data, &input).await.unwrap().unwrap();
+    let context = StoreContext {
+        caller: Arc::new(master_caller().principal.source_key.0.unwrap()),
+        logging: logging(0.0_f64),
+    };
+    let answer = router.list(data, &input, context).await.unwrap().unwrap();
     assert_eq!(answer, serde_json::from_str::<Json>(LIST).unwrap());
-    assert!(upstream.finish().unwrap().head.contains("Bearer sk-team"));
+    assert!(
+        captured(upstream)
+            .await
+            .unwrap()
+            .head
+            .contains("Bearer sk-team")
+    );
 }
 
 #[tokio::test]
@@ -172,6 +187,14 @@ async fn vector_read_blocked_group() {
     let router = vector_store_router(&state);
     let data = serde_json::from_str(r#"{"model":"paused","vector_store_id":"vs_a"}"#).unwrap();
     let input = route_input("avector_store_delete", &data, false, None);
-    let error = router.delete(data, &input).await.unwrap().unwrap_err();
+    let context = StoreContext {
+        caller: Arc::new(master_caller().principal.source_key.0.unwrap()),
+        logging: logging(0.0_f64),
+    };
+    let error = router
+        .delete(data, &input, context)
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(error.class().metadata().status_code, 403);
 }

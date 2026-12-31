@@ -12,8 +12,9 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::{DELETED, PAGE, STORE, assert_error, finish, request, send};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
@@ -44,16 +45,26 @@ model_list:
     litellm_params: {{model: openai/text-embedding-3-small, api_key: sk-deployment, api_base: 'http://{}/v1'}}
 router_settings: {{num_retries: 0}}
 litellm_settings: {{api_base: 'http://{}/v1'}}
+credential_list:
+  - credential_name: defaults
+    credential_info: {{}}
+    credential_values: {{api_key: sk-named, api_base: 'http://{}/named'}}
 vector_store_registry:
+  - vector_store_name: named
+    litellm_params: {{vector_store_id: named, custom_llm_provider: openai, litellm_credential_name: defaults}}
   - vector_store_name: managed
-    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_key: sk-registered}}
+    litellm_params: {{vector_store_id: registered, custom_llm_provider: openai, api_key: sk-registered, litellm_credential_name: defaults}}
   - vector_store_name: gated
     litellm_params: {{vector_store_id: gated, custom_llm_provider: openai, mock_delay: 1}}
   - vector_store_name: alternate
-    litellm_params: {{vector_store_id: alternate, custom_llm_provider: openai, api_base: 'http://{}/registered'}}",
-        deployed.address, direct.address, direct.address,
+    litellm_params: {{vector_store_id: alternate, custom_llm_provider: openai, api_base: 'http://{}/registered', litellm_credential_name: defaults}}",
+        deployed.address, direct.address, direct.address, direct.address,
     );
-    (mounted(&source, launch), deployed, direct)
+    (
+        mounted(&source, launch).layer(Extension(master_caller())),
+        deployed,
+        direct,
+    )
 }
 
 fn mounted(source: &str, launch: Option<&str>) -> Router {
@@ -75,7 +86,7 @@ fn mounted(source: &str, launch: Option<&str>) -> Router {
         user_api_base: None,
         version: None,
     };
-    routes(&state, options).layer(Extension(master_caller()))
+    routes(&state, options)
 }
 
 async fn assert_target(used: Serving, unused: Serving, target: &str, key: &str) {
@@ -106,6 +117,7 @@ async fn completion_model_deployment(
     let (headers, body) = send(app, request(method, path, ""), StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(answer).unwrap());
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "stores-call");
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
     assert_target(deployed, direct, target, "sk-deployment").await;
 }
 
@@ -126,7 +138,8 @@ async fn no_model_uses_sdk_credentials(
     #[case] target: &str,
 ) {
     let (app, deployed, direct) = gateway("", None, "200 OK", answer);
-    let (_, body) = send(app, request(method, path, ""), StatusCode::OK).await;
+    let (headers, body) = send(app, request(method, path, ""), StatusCode::OK).await;
+    assert!(headers.contains_key("x-litellm-response-duration-ms"));
     assert_eq!(body, serde_json::from_str::<JsonValue>(answer).unwrap());
     assert_target(direct, deployed, target, "sk-direct").await;
 }
@@ -171,6 +184,32 @@ async fn registered_base_wins() {
         deployed,
         "GET /registered/vector_stores/alternate",
         "sk-deployment",
+    )
+    .await;
+}
+
+#[rstest]
+#[case::deployment(GROUP, "/v1", "sk-deployment")]
+#[case::defaults("", "/named", "sk-named")]
+#[tokio::test]
+async fn named_credentials_fill_gaps(
+    #[case] settings: &str,
+    #[case] base: &str,
+    #[case] key: &str,
+) {
+    let (app, deployed, direct) = gateway(settings, None, "200 OK", STORE);
+    let call = request(Method::GET, "/vector_stores/named", "");
+    send(app, call, StatusCode::OK).await;
+    let (used, unused) = if settings.is_empty() {
+        (direct, deployed)
+    } else {
+        (deployed, direct)
+    };
+    assert_target(
+        used,
+        unused,
+        &format!("GET {base}/vector_stores/named"),
+        key,
     )
     .await;
 }
@@ -231,13 +270,12 @@ async fn no_model_stamps_attempt_time() {
     .await;
 }
 
-#[tokio::test]
-async fn delete_follows_group_fallback() {
+fn fallback_gateway() -> (Router, Serving, Serving) {
     let headers = [("content-type", "application/json")];
     let primary = serve(reply("500 Error", &headers, "{}"), Duration::ZERO).unwrap();
     let backup = serve(reply("200 OK", &headers, DELETED), Duration::ZERO).unwrap();
     let source = format!(
-        "general_settings: {{completion_model: vs-group}}
+        "general_settings: {{completion_model: vs-group, enforce_fallback_model_access: true, enforce_fallback_budget: true}}
 litellm_settings: {{api_base: 'http://127.0.0.1:9'}}
 model_list:
   - model_name: vs-group
@@ -249,7 +287,15 @@ router_settings:
   fallbacks: [{{vs-group: [backup]}}]",
         primary.address, backup.address
     );
-    let app = mounted(&source, None);
+    (mounted(&source, None), primary, backup)
+}
+
+#[tokio::test]
+async fn delete_follows_group_fallback() {
+    let (service, primary, backup) = fallback_gateway();
+    let allowed =
+        caller_through_key_stage(r#"{"api_key":"hashed-key","models":["vs-group","backup"]}"#);
+    let app = service.layer(Extension(allowed));
     let (_, body) = send(app, request(Method::DELETE, ITEM, ""), StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(DELETED).unwrap());
     assert!(
@@ -266,6 +312,30 @@ router_settings:
             .head
             .contains("Bearer sk-backup")
     );
+}
+
+#[rstest]
+#[case::restricted(r#"{"api_key":"hashed-key","models":["vs-group"]}"#)]
+#[case::spent(
+    r#"{"api_key":"hashed-key","models":["vs-group","backup"],"spend":10,"max_budget":5}"#
+)]
+#[tokio::test]
+async fn delete_fallback_checks_caller(#[case] key: &str) {
+    let (service, primary, backup) = fallback_gateway();
+    let app = service.layer(Extension(caller_through_key_stage(key)));
+    let response = app
+        .oneshot(request(Method::DELETE, ITEM, ""))
+        .await
+        .unwrap();
+    assert!(response.status().is_server_error());
+    assert!(
+        finish(primary)
+            .await
+            .unwrap()
+            .head
+            .contains("Bearer sk-primary")
+    );
+    assert!(matches!(finish(backup).await, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
