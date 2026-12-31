@@ -5,30 +5,28 @@ use betterlite_context::bedrock_model::strip_bedrock_routing_prefix;
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
-use betterlite_openai::{chat::deployment::Provider, text_completion_stream::without_nulls};
 use betterlite_redact::error::RedactionError;
-use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
     calculate_total_usage, resolve_provider_reported_cost,
 };
 use betterlite_streaming::stream_chunk_shaping::{ChunkProgress, creation::system_instant};
-use betterlite_streaming::stream_usage_assembly::UsageAssemblyError::ServerToolUse;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::{Usage, UsageRecord as StreamTokens};
-use betterlite_streaming::streamed_response_assembly::{
-    AssemblyError, Request, response::Response, stream_chunk_builder,
-};
+use betterlite_streaming::streamed_response_assembly::AssemblyError;
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
 use thiserror::Error;
 use uuid::Uuid;
 
+use self::closing::usage_frame;
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
 
+mod closing;
 mod tests;
 
 #[derive(Debug, Error)]
@@ -233,59 +231,21 @@ impl Accumulator {
             return Ok(Vec::new());
         };
         let mut frames = Vec::new();
-        let empty = |finish_reason| Choice {
-            index: 0,
-            delta: Delta::default(),
-            finish_reason,
-            logprobs: None,
-        };
         if !finished.progress.sent_last_chunk {
             let pending = finished.finish_reason.take();
-            body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];
+            body.choices = vec![Choice {
+                index: 0,
+                delta: Delta::default(),
+                finish_reason: Some(pending.unwrap_or_else(|| String::from("stop"))),
+                logprobs: None,
+            }];
             frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
         }
         let Some(chunks) = finished.chunks.as_deref() else {
             return Ok(frames);
         };
-        body.choices = vec![empty(None)];
-        let mut assembled = match finished.assemble(counter, body.created).await {
-            Ok(usage) => usage,
-            Err(error @ ClosingError::Assembly(AssemblyError::Usage(ServerToolUse { .. }))) => {
-                return Err(error);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "using reported totals after stream assembly failed");
-                body.service_tier = None;
-                reported_totals(chunks)?
-            }
-        };
-        assembled.cost = finished.cost;
-        let usage = without_nulls(serde_json::to_value(assembled)?);
-        let report = Report { body, usage };
-        frames.push(serde_json::from_slice(&serde_json::to_vec(&report)?)?);
+        frames.push(usage_frame(&finished, chunks, body, counter).await?);
         Ok(frames)
-    }
-
-    async fn assemble(
-        &self,
-        counter: &dyn UsageTokenCounter,
-        created: u64,
-    ) -> Result<Usage, ClosingError> {
-        let request = Request {
-            chunks: self.chunks.as_deref(),
-            messages: self.messages.as_deref(),
-            logging: None,
-            costs: &NoCosts,
-            counter,
-            count_prompt_tokens: None,
-            metadata: None,
-            now: i64::try_from(created).unwrap_or(i64::MAX),
-        };
-        let hooks = silent_hooks()?;
-        let Some(Response::Chat(chat)) = stream_chunk_builder(&request, &hooks).await? else {
-            return Err(ClosingError::from(AssemblyError::MissingChoice));
-        };
-        Ok(chat.usage)
     }
 }
 
