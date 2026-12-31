@@ -261,6 +261,81 @@ async fn edit_provider_headers(
     );
 }
 
+fn defaults_request(edit: bool, count: Option<u32>) -> Request<Body> {
+    if edit {
+        let mut parts = vec![
+            ("model", None, "openrouter-image"),
+            ("prompt", None, "paint"),
+            ("quality", None, "high"),
+            ("size", None, "1792x1024"),
+            ("response_format", None, "url"),
+            ("image", Some("a.png"), "abc"),
+        ];
+        let text = count.map(|value| value.to_string());
+        if let Some(value) = text.as_deref() {
+            parts.push(("n", None, value));
+        }
+        return edit_request("/v1/images/edits", &parts);
+    }
+    let field = count.map_or_else(String::new, |value| format!(r#","n":{value}"#));
+    let body = format!(
+        r#"{{"model":"openrouter-image","prompt":"paint","quality":"high","size":"1792x1024","response_format":"url"{field}}}"#
+    );
+    generation_request("/v1/images/generations", &body)
+}
+
+#[rstest]
+#[case::generation_default(false, None, 2, HEADER_PRICED, "0.25")]
+#[case::generation_override(false, Some(1), 1, OPENROUTER_REPLY, "0.0774")]
+#[case::edit_default(true, None, 2, HEADER_PRICED, "0.25")]
+#[case::edit_override(true, Some(1), 1, OPENROUTER_REPLY, "0.0774")]
+#[tokio::test]
+async fn openrouter_deployment_options(
+    #[case] edit: bool,
+    #[case] count: Option<u32>,
+    #[case] expected: u32,
+    #[case] reply: &str,
+    #[case] price: &str,
+) {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-litellm-response-cost", "0.25"),
+    ];
+    let serving = serve(http_reply("200 OK", &headers, reply), Duration::ZERO).unwrap();
+    let base = format!("http://{}/gateway", serving.address);
+    let config = load(&format!(
+        "model_list:\n  - model_name: openrouter-image\n    litellm_params:\n      model: openrouter/google/gemini-2.5-flash-image\n      api_base: \"{base}?route=/chat/completions\"\n      api_key: sk-upstream\n      n: 2\n      drop_params: true\n      additional_drop_params: [quality]\ngeneral_settings:\n  master_key: sk-test\nrouter_settings:\n  num_retries: 0\n"
+    ));
+    let fixture = Fixture::new(&config, executor(&config));
+    let request = defaults_request(edit, count);
+    let answered = answer(fixture.router.oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /gateway?route=/chat/completions HTTP/1.1");
+    let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
+    assert_eq!(body["n"], expected);
+    assert_eq!(body["image_config"]["aspect_ratio"], "16:9");
+    assert!(body["image_config"].get("image_size").is_none());
+    assert!(!body.contains_key("response_format"));
+    assert_eq!(answered.headers["x-litellm-model-api-base"], base.as_str());
+    assert_openrouter_headers(&answered.headers, edit, price);
+}
+
+fn assert_openrouter_headers(headers: &HeaderMap, edit: bool, price: &str) {
+    assert_eq!(headers["x-litellm-response-cost"], price);
+    if edit {
+        assert_eq!(
+            headers["x-litellm-model-name"],
+            "openrouter/google/gemini-2.5-flash-image"
+        );
+        assert_eq!(headers["x-litellm-model-group"], "openrouter-image");
+        assert_eq!(headers["x-litellm-attempted-retries"], "0");
+        assert_eq!(headers["x-litellm-attempted-fallbacks"], "0");
+    } else {
+        assert!(!headers.contains_key("llm_provider-x-litellm-response-cost"));
+    }
+}
+
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
 #[tokio::test]
 async fn openrouter_cost_headers() {

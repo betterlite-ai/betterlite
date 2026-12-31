@@ -15,6 +15,15 @@ config: |-
         api_base: "{{upstream}}/api/v1/"
         api_key: oracle-openrouter-key
       model_info: {id: openrouter-image-slash-base-id}
+    - model_name: openrouter-defaults
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/gateway?route=/chat/completions"
+        api_key: oracle-OpenRouter-Key
+        "n": 2
+        drop_params: true
+        additional_drop_params: [quality]
+      model_info: {id: openrouter-defaults-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -66,6 +75,10 @@ steps:
       headers: &edit_headers
         - content-type
         - x-litellm-response-cost
+        - x-litellm-model-name
+        - x-litellm-model-group
+        - x-litellm-attempted-retries
+        - x-litellm-attempted-fallbacks
         - llm_provider-x-litellm-response-cost
         - x-ratelimit-remaining-requests
         - llm_provider-x-ratelimit-remaining-requests
@@ -197,4 +210,34 @@ steps:
             completion_tokens_details: {image_tokens: 1290}
             cost: 0.0387
     capture: [{name: portrait, pointer: /body/data/0/url}]
+    compare: *edit_compare
+  - name: edit-uses-deployment-count-and-drops-options
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-defaults}
+          - {name: prompt, text: two lighthouses}
+          - {name: response_format, text: url}
+          - {name: quality, text: high}
+          - {name: size, text: 1792x1024}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *edit_reply
+    compare: *edit_compare
+  - name: edit-overrides-deployment-count
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-defaults}
+          - {name: prompt, text: one lighthouse}
+          - {name: "n", text: "1"}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *edit_reply
     compare: *edit_compare

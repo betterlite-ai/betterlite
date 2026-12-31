@@ -15,6 +15,15 @@ config: |-
         api_base: "{{upstream}}/api/v1/chat/completions"
         api_key: oracle-openrouter-key
       model_info: {id: openrouter-image-chat-url-id}
+    - model_name: openrouter-defaults
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/gateway?route=/chat/completions"
+        api_key: oracle-OpenRouter-Key
+        "n": 2
+        drop_params: true
+        additional_drop_params: [quality]
+      model_info: {id: openrouter-defaults-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -30,13 +39,13 @@ steps:
       body: &generation_body {model: openrouter-image, prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
     upstream: &generation_reply
       - status: 200
-        headers: {content-type: application/json}
+        headers: {content-type: application/json, x-litellm-response-cost: "0.25"}
         body:
           id: gen-openrouter-lighthouse
           object: chat.completion
           created: 1700000400
           model: google/gemini-2.5-flash-image
-          choices:
+          choices: &generated_choices
             - index: 0
               finish_reason: stop
               message:
@@ -54,7 +63,7 @@ steps:
     capture: [{name: inline_image, pointer: /body/data/0/b64_json}]
     compare: &generation_compare
       headers: [content-type, x-litellm-response-cost]
-      headers_present: [content-type]
+      headers_present: [content-type, x-litellm-response-cost]
       upstream_headers: [authorization, content-type]
       body: whole
       ignore:
@@ -104,4 +113,39 @@ steps:
                   - {type: image_url, index: 1, image_url: {url: ""}}
                   - {type: image_url, index: 2, image_url: {url: "https://images.example.test/openrouter/kite.png"}}
     capture: [{name: kite_link, pointer: /body/data/1/url}]
+    compare:
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: generation-uses-deployment-count-drops-options-and-reads-header-price
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-defaults, prompt: two lighthouses, quality: high, size: 1792x1024, response_format: url}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json, x-litellm-response-cost: "0.25"}
+        body:
+          id: gen-openrouter-header-cost
+          object: chat.completion
+          created: 1700000900
+          model: google/gemini-2.5-flash-image
+          choices: *generated_choices
+          usage:
+            prompt_tokens: 9
+            completion_tokens: 2586
+            total_tokens: 2595
+            completion_tokens_details: {image_tokens: 2580}
+    compare: *generation_compare
+  - name: generation-overrides-deployment-count
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-defaults, prompt: a lighthouse, "n": 1}
+    upstream: *generation_reply
     compare: *generation_compare
