@@ -1,0 +1,306 @@
+use super::super::auth::Failures;
+use super::super::management_transport;
+use super::super::{auth::RequestState, published::Published};
+use super::super::{request::mount, start};
+use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
+use crate::state::auth_errors::AuthFailureHook;
+use async_trait::async_trait;
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    response::IntoResponse as _,
+};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_logging::otel::v2_callback::registry::V2Registry;
+use betterlite_models::model_registration::JsonObject;
+use opentelemetry::context::FutureExt as _;
+use opentelemetry::trace::TraceContextExt as _;
+use opentelemetry::{Context, KeyValue, trace::Tracer as _};
+use std::collections::BTreeMap;
+use std::ptr::addr_eq;
+use std::sync::Arc;
+use tokio::sync::OnceCell;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::request_body::Settings;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
+use betterlite_logging::otel::logger_runtime::legacy::start_proxy_request_span;
+use betterlite_server_management::management_payload::otel_span::{
+    ManagementSpanCall, ManagementSpanDeps, emit_management_span,
+};
+use chrono::Utc;
+use opentelemetry::trace::{Span as _, Status, TracerProvider as _};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use rstest::rstest;
+
+use crate::routes::tests::state_in;
+
+#[rstest]
+#[case::success(false, false)]
+#[case::failure(true, false)]
+#[case::v2(false, true)]
+#[tokio::test]
+async fn management_legacy_only(#[case] failed: bool, #[case] v2: bool) {
+    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let state = state_in(&config, environment);
+    let sink = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(sink.clone())
+        .build();
+    let mut adapter = management_transport(
+        &config,
+        &state.shared.environment,
+        &state.shared.client.policy,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let transport = Arc::get_mut(&mut adapter).unwrap();
+    let lifecycle = Arc::get_mut(&mut transport.lifecycle).unwrap();
+    lifecycle.tracer = provider.tracer("test");
+    let now = Utc::now();
+    let parent = start_proxy_request_span(&lifecycle.tracer, SpanTime::DateTime(now), 0, None);
+    let deps = ManagementSpanDeps {
+        transport: Some(&*transport),
+        otel_v2_enabled: v2,
+        body_settings: &Settings::default(),
+        limits: &ApiLimits::default(),
+    };
+    let result = serde_json::from_str(r#"{"api_key":"sensitive","name":"kept"}"#).unwrap();
+    let exception =
+        failed.then(|| failure_facts("BadRequest", "bad request".to_owned(), Some(400)));
+    let call = ManagementSpanCall {
+        function_name: "create_key",
+        http_request: None,
+        parent_otel_span: Some(&parent),
+        start_time: now,
+        end_time: now,
+        result: Some(&result),
+        exception: exception.as_ref(),
+    };
+    emit_management_span(deps, call).await.unwrap();
+    let spans = sink.get_finished_spans().unwrap();
+    if v2 {
+        assert!(spans.is_empty());
+        assert!(parent.lock().is_recording());
+        return;
+    }
+    let [endpoint, server] = spans.as_slice() else {
+        panic!("expected a management child and its parent")
+    };
+    assert_eq!(endpoint.name, "create_key");
+    assert_eq!(endpoint.parent_span_id, server.span_context.span_id());
+    assert_eq!(matches!(endpoint.status, Status::Error { .. }), failed);
+    assert!(
+        !endpoint
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "response.api_key")
+    );
+    let kept = endpoint
+        .attributes
+        .iter()
+        .any(|entry| entry.key.as_str() == "response.name" && entry.value.to_string() == "kept");
+    assert_eq!(kept, !failed);
+}
+
+#[test]
+fn shared_span_forwards_sdk_operations() {
+    let sink = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(sink.clone())
+        .build();
+    let registry = Arc::new(V2Registry::default());
+    let published = Published {
+        provider,
+        registry: Arc::downgrade(&registry),
+    };
+    let tracer = published.tracer("test");
+    let mut span = tracer.start("before");
+    assert!(span.is_recording());
+    let original = span.span_context().clone();
+    span.update_name("renamed");
+    span.set_status(Status::Ok);
+    span.set_attribute(KeyValue::new("attribute", "recorded"));
+    span.add_event("event", Vec::new());
+    span.add_link(original.clone(), Vec::new());
+    span.end();
+    assert!(!span.is_recording());
+    let spans = sink.get_finished_spans().unwrap();
+    let [finished] = spans.as_slice() else {
+        panic!("expected a single end")
+    };
+    assert_eq!(finished.span_context, original);
+    assert_eq!(finished.name, "renamed");
+    assert_eq!(finished.status, Status::Ok);
+    assert!(
+        finished
+            .attributes
+            .contains(&KeyValue::new("attribute", "recorded"))
+    );
+    assert_eq!(finished.events.iter().next().unwrap().name, "event");
+    assert_eq!(finished.links.iter().next().unwrap().span_context, original);
+}
+
+#[tokio::test]
+async fn legacy_auth_shares_tracer() {
+    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let state = state_in(&config, environment);
+    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
+    let management = state.callback_loggers.management.as_ref().unwrap();
+    assert!(addr_eq(Arc::as_ptr(adapter), Arc::as_ptr(management)));
+    assert!(adapter.has_route_setter());
+    let request = Arc::new(RequestState::default());
+    let _guard = Context::current().with_value(Arc::clone(&request)).attach();
+    let remote = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let headers = BTreeMap::from([("traceparent".to_owned(), remote.to_owned())]);
+    let span = adapter.start_request_span(Utc::now(), &headers);
+    adapter.set_route_attributes(&span, "/key/123", Some("/key/{key}"));
+    let live = request.legacy.get().unwrap();
+    assert!(live.has_attribute("http.route"));
+    assert!(live.has_attribute("url.path"));
+    assert_eq!(
+        live.context.trace_id().to_string(),
+        "4bf92f3577b34da6a3ce929d0e0e4736"
+    );
+    let parent = serde_json::to_string(&span).unwrap();
+    assert!(parent.contains(&live.context.span_id().to_string()));
+    live.lock().end();
+}
+
+#[tokio::test]
+async fn legacy_status_and_resolver() {
+    let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("litellm_settings:\n  callbacks: [otel]")
+    .unwrap();
+    let state = state_in(&config, environment);
+    let slot = &state.callback_loggers;
+    let logger = slot
+        .resolver()
+        .resolve("otel", &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&logger, &slot.existing("otel").unwrap()));
+    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
+    let request = Request::get("/v1/models")
+        .extension(Arc::clone(&state))
+        .body(Body::empty())
+        .unwrap();
+    let retained = OnceCell::new();
+    let _response = mount(request, |_request| async {
+        let _span = adapter.start_request_span(Utc::now(), &BTreeMap::new());
+        let current = Context::current();
+        let scoped = current.get::<Arc<RequestState>>().unwrap();
+        retained.set(scoped.legacy.get().unwrap().clone()).unwrap();
+        StatusCode::NO_CONTENT.into_response()
+    })
+    .await;
+    assert!(!retained.get().unwrap().lock().is_recording());
+}
+
+#[tokio::test]
+async fn v2_uses_the_server_route() {
+    let env = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_in(&config, env);
+    assert!(state.callback_loggers.management.is_none());
+    let adapter = state.virtual_key_auth.telemetry.as_ref().unwrap();
+    assert!(!adapter.has_route_setter());
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(InMemorySpanExporter::default())
+        .build();
+    let tracer = provider.tracer("test");
+    let span = tracer.start("request");
+    let id = span.span_context().span_id();
+    let _guard = Context::current_with_span(span).attach();
+    let parent = adapter.start_request_span(Utc::now(), &BTreeMap::new());
+    assert!(
+        serde_json::to_string(&parent)
+            .unwrap()
+            .contains(&id.to_string())
+    );
+}
+
+#[tokio::test]
+async fn disabled_leaves_no_provider() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_in(&config, BTreeMap::new());
+    start(&state);
+    assert!(state.virtual_key_auth.telemetry.is_none());
+    let runtime = state.callback_loggers.runtime.as_ref().unwrap();
+    assert!(runtime.published.lock().unwrap().is_none());
+}
+
+struct Refusal;
+#[async_trait]
+impl AuthFailureHook for Refusal {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        assert_eq!(call.route, "/v1/chat/completions");
+        Err(HookError::Raised)
+    }
+}
+
+#[tokio::test]
+async fn failure_preserves_rejection() {
+    let env = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_in(&config, env);
+    let adapter = Failures {
+        previous: Arc::new(Refusal),
+        runtime: Arc::clone(state.callback_loggers.runtime.as_ref().unwrap()),
+    };
+    let sink = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(sink.clone())
+        .build();
+    let context = Context::current_with_span(provider.tracer("test").start("request"));
+    let call = FailureHookCall {
+        request_data: &JsonObject::new(),
+        original: &AuthFailure::Http {
+            detail: "missing key".to_owned(),
+            param: None,
+            status_code: 401,
+            invalid_virtual_key: false,
+        },
+        identity: &build_auth("{}"),
+        error_type: ProxyErrorTypes::AuthError,
+        route: "/v1/chat/completions",
+    };
+    let result = adapter.transform(call).with_context(context.clone()).await;
+    assert!(matches!(result, Err(HookError::Raised)));
+    context.span().end();
+    let spans = sink.get_finished_spans().unwrap();
+    let [failed] = spans.as_slice() else {
+        panic!("expected the original server span")
+    };
+    assert!(matches!(failed.status, Status::Error { .. }));
+}

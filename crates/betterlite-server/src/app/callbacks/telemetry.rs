@@ -1,4 +1,15 @@
 mod assembly;
+pub(crate) mod auth;
+mod published;
+pub(crate) mod request;
+use self::auth::{Failures, RequestState};
+use self::published::Published;
+use crate::state::ServerState;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
+use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
+use opentelemetry::{Context, global};
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use std::sync::PoisonError;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 pub mod receiver;
@@ -44,7 +55,6 @@ use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
 use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
 use chrono::Local;
-use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
@@ -70,53 +80,34 @@ pub enum TelemetryError {
 
 // B3858's legacy management hooks behind B865's transport port
 pub struct ManagementTelemetry {
-    lifecycle: Arc<LegacyLifecycle>,
+    pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
 }
 
-// the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
-#[async_trait]
-trait ManagementHooks: Send + Sync {
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
-
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
-}
-
-// the exporter build_lifecycle makes never leaves it, so a test cannot read the span these bodies emit
-#[async_trait]
-impl ManagementHooks for ManagementTelemetry {
-    #[cfg_attr(test, mutants::skip)]
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_success_hook(&self.lifecycle, payload, parent);
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
-    }
-}
-
-// same exporter, and the port's error is Infallible, so every body here has the one observable shape
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.success(payload, parent_otel_span).map(Ok).await
+        let current = Context::current();
+        let parent = parent_otel_span.or_else(|| current.get::<Arc<RequestState>>()?.legacy.get());
+        async_management_success_hook(&self.lifecycle, payload, parent);
+        Ok(())
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.failure(payload, parent_otel_span).map(Ok).await
+        let current = Context::current();
+        let parent = parent_otel_span.or_else(|| current.get::<Arc<RequestState>>()?.legacy.get());
+        async_management_failure_hook(&self.lifecycle, payload, parent, &self.error_info);
+        Ok(())
     }
 }
 
@@ -145,9 +136,9 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = build_lifecycle(config, environment, policy)?;
+    let lifecycle = Arc::new(build_lifecycle(config, environment, policy)?);
     Ok(Some(Arc::new(ManagementTelemetry {
-        lifecycle: Arc::new(lifecycle),
+        lifecycle,
         error_info,
     })))
 }
@@ -239,4 +230,41 @@ pub(crate) fn build(inputs: &CatalogInputs) -> Result<Arc<LoggerRuntime>, Teleme
         sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
     })?;
     Ok(runtime)
+}
+
+pub(crate) fn start(state: &ServerState) {
+    let slot = &state.callback_loggers;
+    let Ok(runtime) = &slot.runtime else { return };
+    if !runtime.v2_enabled {
+        return;
+    }
+    let loggers = slot.catalog.in_memory_loggers();
+    let result = publish_global_v2_provider(runtime, &loggers, &|provider| {
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        global::set_tracer_provider(Published {
+            provider: provider.clone(),
+            registry: Arc::downgrade(&runtime.registered),
+        });
+    });
+    let selected = match result {
+        Err(error) => {
+            tracing::debug!(%error,"could not publish the OpenTelemetry provider");
+            return;
+        }
+        Ok(selected) => selected,
+    };
+    if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
+        runtime.registered.register(callback);
+    }
+    let mut hook = state
+        .auth_errors
+        .hook
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(previous) = hook.take() {
+        *hook = Some(Arc::new(Failures {
+            previous,
+            runtime: Arc::clone(runtime),
+        }));
+    }
 }

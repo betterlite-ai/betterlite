@@ -18,6 +18,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
@@ -44,6 +45,7 @@ impl CallbackLogger for HookLogger {
 }
 
 struct ServerLoggers {
+    legacy: Option<Arc<dyn CallbackLogger>>,
     callbacks: CallbackLoggers,
     agent: Arc<dyn CallbackLogger>,
     compatible: CompatibleCallbacks,
@@ -52,7 +54,7 @@ struct ServerLoggers {
 }
 
 pub struct Slot {
-    pub(crate) runtime: Result<Arc<LoggerRuntime>, Arc<TelemetryError>>,
+    pub(crate) runtime: BuiltRuntime,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
     pub(crate) catalog: Arc<LoggerCatalog>,
@@ -92,6 +94,11 @@ impl LoggerResolver for Slot {
         {
             return Ok(None);
         }
+        if name == "otel"
+            && let Some(logger) = &self.server.legacy
+        {
+            return Ok(Some(Arc::clone(logger)));
+        }
         self.catalog.resolve_logger(name)
     }
 }
@@ -110,21 +117,13 @@ impl Slot {
             tracing::warn!(%error, "the management span transport is unavailable");
             None
         });
+        let legacy = management
+            .as_ref()
+            .map(|adapter| -> Arc<dyn CallbackLogger> {
+                Arc::new(LegacyOtelLogger::new(Arc::clone(&adapter.lifecycle)))
+            });
         let shutdown = CancellationToken::new();
-        let inputs = CatalogInputs {
-            config: Arc::new(config.clone()),
-            http: shared.http.clone(),
-            env: Arc::new(shared.environment.clone()),
-            callback_settings: config.sections.callback_settings.callback_settings.clone(),
-            tracker: shared.http.tracker.clone(),
-            shutdown: shutdown.clone(),
-            aws: Arc::new(shared.aws_credentials.clone()),
-        };
-        let runtime = telemetry::build(&inputs).map_err(Arc::new);
-        let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
-        if let Ok(active) = &runtime {
-            catalog = catalog.with_runtime(Arc::clone(active));
-        }
+        let (catalog, runtime) = catalog(config, shared, &shutdown);
         Self {
             management,
             runtime,
@@ -132,6 +131,7 @@ impl Slot {
             catalog: Arc::new(catalog),
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
+                legacy,
                 callbacks: CallbackLoggers::new(config, shared),
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
                 // CallbackLoggers already reports errors reading the embedded table.
@@ -159,6 +159,11 @@ impl Slot {
         // A generic override shadows even a logger built through the catalog directly.
         if self.server.generic_only.contains(name) {
             return None;
+        }
+        if name == "otel"
+            && let Some(logger) = &self.server.legacy
+        {
+            return Some(Arc::clone(logger));
         }
         self.catalog.existing(name)
     }
@@ -215,4 +220,39 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
     };
     let _task = shared.http.tracker.spawn_on(waiter, &handle);
     token.drop_guard()
+}
+
+type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
+
+fn catalog(
+    config: &Config,
+    shared: &Shared,
+    shutdown: &CancellationToken,
+) -> (LoggerCatalog, BuiltRuntime) {
+    let inputs = CatalogInputs {
+        config: Arc::new(config.clone()),
+        http: shared.http.clone(),
+        env: Arc::new(shared.environment.clone()),
+        callback_settings: config.sections.callback_settings.callback_settings.clone(),
+        tracker: shared.http.tracker.clone(),
+        shutdown: shutdown.clone(),
+        aws: Arc::new(shared.aws_credentials.clone()),
+    };
+    let built = telemetry::build(&inputs).map_err(Arc::new);
+    #[cfg(not(test))]
+    let runtime = built;
+    #[cfg(test)]
+    let runtime = built.map(|mut active| {
+        if let Some(factories) = &shared.trace_exporters
+            && let Some(runtime) = Arc::get_mut(&mut active)
+        {
+            runtime.factories = Arc::clone(factories);
+        }
+        active
+    });
+    let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
+    if let Ok(active) = &runtime {
+        catalog = catalog.with_runtime(Arc::clone(active));
+    }
+    (catalog, runtime)
 }

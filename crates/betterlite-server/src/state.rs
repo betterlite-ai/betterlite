@@ -74,6 +74,7 @@ pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
 use crate::app::admin::config::settings::SettingsSlot;
+use crate::app::callbacks::telemetry::auth;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
@@ -186,6 +187,8 @@ impl ServerState {
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         let redactor = Arc::new(Redactor::clone(&executor.redactor));
         let callback_loggers = callback_loggers::Slot::new(config, &shared);
+        let mut virtual_key_auth = virtual_key_auth::Slot::new(config, &shared);
+        auth::install(&mut virtual_key_auth, &callback_loggers);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -279,7 +282,7 @@ impl ServerState {
             )),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
-            virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
+            virtual_key_auth,
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
         }

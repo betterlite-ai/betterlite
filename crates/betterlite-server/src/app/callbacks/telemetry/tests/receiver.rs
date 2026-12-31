@@ -124,6 +124,17 @@ async fn an_injected_receiver_serves_ingest_reads_and_queries() {
     assert_eq!(queried.body, QUERY_ANSWER.as_bytes());
     let seen = receiver.queries.sql.lock().unwrap().clone();
     assert_eq!(seen, ["select 1"]);
+    let help = send(app.clone(), Method::GET, "/v1/traces/query/help", json, "").await;
+    assert_eq!(help.body, QUERY_ANSWER.as_bytes());
+    let listed = send(app.clone(), Method::GET, "/v1/traces", json, "").await;
+    assert_eq!(listed.status, StatusCode::OK);
+    for path in [
+        "/v1/traces/trace-1/spans/span-1",
+        "/v1/traces/trace-1/spans/span-1/error",
+    ] {
+        let read = send(app.clone(), Method::GET, path, json, "").await;
+        assert_eq!(read.status, StatusCode::NOT_FOUND);
+    }
     let missing = send(app, Method::GET, "/v1/traces/trace-1", json, "").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     let traces = receiver.traces.lock().unwrap().clone();
@@ -157,4 +168,21 @@ async fn trace_reads_sit_behind_key_auth() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn query_secret_precedes_receiver() {
+    let reply = send(
+        application("model_list: []", None),
+        Method::POST,
+        "/v1/traces/query",
+        "application/json",
+        r#"{"sql":"select 1"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        reply.body,
+        br#"{"detail":"Trace SQL queries require a configured proxy master key"}"#
+    );
 }

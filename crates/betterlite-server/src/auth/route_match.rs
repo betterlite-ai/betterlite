@@ -6,6 +6,7 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
+use crate::app::callbacks::telemetry::request::mount;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
@@ -125,13 +126,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
-    dispatch_admitted(request, next, &route, &method, deadline).await
-}
-
-fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
-        .or_else(|| credential_routes::method_error(route, request.method()))
-        .or_else(|| vgw::method_error(route, request))
+    mount(request, |incoming| {
+        dispatch_admitted(incoming, next, &route, &method, deadline)
+    })
+    .await
 }
 
 enum Intake {

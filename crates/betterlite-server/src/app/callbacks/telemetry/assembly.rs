@@ -16,12 +16,12 @@ use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
 use futures_util::FutureExt as _;
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use super::LangfuseStreamAssembler;
 
 // ResponseRecord omits fields Langfuse reads from the complete chat object.
-struct Anthropic(OnceLock<OtelModelValue>);
+struct Anthropic(OnceCell<OtelModelValue>);
 
 impl SseAssembler for Anthropic {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
@@ -44,7 +44,7 @@ impl SseAssembler for Anthropic {
 impl StreamOutputAssembler for LangfuseStreamAssembler {
     fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
         let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
-        let assembler = Anthropic(OnceLock::new());
+        let assembler = Anthropic(OnceCell::new());
         // Both builders use only local services, with no logging or I/O to await.
         assemble_anthropic_sse_stream(&items, &assembler, false).now_or_never()??;
         assembler.0.into_inner()

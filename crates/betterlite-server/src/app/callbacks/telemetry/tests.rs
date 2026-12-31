@@ -1,7 +1,9 @@
 #![cfg(test)]
 
+mod adapters;
 mod receiver;
 mod tenant;
+mod tracing;
 use super::LangfuseStreamAssembler;
 use betterlite_logging::otel::content_projections::{
     RelayedChunk, StreamOutputAssembler as _, stream_output,
@@ -9,7 +11,7 @@ use betterlite_logging::otel::content_projections::{
 use betterlite_logging::otel::model::metadata::wire::MetadataMap;
 
 #[test]
-fn assembled_chat_preserves_the_assistant_message() {
+fn assembled_chat_message() {
     let chunks = ["hello", " world"].map(|part| {
         let wire = serde_json::json!({
             "id":"completion","object":"chat.completion.chunk","created":101,"model":"gpt-4o",

@@ -16,7 +16,7 @@ use crate::routes::tests::state_in;
 #[case::enabled("true", true)]
 #[case::disabled("false", false)]
 #[tokio::test]
-async fn tenant_auth_uses_decrypted_credentials(#[case] flag: &str, #[case] enabled: bool) {
+async fn decrypted_tenant_auth(#[case] flag: &str, #[case] enabled: bool) {
     let environment = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), flag.to_owned())]);
     let config = ConfigLoader {lookup: environment.clone()}.load(&format!(
         "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  provider_url_destination_allowed_hosts: [{TENANT_A}]\n  allow_dynamic_callback_disabling: false\n"

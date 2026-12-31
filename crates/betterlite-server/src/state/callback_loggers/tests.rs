@@ -266,7 +266,7 @@ async fn newrelic_without_a_team_key_reaches_the_catalog() {
 }
 
 #[tokio::test]
-async fn newrelic_with_otel_v2_uses_the_shared_runtime() {
+async fn newrelic_shares_v2_runtime() {
     let slot = slot_with("", &[("LITELLM_OTEL_V2", "true")]);
     let callback = resolve(&slot, "newrelic").unwrap().unwrap();
     let runtime = slot.runtime.as_ref().unwrap();
@@ -426,7 +426,7 @@ async fn hook_names_resolve_to_none() {
 }
 
 #[test]
-fn rejects_a_negative_attribute_limit_before_callback_resolution() {
+fn errors_before_resolution() {
     let slot = slot_with("", &[("OTEL_ATTRIBUTE_COUNT_LIMIT", "-1")]);
     let error = slot.runtime.as_ref().err().unwrap();
     assert!(error.to_string().contains("OTEL_ATTRIBUTE_COUNT_LIMIT"));
