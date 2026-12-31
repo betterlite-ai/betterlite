@@ -64,7 +64,8 @@ impl<'db> Ports<'db> {
         request: &CreateModelRequest,
     ) -> Result<StoredDeployment, CreateFailure> {
         let mut reload = SyncReload {
-            server: &state.server,
+            router: &state.server.shared.router,
+            sync: state.server.shared.model_sync.deployment_sync.as_ref(),
         };
         let writer = ModelWriter {
             table: &self.table,
