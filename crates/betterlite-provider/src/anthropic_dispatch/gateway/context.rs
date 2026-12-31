@@ -220,7 +220,7 @@ impl CapabilityCatalogs {
 fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
     let mut entries = loaded.cost_map.entries.clone();
     let mut claims = Vec::new();
-    for (name, raw) in &mut entries {
+    for (index, (name, raw)) in entries.iter_mut().enumerate() {
         let Ok(Declared {
             aliases: Some(declared),
         }) = serde_json::from_str(raw.get())
@@ -233,7 +233,7 @@ fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
             let owner = loaded.catalog.lookup.get(alias);
             owner.is_some_and(|canonical| canonical.as_ref() == name.as_str())
         });
-        claims.extend(owned.map(|alias| (alias, name.clone())));
+        claims.extend(owned.map(|alias| (alias, index)));
         let stripped = serde_json::from_str::<IndexMap<String, &RawValue>>(raw.get()).and_then(
             |mut fields| {
                 fields.shift_remove("aliases");
@@ -245,8 +245,12 @@ fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
         }
     }
     for (alias, owner) in claims {
-        if let Some(record) = entries.get(&owner).cloned() {
-            entries.insert(alias, record);
+        // A literal key the typed catalog leaves out, such as sample_spec, keeps its own entry.
+        if !entries.contains_key(&alias)
+            && let Some((_canonical, record)) = entries.get_index(owner)
+        {
+            let copy = record.clone();
+            entries.insert(alias, copy);
         }
     }
     entries
