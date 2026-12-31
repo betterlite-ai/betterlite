@@ -155,7 +155,7 @@ impl StatusError {
             .unwrap_or_else(|_source| UTF_8.decode_without_bom_handling(&content).0.into_owned());
         let parsed = serde_json::from_str::<Value>(&text);
         let json = parsed.is_ok();
-        let original = parsed.unwrap_or_else(|_source| Value::String(text));
+        let original = parsed.unwrap_or(Value::String(text));
         let mut safe = original.clone();
         scrub_value(&mut safe, &SensitiveDataMasker::default(), redactor);
         (self.error_type, self.param, self.code) = error_fields(&safe);
@@ -177,7 +177,7 @@ pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
         if let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) {
             let _body = details.response(&redactor);
         } else {
-            details.message = REDACTED.to_owned();
+            REDACTED.clone_into(&mut details.message);
         }
     }
     error
