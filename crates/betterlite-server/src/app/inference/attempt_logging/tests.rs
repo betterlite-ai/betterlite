@@ -426,7 +426,42 @@ fn provider_metadata_alone_never_supplies_the_logged_key_alias(#[case] call_type
     let sent = request(r#"{"metadata":{"user_api_key_alias":"provider"}}"#);
     attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
     let state = handle.state.lock().unwrap();
-    assert_eq!(state.litellm_params.get("metadata"), Some(&Json::Null));
+    assert!(!state.litellm_params.contains_key("metadata"));
+}
+
+#[rstest]
+#[case::create("avector_store_create")]
+#[case::update("avector_store_update")]
+#[case::responses("aresponses")]
+fn an_explicit_empty_router_bucket_replaces_the_authenticated_metadata(#[case] call_type: &str) {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let auth = request(r#"{"metadata":{"user_api_key_alias":"authenticated"}}"#);
+    handle.state.lock().unwrap().litellm_params.extend(auth);
+    let sent = request(r#"{"metadata":{"user_api_key_alias":"provider"},"litellm_metadata":{}}"#);
+    attempts.stamp(&handle, &sent, Some(call_type)).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(
+        state.litellm_params.get("metadata"),
+        sent.get("litellm_metadata")
+    );
+}
+
+#[test]
+fn responses_without_router_metadata_keep_the_request_alias() {
+    let (attempts, _) = recording(&state_for(&empty_config()));
+    let handle = logging(0.0);
+    let auth = request(r#"{"metadata":{"user_api_key_alias":"authenticated"}}"#);
+    handle
+        .state
+        .lock()
+        .unwrap()
+        .litellm_params
+        .extend(auth.clone());
+    let sent = request(r#"{"model":"openai/gpt-4o","metadata":{"user_api_key_alias":"provider"}}"#);
+    attempts.stamp(&handle, &sent, Some("aresponses")).unwrap();
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.litellm_params.get("metadata"), auth.get("metadata"));
 }
 
 #[tokio::test]

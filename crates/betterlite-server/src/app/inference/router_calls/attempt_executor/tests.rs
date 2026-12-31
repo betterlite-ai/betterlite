@@ -318,6 +318,58 @@ async fn vector_store_failure_logs_the_router_alias_and_preserves_provider_metad
     );
 }
 
+#[rstest]
+#[case::create(
+    "avector_store_create",
+    r#"{"name":"docs","metadata":{"user_api_key_alias":"provider"}}"#
+)]
+#[case::update(
+    "avector_store_update",
+    r#"{"vector_store_id":"vs-1","metadata":{"user_api_key_alias":"provider"}}"#
+)]
+#[case::no_provider_metadata("avector_store_create", r#"{"name":"docs"}"#)]
+#[case::null_router_metadata("avector_store_update", r#"{"vector_store_id":"vs-1","metadata":{"user_api_key_alias":"provider"},"litellm_metadata":null}"#)]
+#[case::blocking_create("vector_store_create", r#"{"name":"docs","metadata":null}"#)]
+#[case::blocking_update("vector_store_update", r#"{"vector_store_id":"vs-1"}"#)]
+#[tokio::test]
+async fn vector_store_failure_keeps_authenticated_metadata_without_router_metadata(
+    #[case] name: &str,
+    #[case] args: &str,
+) {
+    let state = installed(EMBED_CONFIG);
+    let seen = delivery(&state);
+    let reply = Reply::Failure(plain_error("store failed"));
+    let (calls, attempts) = inspecting_calls(&state, name, reply);
+    let request = logged_request(name, args);
+    let handle = request.logging.as_ref().unwrap();
+    let auth = json_request(
+        r#"{"user_api_key_alias":"authenticated","api_base":"https://auth.test/v1?key=hidden1234"}"#,
+    );
+    handle
+        .state
+        .lock()
+        .unwrap()
+        .litellm_params
+        .insert("metadata".to_owned(), Json::Object(auth));
+    let Err(error) = calls.call_types.call_with(request).await else {
+        panic!("the vector store call failed");
+    };
+    assert_eq!(class_message(&error.class()), "store failed");
+    assert_eq!(attempts.seen.lock().unwrap()[0].args, json_request(args));
+    let events = seen.asynchronous.lock().unwrap();
+    let [event] = events.as_slice() else {
+        panic!("expected one asynchronous failure callback");
+    };
+    let expected = json_request(
+        r#"{"user_api_key_alias":"authenticated","api_base":"https://auth.test/v1?key=*****"}"#,
+    );
+    assert_eq!(event.litellm_metadata.as_ref(), &expected);
+    assert_eq!(
+        event.payload.metadata.user_api_key_alias.as_deref(),
+        Some("authenticated")
+    );
+}
+
 #[tokio::test]
 async fn failed_responses_attempt_counts_rpm_for_the_selected_deployment() {
     let state = installed(
