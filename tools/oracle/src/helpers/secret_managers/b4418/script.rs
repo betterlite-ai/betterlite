@@ -120,7 +120,6 @@ impl ConjurTransport for Script {
         &'borrowed self,
         request: ConjurRequest<'borrowed>,
     ) -> impl Future<Output = Result<ConjurResponse, Refused>> + Send {
-        // A sync read drives its own runtime. Measure both paths on the case's paused clock.
         let blocking = Handle::current().id() != self.asynchronous.id();
         let _entered = self.asynchronous.enter();
         ready(self.answer(&request, blocking))
