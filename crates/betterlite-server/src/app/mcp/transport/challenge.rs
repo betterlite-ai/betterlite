@@ -126,7 +126,7 @@ impl ChallengePorts for ProdPorts {
         scope: &RequestScope<'_>,
     ) -> Result<Vec<MCPServer>, McpHttpError> {
         let (tools, call) = scoped_backend(self, scope)?;
-        tools.request_scope(call).boxed().await.map_err(|error| {
+        tools.request_scope(call).await.map_err(|error| {
             tracing::error!(%error, "MCP scope resolution failed");
             McpHttpError {
                 status: 500,
