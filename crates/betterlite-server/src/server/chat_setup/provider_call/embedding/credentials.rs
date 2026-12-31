@@ -1,14 +1,19 @@
 use std::{borrow::Cow, sync::Arc};
 
-use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionClock};
-use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources};
+use crate::redis_cloud_auth::{
+    azure_http::AzureHttp,
+    azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler},
+};
+use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources, Sdk};
 use axum::http::HeaderMap;
+use betterlite_azure::azure_certificate::{assertion::RandomIds, credential::StdFiles};
+use betterlite_azure::azure_managed_identity::runtime::FsTokenFiles;
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_bedrock::aws_endpoints::region::non_llm_region_name;
 use betterlite_bedrock::aws_endpoints::runtime::{
     BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint,
 };
-use betterlite_config::sections::azure_credentials::{self, DeploymentSettings};
+use betterlite_config::sections::azure_credentials::{self, DeploymentSettings as Identity};
 use betterlite_config::sections::bedrock_settings::{self, AwsSettings};
 use betterlite_config::sections::foundry_credentials::API_KEY_VAR;
 use betterlite_config::types::LiteLlmParams;
@@ -30,7 +35,7 @@ pub(crate) struct Credentials {
     pub(crate) aws: AwsSettings,
     endpoint: Option<String>,
     base: Option<String>,
-    azure: Option<DeploymentSettings>,
+    azure: Option<Identity>,
 }
 
 impl Credentials {
@@ -67,7 +72,7 @@ impl Credentials {
         match adapter {
             Adapter::Foundry if !configured.key => {
                 let params = self.azure.clone().ok_or(Error::MissingApiKey)?;
-                let result = timeout(row.timeout, foundry_key(server, params)).await;
+                let result = timeout(row.timeout, foundry(server, params)).await;
                 row.api_key = Some(result.map_err(|_elapsed| refused(408))??);
             }
             Adapter::Bedrock | Adapter::Sagemaker => {
@@ -107,38 +112,34 @@ impl Credentials {
 async fn live_region(live: &LiveSecrets) -> Result<String, Error> {
     let name = live.secret_str("AWS_REGION_NAME").await.map_err(internal)?;
     let standard = live.secret_str("AWS_REGION").await.map_err(internal)?;
-    non_llm_region_name(
-        None,
-        name.as_ref().map(ExposeSecret::expose_secret),
-        standard.as_ref().map(ExposeSecret::expose_secret),
-    )
-    .map_err(internal)
+    let fallback = name.as_ref().map(ExposeSecret::expose_secret);
+    let primary = standard.as_ref().map(ExposeSecret::expose_secret);
+    non_llm_region_name(None, fallback, primary).map_err(internal)
 }
 
-async fn foundry_key(
-    server: &Arc<ServerState>,
-    mut params: DeploymentSettings,
-) -> Result<SecretString, Error> {
-    let runtime = &server.azure_runtime;
-    if let Some(key) = &runtime.composition.globals.api_key
-        && !key.expose_secret().is_empty()
-    {
+async fn foundry(server: &Arc<ServerState>, mut params: Identity) -> Result<SecretString, Error> {
+    let azure = &server.azure_runtime;
+    let global = azure.composition.globals.api_key.as_ref();
+    if let Some(key) = global.filter(|key| !key.expose_secret().is_empty()) {
         return Ok(key.clone());
     }
-    let capacity = Arc::clone(&runtime.capacity);
+    let capacity = Arc::clone(&azure.capacity);
     let permit = capacity.acquire_owned().await.map_err(internal)?;
-    let shared = runtime
-        .grants
-        .get_or_try_init(|| async {
-            let http = AzureHttp {
-                runtime: Handle::current(),
-                client: server.shared.client.clone(),
-            };
-            EmbeddingGrants::new(server, Arc::new(http), Arc::new(ProductionClock)).map(Arc::new)
-        })
-        .await
-        .map_err(internal)?;
-    let grants = Arc::clone(shared);
+    let init = azure.grants.get_or_try_init(|| async {
+        let client = server.shared.client.clone();
+        let handle = Handle::current();
+        let runtime = handle.clone();
+        let http = Arc::new(AzureHttp { runtime, client });
+        let sdk = Sdk {
+            host: |environment| Box::new(ProductionHost { environment }),
+            files: Arc::new(StdFiles),
+            tokens: Arc::new(FsTokenFiles),
+            scheduler: Arc::new(ThreadScheduler { runtime: handle }),
+            ids: Arc::new(RandomIds),
+        };
+        EmbeddingGrants::new(server, http, Arc::new(ProductionClock), sdk).map(Arc::new)
+    });
+    let grants = Arc::clone(init.await.map_err(internal)?);
     let resolver = Sources {
         server: Arc::clone(server),
         environment: server.shared.live_secrets.environment.lock().await.clone(),
@@ -149,11 +150,10 @@ async fn foundry_key(
         let production = EmbeddingSources { resolver, grants };
         let state = &production.resolver.server;
         let lookup = &state.shared.live_secrets.lookup;
+        let env = &production.resolver.environment;
         let read = |name| {
-            lookup
-                .get_secret_str(&production.resolver.environment, name, None)
-                .map(|value| value.filter(|text| !text.expose_secret().is_empty()))
-                .map_err(internal)
+            let item = lookup.get_secret_str(env, name, None).map_err(internal)?;
+            Ok::<_, Error>(item.filter(|text| !text.expose_secret().is_empty()))
         };
         if let Some(key) = read(API_KEY_VAR)? {
             return Ok(key);
