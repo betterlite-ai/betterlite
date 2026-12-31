@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_models::decisions::{HiddenParams, Json};
@@ -31,6 +32,11 @@ pub trait GenericFallbacks: Send + Sync {
 // One attempt of the chain: the plain helper, or B312's messages attempt wrapping it.
 #[async_trait]
 pub trait GenericAttempt: Send + Sync {
+    // A stream can resume after the initial walk has returned. Only the authenticated attempt can supply its caller.
+    fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
 }
 
