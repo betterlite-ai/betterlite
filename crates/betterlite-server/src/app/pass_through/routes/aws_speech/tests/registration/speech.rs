@@ -28,6 +28,8 @@ use betterlite_transcribe::live::signing::AwsSigner as _;
 use futures_util::stream::{once, pending};
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
@@ -410,6 +412,42 @@ async fn the_relay_sets_both_state_values_and_passes_no_streaming_flag() {
         recorded.raw_body.as_deref(),
         Some(b"signed bytes".as_slice())
     );
+}
+
+// a WAV header and samples that happen to be UTF-8 but not JSON, as the handler's body parse would see them
+const TEXT_AUDIO: &[u8] = b"RIFF$\x00\x00\x00WAVEfmt data audio";
+
+#[tokio::test]
+async fn opaque_audio_reaches_the_upstream_byte_for_byte() {
+    let seen = Arc::new(Mutex::new(None::<Bytes>));
+    let recorder = Arc::clone(&seen);
+    let upstream = Router::new().fallback(move |body: Bytes| {
+        let held = Arc::clone(&recorder);
+        async move {
+            *held.lock().unwrap() = Some(body);
+            StatusCode::OK
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut serving = JoinSet::new();
+    serving.spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let state = state_for(&loaded(MASTER));
+    let base = format!("http://{address}");
+    let environment = [
+        ("AZURE_SPEECH_API_BASE", base.as_str()),
+        ("AZURE_SPEECH_API_KEY", "speech-key"),
+    ];
+    router_environment(&state, &environment).await;
+    let request =
+        Request::post("/azure_speech/speech/recognition/conversation/cognitiveservices/v1")
+            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+            .header(header::CONTENT_TYPE, "audio/wav")
+            .body(Body::from(TEXT_AUDIO))
+            .unwrap();
+    let response = booted(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_deref(), Some(TEXT_AUDIO));
 }
 
 #[tokio::test]

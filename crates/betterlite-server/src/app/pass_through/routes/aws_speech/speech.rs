@@ -8,12 +8,15 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
+use axum::http::header::CONTENT_TYPE;
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::head;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
-use betterlite_core::api::request_body::{DecodedJson, JsonObject, RequestBodyError};
+use betterlite_core::api::request_body::{
+    DecodedJson, JsonObject, RequestBodyError, is_opaque_audio_request,
+};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_server_passthrough::passthrough_openai_routes::ports::RouteCall;
 use betterlite_server_passthrough::passthrough_speech_routes::ports::{
@@ -108,6 +111,16 @@ impl SpeechRelay for RouteRelay {
             deployment_model_info: None,
         };
         set_passthrough_state(call.request.extensions_mut(), state);
+        let content_type = call
+            .request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        // the auth cache holds {} for opaque audio, so the handler parses nothing and sends the raw-body state
+        if is_opaque_audio_request(call.request.uri().path(), content_type) {
+            *call.request.body_mut() = Body::empty();
+        }
         let route = forward.params;
         // neither speech route passes is_streaming_request, so the handler decides it
         let params = route_params(
