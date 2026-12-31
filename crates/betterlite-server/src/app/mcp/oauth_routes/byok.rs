@@ -35,7 +35,6 @@ use tokio_util::task::TaskTracker;
 
 use super::facts::Discovery;
 use crate::app::mcp::state::McpState;
-use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::request_form::FormError;
 use crate::routes::mcp_byok_consent;
 use crate::routes::mcp_byok_oauth::{self, ByokOauthRoutes, RequestBaseUrl};
@@ -132,7 +131,6 @@ pub(super) struct Credentials {
     peers: Arc<PubSubTransport<RedisAuthPubSub>>,
     tracker: TaskTracker,
     producers: TaskTracker,
-    shutdown: Arc<ShutdownState>,
     drain: Once,
 }
 
@@ -156,7 +154,6 @@ impl Credentials {
             }),
             tracker: state.shared.http.tracker.clone(),
             producers: TaskTracker::new(),
-            shutdown: Arc::clone(&state.shared.shutdown),
             drain: Once::new(),
         })
     }
@@ -172,12 +169,11 @@ impl Credentials {
             return;
         }
         let owned = Arc::clone(&self.peers);
-        let shutdown = Arc::clone(&self.shutdown);
         let tasks = self.tracker.clone();
         let producers = self.producers.clone();
-        // ShutdownState exposes a flag. The HTTP tracker must also be able to drain independently.
+        // Background::drain closes the HTTP tracker after the connections finish their writes.
         let _drain = self.tracker.spawn(async move {
-            while !shutdown.is_shutting_down() && !tasks.is_closed() {
+            while !tasks.is_closed() {
                 sleep(Duration::from_millis(100)).await;
             }
             producers.close();

@@ -9,7 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::auth_pubsub::endpoint::{
-    AuthPubSub as _, AuthPubSubSubscription as _, RedisAuthPubSub,
+    AuthPubSub as _, AuthPubSubSubscription as _, RedisAuthPubSub, RedisAuthSubscription,
 };
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp::table_access::store::McpTableStore;
@@ -272,20 +272,13 @@ async fn failed_store_keeps_cached_miss() {
     db.close().await;
 }
 
-#[tokio::test]
-async fn publishes_only_persisted_keys() {
-    let db = AgentDatabase::start().await;
-    let fixture = RedisFixture::start().await.unwrap();
-    let cache = redis_cache(&fixture).await;
-    let state = with_cache(&db);
-    state
-        .shared
-        .cache
-        .attach_redis_cache(Some(Arc::clone(&cache)), None);
-    let mut subscription = RedisAuthPubSub { cache }.subscribe().await.unwrap();
-    let routes = mount_public(Router::new(), &state);
-    let code = consent_code(&routes).await;
-    assert_eq!(redeem(&routes, &code).await.status(), StatusCode::OK);
+async fn dispose_redis(fixture: RedisFixture) {
+    let mut teardown = JoinSet::new();
+    teardown.spawn_blocking(move || drop(fixture));
+    teardown.join_next().await.unwrap().unwrap();
+}
+
+async fn expect_invalidation(subscription: &mut RedisAuthSubscription) {
     let published = subscription
         .next_message(Duration::from_secs(3))
         .await
@@ -295,7 +288,31 @@ async fn publishes_only_persisted_keys() {
         published.data.unwrap(),
         br#"{"cache_key":"mcp_byok_credential:amy:docs"}"#
     );
+}
 
+async fn publishing_routes(
+    db: &AgentDatabase,
+    fixture: &RedisFixture,
+) -> (Arc<ServerState>, Router, RedisAuthSubscription) {
+    let cache = redis_cache(fixture).await;
+    let state = with_cache(db);
+    state
+        .shared
+        .cache
+        .attach_redis_cache(Some(Arc::clone(&cache)), None);
+    let mut subscription = RedisAuthPubSub { cache }.subscribe().await.unwrap();
+    let routes = mount_public(Router::new(), &state);
+    let code = consent_code(&routes).await;
+    assert_eq!(redeem(&routes, &code).await.status(), StatusCode::OK);
+    expect_invalidation(&mut subscription).await;
+    (state, routes, subscription)
+}
+
+#[tokio::test]
+async fn publishes_only_persisted_keys() {
+    let db = AgentDatabase::start().await;
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, routes, mut subscription) = publishing_routes(&db, &fixture).await;
     let retry = consent_code(&routes).await;
     db.store().pool.unwrap().close();
     let failed = redeem(&routes, &retry).await;
@@ -313,6 +330,47 @@ async fn publishes_only_persisted_keys() {
         .drain(Duration::from_secs(3))
         .await
         .unwrap();
+    dispose_redis(fixture).await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn publishes_during_shutdown() {
+    use futures_util::future::{join, try_join_all};
+
+    let db = AgentDatabase::start().await;
+    let fixture = RedisFixture::start().await.unwrap();
+    let (state, routes, mut subscription) = publishing_routes(&db, &fixture).await;
+    let code = consent_code(&routes).await;
+    let pool = db.store().pool.unwrap();
+    let connections = try_join_all((0..pool.status().max_size).map(|_| pool.get()))
+        .await
+        .unwrap();
+    let shutdown = async {
+        while pool.status().waiting == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        state.shared.shutdown.start_shutdown();
+        // Keep the write waiting for a connection across two drain watcher polls.
+        sleep(Duration::from_millis(200)).await;
+        drop(connections);
+    };
+    let (reply, ()) = timeout(
+        Duration::from_secs(3),
+        join(redeem(&routes, &code), shutdown),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    expect_invalidation(&mut subscription).await;
+    subscription.close().await.unwrap();
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
+    dispose_redis(fixture).await;
     db.close().await;
 }
 
@@ -358,6 +416,7 @@ async fn first_write_after_http_drain() {
     );
     assert!(state.shared.http.tracker.is_empty());
     assert_eq!(Arc::strong_count(sink.peers.endpoint.as_ref().unwrap()), 1);
+    dispose_redis(fixture).await;
 }
 
 #[tokio::test]
@@ -368,6 +427,7 @@ async fn cancelled_late_publication() {
     state.shared.shutdown.start_shutdown();
     let mut late = Box::pin(sink.invalidate_cache("amy", "docs"));
     assert!(late.as_mut().now_or_never().is_none());
+    state.shared.http.tracker.close();
     timeout(Duration::from_secs(2), async {
         while !sink.producers.is_closed() {
             sleep(Duration::from_millis(10)).await;
@@ -384,6 +444,7 @@ async fn cancelled_late_publication() {
         .await
         .unwrap();
     assert_eq!(Arc::strong_count(endpoint), 1);
+    dispose_redis(fixture).await;
 }
 
 #[rstest]
@@ -399,16 +460,17 @@ async fn drains_pending_publication(#[case] server_shutdown: bool) {
     assert_eq!(Arc::strong_count(&sink.peers), 2);
     if server_shutdown {
         state.shared.shutdown.start_shutdown();
-    } else {
-        state.shared.http.tracker.close();
+        sleep(Duration::from_millis(200)).await;
+        assert!(!sink.producers.is_closed());
+        assert_eq!(Arc::strong_count(endpoint), 2);
     }
-    timeout(Duration::from_secs(2), async {
-        while Arc::strong_count(&sink.peers) > 1 {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(Arc::strong_count(&sink.peers), 1);
     assert_eq!(Arc::strong_count(endpoint), 1);
     // After the drain the local eviction must finish without yielding to another publisher.
     sink.cache.cache_byok_credential("amy", "late", None);
@@ -420,10 +482,5 @@ async fn drains_pending_publication(#[case] server_shutdown: bool) {
             .is_none()
     );
     assert_eq!(Arc::strong_count(endpoint), 1);
-    state
-        .shared
-        .http
-        .drain(Duration::from_secs(3))
-        .await
-        .unwrap();
+    dispose_redis(fixture).await;
 }
