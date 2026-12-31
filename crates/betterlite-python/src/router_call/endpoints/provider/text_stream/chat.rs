@@ -161,7 +161,6 @@ fn request_headers(
     }
     http_headers(headers)
 }
-// A chat SSE error body, read whatever JSON type its code has.
 #[derive(serde::Deserialize)]
 struct SseError {
     #[serde(rename = "type")]
@@ -201,10 +200,12 @@ fn failed(errors: &Errors, first: bool, state: &StreamWrapper, reason: Reason) -
     *stash.lock().unwrap_or_else(PoisonError::into_inner) = Some(TextFailure { cause, body: sent });
     GenericError::from(caught.class)
 }
-// A chat SSE error event: its message, its decoded body, and the provider's body masked as the SDK masks a status body.
+const SDK_ERROR: &str = "An error occurred during streaming";
 fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<Reason>> {
-    let found = extract_error_from_chunk(&convert(raw)?);
     let sent = masked(convert(raw)?, &errors.redactor);
+    let msg = object_field(&sent, "message").and_then(as_text);
+    let message = msg.filter(|text| !text.is_empty()).unwrap_or(SDK_ERROR);
+    let found = extract_error_from_chunk(&convert(&sent)?).map(|_| message.to_owned());
     let body = convert::<SseError, _>(&sent).ok().map(|decoded| ErrorBody {
         kind: decoded.kind,
         param: decoded.param,
@@ -212,7 +213,7 @@ fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<Reason>> {
         message: decoded.message,
         error: None,
     });
-    Ok(found.map(|(message, _)| (message, body, Some(sent))))
+    Ok(found.map(|raised| (raised, body, Some(sent))))
 }
 fn remember_content(stream: &mut StreamWrapper, chunk: &Chunk) {
     let choice = chunk.choices.first();

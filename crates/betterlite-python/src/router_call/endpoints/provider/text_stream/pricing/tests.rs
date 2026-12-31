@@ -1,13 +1,19 @@
 #![cfg(test)]
 
 use super::{
-    Arc, ChatResponse, Engine, Moment, Registered, RequestMap, Route, SettingsWire, TextSession,
-    cost_engine,
+    Arc, ChatResponse, Engine, Moment, ProxyRouter, Registered, RequestMap, Route, SettingsWire,
+    TextSession, cost_engine,
 };
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
+
+const ROUTER: &str = "model_list:\n  - model_name: g\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {id: east}\n";
 
 fn response(model: &str) -> ChatResponse {
     let usage: Usage =
@@ -104,4 +110,48 @@ async fn duration_requested_model_fallback() {
             .entries
             .contains_key("east")
     );
+}
+
+fn register_west(router: &ProxyRouter, rates: &str) {
+    let entry = format!(r#"{{"litellm_provider":"openai","mode":"chat",{rates}}}"#);
+    let parsed = serde_json::from_str(&entry).unwrap();
+    let mut registry = router.registry.lock().unwrap();
+    registry.model_cost.insert("west".to_owned(), parsed);
+    router.refresh_cost_map(&registry).unwrap();
+}
+
+#[tokio::test]
+async fn registered_rates_are_read_at_the_charge() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(ROUTER).unwrap();
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let router = Arc::new(ProxyRouter::build(parts).unwrap());
+    let registered = Registered::default();
+    *registered.0.lock().unwrap() = Arc::downgrade(&router);
+    register_west(
+        &router,
+        r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
+    );
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let mut args: RequestMap = serde_json::from_str(
+        r#"{"model":"openai/gpt-4o","model_info":{"id":"east"},"_router_text_pricing":{}}"#,
+    )
+    .unwrap();
+    let route = Route::take(&mut args, &session, &registered, Utc::now)
+        .unwrap()
+        .unwrap();
+    let engine = shared(&session);
+    let opened = route.cost(&engine, &response("west")).await.unwrap();
+    assert_eq!(opened, "2.1".parse().unwrap());
+    // A set_model_list after the stream opened reaches its final charge, as litellm.model_cost does.
+    register_west(
+        &router,
+        r#""input_cost_per_token":0.3,"output_cost_per_token":0.4"#,
+    );
+    let updated = route.cost(&engine, &response("west")).await.unwrap();
+    assert_eq!(updated, "4.5".parse().unwrap());
+    let kept = engine.settings.lookup.model_cost.load();
+    assert!(!kept.cost_map.entries.contains_key("west"));
 }

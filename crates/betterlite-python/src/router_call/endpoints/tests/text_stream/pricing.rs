@@ -568,10 +568,10 @@ async fn qualified_stream(
 ) {
     Python::initialize();
     let total = prompt.checked_add(9).unwrap();
-    let usage = format!(r#""prompt_tokens":{prompt},"completion_tokens":9,"total_tokens":{total}"#);
+    let wire = format!(r#""prompt_tokens":{prompt},"completion_tokens":9,"total_tokens":{total}"#);
     let body = RELAY_STREAM
         .replace(r#""model":"gpt-4o""#, &format!(r#""model":"{reported}""#))
-        .replace(RELAY_TOKENS, &usage);
+        .replace(RELAY_TOKENS, &wire);
     let server = complete_sse(&body);
     let settings = format!(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{rates}}},"model_info":{{{info}}}}}{extra}]{costs}}}"#,
@@ -734,22 +734,18 @@ fn text_plan(args: &str) -> (TextSession, RequestMap) {
     (session, args_map)
 }
 
-const SECRET_ERROR: &str = r#"{"message":"unavailable","code":503,"session":{"session_token":"opaque-77","api_key":"zq47"}}"#;
+const SECRET_ERROR: &str = r#"{"type":"invalid_request_error","code":400,"session":{"session_token":"opaque-77","api_key":"zq47"}}"#;
+const SERVER_ERROR: &str =
+    r#"{"message":"The server had an error processing your request.","code":"server_error"}"#;
 #[rstest]
 #[case::before("", SECRET_ERROR)]
-#[case::after(
-    "hi",
-    r#"{"message":"The server had an error processing your request.","code":"server_error"}"#
-)]
+#[case::after("hi", SERVER_ERROR)]
 #[test]
 fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) {
     use betterlite_error::error::ErrorClass;
-    let mut body = String::new();
-    if !partial.is_empty() {
-        let (delta, _) = RELAY_STREAM.split_once("\n\n").unwrap();
-        body.push_str(&delta.replace(r#""stop""#, "null"));
-        body.push_str("\n\n");
-    }
+    let (delta, _) = RELAY_STREAM.split_once("\n\n").unwrap();
+    let prefix = format!("{}\n\n", delta.replace(r#""stop""#, "null"));
+    let body = if partial.is_empty() { "" } else { &prefix };
     let server = complete_sse(&format!("{body}data: {{\"error\":{error}}}\n\n"));
     let args = arguments(&format!(
         r#"{{"model":"gpt-4o","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"_router_text_pricing":{{}}}}"#,
@@ -765,9 +761,13 @@ fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) 
     }
     let frame = runtime.block_on(stream.next_chunk()).unwrap().unwrap();
     assert!(frame.starts_with(br#"{"_router_text_failure":{"cause":{"family""#));
-    assert!(!String::from_utf8_lossy(&frame).contains("opaque-77"));
-    assert!(!String::from_utf8_lossy(&frame).contains("zq47"));
+    let sent = String::from_utf8_lossy(&frame);
+    let connection = sent.contains(r#""family":"api_connection""#);
+    assert_eq!(connection, partial.is_empty(), "{sent}");
     let failure = runtime.block_on(stream.next_chunk()).unwrap_err();
+    let shown = format!("{failure:?}{sent}");
+    assert!(!shown.contains("opaque-77"), "{shown}");
+    assert!(!shown.contains("zq47"), "{shown}");
     assert_eq!(failure.class().metadata().status_code, 500);
     let ErrorClass::MidStreamFallback(details) = failure.class() else {
         panic!("expected a stream failure")

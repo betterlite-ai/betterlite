@@ -237,8 +237,8 @@ fn text_source(reads: Vec<Result<Option<Json>, RouterError>>) -> TextSource {
     TextSource(Box::new(Scripted(VecDeque::from(reads))), redactor)
 }
 
-fn frame(failure: &str) -> Option<Json> {
-    Some(json(&format!(r#"{{"{TEXT_FAILURE}":{failure}}}"#)))
+fn frame(failure: &str) -> Json {
+    json(&format!(r#"{{"{TEXT_FAILURE}":{failure}}}"#))
 }
 
 fn error_of(outcome: Result<Option<Json>, Box<super::StreamError>>) -> Json {
@@ -252,9 +252,9 @@ async fn a_failure_frame_reaches_the_error_after_it() {
         Ok(Some(json(
             r#"{"_router_text_finish_usage":{"total_tokens":12}}"#,
         ))),
-        Ok(frame(
+        Ok(Some(frame(
             r#"{"cause":null,"body":{"code":400,"param":"max_tokens"}}"#,
-        )),
+        ))),
         Err(RouterError::from(class(BAD_REQUEST))),
     ];
     let mut source = text_source(reads);
@@ -276,11 +276,11 @@ async fn a_failure_frame_reaches_the_error_after_it() {
 
 #[rstest]
 #[case::missing_error(
-    Ok(frame(r#"{"cause":null,"body":null}"#)),
+    Ok(Some(frame(r#"{"cause":null,"body":null}"#))),
     Ok(None),
     "a failure frame came without its error"
 )]
-#[case::unreadable_frame(Ok(frame(r#"{"cause":7}"#)), Ok(None), "invalid type")]
+#[case::unreadable_frame(Ok(Some(frame(r#"{"cause":7}"#))), Ok(None), "invalid type")]
 #[case::unreadable_chunk(Ok(Some(Json::Text(String::from("{")))), Ok(None), "EOF")]
 #[tokio::test]
 async fn broken_text_reads_raise(

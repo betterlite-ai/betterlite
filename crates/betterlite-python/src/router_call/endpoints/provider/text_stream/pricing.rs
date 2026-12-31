@@ -26,13 +26,14 @@ mod tests;
 // The router whose registered cost map prices its streams, as litellm.model_cost does; assembly binds it once built.
 #[derive(Default)]
 pub(in crate::router_call) struct Registered(pub(in crate::router_call) Mutex<Weak<ProxyRouter>>);
+const PER_SECOND: &str = "input_cost_per_second output_cost_per_second cost_per_second";
 
 pub(in crate::router_call::endpoints) struct Route {
     pub(in crate::router_call::endpoints) chat: Option<chat::Policy>,
     model: String,
     provider: String,
     base: Option<String>,
-    registered: Option<Arc<ModelCostMap>>,
+    router: Weak<ProxyRouter>,
     deployment: Option<String>,
     custom: bool,
     options: RequestMap,
@@ -62,29 +63,19 @@ impl Route {
         let deployment = info.and_then(as_text).map(str::to_owned);
         let custom = uses_custom_pricing(args).map_err(EndpointError::Invalid)?;
         let rate = |key: &str| args.get(key).is_some_and(|value| *value != Json::Null);
-        let seconds = [
-            "input_cost_per_second",
-            "output_cost_per_second",
-            "cost_per_second",
-        ];
         // LiteLLM registers the call's provider over the deployment's entry only for these rates.
         if (rate("input_cost_per_token") && rate("output_cost_per_token"))
-            || seconds.into_iter().any(rate)
+            || PER_SECOND.split_whitespace().any(rate)
         {
             prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
         }
         let base = base_model(args).map_err(EndpointError::Invalid)?;
-        let router = registered
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade();
         Ok(Some(Self {
             chat: (provider == "openai")
                 .then(|| chat::policy(session, args, &model))
                 .transpose()?,
             base,
-            registered: router.as_deref().map(ProxyRouter::cost_map_snapshot),
+            router: Weak::clone(&registered.0.lock().unwrap_or_else(PoisonError::into_inner)),
             model,
             provider,
             deployment,
@@ -97,26 +88,23 @@ impl Route {
     }
 
     fn engine(&self, shared: &Arc<Engine>) -> Result<Arc<Engine>, GenericError> {
-        let store = &shared.settings.lookup.model_cost;
-        let mut catalog = store.load();
-        let Some(name) = self.deployment.as_ref().filter(|_| self.custom) else {
-            if let Some(map) = &self.registered
-                && !Arc::ptr_eq(map, &catalog.cost_map)
-            {
-                Arc::make_mut(&mut catalog).cost_map = Arc::clone(map);
-                store.store(catalog);
-            }
+        let router = self.router.upgrade();
+        let registered = router.as_deref().map(ProxyRouter::cost_map_snapshot);
+        let overlay = self.deployment.as_ref().filter(|_| self.custom);
+        if registered.is_none() && overlay.is_none() {
             return Ok(Arc::clone(shared));
-        };
-        // A caller override must never change prices for another stream.
+        }
+        // The router's map is read at the charge, and neither it nor a caller override reaches another stream.
+        let mut catalog = shared.settings.lookup.model_cost.load();
         let snapshot = Arc::make_mut(&mut catalog);
-        let source = Arc::clone(self.registered.as_ref().unwrap_or(&snapshot.cost_map));
-        let mut entries = source.entries.clone();
-        entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
-        snapshot.cost_map = Arc::new(ModelCostMap {
-            entries,
-            vertex: source.vertex.clone(),
-        });
+        let mut map = registered.unwrap_or_else(|| Arc::clone(&snapshot.cost_map));
+        if let Some(name) = overlay {
+            let mut entries = map.entries.clone();
+            entries.insert(name.clone(), to_raw_value(&self.prices).map_err(internal)?);
+            let vertex = map.vertex.clone();
+            map = Arc::new(ModelCostMap { entries, vertex });
+        }
+        snapshot.cost_map = map;
         let mut engine = cost_engine(catalog, SettingsWire::default())?;
         engine
             .settings
