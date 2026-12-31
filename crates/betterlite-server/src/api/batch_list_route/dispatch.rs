@@ -2,22 +2,25 @@ use super::BatchListRouteState;
 use super::{credentials, response, transport};
 use crate::api::batch_create_route::provider::batch_transport;
 use crate::auth::auth_model_patterns::ModelPatternRule;
+use crate::error_body::denial_response;
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::{
-    AuthorizedCredentialsError, authorize_model_for_key, authorized_credentials,
+    AuthorizedCredentialsError, authorize_model_for_key,
 };
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
+use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json as Field;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use futures_util::future::join_all;
@@ -48,12 +51,13 @@ pub(super) async fn list_model_or_target(
         max_recurse_depth,
         kind,
     } = request;
+    let team = principal.and_then(|caller| team_id(caller.source_key.0.as_ref()?));
     let credentials = match authorized_model_credentials(
         state,
         principal,
         rule,
         max_recurse_depth,
-        (model, &kind),
+        (model, &kind, team),
     )
     .await
     {
@@ -61,7 +65,7 @@ pub(super) async fn list_model_or_target(
         Err(response) => return *response,
     };
     match kind {
-        ModelListKind::Target => list_target_deployments(state, input, model).await,
+        ModelListKind::Target => list_target_deployments(state, input, model, team).await,
         ModelListKind::Model => list_model_page(state, input, model, credentials).await,
     }
 }
@@ -69,6 +73,7 @@ async fn list_target_deployments(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     model: &str,
+    team: Option<&str>,
 ) -> Response {
     let server = &state.server;
     let Some(router) = server.shared.router.get() else {
@@ -80,13 +85,10 @@ async fn list_target_deployments(
         Err(failure) => return *failure,
     };
     let calls = rows.iter().filter_map(|row| {
-        let data = catalog.target_fields(row).ok().flatten()?;
-        let provider = match credentials::text_field(&data, "custom_llm_provider").as_deref() {
-            Some("openai") => "openai",
-            Some("vertex_ai") => "vertex_ai",
-            Some(_) | None => return None,
-        };
-        let request = page_input(state, input, provider, data);
+        let data = catalog.target_fields(row, team)?;
+        let provider = credentials::text_field(&data, "custom_llm_provider")
+            .filter(|name| matches!(name.as_str(), "openai" | "vertex_ai"))?;
+        let request = page_input(state, input, &provider, data);
         Some(run_provider_page(state, request))
     });
     // asyncio.gather: every row's request starts at once, and the pages that answered merge in catalog order
@@ -95,10 +97,7 @@ async fn list_target_deployments(
     Json(BatchListRouteResult::merged(pages)).into_response()
 }
 // Listing rewrites the group for aliases and routing groups. Keep its registered name on the request's copies.
-fn registered_rows(
-    router: &ProxyRouter,
-    model: &str,
-) -> Result<Vec<DeploymentSpec>, Box<Response>> {
+fn registered_rows(router: &ProxyRouter, model: &str) -> Result<Vec<Spec>, Box<Response>> {
     let (mut snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     if indexes.aliases.contains_key(model) || indexes.routing_groups.callable_group(model).is_some()
     {
@@ -152,7 +151,7 @@ async fn authorized_model_credentials(
     principal: Option<&Principal>,
     rule: Arc<ModelPatternRule>,
     max_recurse_depth: i64,
-    (model, kind): (&str, &ModelListKind),
+    (model, kind, team): (&str, &ModelListKind, Option<&str>),
 ) -> Result<JsonObject, Box<Response>> {
     let Some(caller) = principal else {
         return Err(Box::new(response::no_router_failure()));
@@ -164,17 +163,19 @@ async fn authorized_model_credentials(
         rule,
         max_recurse_depth,
     };
-    // the target group's name is granted on its own, so a blocked or missing first row never decides the listing
+    let granted = authorize_model_for_key(Some(&catalog), &grants, model, caller).await;
+    granted.map_err(|error| {
+        let denied = AuthorizedCredentialsError::Unauthorized(error);
+        Box::new(credentials::failure_response(denied, model))
+    })?;
     if matches!(kind, ModelListKind::Target) {
-        let granted = authorize_model_for_key(Some(&catalog), &grants, model, caller).await;
-        return granted.map(|()| JsonObject::new()).map_err(|error| {
-            let denied = AuthorizedCredentialsError::Unauthorized(error);
-            Box::new(credentials::failure_response(denied, model))
-        });
+        return Ok(JsonObject::new());
     }
-    authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
-        .await
-        .map_err(|error| Box::new(credentials::failure_response(error, model)))
+    match catalog.credentials_with_provider(model, team) {
+        Ok(Some(fields)) => Ok(fields),
+        Ok(None) => Err(Box::new(response::model_failure(model))),
+        Err(error) => Err(Box::new(denial_response(&error))),
+    }
 }
 pub(super) async fn list_provider_page(
     state: &BatchListRouteState,

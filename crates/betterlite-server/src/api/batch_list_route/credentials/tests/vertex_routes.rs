@@ -34,7 +34,7 @@ use tokio::time::sleep;
 use self::support::{FILES, Scenario, boot, call, finish_upstream, upstream};
 use crate::api::batch_list_route::credentials::text_field;
 use crate::api::batch_list_route::{self, BatchListRouteState};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::testing::caller_through_key_stage;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
@@ -325,55 +325,71 @@ async fn live_batch_twin_id() {
     );
 }
 
+const RED_TEAM: &str = r#"{"team_id":"red"}"#;
+
+#[rstest]
+#[case::paused("fleet", "blocked: true", "open", RED_TEAM)]
+#[case::paused_alias("crew", "blocked: true", "open", RED_TEAM)]
+#[case::paused_group("pool", "blocked: true", "open", RED_TEAM)]
+#[case::other_team("fleet", "team_id: blue", "open", RED_TEAM)]
+#[case::other_team_alias("crew", "team_id: blue", "open, team_id: red", RED_TEAM)]
+#[case::other_team_group("pool", "team_id: blue", "open, team_id: red", RED_TEAM)]
+#[case::no_team("fleet", "team_id: blue", "open", "{}")]
 #[tokio::test]
-async fn live_batch_target_routes() {
-    let paused = serve_each(vec![
-        page("paused-project", "821"),
-        page("paused-project", "822"),
-    ]);
-    let open = serve_each(vec![
-        page("open-project", "823"),
-        page("open-project", "824"),
-    ]);
-    let (paused_up, open_up) = (paused.unwrap(), open.unwrap());
+async fn live_batch_target_routes(
+    #[case] target: &str,
+    #[case] denied: &str,
+    #[case] allowed: &str,
+    #[case] key: &str,
+) {
+    let private = serve(page("private-project", "821"), Duration::ZERO).unwrap();
+    let open = serve(page("open-project", "823"), Duration::ZERO).unwrap();
     let routing = "router_settings:\n  model_group_alias: {crew: fleet}\n  routing_groups:\n    - {group_name: pool, models: [fleet], routing_strategy: simple-shuffle}\n";
     let first = vertex(
         "fleet",
-        "paused, blocked: true",
-        &format!("http://{}", paused_up.address),
-        "vertex_project: paused-project, vertex_credentials: 'PAUSED'",
+        &format!("private, {denied}"),
+        &format!("http://{}", private.address),
+        "vertex_project: private-project, vertex_credentials: 'PRIVATE'",
     );
     let second = vertex(
         "fleet",
-        "open",
-        &format!("http://{}", open_up.address),
+        allowed,
+        &format!("http://{}", open.address),
         "vertex_project: open-project, vertex_credentials: 'OPEN'",
     );
     let both = format!("{first}{second}");
-    let rows = account(&account(&both, "PAUSED", "paused"), "OPEN", "open");
+    let rows = account(&account(&both, "PRIVATE", "private"), "OPEN", "open");
     let server = boot(&Scenario {
         config: format!("{routing}{CREDENTIALS}{rows}"),
         env: BTreeMap::new(),
     });
-    let gateway = router(Arc::clone(&server), Router::new(), Router::new());
-    // an alias and a routing group list every row, and a blocked first row decides neither
-    let alias = list(gateway.clone(), "target_model_names=crew", StatusCode::OK).await;
-    let (paused_job, open_job) = (alias.find(r#""id":"821""#), alias.find(r#""id":"823""#));
-    assert!(paused_job.unwrap() < open_job.unwrap(), "{alias}");
-    let group = list(gateway, "target_model_names=pool", StatusCode::OK).await;
-    let (paused_page, open_page) = (group.find(r#""id":"822""#), group.find(r#""id":"824""#));
-    assert!(paused_page.unwrap() < open_page.unwrap(), "{group}");
-    let (blocked, served) = (finished(paused_up).await, finished(open_up).await);
-    assert!(
-        blocked
-            .iter()
-            .all(|seen| signer(seen).contains("paused@paused.iam"))
+    let gateway = authenticated_batches(&server, key);
+    let query = format!("target_model_names={target}");
+    let body = list(gateway.clone(), &query, StatusCode::OK).await;
+    assert!(!body.contains(r#""id":"821""#), "{body}");
+    assert!(body.contains(r#""id":"823""#), "{body}");
+    assert!(signer(&upstream(open).await).contains("open@open.iam"));
+    list(gateway, "model=private", StatusCode::BAD_REQUEST).await;
+    let unused = finish_upstream(private).await;
+    assert!(matches!(unused, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn live_batch_owned_id() {
+    let owned = serve(page("named-project", "825"), Duration::ZERO).unwrap();
+    let row = vertex(
+        "fleet",
+        "owned, team_id: red",
+        &format!("http://{}", owned.address),
+        "litellm_credential_name: named",
     );
-    assert!(
-        served
-            .iter()
-            .all(|seen| signer(seen).contains("open@open.iam"))
-    );
+    let server = boot(&Scenario {
+        config: account(&format!("{CREDENTIALS}{row}"), "NAMED", "named"),
+        env: BTreeMap::new(),
+    });
+    let gateway = authenticated_batches(&server, RED_TEAM);
+    list(gateway, "model=owned", StatusCode::OK).await;
+    assert!(signer(&upstream(owned).await).contains("named@named.iam"));
 }
 
 #[tokio::test]
@@ -605,14 +621,10 @@ router_settings:
 }
 
 // Keep independent auth lookups outside the measured interval between target expansion and dispatch.
-fn authenticated_batches(server: &Arc<ServerState>) -> Router {
-    let principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
-    )
-    .unwrap();
+fn authenticated_batches(server: &Arc<ServerState>, key: &str) -> Router {
     Router::new()
         .route("/v1/batches", get(batch_list_route::list))
-        .layer(Extension(AuthContext { principal }))
+        .layer(Extension(caller_through_key_stage(key)))
         .with_state(Arc::new(BatchListRouteState::new(server)))
 }
 
@@ -648,7 +660,7 @@ model_list:
         Some(if first { "openai" } else { "bedrock" }.to_owned())
     });
     assert!(server.shared.router.install(live));
-    let gateway = authenticated_batches(&server);
+    let gateway = authenticated_batches(&server, "{}");
     let result = list(gateway, "target_model_names=gpt-4o", StatusCode::OK).await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     assert!(result.contains(r#""id":"batch_before""#), "{result}");

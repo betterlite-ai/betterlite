@@ -27,13 +27,14 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::held_deployment;
 use betterlite_router::deployment_credentials::selection::{
-    SelectedDeployment, credential_deployment,
+    SelectedDeployment, credential_deployment, deployment_usable_by_team, is_deployment_blocked,
 };
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::iter::once;
 use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
@@ -51,10 +52,9 @@ impl CredentialSource for RouteCatalog<'_> {
         let Some(router) = self.server.shared.router.get() else {
             return Ok(None);
         };
-        let snapshot = router.catalog_snapshot();
-        let found = credential_deployment(&snapshot, model_id, team_id);
+        let found = credential_deployment(&router.catalog_snapshot(), model_id, team_id);
         let selected = found.map_err(|error| failed(&error))?;
-        selected.map_or(Ok(None), |row| self.selected_fields(&row))
+        selected.map_or(Ok(None), |row| self.selected_fields(&row, team_id))
     }
 }
 
@@ -63,39 +63,36 @@ impl RouteCatalog<'_> {
     fn selected_fields(
         &self,
         selected: &SelectedDeployment,
+        team: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
+        let row = &selected.deployment;
+        if is_deployment_blocked(row) || !deployment_usable_by_team(row, team) {
+            return Ok(None);
+        }
         let fields = live_fields(&self.server.shared, selected).map_err(|error| *error)?;
         let provider = text(&fields, "custom_llm_provider");
         if provider == Some("vertex_ai") {
             return Ok(Some(fields));
         }
-        let origin = startup_transport(&self.server.config, &selected.deployment, provider);
-        let row = origin.and_then(|(index, _)| self.server.executor.deployments.get(index));
-        Ok(row.map(credentials_for_deployment))
+        let origin = startup_transport(&self.server.config, row, provider);
+        let transport = origin.and_then(|(index, _)| self.server.executor.deployments.get(index));
+        Ok(transport.map(credentials_for_deployment))
     }
 
     // Router.alist_batches lists a row with its own litellm_params, so its named credential fills only the keys the row left unset
-    pub(super) fn target_fields(
-        &self,
-        row: &DeploymentSpec,
-    ) -> Result<Option<JsonObject>, ProxyException> {
-        let selected = held_deployment(row).map_err(|error| failed(&error))?;
-        let Some(mut fields) = self.selected_fields(&selected)? else {
-            return Ok(None);
-        };
-        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
-            let inline =
-                CredentialParams::project(&row.litellm_params).map_err(|error| failed(&error))?;
-            for (key, value) in inline.fields {
-                let own = if let Json::Object(account) = &value {
-                    Json::Text(dumps_object(account))
-                } else {
-                    value
-                };
-                fields.insert(key, own);
+    pub(super) fn target_fields(&self, row: &Spec, team: Option<&str>) -> Option<JsonObject> {
+        let selected = held_deployment(row).ok()?;
+        let mut fields = self.selected_fields(&selected, team).ok()??;
+        if text(&fields, "custom_llm_provider") == Some("vertex_ai") {
+            let inline = CredentialParams::project(&row.litellm_params).ok()?;
+            for (key, mut value) in inline.fields {
+                if let Json::Object(account) = &value {
+                    value = Json::Text(dumps_object(account));
+                }
+                fields.insert(key, value);
             }
         }
-        Ok(Some(fields))
+        Some(fields)
     }
 }
 fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
@@ -205,15 +202,11 @@ impl ProviderModels for NoProviders {
     }
 }
 pub(super) fn failure_response(
-    error: AuthorizedCredentialsError<ProxyException, ProxyException>,
+    error: AuthorizedCredentialsError<ProxyException, Infallible>,
     model: &str,
 ) -> Response {
     match error {
-        AuthorizedCredentialsError::Unauthorized(exception)
-        | AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
-            source: exception,
-            ..
-        }) => {
+        AuthorizedCredentialsError::Unauthorized(exception) => {
             let status = response::status_from_code(&exception.code);
             (
                 status,
@@ -229,6 +222,9 @@ pub(super) fn failure_response(
         AuthorizedCredentialsError::Credentials(CredentialLookupError::ModelNotFound(_)) => {
             response::model_failure(model)
         }
+        AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
+            source, ..
+        }) => match source {},
     }
 }
 pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String> {
