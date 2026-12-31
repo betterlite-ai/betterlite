@@ -54,6 +54,12 @@ description: >-
   their owners' work. In particular, this task never merges any router again.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/image_routes/operations/generic.rs"
+    - "crates/betterlite-server/src/api/image_routes/operations/generic/openrouter.rs"
+    - "crates/betterlite-server/src/api/image_routes/operations/mapper.rs"
+    - "crates/betterlite-server/src/api/image_routes/operations/seam.rs"
+    - "crates/betterlite-server/src/api/image_routes/edit_providers.rs"
+    - "crates/betterlite-server/src/api/image_routes/edit_providers/openrouter.rs"
     - tools/oracle/cases/http/aggregator-media/**
     - tools/oracle/fixtures/multipart-oracle/aggregator-media/**
   lint_tables: false
