@@ -10,9 +10,7 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::deployment_request_params::collection_limits::{
-    Layout, check_collections,
-};
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -192,7 +190,7 @@ async fn completions(
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     // both routes count the text collections in the raw body, before a hook or a typed request copies them
-    if let Err(error) = check_collections(&body, Layout::Body) {
+    if let Err(error) = Layout::BODY.check(&body) {
         let raised = exception(error.to_string(), 400);
         return exception_response(&raised, Some(&call_id), state.include_call_id);
     }
@@ -231,7 +229,7 @@ async fn completions(
 
 async fn execute(
     state: &CompletionState,
-    request: CompletionRequest,
+    mut request: CompletionRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
     attempt: Option<Box<CacheAttempt>>,
@@ -246,6 +244,7 @@ async fn execute(
     // only a logged stream keeps the chat chunks its end of stream assembles
     let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
     let endpoint = state.execution.endpoint(deployment);
+    stepped::fill(&mut request.passthrough, deployment, endpoint);
     let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
@@ -277,15 +276,11 @@ async fn execute(
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
 fn dispatch_operation(
     state: &CompletionState,
-    mut request: CompletionRequest,
+    request: CompletionRequest,
     deployment: &ChatDeployment,
     call: &RouteCall<'_>,
     exits: Option<Arc<StreamExits>>,
 ) -> Operation {
-    deployment
-        .request_params
-        .text
-        .fill(&mut request.passthrough);
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),

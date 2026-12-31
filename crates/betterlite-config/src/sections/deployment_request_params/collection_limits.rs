@@ -1,7 +1,8 @@
 use std::slice::Iter;
-use std::str::from_utf8;
 
 use thiserror::Error;
+
+use self::Place::{Envelope, Headers, Name, Names, Request, Scope, Skip, Text};
 
 mod tests;
 
@@ -20,10 +21,7 @@ pub enum CollectionError {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Layout {
-    Body,
-    Envelope,
-}
+pub struct Layout(Place);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Collection {
@@ -47,22 +45,14 @@ enum Place {
 
 impl Place {
     fn field(self, key: &[u8]) -> Self {
-        let name = from_utf8(key).unwrap_or_default();
-        match self {
-            Self::Request => match name {
-                "additional_drop_params" => Self::Names(Collection::Drops),
-                "allowed_openai_params" => Self::Names(Collection::Allowed),
-                "provider_specific_header" => Self::Names(Collection::Scopes),
-                _ => Self::Skip,
-            },
-            Self::Envelope if name == "arguments" => Self::Request,
-            Self::Scope => match name {
-                "custom_llm_provider" => Self::Text,
-                "extra_headers" => Self::Headers,
-                _ => Self::Skip,
-            },
-            Self::Headers => Self::Text,
-            Self::Envelope | Self::Names(_) | Self::Name(_) | Self::Text | Self::Skip => Self::Skip,
+        match (self, key) {
+            (Request, b"additional_drop_params") => Names(Collection::Drops),
+            (Request, b"allowed_openai_params") => Names(Collection::Allowed),
+            (Request, b"provider_specific_header") => Names(Collection::Scopes),
+            (Envelope, b"arguments") => Request,
+            (Scope, b"custom_llm_provider") | (Headers, _) => Text,
+            (Scope, b"extra_headers") => Headers,
+            (Request | Envelope | Scope | Names(_) | Name(_) | Text | Skip, _) => Skip,
         }
     }
 }
@@ -78,17 +68,18 @@ struct Scan<'json> {
     used: ((usize, usize), (usize, usize), (usize, usize)),
 }
 
-// Each string is charged while it is read, so a decoder that fails later has only read charged bytes.
-pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
-    let root = match layout {
-        Layout::Body => Place::Request,
-        Layout::Envelope => Place::Envelope,
-    };
-    let mut scan = Scan {
-        bytes: json.iter(),
-        used: ((0, 0), (0, 0), (0, 0)),
-    };
-    scan.walk(root)
+impl Layout {
+    pub const BODY: Self = Self(Request);
+    pub const ENVELOPE: Self = Self(Envelope);
+
+    // Each string is charged while it is read, so a decoder that fails later has only read charged bytes.
+    pub fn check(self, json: &[u8]) -> Scanned<()> {
+        let mut scan = Scan {
+            bytes: json.iter(),
+            used: ((0, 0), (0, 0), (0, 0)),
+        };
+        scan.walk(self.0)
+    }
 }
 
 impl Scan<'_> {
@@ -140,8 +131,6 @@ impl Scan<'_> {
     }
 
     fn value(&mut self, byte: u8, place: Place) -> Scanned<Option<Frame>> {
-        use Place::{Envelope, Headers, Name, Names, Request, Scope, Skip, Text};
-
         match (place, byte) {
             (Request | Envelope | Headers, b'{') => Ok(Some(Frame(place, true, None))),
             // serde reads a positional call as its arguments and then its settings

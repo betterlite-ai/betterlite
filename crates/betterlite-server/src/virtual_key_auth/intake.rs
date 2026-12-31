@@ -11,9 +11,7 @@ use betterlite_auth::auth_errors::request_state::{
     BodyReadError, BodySource, PathParamsError, RequestState, StateRejected,
 };
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
-use betterlite_config::sections::deployment_request_params::collection_limits::{
-    Layout, check_collections,
-};
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_core::api::request_destination::parameters::populate_request_parameters;
@@ -129,18 +127,15 @@ fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
 // the four text completion routes count their collections on the raw bytes, before the reader decodes them
 fn text_collections(path: &str, bytes: &Bytes) -> Result<(), BodyReadError> {
     let segments: Vec<&str> = path.split('/').collect();
-    let text = matches!(
-        segments.as_slice(),
+    match segments.as_slice() {
         ["", "completions"]
-            | ["", "v1", "completions"]
-            | ["", "engines", _, "completions"]
-            | ["", "openai", "deployments", _, "completions"]
-    );
-    if !text {
-        return Ok(());
+        | ["", "v1", "completions"]
+        | ["", "engines", _, "completions"]
+        | ["", "openai", "deployments", _, "completions"] => Layout::BODY
+            .check(bytes)
+            .map_err(|error| BodyReadError::Proxy(Box::new(exception(error.to_string(), 400)))),
+        _ => Ok(()),
     }
-    check_collections(bytes, Layout::Body)
-        .map_err(|error| BodyReadError::Proxy(Box::new(exception(error.to_string(), 400))))
 }
 
 fn parse_exception(error: &RequestBodyError) -> ProxyException {

@@ -3,9 +3,7 @@ use super::error::{CallFailure, NativeTextError, Raised, SessionError, class_err
 use super::moderate::moderate;
 use super::session::{Entry, TextSession};
 use super::text::{TextAnswer, call as text_call, stream::Reader};
-use betterlite_config::sections::deployment_request_params::collection_limits::{
-    Layout, check_collections,
-};
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -75,7 +73,7 @@ where
 
 // LiteLLM bounds none of these lists, so the envelope is counted before TextCallWire copies one
 fn text_wire(text: &str) -> PyResult<TextCallWire> {
-    if let Err(error) = check_collections(text.as_bytes(), Layout::Envelope) {
+    if let Err(error) = Layout::ENVELOPE.check(text.as_bytes()) {
         let failure = raised(Raised::BadRequest, error.to_string(), None, None);
         return Err(class_error(&failure.0));
     }

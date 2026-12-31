@@ -273,8 +273,10 @@ fn passthrough_params(
         .iter()
         .copied()
         .filter(|&name| !matches!(name, "metadata" | "prompt_cache_retention"));
-    let untyped = ["best_of", "echo"].into_iter().chain(LISTS).chain(standard);
-    let named = untyped.map(|name| (name, request.passthrough.get(name)));
+    let extras = ["best_of", "echo", "base_model"].into_iter().chain(LISTS);
+    let named = extras
+        .chain(standard)
+        .map(|name| (name, request.passthrough.get(name)));
     for (name, found) in typed.into_iter().chain(named) {
         if let Some(value) = found.filter(|value| !value.is_null()) {
             passthrough.insert(String::from(name), value.clone());

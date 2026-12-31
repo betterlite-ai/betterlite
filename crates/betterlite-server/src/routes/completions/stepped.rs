@@ -4,9 +4,11 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
+use betterlite_provider::provider::Provider;
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
@@ -20,7 +22,7 @@ use super::cached::cached_call;
 use super::error::{internal_failure, render, request_failure};
 use super::failed::pre_call_failed;
 use super::options::parse_input;
-use super::{CompletionState, read_through};
+use super::{CompletionEndpoint, CompletionState, read_through};
 
 const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
     provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
@@ -113,9 +115,29 @@ async fn routed_completion(
     Box::pin(cached_call(state, parsed, &deployment, call, &kwargs)).await
 }
 
-// router.py merges the deployment's params before the cache reads the kwargs, so its text defaults join the key
 fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
-    let mut kwargs: IndexMap<String, JsonValue> = data.into_iter().collect();
+    let mut kwargs: IndexMap<_, _> = data.into_iter().collect();
     deployment.request_params.text.fill(&mut kwargs);
     kwargs.into_iter().collect()
+}
+
+pub(super) fn fill(
+    kwargs: &mut IndexMap<String, JsonValue>,
+    deployment: &ChatDeployment,
+    endpoint: CompletionEndpoint,
+) {
+    deployment.request_params.text.fill(kwargs);
+    if endpoint == CompletionEndpoint::Chat {
+        let direct = kwargs
+            .shift_remove("base_model")
+            .filter(JsonValue::is_string);
+        if Provider::slug(deployment) == "azure"
+            && let Some(base) = direct.or_else(|| match &deployment.base_model {
+                Some(Json::Text(name)) => Some(JsonValue::from(name.clone())),
+                Some(_) | None => kwargs.get("model_info")?.get("base_model").cloned(),
+            })
+        {
+            kwargs.insert(String::from("base_model"), base);
+        }
+    }
 }

@@ -6,7 +6,7 @@ use std::io::Error;
 use rstest::rstest;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    Collection, CollectionError, KEY_ROOM, Layout, Place, Scan, check_collections,
+    Collection, CollectionError, KEY_ROOM, Layout, Place, Scan,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -163,7 +163,7 @@ fn refused(outcome: Result<(), CollectionError>) -> Option<&'static str> {
 #[case::empty(String::new(), None)]
 #[case::arguments_are_a_body_field(envelope(&listed(DROPS, "\"x\"", 257)), None)]
 fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
-    let outcome = check_collections(body.as_bytes(), Layout::Body);
+    let outcome = Layout::BODY.check(body.as_bytes());
     assert_eq!(refused(outcome), rejected);
 }
 
@@ -209,7 +209,7 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
     Some(POSITIONAL)
 )]
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
-    let outcome = check_collections(call.as_bytes(), Layout::Envelope);
+    let outcome = Layout::ENVELOPE.check(call.as_bytes());
     assert_eq!(refused(outcome), rejected);
 }
 
@@ -279,8 +279,8 @@ fn replays_the_text_collections_corpus() {
         .try_for_each(|entry_result| {
             let entry = entry_result?;
             let bytes = read(entry.path())?;
-            let _body = check_collections(&bytes, Layout::Body);
-            let _envelope = check_collections(&bytes, Layout::Envelope);
+            let _body = Layout::BODY.check(&bytes);
+            let _envelope = Layout::ENVELOPE.check(&bytes);
             Ok::<(), Error>(())
         })
         .unwrap();
