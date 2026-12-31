@@ -26,18 +26,23 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     catalog: Option<&DeploymentCatalog>,
 ) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
-        return register_configured(registration, &declarations(config)?, &[]);
+        return register_configured(registration, &declarations(config)?, &[], &BTreeMap::new());
     };
     let models = &installed.models;
     if !models.iter().any(|spec| strategy_model(spec).is_some()) {
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
-    let failures = match prepare(models, &current.adaptive) {
-        Ok(prepared) if prepared.failures.is_empty() => {
-            return register_configured(registration, &prepared.declared, models);
+    let failures = match prepare(models, Some(&current.adaptive)) {
+        // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
+        Ok(prepared) => {
+            let declared = &prepared.declared;
+            let rejected = register_configured(registration, declared, models, &prepared.failures)?;
+            if prepared.failures.is_empty() || !rejected.is_empty() {
+                return Ok(rejected);
+            }
+            prepared.failures
         }
-        Ok(prepared) => prepared.failures,
         Err(error) => config_failures(models, error)?,
     };
     rejected_rows(
@@ -52,6 +57,7 @@ fn register_configured<Embedder: RouteEmbedder + 'static>(
     registration: &StrategyRegistration<Embedder>,
     declared: &Declarations,
     models: &[DeploymentSpec],
+    unresolved: &BTreeMap<usize, CatalogError>,
 ) -> Result<Rejected, CatalogError> {
     let mut rows = models
         .iter()
@@ -71,7 +77,10 @@ fn register_configured<Embedder: RouteEmbedder + 'static>(
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
-        if (retry && matches!(deployment.marker, Marker::Semantic(_))) || pending(deployment) {
+        if (retry && matches!(deployment.marker, Marker::Semantic(_)))
+            || row.is_some_and(|(index, _)| unresolved.contains_key(&index))
+            || pending(deployment)
+        {
             continue;
         }
         let result = if matches!(deployment.marker, Marker::Adaptive(_)) {
@@ -83,7 +92,7 @@ fn register_configured<Embedder: RouteEmbedder + 'static>(
             failures.push((row, CatalogError::from(error)));
         }
     }
-    if failures.is_empty() {
+    if failures.is_empty() && unresolved.is_empty() {
         registration.finalize_adaptive(&declared.markers, facts)?;
     }
     rejected_rows(failures)

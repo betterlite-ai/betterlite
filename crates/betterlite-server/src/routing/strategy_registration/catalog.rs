@@ -22,7 +22,7 @@ use thiserror::Error;
 use tokio::task::JoinError;
 
 use super::LiveStrategies;
-use super::adaptive::prepare;
+use super::adaptive::{participates, prepare};
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -258,12 +258,15 @@ impl Admission {
             .enumerate()
             .filter_map(|(index, row)| (Some(&index) != replaced).then_some(row));
         let current = live.registration.published.load_full();
-        let declared = prepare(others.chain([spec]), &current.adaptive)?.checked()?;
+        let active = participates(published, spec, replaced).then_some(&current.adaptive);
+        let declared = prepare(others.chain([spec]), active)?.checked()?;
         let Some(candidate) = declared.markers.last() else {
             return Ok(());
         };
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
-        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
+        if active.is_some() {
+            *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
+        }
         Ok(())
     }
 
@@ -281,7 +284,7 @@ impl Admission {
         let declared = match staged {
             Some(prepared) => prepared,
             // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => prepare(&catalog.models, &before.adaptive)?.checked()?,
+            None => prepare(&catalog.models, Some(&before.adaptive))?.checked()?,
         };
         live.registration
             .finalize_adaptive(&declared.markers, &declared.facts)?;

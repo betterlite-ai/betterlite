@@ -11,17 +11,19 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::adaptive_classification::config::{
     AdaptiveRouterConfig, AdaptiveRouterPreferences,
 };
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::complexity_scoring::config::{Config as Scoring, TierModelValue};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_predicates::kinds::joins_adaptive_routing;
 use betterlite_router::strategy_registration::declarations::{
     CatalogFacts, Declarations, Marker, declarations,
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
-use super::catalog::{
-    COMPLEXITY_CONFIG, CatalogError, adaptive_error, catalog_config, strategy_model,
-};
+use super::catalog::{COMPLEXITY_CONFIG, CatalogError, catalog_config, strategy_model};
+use super::deferral::defer;
 
 pub(super) struct Prepared {
     pub declared: Declarations,
@@ -43,9 +45,10 @@ struct Deferred {
     preferences: BTreeMap<usize, ConfigError>,
 }
 
+// None skips the adaptive pass, so vacant slots stay unresolved and Prepared holds no failure.
 pub(super) fn prepare<'spec, Specs>(
     specs: Specs,
-    active: &Registry<AdaptiveEntry>,
+    active: Option<&Registry<AdaptiveEntry>>,
 ) -> Result<Prepared, CatalogError>
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
@@ -57,6 +60,9 @@ where
     let settings = mem::take(&mut loaded.sections.adaptive_classification);
     let mut declared = declarations(&loaded)?;
     let mut failures = BTreeMap::new();
+    let Some(active) = active else {
+        return Ok(Prepared { declared, failures });
+    };
     let mut occupied = BTreeSet::new();
     // Dedicated routers claim their slots before complexity placements, regardless of catalog order.
     let (dedicated, rest): (Vec<_>, Vec<_>) = rows
@@ -79,6 +85,25 @@ where
         }
     }
     Ok(Prepared { declared, failures })
+}
+
+// upsert_deployment runs the adaptive pass only when the new or the replaced deployment takes part in it
+pub(super) fn participates(
+    published: &DeploymentCatalog,
+    spec: &DeploymentSpec,
+    replaced: Option<&usize>,
+) -> bool {
+    let previous = replaced.and_then(|index| published.models.get(*index));
+    [Some(spec), previous].into_iter().flatten().any(|row| {
+        joins_adaptive_routing(
+            &row.litellm_params,
+            |model| match classify_strategy_router_model(model) {
+                Some(StrategyRouterKind::Adaptive) => Some("adaptive"),
+                Some(StrategyRouterKind::Complexity) => Some("complexity"),
+                Some(StrategyRouterKind::Semantic | StrategyRouterKind::Quality) | None => None,
+            },
+        )
+    })
 }
 
 pub(super) fn config_failures(
@@ -181,17 +206,11 @@ impl Deferred {
             if probe.model_info.get("db_model") != Some(&Json::Bool(true)) {
                 continue;
             }
-            if probe.litellm_params.contains_key("adaptive_router_config")
-                && let Some(error) = adaptive_error(probe, true)?
-            {
+            if let Some(error) = defer(probe, true)? {
                 self.routers.insert(index, error);
-                probe.litellm_params.shift_remove("adaptive_router_config");
             }
-            if probe.model_info.contains_key("adaptive_router_preferences")
-                && let Some(error) = adaptive_error(probe, false)?
-            {
+            if let Some(error) = defer(probe, false)? {
                 self.preferences.insert(index, error);
-                probe.model_info.shift_remove("adaptive_router_preferences");
             }
         }
         if self.routers.is_empty() && self.preferences.is_empty() {
