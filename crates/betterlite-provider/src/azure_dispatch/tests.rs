@@ -80,12 +80,14 @@ fn row_options() -> RowOptions {
     RowOptions {
         dimensions: None,
         encoding_format: None,
+        user: None,
         headers: Some(support::headers(&[("x-row", "base")])),
         extra_headers: Some(support::headers(&[
             ("x-deployment", "1"),
             ("x-api-key", "row-secret"),
         ])),
         api_version: Some(String::from("2024-02-01")),
+        extra_body: None,
         azure_ad_token: Some(SecretString::from("deployment-token")),
     }
 }
@@ -152,12 +154,13 @@ async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() 
     assert!(!debug.contains("deployment-token"), "{debug}");
     assert!(!debug.contains("row-secret"), "{debug}");
     assert!(!printed.contains("deployment-token"), "{printed}");
+    assert!(!printed.contains("row-secret"), "{printed}");
 }
 
 // the router spreads the deployment's litellm_params first, so each argument the call sent replaces the deployment's
 #[tokio::test]
 async fn the_calls_own_version_token_and_extra_headers_replace_the_deployments() {
-    let body = r#"{"input":"a","api_version":"2025-01-01","azure_ad_token":"call-token","extra_headers":{"x-call":"2"}}"#;
+    let body = r#"{"input":"a","api_version":"2025-01-01","azure_ad_token":"call-token","extra_headers":{"x-call":"2","x-api-key":"caller-secret"}}"#;
     let (chat, printed) = deployed_embedding(body, row_options()).await;
     assert_eq!(chat.http.url.query(), Some("api-version=2025-01-01"));
     assert_eq!(
@@ -167,8 +170,12 @@ async fn the_calls_own_version_token_and_extra_headers_replace_the_deployments()
     assert_eq!(sent_header(&chat, "x-call"), Some("2"));
     assert_eq!(sent_header(&chat, "x-row"), Some("base"));
     assert_eq!(sent_header(&chat, "x-deployment"), None);
-    assert!(!format!("{chat:?}").contains("call-token"));
+    assert_eq!(sent_header(&chat, "x-api-key"), Some("caller-secret"));
+    let debug = format!("{chat:?}");
+    assert!(!debug.contains("call-token"), "{debug}");
+    assert!(!debug.contains("caller-secret"), "{debug}");
     assert!(!printed.contains("call-token"), "{printed}");
+    assert!(!printed.contains("caller-secret"), "{printed}");
     let sent = support::parse(&chat.http.body);
     assert_eq!(support::at(&sent, "azure_ad_token"), None);
 }
@@ -197,6 +204,24 @@ async fn an_extra_body_reaches_the_body_without_its_model() {
     );
     assert_ne!(support::text_at(&sent, "model"), Some("other"));
     assert_eq!(support::at(&sent, "extra_body"), None);
+}
+
+// the SDK merges extra_body into the JSON only, so it can neither move the destination nor lose to a typed field
+#[tokio::test]
+async fn an_extra_body_wins_over_typed_fields_and_cannot_move_the_destination() {
+    let body = r#"{"input":"a","dimensions":4,"user":"call","extra_body":{"api_base":"https://elsewhere.test","dimensions":8,"user":"extra"}}"#;
+    let (chat, _) = deployed_embedding(body, row_options()).await;
+    assert_eq!(chat.http.url.host_str(), Some("azure.test"));
+    assert_eq!(
+        sent_header(&chat, "authorization"),
+        Some("Bearer deployment-token")
+    );
+    let sent = support::parse(&chat.http.body);
+    assert_eq!(
+        support::at(&sent, "dimensions"),
+        Some(&Json::Number(Number::from(8_u8)))
+    );
+    assert_eq!(support::text_at(&sent, "user"), Some("extra"));
 }
 
 #[rstest]

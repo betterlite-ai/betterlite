@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::openai_dispatch::OpenAi;
@@ -21,7 +22,8 @@ use betterlite_provider::provider::Provider;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tower::ServiceExt as _;
 
@@ -31,7 +33,7 @@ use crate::routes::tests::{executor_and_shared, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::state::ServerState;
 
-use super::{CallError, embedding_operation, row_options, studio_embedding_settings};
+use super::{CallError, RowSource, embedding_operation, studio_embedding_settings};
 
 const GEMINI_EMBEDDING: &str =
     "model_list:\n  - model_name: g\n    litellm_params:\n      model: gemini/text-embedding-004\n";
@@ -254,7 +256,7 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
 const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
 // the row is served from the startup config, or from the router catalog the way a database row is
-async fn posted(list: &str, routed: bool, body: &'static str) -> Response {
+async fn posted(list: &str, routed: bool, body: &str) -> Response {
     let loader = ConfigLoader {
         lookup: BTreeMap::new(),
     };
@@ -272,7 +274,7 @@ async fn posted(list: &str, routed: bool, body: &'static str) -> Response {
         embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state));
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
-        .body(Body::from(body))
+        .body(Body::from(body.to_owned()))
         .unwrap();
     routes.oneshot(request).await.unwrap()
 }
@@ -327,7 +329,7 @@ async fn an_openai_row_sends_its_own_dimensions_format_and_headers(#[case] route
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
+        "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, user: row-user, extra_body: {{custom: 1}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
     );
     let response = posted(&list, routed, r#"{"model":"emb","input":"hello"}"#).await;
@@ -340,9 +342,18 @@ async fn an_openai_row_sends_its_own_dimensions_format_and_headers(#[case] route
     let body: BTreeMap<String, IgnoredAny> = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(
         body.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["dimensions", "encoding_format", "input", "model"]
+        [
+            "custom",
+            "dimensions",
+            "encoding_format",
+            "input",
+            "model",
+            "user"
+        ]
     );
     assert!(sent.body.contains(r#""dimensions":8"#), "{}", sent.body);
+    assert!(sent.body.contains(r#""user":"row-user""#), "{}", sent.body);
+    assert!(sent.body.contains(r#""custom":1"#), "{}", sent.body);
     assert!(
         sent.body.contains(r#""encoding_format":"base64""#),
         "{}",
@@ -366,18 +377,125 @@ async fn an_older_openai_row_with_dimensions_is_refused_before_any_answer(
     assert!(String::from_utf8_lossy(&text).contains("dimensions"));
 }
 
+#[derive(Deserialize)]
+struct Refusal {
+    error: Refused,
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    #[serde(rename = "type")]
+    kind: String,
+    param: Option<String>,
+    code: String,
+}
+
+fn older_row(address: SocketAddr, extra: &str) -> String {
+    format!(
+        "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-ada-002, api_base: 'http://{address}/v1', api_key: sk-test{extra}}}\n"
+    )
+}
+
+// UnsupportedParamsError is a 400 invalid_request_error, raised before any request leaves
+#[rstest]
+#[tokio::test]
+async fn a_call_with_dimensions_on_an_older_model_gets_the_full_refusal(
+    #[values(false, true)] routed: bool,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        AZURE_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let list = older_row(upstream.address, "");
+    let body = r#"{"model":"emb","input":"hello","dimensions":8}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = to_bytes(response.into_body(), 4096).await.unwrap();
+    let refusal: Refusal = serde_json::from_slice(&text).unwrap();
+    assert_eq!(refusal.error.kind, "invalid_request_error");
+    assert_eq!(refusal.error.param, None);
+    assert_eq!(refusal.error.code, "400");
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::allowed(
+    "",
+    r#"{"model":"emb","input":"hello","dimensions":8,"allowed_openai_params":["dimensions"]}"#,
+    true
+)]
+#[case::call_drop_flag(
+    "",
+    r#"{"model":"emb","input":"hello","dimensions":8,"drop_params":true}"#,
+    false
+)]
+#[case::row_drop_flag(
+    ", drop_params: true",
+    r#"{"model":"emb","input":"hello","dimensions":8}"#,
+    false
+)]
+#[tokio::test]
+async fn allowed_or_dropped_dimensions_reach_the_provider_as_the_policy_says(
+    #[case] extra: &str,
+    #[case] body: &str,
+    #[case] kept: bool,
+    #[values(false, true)] routed: bool,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        AZURE_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let list = older_row(upstream.address, extra);
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert_eq!(sent.contains(r#""dimensions":8"#), kept, "{sent}");
+    assert!(!sent.contains("drop_params"), "{sent}");
+    assert!(!sent.contains("allowed_openai_params"), "{sent}");
+}
+
+// the row's map and the call's map are capped together, and an oversized pair is the caller's 400
+#[rstest]
+#[case::count(1024, 1)]
+#[case::bytes(1, 0xEFFD)]
+#[tokio::test]
+async fn azure_header_maps_over_the_caps_together_answer_400(
+    #[case] count: usize,
+    #[case] width: usize,
+) {
+    let list = "- model_name: emb\n  litellm_params: {model: azure/embed-up, api_base: 'http://127.0.0.1:9', api_key: k, headers: {x-row: '1'}}\n";
+    let value = "v".repeat(width);
+    let entries: Vec<String> = (0..count)
+        .map(|index| format!(r#""x-{index}":"{value}""#))
+        .collect();
+    let body = format!(
+        r#"{{"model":"emb","input":"a","extra_headers":{{{}}}}}"#,
+        entries.join(",")
+    );
+    let response = posted(list, false, &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
 #[test]
-fn row_options_carry_the_rows_embedding_options() {
-    let source = "model_list:\n  - model_name: o\n    litellm_params:\n      model: openai/text-embedding-3-small\n      dimensions: 8\n      encoding_format: base64\n      headers: {x-base: '1'}\n      extra_headers: {x-row: '1'}\n";
+fn row_source_carries_the_rows_embedding_options() {
+    let source = "model_list:\n  - model_name: o\n    litellm_params:\n      model: azure/embed-up\n      api_base: https://azure.test\n      api_version: '2024-02-01'\n      azure_ad_token: row-token\n      dimensions: 8\n      encoding_format: base64\n      user: row-user\n      extra_body: {custom: 1}\n      headers: {x-base: '1'}\n      extra_headers: {x-row: '1'}\n";
     let loader = ConfigLoader {
         lookup: BTreeMap::new(),
     };
     let config = loader.load(source).unwrap();
     let defaults = &config.sections.deployment_request_params.embeddings[0];
-    let token = SecretString::from("row-token");
-    let row = row_options(defaults, Some("2024-02-01"), Some(&token)).unwrap();
+    let row_source = RowSource::startup(&config, 0).unwrap();
+    let Ok(row) = row_source.options(defaults) else {
+        panic!("the row converts");
+    };
     assert_eq!(row.dimensions, Some(8));
     assert_eq!(row.encoding_format.as_deref(), Some("base64"));
+    assert_eq!(row.user.as_deref(), Some("row-user"));
+    assert!(row.extra_body.is_some());
     let headers = row.headers.unwrap();
     assert_eq!(headers.get("x-base").map(String::as_str), Some("1"));
     let extra = row.extra_headers.unwrap();

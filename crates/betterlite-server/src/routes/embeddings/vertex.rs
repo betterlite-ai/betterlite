@@ -33,8 +33,10 @@ use super::{EmbeddingState, embedding_port_failure, wildcard};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::{Source, embedding_operation};
-use crate::server::chat_setup::provider_call::embedding::{provider_embedding_with, row_options};
+use crate::server::chat_setup::provider_call::embedding::{RowSource, provider_embedding_with};
+use crate::server::chat_setup::provider_call::embedding::{
+    Source, checked_mock, embedding_operation,
+};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -166,28 +168,25 @@ pub(super) struct Settings {
     pub mock: Option<MockResponse>,
     pub aws: AwsSettings,
     pub defaults: EmbeddingDefaults,
-    pub row: RowOptions,
+    pub row: RowSource,
 }
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
     let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
     let index = server.executor.deployments.iter().position(is_selected)?;
     let (config, sections) = (&server.config, &server.config.sections);
-    let azure = sections.azure_credentials.deployments.get(index)?;
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
     let spread = matches!(Provider::slug(row), "openai" | "azure");
     if !spread && Adapter::select(row, &server.executor.model_cost).is_none() {
         return None;
     }
-    let token = azure.azure_ad_token.as_ref();
-    let options = row_options(defaults, params.api_version.as_deref(), token).ok()?;
     Some(Settings {
         verify: params.ssl_verify,
         configured: Configured::from(params),
         mock: sections.mock_response.deployments.get(index)?.clone(),
         aws: sections.bedrock_settings.deployments.get(index)?.clone(),
         defaults: defaults.clone(),
-        row: options,
+        row: RowSource::startup(config, index)?,
     })
 }
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
@@ -197,16 +196,12 @@ impl EmbeddingCall for Selected {
     async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
         let Self(state, server, settings) = self;
         let chat = &server.executor;
+        let options = settings.row.options(&settings.defaults);
+        let row = options.map_err(embedding_port_failure)?;
         if let Some(mock) = &settings.mock {
-            // main.py checks the optional params before it answers with a mock
-            let inputs = Deployment::from_chat(&call.deployment);
-            let row = settings.row.clone();
-            embedding_operation(&call.deployment, &inputs, call.request, row)
-                .map_err(embedding_port_failure)?;
-            let name = call.deployment.litellm_model.as_str();
-            let model = name.split_once('/').map_or(name, |(_, model)| model);
+            let answer = checked_mock(chat, &call.deployment, call.request, mock, row);
             return Ok(EmbeddingResult {
-                response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
+                response: answer.map_err(embedding_port_failure)?,
                 upstream_headers: HeaderMap::new(),
                 upstream_time: Duration::ZERO,
             });
@@ -225,7 +220,7 @@ impl EmbeddingCall for Selected {
             let selected = Source::Catalog {
                 client,
                 configured: settings.configured,
-                row: settings.row.clone(),
+                row,
             };
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
@@ -256,7 +251,7 @@ impl Selected {
             azure: &server.azure_runtime.composition,
             workers: &state.workers,
             settings: &settings.aws,
-            token: settings.row.azure_ad_token.as_ref(),
+            token: settings.row.token.as_ref(),
             hub: &server.config.sections.model_hub_credentials.inner,
             defaults: &settings.defaults,
         })
@@ -281,7 +276,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
         aws: AwsSettings::default(),
         defaults: EmbeddingDefaults::default(),
-        row: RowOptions::default(),
+        row: RowSource::default(),
     };
     let spread = matches!(Provider::slug(&deployment), "openai" | "azure");
     if !spread && Adapter::select(&deployment, &inputs.model_cost).is_none() {
@@ -291,10 +286,13 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
     let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
-    settings.defaults = raw.convert(lookup)?.embeddings.pop().unwrap_or_default();
+    let mut converted = raw.convert(lookup)?;
+    settings.defaults = converted.embeddings.pop().unwrap_or_default();
     settings.aws = aws.deployments.pop().unwrap_or_default();
-    let token = azure.deployments.pop().and_then(|auth| auth.azure_ad_token);
-    let version = entry.litellm_params.api_version.as_deref();
-    settings.row = row_options(&settings.defaults, version, token.as_ref())?;
+    settings.row = RowSource {
+        params: converted.deployments.pop().unwrap_or_default(),
+        api_version: entry.litellm_params.api_version.clone(),
+        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
+    };
     Ok((deployment, settings))
 }

@@ -273,11 +273,13 @@ fn embedding_request(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let headers = passthrough_headers(&embedding.request.passthrough).map_err(supplied_error)?;
-    // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as the regional runtime read it at startup
+    // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT as read at startup; main.py's mistral branch never reads it
+    let mistral = deployment.model.starts_with("mistral/");
     let configured = deployment
         .regional
         .as_deref()
-        .and_then(|runtime| runtime.hosted.embedding_format.as_deref());
+        .and_then(|runtime| runtime.hosted.embedding_format.as_deref())
+        .filter(|_| !mistral);
     let body = EmbeddingBody {
         model: &embedding.model,
         request: &embedding.request,

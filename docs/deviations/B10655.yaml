@@ -9,4 +9,7 @@ deviations:
   - what: 'An Azure row encoding_format other than float or base64 is not sent; LiteLLM passes the text to Azure as given.'
     why: 'The embedding request types its format as float or base64, and only the OpenAI branch resolves a free text format (main.py L6529-L6537), so betterlite carries the text there alone. The embeddings API Azure follows accepts only float and base64, so no working setup relies on another value.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6396-L6418
+  - what: 'An embedding whose merged headers and extra_headers, the row''s and the call''s together, hold more than 1024 entries or more than 61440 bytes answers 400 before any provider call.'
+    why: 'LiteLLM forwards header maps of any size. betterlite applies the chat route''s caps so one request cannot make the gateway build an unbounded header map.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6362-L6367
 kept_bugs: []

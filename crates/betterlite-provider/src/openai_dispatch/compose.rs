@@ -216,6 +216,14 @@ pub(crate) fn embedding_prepared(
             fields.shift_remove("encoding_format");
         }
     }
+    // the SDK merges extra_body over the body it built, so its keys win over the typed ones
+    match fields.shift_remove("extra_body") {
+        Some(JsonValue::Object(extra)) => fields.extend(extra),
+        Some(other) => {
+            fields.insert(String::from("extra_body"), other);
+        }
+        None => {}
+    }
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint_for("embeddings"),

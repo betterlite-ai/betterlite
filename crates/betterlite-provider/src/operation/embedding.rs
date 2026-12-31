@@ -7,11 +7,13 @@ use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::DropPolicy;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 
@@ -36,19 +38,22 @@ const AZURE_TRANSPORT: [&str; 7] = [
     "headers",
     "extra_headers",
 ];
-// the request's own fields, which neither a returned kwarg nor a flattened extra_body replaces
+// the request's own fields, which no returned kwarg replaces
 const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
 
 // The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct RowOptions {
     #[serde(skip_serializing)]
-    pub dimensions: Option<u32>,
+    pub dimensions: Option<i64>,
     #[serde(skip_serializing)]
     pub encoding_format: Option<String>,
+    #[serde(skip)]
+    pub user: Option<String>,
     pub headers: Option<Headers>,
     pub extra_headers: Option<Headers>,
     pub api_version: Option<String>,
+    pub extra_body: Option<Json>,
     #[serde(skip)]
     pub azure_ad_token: Option<SecretString>,
 }
@@ -62,24 +67,7 @@ pub fn merged_request(
     let mut merged = request.clone();
     let token = merged.passthrough.shift_remove("azure_ad_token");
     let given: Option<String> = token.map(convert).transpose()?.flatten();
-    merged.dimensions = merged.dimensions.or(row.dimensions);
-    let typed = match row.encoding_format.as_deref() {
-        Some("float") => Some(EncodingFormat::Float),
-        Some("base64") => Some(EncodingFormat::Base64),
-        Some(_) | None => None,
-    };
-    // a row format the typed field cannot hold, such as none, still reaches main.py's format resolution as text
-    if merged.encoding_format.is_none()
-        && typed.is_none()
-        && let Some(text) = &row.encoding_format
-    {
-        let wire =
-            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
-        merged
-            .passthrough
-            .insert(String::from("encoding_format"), wire);
-    }
-    merged.encoding_format = merged.encoding_format.or(typed);
+    fill_typed(&mut merged, &row)?;
     for (name, value) in spread.as_object().into_iter().flatten() {
         // a null in the call takes the row's value, as an absent one does
         let unset = merged
@@ -93,6 +81,38 @@ pub fn merged_request(
         }
     }
     Ok((merged, given.map(SecretString::from).or(row.azure_ad_token)))
+}
+
+// The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
+fn fill_typed(merged: &mut EmbeddingRequest, row: &RowOptions) -> Result<(), OperationError> {
+    let sized = row.dimensions.map(|value| {
+        u32::try_from(value).map_err(|_error| OperationError::Parameters {
+            source: ParameterError::Encode {
+                source: JsonError::custom(format!(
+                    "model_list dimensions {value} is outside 0 to 4294967295"
+                )),
+            },
+        })
+    });
+    merged.dimensions = merged.dimensions.or(sized.transpose()?);
+    merged.user = merged.user.take().or_else(|| row.user.clone());
+    let typed = match row.encoding_format.as_deref() {
+        Some("float") => Some(EncodingFormat::Float),
+        Some("base64") => Some(EncodingFormat::Base64),
+        Some(_) | None => None,
+    };
+    if merged.encoding_format.is_none()
+        && typed.is_none()
+        && let Some(text) = &row.encoding_format
+    {
+        let wire =
+            serde_json::to_value(text).map_err(|source| OperationError::Encode { source })?;
+        merged
+            .passthrough
+            .insert(String::from("encoding_format"), wire);
+    }
+    merged.encoding_format = merged.encoding_format.or(typed);
+    Ok(())
 }
 
 // get_optional_params_embeddings' named arguments, which locals() adds over the kwargs
@@ -144,7 +164,7 @@ pub fn checked_request(
     sent_request(request, provider, returned)
 }
 
-// The body takes the values the mapping returned, then its extra_body over them, as the SDK merges extra_body into the JSON.
+// The body takes the values the mapping returned; extra_body travels on for the SDK-style merge over the finished body.
 fn sent_request(
     request: &EmbeddingRequest,
     provider: &str,
@@ -158,11 +178,6 @@ fn sent_request(
     let mut sent = request.clone();
     sent.passthrough
         .retain(|name, _value| transport.contains(&name.as_str()));
-    let extra: Params = returned
-        .remove("extra_body")
-        .map(convert)
-        .transpose()?
-        .unwrap_or_default();
     sent.dimensions = request
         .dimensions
         .filter(|_| returned.contains_key("dimensions"));
@@ -176,8 +191,9 @@ fn sent_request(
             .encoding_format
             .filter(|_| returned.contains_key("encoding_format"));
     }
-    for (name, value) in returned.into_iter().chain(extra) {
-        if !TYPED.contains(&name.as_str()) {
+    // extra_body stays whole, so each transport merges it into the body only after it resolved the destination
+    for (name, value) in returned {
+        if !TYPED.contains(&name.as_str()) && !transport.contains(&name.as_str()) {
             let wire =
                 serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
             sent.passthrough.insert(name, wire);

@@ -2,7 +2,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
+use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_config::types::Config;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -44,6 +47,10 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
         OperationError::TooLarge { limit } => EmbeddingError::Http {
             source: HttpError::TooLarge { limit },
         },
+        // a header map over the chat caps or a model_list value out of range is input the caller or the operator can fix
+        OperationError::Parameters {
+            source: ParameterError::Encode { source },
+        } => EmbeddingError::Body { source },
         // LiteLLM's UnsupportedParamsError is a 400 the caller can fix
         OperationError::Parameters {
             source: ParameterError::Unsupported { names, .. },
@@ -192,16 +199,63 @@ pub(crate) fn embedding_operation(
     Ok((operation, token))
 }
 
-// The row's embedding options as the loaded config resolved them, with its api_version and azure_ad_token.
-pub(crate) fn row_options(
-    defaults: &EmbeddingDefaults,
-    api_version: Option<&str>,
-    token: Option<&SecretString>,
-) -> Result<RowOptions, serde_json::Error> {
-    let mut row: RowOptions = serde_json::to_value(defaults).and_then(serde_json::from_value)?;
-    row.api_version = api_version.map(str::to_owned);
-    row.azure_ad_token = token.cloned();
-    Ok(row)
+// main.py checks the optional params before it answers with a mock, which carries the model without its provider
+pub(crate) fn checked_mock(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    request: &EmbeddingRequest,
+    mock: &MockResponse,
+    row: RowOptions,
+) -> Result<EmbeddingResponse, CallError<EmbeddingError>> {
+    let inputs = Deployment::from_chat(deployment);
+    embedding_operation(deployment, &inputs, request, row)?;
+    let name = deployment.litellm_model.as_str();
+    let model = name.split_once('/').map_or(name, |(_, model)| model);
+    (executor.mock_embedding)(Some(mock), model)
+        .map_err(|error| CallError::Route(EmbeddingError::from(error)))
+}
+
+// What a row's options are read from at call time, so a value that does not convert fails that call by name.
+#[derive(Clone, Default)]
+pub(crate) struct RowSource {
+    pub params: DeploymentRequestParams,
+    pub api_version: Option<String>,
+    pub token: Option<SecretString>,
+}
+
+impl RowSource {
+    pub(crate) fn startup(config: &Config, index: usize) -> Option<Self> {
+        let sections = &config.sections;
+        let azure = sections.azure_credentials.deployments.get(index)?;
+        Some(Self {
+            params: sections
+                .deployment_request_params
+                .deployments
+                .get(index)?
+                .clone(),
+            api_version: config
+                .model_list
+                .get(index)?
+                .litellm_params
+                .api_version
+                .clone(),
+            token: azure.azure_ad_token.clone(),
+        })
+    }
+
+    pub(crate) fn options(
+        &self,
+        defaults: &EmbeddingDefaults,
+    ) -> Result<RowOptions, CallError<EmbeddingError>> {
+        let encoded = serde_json::to_value(defaults).and_then(serde_json::from_value);
+        let mut row: RowOptions =
+            encoded.map_err(|source| CallError::Route(EmbeddingError::Encode { source }))?;
+        row.user.clone_from(&self.params.user);
+        row.extra_body.clone_from(&self.params.extra_body);
+        row.api_version.clone_from(&self.api_version);
+        row.azure_ad_token.clone_from(&self.token);
+        Ok(row)
+    }
 }
 
 // main.py L6814-L6816: the explicit key, then GOOGLE_API_KEY or GEMINI_API_KEY, then litellm_settings.api_key, without PALM_API_KEY

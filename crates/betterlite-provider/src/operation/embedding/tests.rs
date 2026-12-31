@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use betterlite_models::controls::call_params::DropParams;
+use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
 use betterlite_openai::openai_base_config::Headers;
@@ -140,12 +141,15 @@ fn provider_kwargs_and_the_header_maps_stay_while_null_and_litellm_kwargs_leave(
         r#"{"input":"a","custom":1,"empty":null,"headers":{"x-a":"1"},"extra_headers":{"x-b":"2"},"mock_response":[0.5]}"#,
     );
     let sent = checked_request(&given, "openai", &deployment(NEWER)).unwrap();
-    assert_eq!(sent.passthrough.get("custom"), Some(&json!(1)));
+    assert_eq!(
+        sent.passthrough.get("extra_body"),
+        Some(&json!({"custom": 1}))
+    );
     assert!(sent.passthrough.contains_key("headers"));
     assert!(sent.passthrough.contains_key("extra_headers"));
     assert!(!sent.passthrough.contains_key("mock_response"));
     assert!(!sent.passthrough.contains_key("empty"));
-    assert!(!sent.passthrough.contains_key("extra_body"));
+    assert!(!sent.passthrough.contains_key("custom"));
     assert_eq!(sent.input, given.input);
 }
 
@@ -160,21 +164,19 @@ fn gateway_options_stay_out_of_the_openai_body(#[case] provider: &str, #[case] k
     assert!(!sent.passthrough.contains_key("ttl"));
 }
 
-// utils.py skips another provider's routing kwargs, and the SDK merges extra_body without the model it removed
+// utils.py skips another provider's routing kwargs and takes model out of extra_body; the rest stays whole for the transport
 #[rstest]
 #[case::openai("openai")]
 #[case::azure("azure")]
-fn extra_body_flattens_without_its_model_or_foreign_provider_kwargs(#[case] provider: &str) {
+fn extra_body_stays_whole_without_its_model_or_foreign_provider_kwargs(#[case] provider: &str) {
     let given = request(
-        r#"{"input":"a","vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","nested":{"deep":1}}}"#,
+        r#"{"input":"a","vertex_project":"p","aws_region_name":"r","custom":true,"extra_body":{"model":"other","api_base":"https://elsewhere.test","nested":{"deep":1}}}"#,
     );
     let sent = checked_request(&given, provider, &deployment(NEWER)).unwrap();
-    assert!(!sent.passthrough.contains_key("vertex_project"));
-    assert!(!sent.passthrough.contains_key("aws_region_name"));
-    assert!(!sent.passthrough.contains_key("model"));
-    assert!(!sent.passthrough.contains_key("extra_body"));
-    assert_eq!(sent.passthrough.get("custom"), Some(&json!(true)));
-    assert!(sent.passthrough.contains_key("nested"));
+    let expected =
+        json!({"api_base": "https://elsewhere.test", "nested": {"deep": 1}, "custom": true});
+    assert_eq!(sent.passthrough.get("extra_body"), Some(&expected));
+    assert_eq!(sent.passthrough.len(), 1);
     assert_eq!(sent.model, None);
 }
 
@@ -182,6 +184,8 @@ fn row() -> RowOptions {
     RowOptions {
         dimensions: Some(8),
         encoding_format: Some(String::from("base64")),
+        user: Some(String::from("row-user")),
+        extra_body: Some(serde_json::from_str::<Json>(r#"{"custom":1}"#).unwrap()),
         headers: Some(Headers::from([(String::from("x-row"), String::from("1"))])),
         extra_headers: Some(Headers::from([(
             String::from("x-extra"),
@@ -192,12 +196,31 @@ fn row() -> RowOptions {
     }
 }
 
+// a row with no options, built field by field so each test sets only the one it checks
+fn bare() -> RowOptions {
+    RowOptions {
+        dimensions: None,
+        encoding_format: None,
+        user: None,
+        headers: None,
+        extra_headers: None,
+        api_version: None,
+        extra_body: None,
+        azure_ad_token: None,
+    }
+}
+
 #[test]
 fn the_row_fills_what_the_call_left_out() {
     let (merged, token) =
         merged_request(&request(r#"{"input":"a","headers":null}"#), row()).unwrap();
     assert_eq!(merged.dimensions, Some(8));
     assert_eq!(merged.encoding_format, Some(EncodingFormat::Base64));
+    assert_eq!(merged.user.as_deref(), Some("row-user"));
+    assert_eq!(
+        merged.passthrough.get("extra_body"),
+        Some(&json!({"custom": 1}))
+    );
     assert!(merged.passthrough.contains_key("headers"));
     assert!(merged.passthrough.contains_key("extra_headers"));
     assert_eq!(
@@ -212,9 +235,14 @@ fn the_row_fills_what_the_call_left_out() {
 
 #[test]
 fn the_calls_own_values_win_and_its_token_leaves_the_request() {
-    let body = r#"{"input":"a","dimensions":4,"encoding_format":"float","extra_headers":{"x-call":"2"},"api_version":"2025-01-01","azure_ad_token":"call-token"}"#;
+    let body = r#"{"input":"a","dimensions":4,"user":"call-user","extra_body":{"other":2},"encoding_format":"float","extra_headers":{"x-call":"2"},"api_version":"2025-01-01","azure_ad_token":"call-token"}"#;
     let (merged, token) = merged_request(&request(body), row()).unwrap();
     assert_eq!(merged.dimensions, Some(4));
+    assert_eq!(merged.user.as_deref(), Some("call-user"));
+    assert_eq!(
+        merged.passthrough.get("extra_body"),
+        Some(&json!({"other": 2}))
+    );
     assert_eq!(merged.encoding_format, Some(EncodingFormat::Float));
     let extra = merged.passthrough.get("extra_headers").unwrap();
     assert_eq!(extra.get("x-call"), Some(&json!("2")));
@@ -241,7 +269,7 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
     #[case] provider: &str,
     #[case] kept: bool,
 ) {
-    let mut options = RowOptions::default();
+    let mut options = bare();
     options.encoding_format = Some(format.to_owned());
     let (merged, token) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
     assert_eq!(merged.encoding_format, None);
@@ -258,11 +286,35 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
 #[case::the_call_names_a_format(r#"{"input":"a","encoding_format":"float"}"#, "none")]
 #[case::the_row_names_a_typed_one(r#"{"input":"a"}"#, "base64")]
 fn no_format_text_is_carried_beside_a_typed_format(#[case] body: &str, #[case] format: &str) {
-    let mut options = RowOptions::default();
+    let mut options = bare();
     options.encoding_format = Some(format.to_owned());
     let (merged, _) = merged_request(&request(body), options).unwrap();
     assert!(merged.encoding_format.is_some());
     assert!(!merged.passthrough.contains_key("encoding_format"));
+}
+
+// the config reads dimensions as a signed 64-bit integer, so a value the request cannot hold fails the call by name
+#[rstest]
+#[case::negative(-1)]
+#[case::past_u32(4_294_967_296)]
+fn row_dimensions_outside_u32_fail_by_name(#[case] value: i64) {
+    let mut options = bare();
+    options.dimensions = Some(value);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Encode { source },
+    }) = merged_request(&request(r#"{"input":"a"}"#), options)
+    else {
+        panic!("an out of range row dimensions is refused");
+    };
+    assert!(source.to_string().contains("dimensions"), "{source}");
+}
+
+#[test]
+fn row_dimensions_at_the_u32_bounds_are_kept() {
+    let mut options = bare();
+    options.dimensions = Some(4_294_967_295);
+    let (merged, _) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
+    assert_eq!(merged.dimensions, Some(u32::MAX));
 }
 
 #[test]

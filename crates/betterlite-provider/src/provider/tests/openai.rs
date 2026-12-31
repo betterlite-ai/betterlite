@@ -401,6 +401,39 @@ fn the_gateway_embedding_resolves_the_encoding_format(
     assert_eq!(format, expected);
 }
 
+// main.py's mistral branch never reads LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, though Mistral sends through this transport
+#[rstest]
+#[case::mistral("mistral/mistral-embed", None)]
+#[case::openai("text-embedding-3-small", Some("base64"))]
+fn only_the_openai_branch_takes_the_configured_format(
+    #[case] model: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut entry = regional_deployment(Some("base64"));
+    model.clone_into(&mut entry.model);
+    let (_headers, sent) = gateway_embedding(&entry, r#"{"input":"a"}"#, None);
+    let format = sent.get("encoding_format").map(|value| {
+        let JsonValue::Text(text) = value else {
+            panic!("the format is text");
+        };
+        text.as_str()
+    });
+    assert_eq!(format, expected);
+}
+
+// the SDK merges extra_body over the body it built, so its keys win over the typed fields
+#[test]
+fn the_extra_body_wins_over_the_typed_fields_on_the_openai_body() {
+    let body = r#"{"input":"a","dimensions":4,"user":"call","extra_body":{"dimensions":8,"user":"extra"}}"#;
+    let (_headers, sent) = gateway_embedding(&deployment(), body, None);
+    let dimensions = sent
+        .get("dimensions")
+        .map(|value| serde_json::to_string(value).unwrap());
+    assert_eq!(dimensions.as_deref(), Some("8"));
+    assert!(matches!(sent.get("user"), Some(JsonValue::Text(text)) if text == "extra"));
+    assert!(!sent.contains_key("extra_body"));
+}
+
 #[test]
 fn a_gateway_embedding_without_a_regional_runtime_sends_only_the_requested_format() {
     let (_headers, sent) = gateway_embedding(&deployment(), r#"{"input":"a"}"#, None);

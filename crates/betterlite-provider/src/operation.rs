@@ -1,3 +1,5 @@
+use std::fmt;
+
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
 use betterlite_anthropic::chat_call::error::ChatCallError;
 use betterlite_http::proxy::StreamResponse;
@@ -65,10 +67,22 @@ pub struct ChatOperation {
     pub control: ControlOptions,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddingOperation {
     pub model: String,
     pub request: EmbeddingRequest,
+}
+
+// the passthrough holds the caller's and the row's header maps, so Debug names only its keys
+impl fmt::Debug for EmbeddingOperation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&String> = self.request.passthrough.keys().collect();
+        formatter
+            .debug_struct("EmbeddingOperation")
+            .field("model", &self.model)
+            .field("passthrough", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
