@@ -32,6 +32,7 @@ use crate::api::vector_file_routes::failure::detail_response;
 use crate::error_body::json_error;
 use crate::passthrough::route_registration::{PassThroughRoutes, SharedPassThroughRoutes};
 use crate::passthrough_route_factory::read_request_body;
+use crate::server::ServerError;
 use crate::state::ServerState;
 
 const CONFIGURED_INTAKE: Duration = Duration::from_secs(90);
@@ -148,11 +149,8 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 // /v1/messages streams log through the shared runtime, so it exists before the first pass-through request
-pub fn start(state: &Arc<ServerState>) -> Ready<()> {
-    if let Err(error) = shared_runtime(state) {
-        tracing::error!(%error, "the pass-through logging runtime cannot be built, so no stream is logged");
-    }
-    ready(())
+pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
+    ready(shared_runtime(state).map(drop).map_err(ServerError::from))
 }
 
 pub(crate) fn configured_route(

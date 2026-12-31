@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,8 @@ use super::base;
 use crate::api::anthropic_messages_routes::tests::support::auth_config;
 use crate::app::pass_through;
 use crate::health_readiness::tests::support::capture_logs;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
+use crate::server::ServerError;
 
 fn stream_job(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
     let flag = Arc::clone(ran);
@@ -76,7 +78,7 @@ async fn runtime_stop_runs_the_queued_jobs_and_rejects_later_ones() {
 #[tokio::test(start_paused = true)]
 async fn runtime_stop_on_background_close_drains_messages_before_streams() {
     let server = state_for(&auth_config());
-    pass_through::start(&server).await;
+    pass_through::start(&server).await.unwrap();
     let runtime = server.shared.pass_through_logging.get().unwrap();
     let tracker = server.shared.audit.tasks.lock().unwrap().clone();
     let ran = Arc::new(AtomicBool::new(false));
@@ -98,6 +100,37 @@ async fn runtime_stop_on_background_close_drains_messages_before_streams() {
     let closed = Admission::Rejected(Rejection::Closed);
     assert_eq!(runtime.messages_worker.enqueue(messages_job(&ran)), closed);
     assert_eq!(runtime.worker.enqueue(stream_job(&ran)), closed);
+}
+
+// LiteLLM's float(os.getenv("MAX_TIME_TO_CLEAR_QUEUE", 5.0)) raises at import, so the proxy never serves on a bad value
+#[rstest]
+#[case::unset(None, true)]
+#[case::seconds(Some("2.5"), true)]
+#[case::not_a_number(Some("soon"), false)]
+#[tokio::test]
+async fn startup_builds_the_runtime_or_names_the_bad_clear_queue(
+    #[case] value: Option<&str>,
+    #[case] starts: bool,
+) {
+    let environment: BTreeMap<String, String> = value
+        .map(|text| (String::from("MAX_TIME_TO_CLEAR_QUEUE"), String::from(text)))
+        .into_iter()
+        .collect();
+    let server = state_in(&auth_config(), environment);
+    let started = pass_through::start(&server).await;
+    assert_eq!(server.shared.pass_through_logging.get().is_some(), starts);
+    match started {
+        Ok(()) => assert!(starts),
+        Err(error) => {
+            assert!(!starts);
+            assert!(matches!(error, ServerError::PassThroughRuntime(_)));
+            assert!(
+                error
+                    .to_string()
+                    .contains("MAX_TIME_TO_CLEAR_QUEUE is not a number")
+            );
+        }
+    }
 }
 
 fn short_drain<Job>() -> Arc<LoggingWorker<Job>>

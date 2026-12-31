@@ -59,7 +59,7 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     upstream.validate_tls().await?;
     mcp::start(state).await;
     inference::start(state).await?;
-    pass_through::start(state).await;
+    pass_through::start(state).await?;
     agents::start(state).await;
     cache_secrets::start(state).await;
     callbacks::start(state).await?;
