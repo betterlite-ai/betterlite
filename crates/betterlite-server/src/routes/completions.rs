@@ -72,10 +72,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 fn completion_state(state: &Arc<ServerState>) -> CompletionState {
     let executor = Arc::clone(&state.executor);
-    let errors = &state.config.sections.error_body_call_id;
     CompletionState {
         state: Arc::clone(state),
-        azure_keys: Arc::default(),
+        catalog_keys: Arc::default(),
         execution: Arc::new(CompletionExecutor::new(
             executor.client.clone(),
             Arc::clone(&executor.model_cost),
@@ -85,7 +84,11 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
             Arc::new(NoRules),
             Arc::new(TracingCallLog),
         )),
-        include_call_id: errors.include_call_id_in_error_body,
+        include_call_id: state
+            .config
+            .sections
+            .error_body_call_id
+            .include_call_id_in_error_body,
         counter: None,
         step: pre_call_step(state),
         cache: Arc::new(OnceCell::new()),
@@ -97,7 +100,7 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
 struct CompletionState {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
-    azure_keys: Arc<KeyCache>,
+    catalog_keys: Arc<KeyCache>,
     dispatch: Arc<Dispatch>,
     include_call_id: bool,
     // the token counter the application shares with the chat route, so an output-limit reply counts as it does
@@ -112,7 +115,7 @@ struct CompletionState {
 struct CompletionCalls {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
-    azure_keys: Arc<KeyCache>,
+    catalog_keys: Arc<KeyCache>,
     counter: Option<Arc<Counter>>,
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     // a logged stream's chat chunks, which its end of stream assembles, and the steps a broken stream runs
@@ -151,7 +154,7 @@ impl TextCompletionCall for CompletionCalls {
 
     async fn chat(
         &self,
-        mut call: TextCompletionCallInput<'_>,
+        call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
         // prefix_provider keeps the declared provider on the resolved model, so its prefix selects the FIM leaf
@@ -160,10 +163,7 @@ impl TextCompletionCall for CompletionCalls {
             Provider::OpenAi { .. } => None,
         };
         let Some(model) = codestral else {
-            // The chat merge must not reintroduce the two keywords the text bridge excludes.
-            call.deployment.request_params.metadata = None;
-            call.deployment.request_params.prompt_cache_retention = None;
-            let bridged = stepped::chat(self, &call, mode).await?;
+            let bridged = Box::pin(stepped::chat(self, call, mode)).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;
@@ -278,7 +278,7 @@ fn dispatch_operation(
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),
-        azure_keys: Arc::clone(&state.azure_keys),
+        catalog_keys: Arc::clone(&state.catalog_keys),
         counter: state.counter.clone(),
         anthropic: state.state.anthropic_runtime.runtime.clone(),
         exits,

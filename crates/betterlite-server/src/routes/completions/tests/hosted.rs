@@ -745,15 +745,24 @@ async fn chat_bridge_named_drops(
 
 const AZURE_SETTINGS: &str = "litellm_settings:\n  api_version: '2024-06-01'\n";
 
+#[rstest]
+#[case::buffered("", HOSTED_CHAT_REPLY)]
+#[case::streamed(r#","stream":true"#, HOSTED_CHAT_STREAM)]
+#[case::with_overrides(r#","extra_body":{"temperature":0.5}"#, HOSTED_CHAT_REPLY)]
 #[tokio::test]
-async fn chat_bridge_keeps_only_the_prompt_cache_key() {
-    let extra = "      allowed_openai_params: [prompt_cache_retention]\n      prompt_cache_retention: 24h\n";
-    let body = r#"{"model":"routed","prompt":"hello","prompt_cache_key":"cache-key","prompt_cache_retention":"24h"}"#;
-    let (result, _test) =
-        text_exchange("stepped", "openai/gpt-4o", extra, body, HOSTED_CHAT_REPLY).await;
+async fn chat_bridge_keeps_only_the_prompt_cache_key(
+    #[case] options: &str,
+    #[case] response: &str,
+) {
+    let extra = "      allowed_openai_params: [prompt_cache_retention]\n      prompt_cache_retention: 24h\n      metadata: {trace: private}\n";
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","prompt_cache_key":"cache-key","prompt_cache_retention":"24h"{options}}}"#
+    );
+    let (result, _test) = text_exchange("stepped", "openai/gpt-4o", extra, &body, response).await;
     let payload = sent_json(result);
     assert_eq!(payload["prompt_cache_key"], "cache-key");
     assert!(payload.get("prompt_cache_retention").is_none());
+    assert!(payload.get("metadata").is_none());
     assert!(payload.get("allowed_openai_params").is_none());
 }
 

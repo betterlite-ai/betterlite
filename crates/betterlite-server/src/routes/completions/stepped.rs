@@ -172,9 +172,12 @@ pub(super) fn fill(
 
 pub(super) async fn chat(
     calls: &CompletionCalls,
-    call: &TextCompletionCallInput<'_>,
+    mut call: TextCompletionCallInput<'_>,
     mode: ChatCallMode,
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
+    // Neither chat path may restore the two deployment defaults excluded by the text bridge.
+    call.deployment.request_params.metadata = None;
+    call.deployment.request_params.prompt_cache_retention = None;
     let executor = &calls.state.executor;
     let id = &call.deployment.model_id;
     let stream = matches!(mode, ChatCallMode::Streamed);
@@ -185,7 +188,7 @@ pub(super) async fn chat(
             || fields.contains_key("base_model")
             || call.request.logprobs.is_some());
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
-        return Box::pin(chat_bridge(calls, call, mode)).await;
+        return Box::pin(chat_bridge(calls, &call, mode)).await;
     }
     let azure = &calls.state.azure_runtime.composition;
     let provider = Provider::from_deployment(&call.deployment, azure)
@@ -196,7 +199,7 @@ pub(super) async fn chat(
     }
     let content = &calls.state.config.sections.openai_chat_content;
     deployment.openai_system_messages_first = content.openai_system_messages_first;
-    let prepared = prepare(calls, call, &mode, &provider, &deployment).await?;
+    let prepared = prepare(calls, &call, &mode, &provider, &deployment).await?;
     let pool = &executor.client;
     let client = pool.deployments.get(id).unwrap_or(pool);
     let started = Instant::now();
@@ -210,7 +213,7 @@ pub(super) async fn chat(
         .map_err(posted)?;
     let headers = upstream.headers().clone();
     let result = provider.decode(&prepared, upstream).map_err(posted)?;
-    chat_reply(calls, call, result, headers, started.elapsed()).await
+    chat_reply(calls, &call, result, headers, started.elapsed()).await
 }
 
 async fn prepare(
@@ -229,7 +232,7 @@ async fn prepare(
     if let Provider::Azure(adapter) = provider {
         let stream = matches!(mode, ChatCallMode::Streamed);
         let live = calls.state.executor.model_cost.load();
-        let flags = Capabilities::live(&live, &calls.azure_keys);
+        let flags = Capabilities::live(&live, &calls.catalog_keys);
         let input =
             azure_dispatch::chat_call(&chat, deployment, stream, Some(flags)).map_err(failure)?;
         let composition = adapter.call_composition(&input).await.map_err(failure)?;
@@ -269,7 +272,7 @@ async fn openai_operation(
     if request.passthrough.shift_remove("logprobs").is_some() {
         let live = calls.execution.model_cost.load();
         let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
-        let flags = Capabilities::live(&live, &calls.azure_keys);
+        let flags = Capabilities::live(&live, &calls.catalog_keys);
         let config = Reasoning::for_model(&chat.model, flags, Some(&sets));
         let metadata = MetadataState::build(&calls.state.config, &live, None);
         let params = ChatParams {
