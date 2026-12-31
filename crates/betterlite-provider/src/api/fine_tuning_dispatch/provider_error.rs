@@ -14,7 +14,7 @@ use http::header::{HeaderMap, HeaderValue};
 use serde_json::Deserializer;
 use serde_json::value::RawValue;
 
-use self::authority::{DECODE_LIMIT, has_userinfo, layers, query_fields, safe_assignment};
+use self::authority::{DECODE_LIMIT, QueryFields, has_userinfo, layers, safe_assignment};
 use self::names::{credential_names, sensitive};
 use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
 
@@ -109,7 +109,7 @@ fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
         return base.into_owned();
     }
     let mut output = String::with_capacity(base.len());
-    for (index, field) in query_fields(&base).enumerate() {
+    for (index, field) in QueryFields(Some(base.as_ref())).enumerate() {
         if index != 0 {
             output.push('&');
         }

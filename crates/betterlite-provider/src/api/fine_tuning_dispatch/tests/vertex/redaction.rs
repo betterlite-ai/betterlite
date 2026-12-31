@@ -132,6 +132,7 @@ fn vertex_sdk_401_preserves_the_authentication_challenge(#[case] challenge: &str
 #[case::plain_email("/callback?https://login.example/path?user=name%40example.test&retry=1")]
 #[case::double_slash_email("/callback?https://login.example/path//name%40example.test&retry=1")]
 #[case::host("/errors?next=https://login.example&retry=1")]
+#[case::empty_fields("/errors?next=https://login.example&&retry=1&retry=2&")]
 #[case::separate_url(
     "/errors?next=https://login.example&return=https://other.example/path/name@example.test"
 )]
@@ -204,6 +205,7 @@ fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
 #[case::twice_encoded("/callback?https://user:private-value=%2540login.example/")]
 #[case::mixed_delimiters("/callback?https://user:private-value&more=%40login.example/")]
 #[case::partial_authority("/callback?https%3A%2F%2Fuser%3Aprivate-value=%40login.example/")]
+#[case::last_field("/callback?https://user:private-value&more%40login.example")]
 #[case::also_in_value(
     "/callback?https://user:private-value=%40login.example/?to=https://u:p@other.example/"
 )]
@@ -212,6 +214,13 @@ fn vertex_masks_an_encoded_url_without_an_outer_assignment() {
 )]
 fn vertex_masks_a_bare_return_url_without_a_query_assignment(#[case] text: &str) {
     assert_eq!(masked_content(text.as_bytes()), b"*****");
+}
+
+#[test]
+fn vertex_keeps_query_separators_between_masked_callbacks() {
+    let text = b"/errors?next=https://user:private&value%40login.example/&&retry=1&next=https://user:private&value@login.example/&retry=2&";
+    let expected = b"/errors?next=*****&&retry=1&next=*****&retry=2&";
+    assert_eq!(masked_content(text), expected);
 }
 
 #[rstest]

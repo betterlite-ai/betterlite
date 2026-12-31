@@ -79,20 +79,23 @@ fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &
     None
 }
 
-pub(super) fn query_fields(text: &str) -> impl Iterator<Item = &str> {
-    let mut remaining = Some(text);
-    iter::from_fn(move || {
-        let input = remaining.take()?;
+pub(super) struct QueryFields<'text>(pub(super) Option<&'text str>);
+
+impl<'text> Iterator for QueryFields<'text> {
+    type Item = &'text str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let input = self.0.take()?;
         let Some((first, rest)) = input.split_once('&') else {
             return Some(input);
         };
         if layers(first).any(|part| in_authority(&part))
             && let Some((field, suffix)) = password_field(input, rest)
         {
-            remaining = suffix.strip_prefix('&');
+            self.0 = suffix.strip_prefix('&');
             return Some(field);
         }
-        remaining = Some(rest);
+        self.0 = Some(rest);
         Some(first)
-    })
+    }
 }
