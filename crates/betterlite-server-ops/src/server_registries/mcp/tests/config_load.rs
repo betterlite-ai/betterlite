@@ -586,6 +586,13 @@ async fn load_discovery_claim(live: &McpRegistry, servers: &JsonValue) {
     assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
 }
 
+fn archive_and_docs(writer: &str, archive_spec: &str, docs_spec: &str) -> JsonValue {
+    serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{archive_spec}"}},
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{docs_spec}"}}
+    }}"#)).unwrap()
+}
+
 #[tokio::test]
 async fn ready_spec_precedes_next_fetch() {
     let mut live = registry(&config());
@@ -595,11 +602,7 @@ async fn ready_spec_precedes_next_fetch() {
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let (writer, _) = upstream(&mut tasks, "writer").await;
     let write = operation_spec(&dir, "write").await;
-    let spec = &pending.url;
-    let servers = serde_json::from_str(&format!(r#"{{
-        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{write}"}},
-        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{spec}"}}
-    }}"#)).unwrap();
+    let servers = archive_and_docs(&writer, &write, &pending.url);
     let dispatch = async {
         pending.started.notified().await;
         assert_routes(&live, "writer", "archive", "write").await;
@@ -624,16 +627,13 @@ async fn queued_writer_keeps_ready_spec(#[case] kind: Document) {
     let first = delayed_document(&mut tasks, kind).await;
     let second = delayed_document(&mut tasks, Document::OpenApi).await;
     let (writer, _) = upstream(&mut tasks, "writer").await;
-    let entry = json!({"server_id":"writer","transport":"http","url":writer,"spec_path":first.url});
+    let servers = archive_and_docs(&writer, &first.url, &second.url);
     if empty {
-        let initial = json!({"archive":entry});
+        let archive = servers.get("archive").unwrap();
+        let initial = serde_json::to_value(BTreeMap::from([("archive", archive)])).unwrap();
         live.load_servers_from_config(&initial, None).await.unwrap();
         assert_routes(&live, "writer", "archive", "read").await;
     }
-    let servers = json!({
-        "archive":entry,
-        "docs":{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":second.url}
-    });
     let contention = publish_with_writer(&live, &servers, &first, &second, empty);
     timeout(Duration::from_secs(10), contention).await.unwrap();
     assert_routes(&live, "reader", "docs", "read").await;

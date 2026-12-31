@@ -9,6 +9,9 @@ use secrecy::ExposeSecret as _;
 
 use super::{ConfigLoad, parts::prepare_load};
 
+const ARCHIVE_CONFIG: &str =
+    r#"{"archive":{"server_id":"github-id","transport":"http","url":"https://archive.test"}}"#;
+
 #[tokio::test]
 async fn config_publishes_each_spec() {
     let mut live = registry(&config());
@@ -149,9 +152,12 @@ fn queued_archive(live: &McpRegistry, reading: &ServerRegistry, empty: bool) -> 
     for name in ["read", "archive-read"] {
         let owner = reading.server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio);
         assert!(owners.mapping.contains_key(name));
-        assert_eq!(owner.unwrap().fields.server_id, "writer");
+        let id = owner.map(|server| server.fields.server_id.as_str());
+        assert_eq!(id, Some("writer"));
     }
-    Some(live.tools.get_tool("archive-read").unwrap())
+    let tool = live.tools.get_tool("archive-read");
+    assert!(tool.is_some());
+    tool
 }
 
 async fn publish_with_writer(
@@ -497,7 +503,7 @@ async fn update_claims_pending_alias() {
     let mut tasks = JoinSet::new();
     let (configured, _) = upstream(&mut tasks, "config").await;
     let (stored, _) = upstream(&mut tasks, "database").await;
-    let earlier = json!({"archive":{"server_id":"github-id","transport":"http","url":"https://archive.test"}});
+    let earlier = serde_json::from_str(ARCHIVE_CONFIG).unwrap();
     live.load_servers_from_config(&earlier, None).await.unwrap();
     let dir = TempDir::new().unwrap();
     let mut row = aliased_row("github-id", &stored, &operation_spec(&dir, "old").await);
