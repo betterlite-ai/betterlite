@@ -127,4 +127,4 @@ pitfalls:
   - OpenRouter generation omits modalities while edit adds [image, text], although both post to chat/completions.
   - A successful helper invocation is not evidence that an image or audio route selected these configs; every new fixture must boot the proxy.
 review_level: standard
-budget: {max_changed_lines: 2300, max_new_expects: 0}
+budget: {max_changed_lines: 2600, max_new_expects: 0}
