@@ -22,7 +22,7 @@ config: |
         capabilities: {streaming: false}
         skills: []
 env:
-  PROXY_BASE_URL: https://proxy.example
+  PROXY_BASE_URL: https://proxy.example/gateway
 request:
   method: GET
   path: /a2a/research/.well-known/agent.json

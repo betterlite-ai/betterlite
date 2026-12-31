@@ -108,7 +108,9 @@ steps:
         id: req-send
         method: message/send
         params:
+          metadata: {guardrails: [support]}
           message:
+            kind: message
             role: user
             parts: [{kind: text, text: Is my ticket open?}]
             messageId: msg-1
@@ -129,6 +131,7 @@ steps:
         method: message/stream
         params:
           message:
+            kind: message
             role: user
             parts: [{kind: text, text: Any news?}]
             messageId: msg-2
