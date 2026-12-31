@@ -16,4 +16,4 @@ steps:
         model: proxy-video
         prompt: a red ball
         user_config: {model_list: []}
-    compare: {headers: [content-type], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+    compare: {headers: [content-type], upstream_headers: []}
