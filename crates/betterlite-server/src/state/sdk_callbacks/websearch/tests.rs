@@ -10,12 +10,14 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::websearch_request_hooks::Settings;
 use betterlite_config::types::Config;
 use betterlite_context::agentic_callback::{
-    AgenticCall, AgenticCallback, AgenticLoopCall, AgenticOverrides,
+    AgenticCall, AgenticCallback, AgenticLogging, AgenticLoopCall, AgenticOverrides,
 };
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, FollowupMessage, JsonMap};
 use betterlite_core::api::messages_native_execute::seams::SearchRequest;
 use betterlite_core::routes::CallType;
 use betterlite_core::search::SearchOptions;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::search::provider::SearchQuery;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
@@ -74,6 +76,12 @@ const CHAT_TOOLS: &str = r#"[{"type": "function", "function": {"name": "litellm_
 const RESPONSES_CALL: &str = r#"{"id": "resp_1", "object": "response", "output": [{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "litellm_web_search", "arguments": "{\"query\": \"weather in paris\"}"}]}"#;
 const RESPONSES_TOOLS: &str = r#"[{"type": "function", "name": "litellm_web_search"}]"#;
 const ONE_MESSAGE: &str = r#"[{"role": "user", "content": "weather in paris"}]"#;
+const THINKING_CALL: &str = r#"{"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-20250514", "content": [{"type": "thinking", "thinking": "look it up", "signature": "sig-1"}, {"type": "tool_use", "id": "toolu_1", "name": "litellm_web_search", "input": {"query": "weather in paris"}}], "stop_reason": "tool_use"}"#;
+const LOOP_PARAMS: &str =
+    r#"{"model": "anthropic/claude-sonnet-4-20250514", "custom_llm_provider": "anthropic"}"#;
+const SECOND_TOOL_ANSWER: &str = r#"{"id": "second-search", "results": [{"title": "Paris weather", "url": "https://weather.example.test/paris", "snippet": "Sunny from the second tool.", "date": "2025-01-11", "last_updated": "2025-01-12"}]}"#;
+// the second tool's api_base is the test's fixture server, appended by the test
+const TWO_TOOLS: &str = "litellm_settings:\n  websearch_interception_params:\n    enabled_providers: [openai]\n    search_tool_name: second\nsearch_tools:\n  - search_tool_name: first\n    litellm_params:\n      search_provider: tavily\n      api_key: first-key\n      api_base: http://127.0.0.1:9\n  - search_tool_name: second\n    litellm_params:\n      search_provider: perplexity\n      api_key: second-key\n";
 
 #[derive(Default)]
 struct RecordedSearches {
@@ -337,6 +345,7 @@ async fn planned(
     body: &str,
     tools: &str,
     kwargs: &JsonMap,
+    logging: Option<&AgenticLogging>,
 ) -> AgenticLoopPlan {
     let callback = recording(searches);
     let response = raw(body);
@@ -363,7 +372,7 @@ async fn planned(
             messages: &messages,
             response: &response,
             optional_params: &optional_params,
-            logging: None,
+            logging,
             stream: false,
             kwargs,
         })
@@ -374,7 +383,7 @@ async fn planned(
 #[tokio::test]
 async fn the_agentic_plan_runs_the_search_and_patches_the_messages() {
     let searches = Arc::new(RecordedSearches::default());
-    let plan = planned(&searches, ANTHROPIC_CALL, ANTHROPIC_TOOLS, &map("{}")).await;
+    let plan = planned(&searches, ANTHROPIC_CALL, ANTHROPIC_TOOLS, &map("{}"), None).await;
     assert_eq!(searches.recorded(), [QUERY]);
     let value = serde_json::to_value(plan).unwrap();
     assert_eq!(value.pointer("/run_agentic_loop"), Some(&json!(true)));
@@ -409,7 +418,7 @@ async fn the_agentic_plan_reads_the_surface_the_gate_detected(
 ) {
     let searches = Arc::new(RecordedSearches::default());
     let kwargs = map(&format!(r#"{{"_agentic_loop_api_surface": "{surface}"}}"#));
-    let plan = planned(&searches, body, tools, &kwargs).await;
+    let plan = planned(&searches, body, tools, &kwargs, None).await;
     assert_eq!(searches.recorded(), [QUERY]);
     assert!(plan.run_agentic_loop);
 }
@@ -788,5 +797,99 @@ async fn the_reload_port_swaps_the_entry_and_keeps_the_others() {
     assert_eq!(
         registration.slot.snapshot().unwrap().names(),
         ["code_interpreter_interception"]
+    );
+}
+
+#[rstest]
+#[case::responses(Some(CallType::Responses))]
+#[case::async_responses(Some(CallType::Aresponses))]
+#[tokio::test]
+async fn the_deployment_view_converts_the_responses_tool(#[case] call_type: Option<CallType>) {
+    let hook = built(ENABLED).deployment.unwrap();
+    let mut kwargs = request(
+        r#"{"model": "gpt-4o-mini", "custom_llm_provider": "openai", "tools": [{"type": "web_search_preview"}]}"#,
+    );
+    let outcome = hook
+        .pre_call_deployment_hook(&mut kwargs, call_type)
+        .await
+        .unwrap();
+    let value = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(
+        value.pointer("/tools/0/name"),
+        Some(&json!("litellm_web_search"))
+    );
+    assert_eq!(value.pointer("/tools/0/function"), None);
+}
+
+#[tokio::test]
+async fn the_agentic_plan_puts_the_thinking_blocks_before_the_tool_call() {
+    let searches = Arc::new(RecordedSearches::default());
+    let plan = planned(&searches, THINKING_CALL, ANTHROPIC_TOOLS, &map("{}"), None).await;
+    let value = serde_json::to_value(plan).unwrap();
+    assert_eq!(
+        value.pointer("/request_patch/messages/1/content/0"),
+        Some(&json!({"type": "thinking", "thinking": "look it up", "signature": "sig-1"}))
+    );
+    assert_eq!(
+        value.pointer("/request_patch/messages/1/content/1/type"),
+        Some(&json!("tool_use"))
+    );
+}
+
+#[tokio::test]
+async fn the_agentic_plan_takes_the_follow_up_model_from_the_loop_params() {
+    let searches = Arc::new(RecordedSearches::default());
+    let logging = AgenticLogging {
+        call_id: Some("call-1".to_owned()),
+        agentic_loop_params: Some(map(LOOP_PARAMS)),
+    };
+    let plan = planned(
+        &searches,
+        ANTHROPIC_CALL,
+        ANTHROPIC_TOOLS,
+        &map("{}"),
+        Some(&logging),
+    )
+    .await;
+    assert_eq!(
+        plan.request_patch.and_then(|patch| patch.model).as_deref(),
+        Some("anthropic/claude-sonnet-4-20250514")
+    );
+}
+
+#[tokio::test]
+async fn the_search_goes_to_the_tool_the_params_name() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        SECOND_TOOL_ANSWER,
+    );
+    let served = serve(answer, Duration::ZERO).unwrap();
+    let source = format!("{TWO_TOOLS}      api_base: http://{}\n", served.address);
+    let search = built(&source).search.unwrap();
+    let messages: Vec<Json> = serde_json::from_str(ONE_MESSAGE).unwrap();
+    let tools: Vec<Json> = serde_json::from_str(NATIVE_TOOL).unwrap();
+    let kwargs = IndexMap::new();
+    let answered = search
+        .try_short_circuit_search(&SearchRequest {
+            model: "gpt-4o-mini",
+            messages: &messages,
+            tools: Some(tools.as_slice()),
+            provider: Some("openai"),
+            kwargs: &kwargs,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let seen = served.finish().unwrap();
+    assert!(seen.line.starts_with("POST /search "));
+    assert!(seen.head.to_lowercase().contains("bearer second-key"));
+    assert!(seen.body.contains(QUERY));
+    let value = serde_json::to_value(&answered).unwrap();
+    assert!(
+        value
+            .pointer("/content/2/text")
+            .and_then(ResponseJson::as_str)
+            .is_some_and(|text| text.contains("Sunny from the second tool."))
     );
 }
