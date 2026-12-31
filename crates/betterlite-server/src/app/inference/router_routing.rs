@@ -3,6 +3,8 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
+use crate::api::audio_routes::calls::text_field;
+use crate::app::inference::router_calls::audio_executors::{SPEECH, TRANSCRIPTION};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
@@ -14,8 +16,9 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -29,6 +32,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
@@ -38,7 +42,29 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    generic: Arc<RouterGeneric>,
+    calls: Calls,
+}
+
+enum Calls {
+    Generic(Arc<RouterGeneric>),
+    Audio(Arc<RouterSingleCalls>),
+}
+
+pub(crate) fn audio_routing(
+    route_type: &'static str,
+    server: &ServerState,
+    single: &Arc<RouterSingleCalls>,
+) -> Option<Arc<dyn MessagesRouting>> {
+    if server.model_read_through.read_through.is_none() {
+        server.shared.router.get()?;
+    }
+    Some(Arc::new(RouterRouting {
+        route_type,
+        views: RouterViews {
+            handle: Arc::clone(&server.shared.router),
+        },
+        calls: Calls::Audio(Arc::clone(single)),
+    }))
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -51,7 +77,7 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        calls: Calls::Generic(generic),
     })
 }
 
@@ -135,9 +161,6 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
-        if specific_deployment {
-            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
-        }
         let scope = AttemptScope {
             logging: logging.map(|state| LoggingHandle {
                 state,
@@ -146,8 +169,23 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self
-            .generic
+        let generic = match &self.calls {
+            Calls::Generic(generic) => generic,
+            Calls::Audio(single) => {
+                return audio(
+                    single,
+                    self.route_type,
+                    request,
+                    specific_deployment,
+                    &scope,
+                )
+                .await;
+            }
+        };
+        if specific_deployment {
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
+        }
+        let outcome = generic
             .dispatch_generic_call_type(self.route_type, request, &scope)
             .await
             .map_err(generic_failure)?;
@@ -165,8 +203,46 @@ impl MessagesRouting for RouterRouting {
     }
 }
 
+async fn audio(
+    single: &RouterSingleCalls,
+    route: &str,
+    mut data: RequestMap,
+    specific: bool,
+    scope: &AttemptScope,
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let missing = |field: &str| class_failure(&plain_error(&format!("missing audio {field}")));
+    let model = text_field(&data, "model")
+        .ok_or_else(|| missing("model"))?
+        .to_owned();
+    if specific {
+        data.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
+    }
+    let input = text_field(&data, "input").map(str::to_owned);
+    let voice = text_field(&data, "voice").map(str::to_owned);
+    let call = match route {
+        SPEECH => AsyncCall::Speech {
+            input: input.as_deref().ok_or_else(|| missing("input"))?,
+            voice: voice.as_deref(),
+        },
+        TRANSCRIPTION => {
+            AsyncCall::Transcription(data.shift_remove("file").ok_or_else(|| missing("file"))?)
+        }
+        _ => return Err(missing("route type")),
+    };
+    let answer = single
+        .async_call(&model, call, data, scope)
+        .await
+        .map_err(generic_failure)?;
+    let AsyncAnswer::Response(body) = answer else {
+        return Err(class_failure(&plain_error(
+            "unexpected audio router stream",
+        )));
+    };
+    routed(GenericOutcome::Json(*body))
+}
+
 // What the router's callable returned, in the shape the messages steps answer
-fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);
