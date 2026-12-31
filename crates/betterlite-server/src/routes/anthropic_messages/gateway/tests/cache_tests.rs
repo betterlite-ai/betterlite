@@ -8,6 +8,7 @@ use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use serde_json::json;
 
@@ -32,8 +33,21 @@ fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
     }
     .load("")
     .unwrap();
-    let on = GatewayCache::new(&config, &enabled, Arc::default());
-    let off = GatewayCache::new(&load(""), &BTreeMap::new(), Arc::default());
+    let store = Arc::new(CatalogStore::bundled());
+    let on = GatewayCache::new(
+        &config,
+        &enabled,
+        Arc::default(),
+        Arc::clone(&store),
+        Arc::default(),
+    );
+    let off = GatewayCache::new(
+        &load(""),
+        &BTreeMap::new(),
+        Arc::default(),
+        store,
+        Arc::default(),
+    );
     assert!(cache_control_marks(&on).contains("cache_control"));
     assert!(!cache_control_marks(&off).contains("cache_control"));
 }
@@ -124,7 +138,7 @@ async fn db_override_enable_anthropic_prompt_caching_messages_dispatch() {
     assert!(request.body.contains(r#""ttl":"1h""#));
 }
 
-fn cache_control_marks(cache: &GatewayCache) -> String {
+pub(super) fn cache_control_marks(cache: &GatewayCache) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
     let mut kwargs = IndexMap::new();

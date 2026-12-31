@@ -949,3 +949,26 @@ impl MessagesInterceptor for AnsweringInterceptor {
         Ok(MessagesEntryResult::Response(body))
     }
 }
+
+#[tokio::test]
+async fn gateway_cache_follows_a_swapped_cost_map() {
+    use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+    use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
+
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let store = &state.shared.model_cost;
+    store.store(Arc::default());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let cache = &dispatch.parts.cache;
+    assert!(!cache_tests::cache_control_marks(cache).contains("cache_control"));
+    let next =
+        ModelCostMap::parse(br#"{"claude-sonnet-4-5":{"supports_prompt_caching":true}}"#).unwrap();
+    store.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(next),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    assert!(cache_tests::cache_control_marks(cache).contains("cache_control"));
+}

@@ -3,25 +3,76 @@ use std::sync::Arc;
 
 use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
 use betterlite_config::types::Config;
+use betterlite_context::anthropic_catalog_lookup::{RawCatalog, exact_capability};
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook, CacheControlOutcome, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
-use betterlite_prompts::cache_defaults::CachePolicy;
+use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
+use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::raw_catalog;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::routing::prompt_affinity::facts::{self, CatalogCacheFacts, CatalogFactsError};
+struct CallFacts<'call> {
+    raw: &'call RawCatalog,
+    map: &'call ModelCostMap,
+}
+
+#[derive(Deserialize)]
+struct Provider {
+    litellm_provider: String,
+}
+
+impl ModelFacts for CallFacts<'_> {
+    fn cache_breakpoint_flag(&self, model: &str) -> Option<bool> {
+        exact_capability(self.raw, model, "supports_prompt_cache_breakpoint")
+            .ok()
+            .flatten()
+    }
+
+    fn provider(&self, model: &str) -> Option<String> {
+        if let Some((prefix, _name)) = model.split_once('/')
+            && matches!(
+                prefix,
+                "anthropic" | "azure_ai" | "bedrock" | "openai" | "vertex_ai"
+            )
+        {
+            return Some(prefix.to_owned());
+        }
+        let entry = self.map.entries.get(model)?;
+        let record: Provider = serde_json::from_str(entry.get()).ok()?;
+        Some(record.litellm_provider)
+    }
+}
+
+impl CacheFacts for CallFacts<'_> {
+    fn supports_prompt_caching(&self, model: &str, _provider: &str) -> bool {
+        let suffix = model.rsplit('/').next().unwrap_or(model);
+        [model, suffix]
+            .into_iter()
+            .find_map(|name| {
+                exact_capability(self.raw, name, "supports_prompt_caching")
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or(false)
+    }
+}
 
 pub(crate) struct GatewayCache {
-    facts: Result<CatalogCacheFacts, CatalogFactsError>,
+    model_cost: Arc<CatalogStore>,
+    raw: Arc<CatalogDerived<RawCatalog>>,
     startup: Settings,
     overrides: Arc<RuntimeOverrides>,
     pub(super) environment: BTreeMap<String, String>,
@@ -32,9 +83,12 @@ impl GatewayCache {
         config: &Config,
         environment: &BTreeMap<String, String>,
         overrides: Arc<RuntimeOverrides>,
+        model_cost: Arc<CatalogStore>,
+        raw: Arc<CatalogDerived<RawCatalog>>,
     ) -> Self {
         Self {
-            facts: facts::bundled_facts(),
+            model_cost,
+            raw,
             startup: config.sections.prompt_cache_accounting,
             overrides,
             environment: environment.clone(),
@@ -66,10 +120,12 @@ impl CacheControlHook for GatewayCache {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        let facts = self
-            .facts
-            .as_ref()
-            .map_err(|error| raised(error.to_string()))?;
+        let snapshot = self.model_cost.load();
+        let raw = raw_catalog(&self.raw, &snapshot);
+        let facts = CallFacts {
+            raw: &raw,
+            map: &snapshot.cost_map,
+        };
         let messages: Vec<Message> = as_json(request.messages)?;
         let system: Option<CacheSystemPrompt> = as_json(request.system)?;
         let tools: Option<Vec<PromptJson>> = as_json(request.tools)?;
@@ -87,7 +143,7 @@ impl CacheControlHook for GatewayCache {
                 environment: &self.environment,
                 policy: self.policy(),
             },
-            facts,
+            &facts,
         )
         .map_err(|error| raised(error.to_string()))?;
         let injected_messages = as_json(&placed.messages)?;

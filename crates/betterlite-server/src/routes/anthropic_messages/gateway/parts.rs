@@ -181,6 +181,8 @@ pub(super) fn gateway_parts(
             config,
             &state.shared.environment,
             Arc::clone(&state.shared.config_sync.runtime_overrides),
+            Arc::clone(&state.shared.model_cost),
+            Arc::clone(&state.anthropic_runtime.raw),
         ),
         redactor: Arc::clone(&state.redactor),
         shared: Arc::downgrade(&state.shared),
