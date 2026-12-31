@@ -10,6 +10,9 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_request_params::collection_limits::{
+    Layout, check_collections,
+};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -34,6 +37,7 @@ use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
+use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
@@ -182,6 +186,13 @@ async fn completions(
     state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let started = Instant::now();
     let path_model = model_in_path.map(|Path(model)| model);
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
+    // both routes count the text collections in the raw body, before a hook or a typed request copies them
+    if let Err(error) = check_collections(&body, Layout::Body) {
+        let raised = exception(error.to_string(), 400);
+        return exception_response(&raised, Some(&call_id), state.include_call_id);
+    }
     // the step runs where the server put itself on the request; a route test without it stays bare
     let stepped = caller
         .server
@@ -196,8 +207,6 @@ async fn completions(
         };
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
-    let header = caller.headers.get("x-litellm-call-id");
-    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
@@ -265,11 +274,15 @@ async fn execute(
 // the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
 fn dispatch_operation(
     state: &CompletionState,
-    request: CompletionRequest,
+    mut request: CompletionRequest,
     deployment: &ChatDeployment,
     call: &RouteCall<'_>,
     exits: Option<Arc<StreamExits>>,
 ) -> Operation {
+    deployment
+        .request_params
+        .text
+        .fill(&mut request.passthrough);
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
         execution: Arc::clone(&state.execution),
