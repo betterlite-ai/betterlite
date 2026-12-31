@@ -1,18 +1,14 @@
 mod arguments;
+mod collection;
 mod failure;
 mod provider;
 mod tests;
+mod write;
 
 use std::sync::{Arc, Mutex};
 
-use betterlite_core::api::vector_file_create::{
-    CreateFileRequest, ListFileRequest, VectorFileCreateDeps, VectorFileCreates,
-};
 use betterlite_core::api::vector_file_read::service::configs::FileConfigs;
 use betterlite_core::api::vector_file_read::service::{ReadCall, ReadSession, SdkDeps};
-use betterlite_core::api::vector_file_write::{
-    FileUpdateRequest, FileWriteRequest, VectorFileWriteDeps, VectorFileWrites,
-};
 use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_http::tls::TlsError;
@@ -26,11 +22,11 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use strum::{EnumString, IntoStaticStr, VariantArray};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use self::arguments::{Arguments, Collection, Item, Update, bind};
-use self::provider::{Clients, Provider, SharedLog};
+use self::arguments::{Arguments, Collection, Item, bind};
+use self::provider::{Clients, SharedLog};
+use self::write::Change;
 use crate::api::vector_search_routes::registry::{ConfigCredentials, load_registry};
 use crate::state::ServerState;
 
@@ -129,19 +125,17 @@ impl VectorFileCalls {
             local = self.local_log(route_type, args)?;
             &local
         };
-        let provider = Provider {
+        let call = Invocation {
             calls: self,
+            args: &input,
             source,
-            failure: OnceCell::new(),
+            registry,
+            log: SharedLog {
+                state,
+                redactor: &self.redactor,
+            },
         };
-        let deps = VectorFileCreateDeps {
-            logging: state,
-            registry: Some(registry),
-            redactor: &self.redactor,
-            request_timeout_seconds: self.timeout,
-        };
-        let call = Invocation { provider, deps };
-        call.run(route_type, &input).await
+        call.run(route_type).await
     }
 }
 
@@ -154,134 +148,48 @@ pub(super) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args s
 }
 
 struct Invocation<'call> {
-    provider: Provider<'call>,
-    deps: VectorFileCreateDeps<'call>,
-}
-
-enum Change {
-    Update(Update),
-    Delete(Item),
+    calls: &'call VectorFileCalls,
+    args: &'call Arguments,
+    source: &'call Clients,
+    registry: &'call VectorStoreRegistry,
+    log: SharedLog<'call>,
 }
 
 impl Invocation<'_> {
-    async fn run(&self, route: FileRoute, args: &Arguments) -> Result<Json, GenericError> {
-        let fields = &args.fields;
-        match route {
-            FileRoute::Create => {
-                self.collection(args, Collection::Create(bind(fields)?))
-                    .await
-            }
-            FileRoute::List => self.collection(args, Collection::List(bind(fields)?)).await,
-            FileRoute::Retrieve | FileRoute::Content => self.read(args, route).await,
-            FileRoute::Update => self.write(args, Change::Update(bind(fields)?)).await,
-            FileRoute::Delete => self.write(args, Change::Delete(bind(fields)?)).await,
-        }
-    }
-
-    async fn collection(
-        &self,
-        args: &Arguments,
-        operation: Collection,
-    ) -> Result<Json, GenericError> {
-        let sdk = VectorFileCreates {
-            service: &self.provider,
-            deps: self.deps,
+    async fn run(&self, route: FileRoute) -> Result<Json, GenericError> {
+        let fields = &self.args.fields;
+        let input: Item = match route {
+            FileRoute::Create => return Collection::Create(bind(fields)?).run(self).await,
+            FileRoute::List => return Collection::List(bind(fields)?).run(self).await,
+            FileRoute::Update => return Change::Update(bind(fields)?).apply(self).await,
+            FileRoute::Delete => return Change::Delete(bind(fields)?).apply(self).await,
+            FileRoute::Retrieve | FileRoute::Content => bind(fields)?,
         };
-        let transport = operation.transport(args);
-        let result = match &operation {
-            Collection::Create(input) => {
-                let request = CreateFileRequest {
-                    transport,
-                    file_id: &input.file_id,
-                    attributes: input.attributes.as_ref(),
-                    chunking_strategy: input.chunking_strategy.as_ref(),
-                };
-                sdk.acreate(&request).await
-            }
-            Collection::List(input) => {
-                let request = ListFileRequest {
-                    transport,
-                    after: input.after.as_deref(),
-                    before: input.before.as_deref(),
-                    filter: input.filter.as_deref(),
-                    limit: input.limit,
-                    order: input.order.as_deref(),
-                };
-                sdk.alist(&request).await
-            }
-        };
-        result.map_err(|error| {
-            failure::create(*error, self.provider.failure.get(), self.deps.redactor)
-        })
-    }
-
-    async fn read(&self, args: &Arguments, route: FileRoute) -> Result<Json, GenericError> {
-        let input: Item = bind(&args.fields)?;
         let deps = SdkDeps {
-            configs: &self.provider.calls.configs,
-            registry: self.deps.registry,
-            request_timeout_seconds: self.deps.request_timeout_seconds,
-            source: self.provider.source,
+            configs: &self.calls.configs,
+            registry: Some(self.registry),
+            request_timeout_seconds: self.calls.timeout,
+            source: self.source,
             supplied: None,
         };
         let call = ReadCall {
-            vector_store_id: &args.vector_store_id,
+            vector_store_id: &self.args.vector_store_id,
             file_id: &input.file_id,
-            extra_headers: args.extra_headers.as_ref(),
-            timeout: args.timeout,
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
+            extra_headers: self.args.extra_headers.as_ref(),
+            timeout: self.args.timeout,
+            custom_llm_provider: self.args.custom_llm_provider.as_deref(),
             kwargs: &input.kwargs,
         };
         let mut session = ReadSession {
             call: &call,
             deps: &deps,
-            log: SharedLog {
-                state: self.deps.logging,
-                redactor: self.deps.redactor,
-            },
+            log: self.log,
         };
         let result = if route == FileRoute::Content {
             session.aretrieve_content().await
         } else {
             session.aretrieve().await
         };
-        result.map_err(|error| failure::read(&error, self.deps.redactor))
-    }
-
-    async fn write(&self, args: &Arguments, change: Change) -> Result<Json, GenericError> {
-        let writes = VectorFileWrites {
-            service: &self.provider,
-            deps: VectorFileWriteDeps {
-                logging: self.deps.logging,
-                redactor: self.deps.redactor,
-                registry: self.deps.registry,
-                request_timeout_seconds: self.deps.request_timeout_seconds,
-            },
-        };
-        let (Change::Update(Update {
-            file_id, kwargs, ..
-        })
-        | Change::Delete(Item { file_id, kwargs })) = &change;
-        let write = FileWriteRequest {
-            vector_store_id: &args.vector_store_id,
-            file_id,
-            extra_headers: args.extra_headers.as_ref(),
-            timeout: args.timeout,
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
-            kwargs,
-        };
-        let result = match &change {
-            Change::Update(update) => {
-                writes
-                    .aupdate(&FileUpdateRequest {
-                        write,
-                        attributes: Some(&update.attributes),
-                        extra_body: update.extra_body.as_ref(),
-                    })
-                    .await
-            }
-            Change::Delete(_) => writes.adelete(&write).await,
-        };
-        result.map_err(|error| failure::write(error, self.deps.redactor))
+        result.map_err(|error| failure::read(&error, self.log.redactor))
     }
 }

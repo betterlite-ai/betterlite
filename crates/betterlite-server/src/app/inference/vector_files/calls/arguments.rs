@@ -50,8 +50,7 @@ pub(super) fn bind<Args: DeserializeOwned>(fields: &JsonValue) -> Result<Args, G
     })
 }
 
-// Bind common keywords first. The remaining fields get a second path-aware decode so
-// malformed operation-specific arguments name the field without quoting its value.
+// Decode common and operation-specific keywords separately to preserve the failing field's path.
 #[derive(Deserialize)]
 pub(super) struct Arguments {
     pub(super) vector_store_id: String,

@@ -1,26 +1,17 @@
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::tls::TlsPolicy;
-use betterlite_core::api::vector_file_create::service::{FileCall, FileService};
-use betterlite_core::api::vector_file_http_create_list::error::FileTransportError;
-use betterlite_core::api::vector_file_http_create_list::service::{self as files, FileDeps};
-use betterlite_core::api::vector_file_http_write::error::FileWriteError;
-use betterlite_core::api::vector_file_http_write::service::{self as writes, WriteDeps};
 use betterlite_core::api::vector_file_read::service::log::ReadLog;
-use betterlite_core::api::vector_file_write::service::{WriteCall, WriteService};
-use betterlite_core::api::vector_store_http_write::error::{BaseLlmException, ClientError};
+use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::tls::TlsError;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use betterlite_vertex::genai::session::logging_env;
-use tokio::sync::OnceCell;
 
-use super::VectorFileCalls;
 use crate::state::ServerState;
 
 pub(super) struct Clients {
@@ -65,6 +56,7 @@ impl ClientSource for Clients {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct SharedLog<'call> {
     pub(super) state: &'call Mutex<LoggingState>,
     pub(super) redactor: &'call Redactor,
@@ -81,60 +73,5 @@ impl ReadLog for SharedLog<'_> {
             state: &mut state,
             env: &env,
         })
-    }
-}
-
-pub(super) struct Provider<'call> {
-    pub(super) calls: &'call VectorFileCalls,
-    pub(super) source: &'call Clients,
-    // The create/list SDK projects an exception without its headers. Keep the original per attempt.
-    pub(super) failure: OnceCell<BaseLlmException>,
-}
-
-impl Provider<'_> {
-    fn prepare<Output, Build>(&self, state: &Mutex<LoggingState>, build: Build) -> Output
-    where
-        Build: FnOnce(&mut LogContext<'_, '_>) -> Output,
-    {
-        SharedLog {
-            state,
-            redactor: &self.calls.redactor,
-        }
-        .with_log(build)
-    }
-}
-
-impl FileService for Provider<'_> {
-    async fn file(&self, call: &FileCall<'_>) -> Result<Json, FileTransportError> {
-        let deps = FileDeps {
-            config: &self.calls.configs.files_config(),
-            source: self.source,
-            supplied: None,
-        };
-        let request = self.prepare(call.logging, |log| {
-            files::prepare(&deps, call.mode, &call.transport(), log)
-        });
-        let result = match request {
-            Ok(prepared) => files::send(prepared).await,
-            Err(error) => Err(error),
-        };
-        if let Err(FileTransportError::Provider(original)) = &result {
-            drop(self.failure.set(original.clone()));
-        }
-        result
-    }
-}
-
-impl WriteService for Provider<'_> {
-    async fn write(&self, call: &WriteCall<'_>) -> Result<Json, FileWriteError> {
-        let deps = WriteDeps {
-            config: &self.calls.configs.write_config(),
-            source: self.source,
-            supplied: None,
-        };
-        let prepared = self.prepare(call.logging, |log| {
-            writes::prepare(&deps, call.mode, &call.transport(), log)
-        })?;
-        writes::send(prepared).await
     }
 }

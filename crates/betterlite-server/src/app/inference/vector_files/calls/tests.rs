@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +18,15 @@ use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::router_routing::failure::generic_failure;
 use crate::messages_call::MessagesCallError;
+use crate::state::ServerState;
 
 const CONFIG: &str = "model_list: [{model_name: chat, litellm_params: {model: openai/gpt-4o}}]";
+
+fn direct_server(address: SocketAddr) -> Arc<ServerState> {
+    let source =
+        format!("{CONFIG}\nlitellm_settings:\n  api_base: http://{address}\n  api_key: sk-global");
+    state_from(&source, &BTreeMap::new())
+}
 
 #[rstest]
 #[case::create(FileRoute::Create)]
@@ -35,11 +43,7 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
         r#"{"id":"f"}"#,
     );
     let mock = serve(response, Duration::ZERO).unwrap();
-    let source = format!(
-        "{CONFIG}\nlitellm_settings:\n  api_base: http://{}\n  api_key: sk-global",
-        mock.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
+    let state = direct_server(mock.address);
     let calls = VectorFileCalls::new(&state);
     let handle = logging(0.0_f64);
     let args: RequestMap = serde_json::from_str(
@@ -97,6 +101,42 @@ async fn invalid_argument_names_the_field(
     let failure = generic_failure(error);
     assert_eq!(failure.status(), 400);
     assert!(failure.to_string().contains(field), "{failure}");
+}
+
+#[tokio::test]
+async fn collection_failure_belongs_to_one_attempt() {
+    let response = reply(
+        "404 Not Found",
+        &[
+            ("content-type", "application/json"),
+            ("x-request-id", "missing"),
+        ],
+        r#"{"error":{"message":"store missing"}}"#,
+    );
+    let mock = serve(response, Duration::ZERO).unwrap();
+    let state = direct_server(mock.address);
+    let calls = VectorFileCalls::new(&state);
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","file_id":"f"}"#).unwrap();
+    let first = Box::pin(calls.call(FileRoute::Create, &args, None))
+        .await
+        .unwrap_err();
+    assert_eq!(generic_failure(first).status(), 404);
+    mock.finish().unwrap();
+
+    args.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("azure".to_owned()),
+    );
+    let second = Box::pin(calls.call(FileRoute::List, &args, None))
+        .await
+        .unwrap_err();
+    let MessagesCallError::Call(failure) = generic_failure(second) else {
+        panic!("missing list failure");
+    };
+    assert_eq!(failure.status, Some(500));
+    assert!(failure.message.contains("not supported for azure"));
+    assert!(failure.provider_headers.is_none());
 }
 
 #[tokio::test]
