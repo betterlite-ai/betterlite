@@ -43,7 +43,7 @@ class PreRoutingHook(Protocol):
     async def async_pre_routing_hook(
         self,
         model: str,
-        request_kwargs: dict[str, object],
+        request_kwargs: dict[str, object],  # ast-grep-ignore: no-loose-types
         messages: list[dict[str, JsonValue]] | None,
         input_value: str | list[JsonValue] | None,
         /,
