@@ -119,8 +119,7 @@ pub(crate) fn executor_and_shared(
     (executor, values)
 }
 
-// Route fixtures opt into database key authentication with a master key and an explicit writer URL.
-// Invalid configurations exercise the disconnected server. Injected stores never come through here.
+// Only fixtures with a master key and a usable writer URL opt into database key authentication.
 pub(crate) fn auth_database(
     config: &Config,
     transport: Option<&PoolTransport>,
@@ -141,6 +140,17 @@ pub(crate) fn auth_database(
         Some(url.clone()),
     );
     Some((stores, Arc::new(reconnect)))
+}
+
+#[tokio::test]
+async fn a_url_alone_does_not_replace_an_in_memory_fixture_with_a_serving_pool() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let state = state_for(&config);
+    assert!(state.shared.db.is_none());
+    assert!(state.shared.routed_db.is_none());
+    assert!(state.shared.db_reconnect.is_none());
 }
 
 #[derive(Parser)]
