@@ -3,7 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -72,16 +72,16 @@ impl Drop for OpenStream {
 pub(super) fn chunk_items(open: OpenStream) -> ItemStream {
     stream::unfold(open, |mut current| async move {
         let reader = current.reader.as_mut()?;
-        let read = reader.next_chunk().await.map_err(|error| error.to_string());
+        let read = reader.next_chunk().await;
         let encoded = read.and_then(|chunk| {
             chunk
-                .map(|body| serde_json::to_vec(&body).map_err(|error| error.to_string()))
+                .map(|body| serde_json::to_vec(&body).map_err(RouterError::from))
                 .transpose()
         });
         let failed = match encoded {
             Ok(Some(bytes)) => return Some((Ok(StreamItem::Bytes(Bytes::from(bytes))), current)),
             Ok(None) => None,
-            Err(message) => Some(Err(stream_failure(message))),
+            Err(error) => Some(Err(stream_failure(error.to_string()))),
         };
         if let Some(mut done) = current.reader.take() {
             done.close().await;

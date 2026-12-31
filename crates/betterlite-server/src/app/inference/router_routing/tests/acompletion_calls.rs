@@ -30,6 +30,7 @@ use crate::app::inference::router_routing::failure::router_failure;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting as _};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::router_views::RouterViews;
+use crate::sse_data_generator::types::StreamFailure;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
@@ -169,17 +170,26 @@ async fn acompletion_stream_reads_one_chunk_object_per_item() {
         panic!("the router answered no stream");
     };
     let items: Vec<_> = source.items.collect().await;
-    assert!(!items.is_empty());
-    for item in items {
-        let Ok(StreamItem::Bytes(frame)) = item else {
-            panic!("a router chunk is not raw bytes");
-        };
-        let chunk: JsonMap = serde_json::from_slice(&frame).unwrap();
-        assert_eq!(
-            chunk.get("object").and_then(JsonValue::as_str),
-            Some("chat.completion.chunk")
-        );
-    }
+    let objects: Vec<Option<String>> = items.into_iter().map(chunk_object).collect();
+    assert!(!objects.is_empty());
+    assert!(
+        objects
+            .iter()
+            .all(|object| object.as_deref() == Some("chat.completion.chunk")),
+        "{objects:?}"
+    );
+}
+
+// the object field of a raw chunk item, None for anything that is not one chunk's JSON bytes
+fn chunk_object(item: Result<StreamItem, StreamFailure>) -> Option<String> {
+    let Ok(StreamItem::Bytes(frame)) = item else {
+        return None;
+    };
+    let chunk: JsonMap = serde_json::from_slice(&frame).ok()?;
+    chunk
+        .get("object")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
 }
 
 #[tokio::test]
