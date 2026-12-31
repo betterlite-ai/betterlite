@@ -26,7 +26,7 @@ deviations:
     why: Callbacks send these params to third-party logging services, so a credential must not be in them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1395-L1410
   - what: >-
-      Compatible chat masks the final values of fields merged from extra_body in complete_input_dict and raw_request_typed_dict. LiteLLM logs the merged provider body directly. Proven by raw_request_masks_merged_extra_body_credentials.
+      Compatible chat masks the final values of fields merged from extra_body in complete_input_dict and raw_request_typed_dict. LiteLLM logs the merged provider body directly. A tools or mcp_servers list merged from extra_body masks only its MCP entries, so a deep function schema stays whole. Proven by raw_request_masks_merged_extra_body_credentials and merged_tools_keep_deep_function_schemas.
     why: A nested provider API key would otherwise reach callbacks and callers that request the raw body.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai_like/chat/handler.py#L273-L289
   - what: >-
@@ -34,7 +34,7 @@ deviations:
     why: Serializing first leaves the MCP authorization token visible inside the message even when the recorded body is masked.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2244-L2254
   - what: >-
-      Post-call logging masks object request bodies before updating additional_args. LiteLLM passes the original request data to post_call on a buffered Anthropic chat response. Proven by buffered_success_keeps_mcp_credentials_masked.
+      Post-call logging masks object request bodies before updating additional_args. LiteLLM passes the original request data to post_call on a buffered Anthropic chat response. Pre-call and post-call logging also mask each body field named by the logged optional_params extra_body, so a provider that merged extra_body before recording the body needs no earlier masked record. Proven by buffered_success_keeps_mcp_credentials_masked and promoted_extra_body_is_masked_by_its_logged_name.
     why: A successful response must not restore a clear MCP authorization token to the logging state or expose it to callbacks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/chat/transformation.py#L2724-L2729
 kept_bugs: []

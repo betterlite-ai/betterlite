@@ -240,42 +240,63 @@ where
     Names: IntoIterator<Item = &'name String>,
 {
     for name in names {
-        if let Some(value) = body.get_mut(name) {
-            let shown = masked_extra_field(name, value)?;
-            if shown != *value {
-                *value = shown;
-            }
+        let Some(value) = body.get_mut(name) else {
+            continue;
+        };
+        if name == "tools" || name == "mcp_servers" {
+            mask_listed_entries(name, value)?;
+            continue;
+        }
+        let shown = masked_extra_field(name, value)?;
+        if shown != *value {
+            *value = shown;
         }
     }
     Ok(())
 }
 
+// The logged optional_params keep extra_body's names after a provider merged its fields into the body
+pub fn mask_logged_extra_fields(
+    body: &mut IndexMap<String, Json>,
+    optional_params: &IndexMap<String, Json>,
+) -> Result<(), serde_json::Error> {
+    if let Some(Json::Object(extra)) = optional_params.get("extra_body") {
+        mask_extra_fields(body, extra.keys())?;
+    }
+    Ok(())
+}
+
 // Function tools carry deep schemas rather than credentials, and the masker collapses anything past depth 10
+fn mask_listed_entries(name: &str, value: &mut Json) -> Result<(), serde_json::Error> {
+    let Json::List(entries) = value else {
+        return Ok(());
+    };
+    let mcp = Json::Text("mcp".to_owned());
+    for entry in entries {
+        let Json::Object(fields) = &*entry else {
+            continue;
+        };
+        let credential_entry = match name {
+            "tools" => fields.get("type") == Some(&mcp),
+            "mcp_servers" => true,
+            _ => false,
+        };
+        if credential_entry {
+            mask_entry(entry)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn masked_tool_credentials(
     params: &IndexMap<String, Json>,
 ) -> Result<IndexMap<String, Json>, serde_json::Error> {
     let mut masked = params.clone();
-    let mcp = Json::Text("mcp".to_owned());
     for (name, value) in &mut masked {
         if name == "extra_body" {
             mask_entry(value)?;
-            continue;
-        }
-        let Json::List(entries) = value else {
-            continue;
-        };
-        for entry in entries {
-            let Json::Object(fields) = &*entry else {
-                continue;
-            };
-            let credential_entry = match name.as_str() {
-                "tools" => fields.get("type") == Some(&mcp),
-                "mcp_servers" => true,
-                _ => false,
-            };
-            if credential_entry {
-                mask_entry(entry)?;
-            }
+        } else {
+            mask_listed_entries(name, value)?;
         }
     }
     Ok(masked)

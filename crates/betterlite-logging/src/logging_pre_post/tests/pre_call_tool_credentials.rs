@@ -86,6 +86,39 @@ fn buffered_success_keeps_mcp_credentials_masked(#[case] logged_request: bool) {
     );
 }
 
+const PROMOTED_ARGS: &str = r#"{"complete_input_dict":{"model":"gpt-4o","prompt_cache_key":"cache-entry","providers":[{"name":"primary","api_key":"sentinel-0015"}]}}"#;
+
+#[rstest]
+#[case::pre_call(true)]
+#[case::post_call(false)]
+fn promoted_extra_body_is_masked_by_its_logged_name(#[case] before_send: bool) {
+    let logged = run("", &[], |state, env| {
+        state.optional_params = serde_json::from_str(
+            r#"{"extra_body":{"providers":[{"name":"primary","api_key":"sent*****0015"}]}}"#,
+        )
+        .unwrap();
+        if before_send {
+            let request = format!(r#"{{"input":"hi","additional_args":{PROMOTED_ARGS}}}"#);
+            pre_call(state, &serde_json::from_str(&request).unwrap(), env).unwrap();
+        } else {
+            let reply = format!(
+                r#"{{"original_response":"ok","input":"hi","additional_args":{PROMOTED_ARGS}}}"#
+            );
+            post_call(state, &serde_json::from_str(&reply).unwrap(), env);
+        }
+    });
+    let body = look(
+        &logged,
+        &Look::Detail(&["additional_args", "complete_input_dict"]),
+    );
+    assert!(body.contains(r#""api_key": "sent*****0015""#), "{body}");
+    assert!(
+        body.contains(r#""prompt_cache_key": "cache-entry""#),
+        "{body}"
+    );
+    assert_eq!(look(&logged, &Look::Leaks("sentinel")), "clean");
+}
+
 #[test]
 fn extra_body_integer_past_u64_stays_in_the_recorded_body() {
     let body = r#"{"model":"gpt-4o","extra_body":{"trace_id":18446744073709551616,"auth_token":"sentinel-0006"}}"#;

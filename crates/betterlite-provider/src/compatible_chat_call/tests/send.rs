@@ -4,6 +4,7 @@ use std::net::TcpListener as StdListener;
 use std::thread;
 
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::compatible_line_stream::Mode;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::future::join;
@@ -80,4 +81,26 @@ fn raw_request_masks_merged_extra_body_credentials() {
     };
     finish_chat(&prepared, answer, &mut state, &env).unwrap();
     assert_masked(&state);
+}
+
+const DEEP_FUNCTION: &str = r#"{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"object","properties":{"c":{"type":"object","properties":{"d":{"type":"string"}}}}}}}}}}}"#;
+
+#[test]
+fn merged_tools_keep_deep_function_schemas() {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let (mut state, env) = logging(&redactor);
+    let mut call = Call::new(Mode::Async);
+    call.options = serde_json::from_str(&format!(
+        r#"{{"extra_body":{{"tools":[{DEEP_FUNCTION},{{"type":"mcp","server_label":"docs","authorization":"sentinel-0016"}}]}}}}"#
+    ))
+    .unwrap();
+    let prepared = plan(&call, &mut state, &env);
+    let details = serde_json::to_value(&state.model_call_details).unwrap();
+    let tools = &details["additional_args"]["complete_input_dict"]["tools"];
+    let function =
+        serde_json::to_value(serde_json::from_str::<Json>(DEEP_FUNCTION).unwrap()).unwrap();
+    assert_eq!(tools[0], function);
+    assert_eq!(tools[1]["authorization"], "sent*****0016");
+    let wire = serde_json::to_value(&prepared.body).unwrap();
+    assert_eq!(wire["tools"][1]["authorization"], "sentinel-0016");
 }

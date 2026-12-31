@@ -6,7 +6,7 @@ use super::args::{AdditionalArgs, RawBody};
 use super::env::{LogLevel, PrePostEnv};
 use super::error::PrePostError;
 use super::hooks::{Phase, run_input_callbacks};
-use super::masking::masked_extra_field;
+use super::masking::{mask_logged_extra_fields, masked_extra_field};
 use crate::logging_state::LoggingState;
 use crate::python_json;
 
@@ -36,11 +36,15 @@ fn response_text(response: &Json) -> String {
 fn recorded_args(
     args: &AdditionalArgs,
     previous: Option<&Json>,
+    optional_params: &IndexMap<String, Json>,
 ) -> Result<Json, serde_json::Error> {
     let mut masked = args.with_masked_body()?;
-    // Buffered compatible chat returns the merged body without extra_body names. Keep only verified pre-call masks.
-    if let Some(RawBody::Object(body)) = &mut masked.complete_input_dict
-        && let Some(Json::Object(prior)) = previous
+    let Some(RawBody::Object(body)) = &mut masked.complete_input_dict else {
+        return Ok(masked.recorded());
+    };
+    mask_logged_extra_fields(body, optional_params)?;
+    // Buffered compatible chat logs no optional_params, so its merged fields keep only verified pre-call masks
+    if let Some(Json::Object(prior)) = previous
         && let Some(Json::Object(recorded)) = prior.get("complete_input_dict")
     {
         for (name, value) in body {
@@ -65,17 +69,20 @@ pub fn post_call(state: &mut LoggingState, call: &PostCall, env: &PrePostEnv<'_>
     let details = &mut state.model_call_details;
     details.insert("input".to_owned(), call.input.clone());
     details.insert("original_response".to_owned(), response);
-    let args = recorded_args(&call.additional_args, details.get("additional_args")).unwrap_or_else(
-        |error| {
-            env.report_failure(
-                "Post-call logging failed",
-                &PrePostError::BodyMasking {
-                    message: error.to_string(),
-                },
-            );
-            Json::Object(IndexMap::new())
-        },
+    let recorded = recorded_args(
+        &call.additional_args,
+        details.get("additional_args"),
+        &state.optional_params,
     );
+    let args = recorded.unwrap_or_else(|error| {
+        env.report_failure(
+            "Post-call logging failed",
+            &PrePostError::BodyMasking {
+                message: error.to_string(),
+            },
+        );
+        Json::Object(IndexMap::new())
+    });
     details.insert("additional_args".to_owned(), args);
     details.insert(
         "log_event_type".to_owned(),
