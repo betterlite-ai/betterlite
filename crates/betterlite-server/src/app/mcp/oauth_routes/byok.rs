@@ -40,11 +40,10 @@ use crate::routes::mcp_byok_consent;
 use crate::routes::mcp_byok_oauth::{self, ByokOauthRoutes, RequestBaseUrl};
 use crate::state::ServerState;
 
-pub(super) fn router<S: ByokCredentialSink + 'static>(
-    facts: &Discovery,
-    suffix: &str,
-    credentials: Option<S>,
-) -> Router {
+pub(super) fn router<S>(facts: &Discovery, suffix: &str, credentials: Option<S>) -> Router
+where
+    S: ByokCredentialSink + 'static,
+{
     let state = &facts.server;
     let config = &state.config;
     let prefixes = &config.sections.request_root_paths.server_root_paths;

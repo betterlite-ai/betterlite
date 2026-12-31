@@ -6,7 +6,7 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
-use crate::app::mcp::server_admin;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
@@ -25,6 +25,7 @@ use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern}
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
+use betterlite_server_mcp::mcp::submission_review::REVIEW_PATHS;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -130,10 +131,17 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     if matched.and_then(saas_vgw::matched_root).is_some() {
         return Box::pin(dispatch_intake(request, next, route, &method)).await;
     }
-    let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
-    });
+    let deadline = matched.is_none_or(|path| auth_deadline(path.as_str(), &method));
     dispatch_admitted(request, next, route, &method, deadline).await
+}
+
+fn auth_deadline(pattern: &str, method: &str) -> bool {
+    server_admin::is_admin_write(pattern, method)
+        || REVIEW_PATHS.contains(&pattern)
+        || matches!((pattern, method), ("/v1/mcp/server/health", "DELETE"))
+        || pass_through::PATHS.contains(&pattern)
+        || user_routes::SERVER_PATHS.contains(&pattern)
+        || user_routes::LIST_PATHS.contains(&pattern)
 }
 
 enum Intake {

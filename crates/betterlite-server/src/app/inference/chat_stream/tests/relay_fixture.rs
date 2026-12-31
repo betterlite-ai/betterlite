@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
@@ -14,7 +14,7 @@ use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
     CostError, CostInput, StreamLogging, stamp_usage_cost,
 };
-use futures_util::{StreamExt as _, stream};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
@@ -151,7 +151,7 @@ pub(crate) fn source_for(
     frames: Vec<Result<Vec<u8>, HttpError>>,
 ) -> UpstreamItems {
     UpstreamItems {
-        upstream: stream::iter(frames).boxed(),
+        upstream: stream::iter(frames).map_err(StreamReadError::from).boxed(),
         model: String::from("chat"),
         include_usage: true,
         executor: Arc::clone(&server.executor),
