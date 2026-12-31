@@ -17,7 +17,7 @@ def _vertex_response(status_code: int, response: Response | None) -> Response:
     return Response(status_code=status_code, headers=headers, request=request)
 class Timeout(RetryText, base.APITimeoutError):
     status_code: int
-    model: str
+    model: str | None
     llm_provider: str
     litellm_debug_info: str | None
     headers: dict[str, str] | None
@@ -51,7 +51,7 @@ class Timeout(RetryText, base.APITimeoutError):
 class RateLimitError(RetryText, base.RateLimitError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     response: Response | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None
@@ -117,7 +117,7 @@ class BadGatewayError(_ServerError):
 class InternalServerError(RetryText, base.InternalServerError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     response: Response | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None
@@ -152,7 +152,7 @@ class APIError(RetryText, base.APIError):
 class APIConnectionError(RetryText, base.APIConnectionError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     request: Request | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None

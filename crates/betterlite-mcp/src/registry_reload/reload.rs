@@ -232,7 +232,7 @@ where
             published.len()
         );
         self.warn_reload_sets(&published).await;
-        hydrate_config_servers(&self.registry, self.dcr).await;
+        hydrate_config_servers(&self.registry, self.dcr, self.tools).await;
     }
 
     async fn warn_reload_sets(&self, servers: &[MCPServer]) {
