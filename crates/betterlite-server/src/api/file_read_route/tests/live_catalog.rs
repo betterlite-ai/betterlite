@@ -11,7 +11,9 @@ use axum::routing::get;
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_core::api::model_credentials::{ROW_SLOT, trusted_snapshot};
+use betterlite_core::api::model_credentials::{
+    CredentialSource as _, ROW_SLOT, prepare_data_with_credentials, trusted_snapshot,
+};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -26,6 +28,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -210,6 +213,47 @@ async fn live_file_metadata() {
     let (missing, unknown) = metadata(&routes, NEW_FILE).await;
     assert_eq!(missing, StatusCode::BAD_REQUEST, "{unknown}");
     assert_eq!(*asked.lock().unwrap(), signed);
+}
+
+#[tokio::test]
+async fn live_file_private_fields() {
+    let source = CONFIG
+        .replace("new-project,", "new-project, api_key: new-key,")
+        .replace(
+            "inline-bucket}",
+            "inline-bucket, bucket_name: alias-bucket}",
+        );
+    let Mounted { server, .. } = mount(&source);
+    let read = state(&server.config, &server.shared, Arc::clone(&server.redactor));
+    let router = install(&server, &source);
+    point(&router, "new");
+    let credentials = read
+        .catalog
+        .unwrap()
+        .credentials_with_provider("north", None)
+        .unwrap()
+        .unwrap();
+    let mut data = JsonObject::new();
+    let mut pins = prepare_data_with_credentials(&mut data, &credentials, None, true).unwrap();
+    assert!(!data.contains_key(SLOT));
+    assert!(!data.contains_key(ROW_SLOT));
+    assert!(!data.contains_key("vertex_credentials"));
+    assert!(!data.contains_key("vertex_project"));
+    assert!(!data.contains_key("gcs_bucket_name"));
+    assert!(!data.contains_key("bucket_name"));
+    assert!(!data.contains_key("api_key"));
+    assert_eq!(pins.values[SLOT].expose_secret(), "1");
+    assert!(file_pins(&server.shared, &mut pins).unwrap());
+    assert!(!pins.values.contains_key(SLOT));
+    assert!(!pins.values.contains_key(ROW_SLOT));
+    assert_eq!(
+        pins.values["vertex_credentials"].expose_secret(),
+        "new.json"
+    );
+    assert_eq!(pins.values["vertex_project"].expose_secret(), "new-project");
+    assert_eq!(pins.values["gcs_bucket_name"].expose_secret(), "new-bucket");
+    assert_eq!(pins.values["bucket_name"].expose_secret(), "alias-bucket");
+    assert_eq!(pins.values["api_key"].expose_secret(), "new-key");
 }
 
 #[tokio::test]

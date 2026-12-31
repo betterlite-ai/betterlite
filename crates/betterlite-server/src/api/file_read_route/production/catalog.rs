@@ -108,9 +108,13 @@ impl CredentialSource for ConfigCatalog {
         let Some(live) = selected.map_err(|error| failed(&error))? else {
             return Ok(None);
         };
-        let metadata = pinned_metadata(&snapshot, model_id, &live)?;
+        let mut metadata = pinned_metadata(&snapshot, model_id, &live)?;
         let provider = metadata.get("custom_llm_provider");
         if matches!(provider, Some(Json::Text(name)) if name == "vertex_ai") {
+            // Only the private pins should supply storage settings, including any named overrides.
+            metadata.shift_remove("vertex_project");
+            metadata.shift_remove("gcs_bucket_name");
+            metadata.shift_remove("bucket_name");
             return Ok(Some(metadata));
         }
         // the startup transport row of exactly the selected deployment: its declared or generated id and its provider

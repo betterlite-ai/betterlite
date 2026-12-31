@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::sync::Arc;
 
 use super::ports::{OpenCall, OpenFailure};
 use crate::state::{request_setup, shared::Shared};
@@ -26,7 +28,8 @@ use betterlite_router::deployment_credentials::selection::{
 };
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 
 use crate::api::file_read_route::production::catalog::pinned_metadata;
 use crate::auth::entity_model_access::EntityModelRule;
