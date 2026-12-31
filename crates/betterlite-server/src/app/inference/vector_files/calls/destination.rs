@@ -44,10 +44,7 @@ fn overlay(scope: &Resolution, args: &RequestMap) -> Result<RequestMap, GenericE
     Ok(fields)
 }
 
-pub(crate) fn resolve(
-    route: FileRoute,
-    args: &RequestMap,
-) -> Result<Option<ModelHint>, GenericError> {
+pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHint>, GenericError> {
     if args.contains_key("base_url") {
         return Err(bad_request("the request cannot set base_url".to_owned()));
     }
@@ -64,7 +61,7 @@ pub(crate) fn resolve(
             .and_then(|scope| scope.take_applied(token))
             .ok_or_else(invalid)?;
         // List resolves its hint after the store overlay. Other routes apply the store last.
-        let target = text(&store, "model").filter(|_| route != FileRoute::List);
+        let target = text(&store, "model").filter(|_| op != FileRoute::List);
         if let Some(model) = target {
             model.clone_into(&mut hint.target);
             hint.concrete_model = None;

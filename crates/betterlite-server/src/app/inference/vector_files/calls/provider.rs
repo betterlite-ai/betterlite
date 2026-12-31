@@ -78,11 +78,7 @@ impl Clients {
 
 impl Alternate {
     async fn build(&self, base: &ProxiedClient) -> Result<ProxiedClient, SetupError> {
-        let tls = self
-            .policy
-            .as_ref()
-            .map_err(|error| SetupError::Policy(Arc::clone(error)))?
-            .clone();
+        let tls = self.policy.clone().map_err(SetupError::Policy)?;
         let policy = Arc::clone(&base.policy);
         let limits = base.limits;
         // The job retains its slot even when the caller times out during certificate loading.

@@ -61,7 +61,8 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
     let calls = VectorFileCalls::new(&state);
     let handle = logging(0.0_f64);
     let args: RequestMap = serde_json::from_str(
-        r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"future_key":{"n":0}}"#,
+        r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"future_key":{"n":0},
+            "gigachat_access_token":"gigachat-private","private_key":{"value":"secret-material"}}"#,
     )
     .unwrap();
     let body = Box::pin(calls.call(route, &args, Some(&handle)))
@@ -71,6 +72,10 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
     mock.finish().unwrap();
     let log = handle.state.lock().unwrap();
     assert_eq!(log.litellm_params.get("future_key"), args.get("future_key"));
+    assert!(!log.litellm_params.contains_key("gigachat_access_token"));
+    let logged = serde_json::to_string(&(&log.litellm_params, &log.model_call_details)).unwrap();
+    assert!(!logged.contains("gigachat-private"));
+    assert!(!logged.contains("secret-material"));
     assert_eq!(
         log.optional_params.get("vector_store_id"),
         args.get("vector_store_id")
@@ -175,7 +180,7 @@ async fn local_log_uses_the_request_identifiers_and_defaults() {
     let args =
         serde_json::from_str(r#"{"model":"vs-group","litellm_call_id":"caller-id"}"#).unwrap();
     let log = calls
-        .local_log(FileRoute::Create, &args)
+        .new_log(<&str>::from(FileRoute::Create), &args)
         .unwrap()
         .into_inner()
         .unwrap();
@@ -183,7 +188,7 @@ async fn local_log_uses_the_request_identifiers_and_defaults() {
     assert_eq!(log.litellm_call_id, "caller-id");
     assert_eq!(log.model, "vs-group");
     let generated = calls
-        .local_log(FileRoute::List, &RequestMap::new())
+        .new_log(<&str>::from(FileRoute::List), &RequestMap::new())
         .unwrap()
         .into_inner()
         .unwrap();
@@ -282,7 +287,9 @@ fn install_managed_store(state: &ServerState) {
     let entry = CredentialEntry {
         credential_name: "live".to_owned(),
         credential_values: serde_json::from_str(
-            r#"{"api_key":"sk-live","azure_ad_token":"managed-private","aws_session_token":"managed-session"}"#,
+            r#"{"api_key":"sk-live","azure_ad_token":"managed-private","aws_session_token":"managed-session",
+                "extra_headers":{"Authorization":"Bearer fallback-private"},
+                "options":[{"headers":{"X-Api-Key":"nested-private"}}]}"#,
         ).unwrap(),
     };
     let store =
@@ -323,6 +330,8 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
     let logged = serde_json::to_string(&(&log.litellm_params, &log.model_call_details)).unwrap();
     assert!(!logged.contains("managed-private"));
     assert!(!logged.contains("managed-session"));
+    assert!(!logged.contains("fallback-private"));
+    assert!(!logged.contains("nested-private"));
     assert!(!logged.contains("sk-live"));
     assert!(!logged.contains("sk-original"));
     assert!(!logged.contains("request-private"));
@@ -333,6 +342,47 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-live")
     );
+}
+
+#[rstest]
+#[case::named(false)]
+#[case::managed(true)]
+#[tokio::test]
+async fn managed_credential_headers_stay_out_of_logs(#[case] managed: bool) {
+    let headers = [("content-type", "application/json")];
+    let mock = serve(reply("200 OK", &headers, r#"{"data":[]}"#), Duration::ZERO).unwrap();
+    let state = direct_server(mock.address);
+    if managed {
+        install_managed_store(&state);
+    }
+    let item = serde_json::from_str(
+        r#"{"credential_name":"live","credential_info":{},"credential_values":{
+            "api_key":"sk-named",
+            "extra_headers":{"Authorization":"Bearer named-private","X-Trace":"trace-id"},
+            "options":[{"headers":{"Authorization":"Bearer option-private","X-Trace":"kept"}}]}}"#,
+    )
+    .unwrap();
+    state.shared.credentials.upsert_credentials(vec![item]);
+    let args =
+        serde_json::from_str(r#"{"vector_store_id":"vs_a","litellm_credential_name":"live"}"#)
+            .unwrap();
+    let handle = logging(0.0_f64);
+    let calls = VectorFileCalls::new(&state);
+    Box::pin(calls.call(FileRoute::List, &args, Some(&handle)))
+        .await
+        .unwrap();
+    let sent = mock.finish().unwrap().head.to_ascii_lowercase();
+    assert!(sent.contains("x-trace: trace-id"));
+    assert!(sent.contains("authorization: bearer sk-named"));
+    let log = handle.state.lock().unwrap();
+    let options = serde_json::from_str::<Json>(r#"[{"headers":{"X-Trace":"kept"}}]"#).unwrap();
+    assert_eq!(log.litellm_params.get("options"), Some(&options));
+    let params = serde_json::to_string(&log.litellm_params).unwrap();
+    let details = serde_json::to_string(&log.model_call_details).unwrap();
+    assert!(!params.contains("named-private"));
+    assert!(!details.contains("named-private"));
+    assert!(!params.contains("option-private"));
+    assert!(!details.contains("option-private"));
 }
 
 #[rstest]

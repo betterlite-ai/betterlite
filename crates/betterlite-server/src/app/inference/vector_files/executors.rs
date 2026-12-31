@@ -108,7 +108,7 @@ impl GenericCallExecutor for Executor {
                 .entry("_hidden_params".to_owned())
                 .or_insert(Json::Null);
         }
-        request.args.retain(|name, _| public_argument(name));
+        request.args.retain(|key, val| public_argument(key, val));
         let update = MetadataUpdate {
             logging,
             call_type: &request.call_type,

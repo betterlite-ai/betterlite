@@ -94,7 +94,7 @@ impl CredentialSource for FileCatalog {
             .map_err(|error| failed(&error))?;
         let key = credentials.secret("api_key");
         let mut fields = credentials.fields;
-        fields.retain(|name, _| public_argument(name));
+        fields.retain(|name, value| public_argument(name, value));
         // Team fallback can inspect two candidates and apply neither. Only an applied projection carries its token.
         if text(&fields, "custom_llm_provider") == Some("openai") {
             let context = Context::current();

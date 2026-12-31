@@ -1,7 +1,8 @@
 use betterlite_core::api::vector_file_create::service::{FileCall, FileService};
 use betterlite_core::api::vector_file_create::status::StatusCheckedFilesConfig;
 use betterlite_core::api::vector_file_create::{
-    CreateFileRequest, FileResult, ListFileRequest, VectorFileCreateDeps, VectorFileCreates,
+    CreateFileRequest, FileResult, ListFileRequest, VectorFileCreateDeps,
+    VectorFileCreates as Creates,
 };
 use betterlite_core::api::vector_file_http_create_list::config::OpenAiFilesConfig;
 use betterlite_core::api::vector_file_http_create_list::error::FileTransportError;
@@ -37,7 +38,7 @@ impl Collection {
             log: call.log,
             failure: OnceCell::new(),
         };
-        let sdk = VectorFileCreates {
+        let sdk = Creates {
             service: &service,
             deps: VectorFileCreateDeps {
                 logging: call.log.state,
@@ -51,11 +52,7 @@ impl Collection {
             .map_err(|error| failure::create(*error, service.failure.get(), call.log.redactor))
     }
 
-    async fn invoke(
-        &self,
-        sdk: &VectorFileCreates<'_, Service<'_>>,
-        args: &Arguments,
-    ) -> FileResult {
+    async fn invoke(&self, sdk: &Creates<'_, Service<'_>>, args: &Arguments) -> FileResult {
         let transport = self.transport(args);
         match self {
             Self::Create(input) => {

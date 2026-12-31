@@ -76,12 +76,9 @@ impl VectorFileCalls {
     pub fn new(state: &Arc<ServerState>) -> Self {
         let sections = &state.config.sections;
         let settings = &sections.resource_sdk_settings;
+        let openai_org = settings.openai_organization.as_ref();
         let globals = LiteLlmGlobals {
-            organization: settings
-                .organization
-                .as_ref()
-                .or(settings.openai_organization.as_ref())
-                .cloned(),
+            organization: settings.organization.as_ref().or(openai_org).cloned(),
             api_base: settings.api_base.clone(),
             api_key: settings.api_key.clone(),
             openai_key: settings.openai_key.clone(),
@@ -101,17 +98,12 @@ impl VectorFileCalls {
         }
     }
 
-    fn local_log(
-        &self,
-        route_type: FileRoute,
-        args: &RequestMap,
-    ) -> Result<Mutex<LoggingState>, GenericError> {
+    fn new_log(&self, route: &str, args: &RequestMap) -> Result<Mutex<LoggingState>, GenericError> {
         let call_id = text(args, "litellm_call_id")
             .map_or_else(|| (self.next_id)().to_string(), str::to_owned);
         let model = text(args, "model").unwrap_or_default();
         let mut public = args.clone();
-        public.retain(|name, _| public_argument(name));
-        let route = <&str>::from(route_type);
+        public.retain(|name, value| public_argument(name, value));
         logging_state(&self.redactor, route, model, &call_id, &public)
             .map(Mutex::new)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))
@@ -119,14 +111,11 @@ impl VectorFileCalls {
 
     fn arguments(&self, route: FileRoute, args: &RequestMap) -> Result<Arguments, GenericError> {
         let context = Context::current();
-        let direct;
-        let hint = if let Some(checked) = context.get::<CheckedDestination>() {
-            checked.0.as_ref()
-        } else {
-            direct = destination::resolve(route, args)?;
-            direct.as_ref()
-        };
-        arguments::parse(route, args, &self.credentials, hint)
+        if let Some(checked) = context.get::<CheckedDestination>() {
+            return arguments::parse(route, args, &self.credentials, checked.0.as_ref());
+        }
+        let hint = destination::resolve(route, args)?;
+        arguments::parse(route, args, &self.credentials, hint.as_ref())
     }
 
     pub async fn call(
@@ -141,7 +130,7 @@ impl VectorFileCalls {
         let state = if let Some(handle) = logging {
             handle.state.as_ref()
         } else {
-            local = self.local_log(route_type, args)?;
+            local = self.new_log(<&str>::from(route_type), args)?;
             &local
         };
         let failure = OnceCell::new();
@@ -173,13 +162,13 @@ impl VectorFileCalls {
         let Some(registry) = live.as_ref() else {
             return Ok(RequestMap::new());
         };
-        let name = registry
+        let Some(name) = registry
             .stores
             .iter()
             .filter(|store| store.vector_store_id.as_ref() == Some(&args.vector_store_id))
             .filter_map(|store| store.litellm_credential_name.as_deref())
-            .find(|name| !name.is_empty());
-        let Some(name) = name else {
+            .find(|name| !name.is_empty())
+        else {
             return Ok(RequestMap::new());
         };
         let mut fields = selected_credential(&self.credentials, name)
@@ -190,7 +179,7 @@ impl VectorFileCalls {
                 .map_err(|error| arguments::bad_request(error.to_string()))?
                 .map(SecretString::from);
         }
-        fields.retain(|name, _| !is_secret_setting(name));
+        fields.retain(|name, value| public_argument(name, value));
         Ok(fields)
     }
 }
@@ -203,11 +192,29 @@ fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<Cred
     Some(item)
 }
 
-pub(crate) fn public_argument(name: &str) -> bool {
-    if name == "vertex_ai_credentials" || name == catalog::SELECTION {
+pub(crate) fn public_argument(name: &str, value: &mut Json) -> bool {
+    let extension = matches!(value, Json::Object(_))
+        && !CREDENTIAL_FIELDS.contains(&name)
+        && name
+            .strip_suffix("_key")
+            .is_some_and(|prefix| !is_secret_setting(prefix));
+    if name == catalog::SELECTION
+        || (name != "litellm_credential_name" && !extension && is_secret_setting(name))
+    {
         return false;
     }
-    !CREDENTIAL_FIELDS.contains(&name) || !is_secret_setting(name)
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        match node {
+            Json::Object(fields) => {
+                fields.retain(|key, _| !is_secret_setting(key));
+                pending.extend(fields.values_mut());
+            }
+            Json::List(items) => pending.extend(items),
+            Json::Null | Json::Text(_) | Json::Number(_) | Json::Bool(_) => {}
+        }
+    }
+    true
 }
 
 struct Invocation<'call> {

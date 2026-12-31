@@ -11,8 +11,8 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use secrecy::SecretString;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_path_to_error::Segment;
 
 use super::catalog::ModelHint;
@@ -27,7 +27,6 @@ pub(super) fn parse(
     hint: Option<&ModelHint>,
 ) -> Result<Arguments, GenericError> {
     let mut fields = args.clone();
-    fields.retain(|name, _| name == "api_key" || public_argument(name));
     let mut named_key = fill_missing(&mut fields, credentials)?;
     // list_data copies query parameters as text.
     if route == FileRoute::List
@@ -36,10 +35,8 @@ pub(super) fn parse(
         let number = limit
             .parse::<i64>()
             .map_err(|_| bad_request("limit must be an integer".to_owned()))?;
-        fields.insert(
-            "limit".to_owned(),
-            Json::Number(serde_json::Number::from(number)),
-        );
+        let value = Json::Number(serde_json::Number::from(number));
+        fields.insert("limit".to_owned(), value);
     }
     if let Some(selected) = hint {
         if let Some(model) = &selected.concrete_model {
@@ -151,6 +148,15 @@ impl Collection {
     }
 }
 
+fn kwargs<'de, Input>(input: Input) -> Result<RequestMap, Input::Error>
+where
+    Input: Deserializer<'de>,
+{
+    let mut fields = RequestMap::deserialize(input)?;
+    fields.retain(|name, value| public_argument(name, value));
+    Ok(fields)
+}
+
 #[derive(Deserialize)]
 pub(super) struct Create {
     pub(super) file_id: String,
@@ -158,7 +164,7 @@ pub(super) struct Create {
     pub(super) chunking_strategy: Option<RequestMap>,
     extra_query: Option<RequestMap>,
     extra_body: Option<RequestMap>,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "kwargs")]
     kwargs: RequestMap,
 }
 
@@ -170,7 +176,7 @@ pub(super) struct List {
     pub(super) limit: Option<i64>,
     pub(super) order: Option<String>,
     extra_query: Option<RequestMap>,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "kwargs")]
     kwargs: RequestMap,
 }
 
@@ -178,7 +184,7 @@ pub(super) struct List {
 #[derive(Deserialize)]
 pub(super) struct Item {
     pub(super) file_id: String,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "kwargs")]
     pub(super) kwargs: RequestMap,
 }
 
@@ -187,6 +193,6 @@ pub(super) struct Update {
     pub(super) file_id: String,
     pub(super) attributes: Attributes,
     pub(super) extra_body: Option<RequestMap>,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "kwargs")]
     pub(super) kwargs: RequestMap,
 }
