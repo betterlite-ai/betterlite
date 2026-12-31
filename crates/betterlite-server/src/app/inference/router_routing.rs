@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::api::image_routes::provider::{GENERATE, RAW_PROMPT};
 use crate::app::inference::router_calls::RouterCalls;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
@@ -43,6 +44,7 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 struct RouterRouting {
     views: RouterViews,
     call: RouteCall,
+    caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 enum RouteCall {
@@ -60,6 +62,7 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         views: RouterViews { handle: router },
         call: RouteCall::Generic(route_type, generic),
+        caller: None,
     })
 }
 
@@ -67,16 +70,20 @@ pub(crate) fn image_routing(
     route_type: &'static str,
     router: &Arc<RouterHandle>,
     calls: &RouterCalls,
+    caller: &UserAPIKeyAuth,
 ) -> Option<Arc<dyn MessagesRouting>> {
     router.get()?;
-    let handle = Arc::clone(router);
-    if route_type != GENERATE {
-        let generic = Arc::clone(&calls.generic);
-        return Some(router_routing(route_type, handle, generic));
-    }
+    let call = if route_type == GENERATE {
+        RouteCall::ImageGeneration(Arc::clone(&calls.single))
+    } else {
+        RouteCall::Generic(route_type, Arc::clone(&calls.generic))
+    };
     Some(Arc::new(RouterRouting {
-        views: RouterViews { handle },
-        call: RouteCall::ImageGeneration(Arc::clone(&calls.single)),
+        views: RouterViews {
+            handle: Arc::clone(router),
+        },
+        call,
+        caller: Some(Arc::new(caller.clone())),
     }))
 }
 
@@ -194,7 +201,7 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: self.caller.clone(),
         };
         let outcome = match &self.call {
             RouteCall::ImageGeneration(single) => generation(single, request, &scope).await,

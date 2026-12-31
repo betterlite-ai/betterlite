@@ -28,6 +28,7 @@ use tokio_util::task::TaskTracker;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
+use crate::state::ServerState;
 
 use super::success::{execute, failure_response, now_seconds};
 use super::{ImageCalls, ImageState, Incoming, error, operations, read};
@@ -87,7 +88,11 @@ async fn payload(
     let resolved = resolve_inference_model(
         payload.get("model").and_then(JsonValue::as_str),
         &state.model_defaults,
-        None,
+        incoming
+            .parts
+            .extensions
+            .get::<Arc<ServerState>>()
+            .and_then(|server| server.shared.cli.user_model.as_deref()),
         path_model,
         InferenceModelKind::ImageGeneration,
     );

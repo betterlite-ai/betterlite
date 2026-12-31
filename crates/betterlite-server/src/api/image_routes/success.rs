@@ -21,7 +21,7 @@ use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
-use crate::api::response_tail::{header_cost, header_input};
+use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::app::inference::google_sdk_call::converted;
@@ -102,10 +102,11 @@ fn steps(
     state: &ImageState,
     server: &Arc<ServerState>,
     calls: &RouterCalls,
+    incoming: &Incoming,
     route_type: &'static str,
 ) -> MessagesCallSteps {
     let parts = MessagesCallParts {
-        routing: image_routing(route_type, &server.shared.router, calls),
+        routing: image_routing(route_type, &server.shared.router, calls, &incoming.auth),
         dispatch: Arc::new(Direct {
             route_type,
             images: Arc::clone(&calls.images),
@@ -142,7 +143,7 @@ pub(super) async fn execute(
     } else {
         (None, None, GENERATE)
     };
-    let pipeline = steps(state, server, &calls, route_type);
+    let pipeline = steps(state, server, &calls, incoming, route_type);
     let admin = auth_is_proxy_admin(&incoming.auth);
     let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
     drop(guard);
@@ -228,12 +229,25 @@ async fn complete(
         }
     };
     let key = KeyHeaderView::from_key(&incoming.auth).unwrap_or_default();
-    let cost = header_cost(&hidden, &answer.data);
-    let call_id = hidden
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str)
-        .unwrap_or(&incoming.call_id);
-    let mut input = header_input(key, Some(call_id), &hidden, &answer.data, cost);
+    let call_id = hidden.get("litellm_call_id").and_then(JsonValue::as_str);
+    let cost = hidden.get("response_cost").cloned();
+    let mut input = header_input(key, call_id, &hidden, &answer.data, cost);
+    if let Some(logging) = &answer.logging {
+        let state_guard = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        input.logging = match header_view(&state_guard) {
+            Ok(view) => Some(view),
+            Err(error) => return detail_response(500, &error.to_string()),
+        };
+        input.response_cost = header_cost(&hidden, &answer.data);
+    } else {
+        // Generation passes only named arguments to get_custom_headers.
+        input.extra.clear();
+        input.fastest_batch = None;
+        input.model_id = hidden
+            .get("model_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+    }
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     let mut headers = custom_headers(&input, state.detailed_timing);
     headers.extend(hooks.response_headers(&answer.data, &final_body).await);

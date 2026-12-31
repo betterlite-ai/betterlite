@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use uuid::Uuid;
 
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -22,7 +21,7 @@ impl<T> UploadHandoff<T> {
         // Keep concurrent requests with the same caller-supplied id independent.
         let mut key = call_id.to_owned();
         while files.contains_key(&key) {
-            key = Uuid::new_v4().to_string();
+            key.push('#');
         }
         files.insert(key.clone(), Arc::new(uploads));
         UploadGuard { handoff: self, key }
