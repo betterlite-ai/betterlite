@@ -1,8 +1,7 @@
 use super::{
-    CHAT, ENDPOINT, LANGFUSE, MODEL, Mask, REMOTE, Recording, Source, add_proxy_callbacks,
-    assert_rejection, launch, lock, root,
+    Boot, CHAT, ENDPOINT, LANGFUSE, MODEL, Mask, REMOTE, Recording, Source, VirtualKey,
+    add_proxy_callbacks, assert_rejection, launch, lock, root,
 };
-use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -24,7 +23,6 @@ const ORIGINAL: &str = "ModelAccessDeniedHTTPException";
 enum Denial {
     Typed,
     Backend,
-    RestrictedKey,
     SearchTool,
     OtherGrant,
     OtherDetail,
@@ -35,7 +33,7 @@ enum Denial {
 
 #[async_trait]
 impl MasterKeyResolver for Denial {
-    async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+    async fn resolve(&self, _token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
         let mapping = ScopeMapping {
             scope: "chat".to_owned(),
             models: Some(vec!["private-model".to_owned()]),
@@ -49,11 +47,6 @@ impl MasterKeyResolver for Denial {
         match self {
             Self::Typed | Self::Transformed => return Err(*denied),
             Self::Backend => {}
-            Self::RestrictedKey => {
-                return Ok(build_auth(&format!(
-                    r#"{{"token":"{hashed_token}","user_id":"user-1","models":["private-model"]}}"#
-                )));
-            }
             Self::SearchTool | Self::OtherGrant => {
                 exception.error_type = ProxyErrorTypes::KeyModelAccessDenied.to_string();
                 if matches!(self, Self::SearchTool) {
@@ -74,8 +67,26 @@ impl MasterKeyResolver for Denial {
     }
 }
 
+#[tokio::test]
+async fn virtual_key_model_denial() {
+    let boot = launch(
+        MODEL,
+        "127.0.0.1:1",
+        "otel",
+        "NO_CONTENT",
+        Recording::WithResolver,
+    )
+    .await;
+    *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey {
+        models: &["private-model"],
+    }));
+    let wire = request_denied(&boot, CHAT, StatusCode::FORBIDDEN).await;
+    assert!(wire.contains("key_model_access_denied"), "{wire}");
+    assert!(!wire.contains("private-model"));
+    assert_denial(&boot, DENIED, DENIED, StatusCode::FORBIDDEN);
+}
+
 #[rstest]
-#[case::virtual_key(Denial::RestrictedKey, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
 #[case::search_permission(Denial::SearchTool, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::unrelated_grant(Denial::OtherGrant, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::typed(Denial::Typed, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
@@ -109,6 +120,20 @@ async fn model_scope_denial(
             Arc::new(Source(Arc::new(Mask))),
         );
     }
+    let _wire = request_denied(&boot, body, status).await;
+    let event = match denial {
+        Denial::SearchTool
+        | Denial::OtherGrant
+        | Denial::OtherDetail
+        | Denial::OtherType
+        | Denial::OtherStatus => PROXY,
+        Denial::Typed if callback.is_empty() => final_class,
+        Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
+    };
+    assert_denial(&boot, final_class, event, status);
+}
+
+async fn request_denied(boot: &Boot, body: &'static str, status: StatusCode) -> String {
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("traceparent", REMOTE)
@@ -118,23 +143,12 @@ async fn model_scope_denial(
     let response = boot.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), status);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    if matches!(denial, Denial::RestrictedKey) {
-        let wire = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(wire.contains("key_model_access_denied"), "{wire}");
-        assert!(!wire.contains("private-model"));
-    }
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn assert_denial(boot: &Boot, final_class: &str, event: &str, status: StatusCode) {
     let spans = boot.spans(ENDPOINT);
     assert!(!format!("{spans:?}").contains("private-model"));
-    let event = match denial {
-        Denial::RestrictedKey => DENIED,
-        Denial::SearchTool
-        | Denial::OtherGrant
-        | Denial::OtherDetail
-        | Denial::OtherType
-        | Denial::OtherStatus => PROXY,
-        Denial::Typed if callback.is_empty() => final_class,
-        Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
-    };
     assert_rejection(root(&spans), final_class, event, status);
     let phase = spans
         .iter()

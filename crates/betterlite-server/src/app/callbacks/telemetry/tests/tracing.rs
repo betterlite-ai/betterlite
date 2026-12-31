@@ -890,15 +890,17 @@ async fn abandoned_registered_root() {
     assert!(callback.roots.get(id).is_none());
 }
 
-struct VirtualKey;
+struct VirtualKey {
+    models: &'static [&'static str],
+}
 #[async_trait]
 impl MasterKeyResolver for VirtualKey {
     async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
         use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
         assert_eq!(hashed_token, hash_token("sk-virtual"));
-        Ok(build_auth(&format!(
-            r#"{{"token":"{hashed_token}","user_id":"user-1"}}"#
-        )))
+        let key =
+            serde_json::json!({"token":hashed_token, "user_id":"user-1", "models":self.models});
+        Ok(build_auth(&key.to_string()))
     }
 }
 
@@ -915,7 +917,7 @@ async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] ide
         Recording::WithResolver,
     )
     .await;
-    *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey));
+    *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey { models: &[] }));
     let request = Request::get(path)
         .header("traceparent", REMOTE)
         .header("authorization", format!("Bearer {key}"))

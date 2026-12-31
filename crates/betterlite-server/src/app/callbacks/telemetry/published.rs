@@ -1,14 +1,11 @@
 use super::boundary::{Boundary, Source};
-use super::rejection::Mode;
-use super::{LiveSpan, LoggerRuntime};
+use super::{CallbackLogger, LiveSpan, LoggerRuntime, rejection::Mode};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::state::ServerState;
 use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
 use betterlite_logging::otel::logger_runtime::types::{CallbackHooks, V2Logger};
 use betterlite_logging::otel::v2_callback::registry::{CALLBACK_LISTS, V2Registry};
-use betterlite_logging::registry::{
-    identity::CallbackIdentity, live::registered_loggers, sink::CallbackSink,
-};
+use betterlite_logging::registry::{identity::CallbackIdentity, sink::CallbackSink};
 use indexmap::IndexMap;
 use opentelemetry::trace::{Span, SpanBuilder, SpanContext, SpanKind, Status};
 use opentelemetry::trace::{Tracer, TracerProvider};
@@ -80,24 +77,17 @@ impl Span for SharedSpan {
     }
 }
 
-// A named callback may already cover several phases. Include the OTEL_* fallback in the same live lists.
+// register merges lists by the same name and empty attributes as register_configured.
 fn register(state: &ServerState, selected: &V2Logger) {
     let shared = &state.shared.callbacks;
     let mut registry = shared.write().unwrap_or_else(PoisonError::into_inner);
+    let identity = CallbackIdentity {
+        class_name: selected.callback.callback_name().to_owned(),
+        attributes: IndexMap::new(),
+    };
     for list in CALLBACK_LISTS {
-        if list.phases().iter().all(|phase| {
-            registered_loggers(&registry, *phase)
-                .iter()
-                .any(|entry| Arc::ptr_eq(entry, &selected.callback))
-        }) {
-            continue;
-        }
-        let identity = CallbackIdentity {
-            class_name: selected.callback.callback_name().to_owned(),
-            attributes: IndexMap::new(),
-        };
         let sink = CallbackSink::Logger(Arc::clone(&selected.callback));
-        let _registration = registry.register(identity, sink, list);
+        let _registration = registry.register(identity.clone(), sink, list);
     }
 }
 
@@ -122,7 +112,10 @@ pub(crate) async fn stop(state: &ServerState) {
     }
 }
 
-pub(super) fn publish(state: &ServerState, runtime: &LoggerRuntime) -> Option<Mode> {
+pub(super) fn publish(
+    state: &ServerState,
+    runtime: &LoggerRuntime,
+) -> Option<(Mode, Arc<dyn CallbackLogger>)> {
     let loggers = state.callback_loggers.catalog.in_memory_loggers();
     let result = publish_global_v2_provider(runtime, &loggers, &|provider| {
         global::set_text_map_propagator(TraceContextPropagator::new());
@@ -139,15 +132,11 @@ pub(super) fn publish(state: &ServerState, runtime: &LoggerRuntime) -> Option<Mo
         let source = Source(Arc::new(Boundary(hooks.clone())));
         add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(source));
     }
-    if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
+    let mode = if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
         runtime.registered.register(callback);
-        let configured = &state.config.sections.callback_settings.callbacks;
-        let slot = &state.callback_loggers;
-        let mut hooks = configured.iter().filter_map(|name| slot.existing(name));
-        let post_call = hooks.any(|logger| Arc::ptr_eq(&logger, &selected.callback));
-        if !post_call {
-            return Some(Mode::Global(Arc::clone(callback)));
-        }
-    }
-    Some(Mode::PostCall)
+        Mode::Generic(Arc::clone(callback))
+    } else {
+        Mode::Wrapped
+    };
+    Some((mode, Arc::clone(&selected.callback)))
 }

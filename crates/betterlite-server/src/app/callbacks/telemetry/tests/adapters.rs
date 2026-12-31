@@ -319,7 +319,8 @@ impl AuthFailureHook for Refusal {
 async fn failure_preserves_rejection() {
     let adapter = Failures {
         previous: Arc::new(Refusal),
-        mode: Mode::PostCall,
+        mode: Mode::Wrapped,
+        post_call: true,
     };
     let sink = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()

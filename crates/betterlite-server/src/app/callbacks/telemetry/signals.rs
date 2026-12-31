@@ -1,7 +1,4 @@
-use super::{
-    Config, LegacyLifecycle, LegacyLifecycleOptions, LegacyMetricsError,
-    attributes::AttributeSettings,
-};
+use super::{Config, LegacyLifecycle, LegacyLifecycleOptions, LegacyMetricsError, attributes};
 use betterlite_logging::otel::legacy_metrics::{
     events::SemanticEventEmitter, filter::MetricFilterState, recorder::LegacyMetricRecorder,
 };
@@ -11,8 +8,7 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::LegacyOtel;
 use betterlite_logging::registry::catalog::otel::env::logger_name;
 use chrono::{Offset as _, Utc};
 use opentelemetry::logs::LoggerProvider as _;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 // The catalog's plain() erases the lifecycle. Keep the same signal handles on the typed transport used by auth.
 pub(super) fn lifecycle(
@@ -21,7 +17,7 @@ pub(super) fn lifecycle(
     env: &BTreeMap<String, String>,
 ) -> Result<LegacyLifecycle, LegacyMetricsError> {
     let settings = &config.sections.otel_settings;
-    let view = Arc::new(AttributeSettings::from_settings(settings));
+    let view = Arc::new(attributes::AttributeSettings::from_settings(settings));
     let mut options = LegacyLifecycleOptions::default();
     if let Some(signal) = otel.metrics.take() {
         let instruments = signal.instruments;

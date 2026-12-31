@@ -8,9 +8,7 @@ use betterlite_server_ops::trace_lifecycle::error::{ReceiverFailure, StartupFail
 use betterlite_server_ops::trace_lifecycle::ports::{ReceiverFactory, ReceiverHandle};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
-use std::error::Error;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{error::Error, sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 

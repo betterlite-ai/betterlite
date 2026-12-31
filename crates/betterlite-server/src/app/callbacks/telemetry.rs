@@ -272,15 +272,27 @@ pub(crate) fn build(
 pub(crate) fn start(state: &ServerState) {
     let slot = &state.callback_loggers;
     let Ok(runtime) = &slot.runtime else { return };
-    let mode = if runtime.v2_enabled {
+    let selection = if runtime.v2_enabled {
         published::publish(state, runtime)
     } else {
-        slot.management.clone().map(Mode::Legacy)
+        slot.management
+            .as_ref()
+            .map(|legacy| (Mode::Legacy(Arc::clone(legacy)), Arc::clone(&legacy.logger)))
     };
-    let Some(mode) = mode else { return };
+    let Some((mode, callback)) = selection else {
+        return;
+    };
+    let configured = &state.config.sections.callback_settings.callbacks;
+    let mut loggers = configured.iter().filter_map(|name| slot.existing(name));
+    let post_call = loggers.any(|logger| Arc::ptr_eq(&logger, &callback));
     let hooks = &state.auth_errors.hook;
     let mut hook = hooks.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(previous) = hook.take() {
-        *hook = Some(Arc::new(Failures { previous, mode }));
+        let adapter = Failures {
+            previous,
+            mode,
+            post_call,
+        };
+        *hook = Some(Arc::new(adapter));
     }
 }

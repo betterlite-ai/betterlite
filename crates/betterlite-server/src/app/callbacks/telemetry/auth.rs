@@ -16,9 +16,7 @@ use betterlite_logging::otel::model::baggage::promoted_baggage;
 use betterlite_logging::otel::model::metadata::request_identity::from_auth::from_user_api_key_auth;
 use betterlite_logging::otel::model::metadata::wire::payload::Auth;
 use betterlite_logging::otel::plumbing::context::baggage_context::set_request_baggage;
-use betterlite_logging::otel::plumbing::context::context_slots::{
-    AnchoredSpan, RequestTraceContext,
-};
+use betterlite_logging::otel::plumbing::context::context_slots::{self, AnchoredSpan};
 use betterlite_logging::otel::plumbing::context::w3c_propagation::inject_trace_context;
 use betterlite_logging::otel::proxy_runtime::slot::{anchor_request_root, seal_logging_context};
 use betterlite_logging::otel::v2_callback::{identity::IdentitySeed, phase::PhaseSpan};
@@ -80,8 +78,10 @@ impl RequestTelemetry for RequestParent {
         let trace = match self {
             Self::V2(runtime) => runtime.trace.trace_context(),
             Self::Legacy(lifecycle) => {
-                let pairs = headers.iter().map(|(k, v)| (k.clone(), Some(v.clone())));
-                let safe = pairs.collect();
+                let safe = headers
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Some(value.clone())))
+                    .collect();
                 let at = SpanTime::DateTime(start);
                 let live = legacy::start_proxy_request_span(&lifecycle.tracer, at, 0, Some(&safe));
                 let root = AnchoredSpan {
@@ -96,14 +96,15 @@ impl RequestTelemetry for RequestParent {
                     let _saved = state.sealed.set(context);
                     let _retained = state.legacy.set(live);
                 }
-                let mut anchored = RequestTraceContext::default();
+                let mut anchored = context_slots::RequestTraceContext::default();
                 anchored.anchor_request_root(root);
                 anchored
             }
         };
         // ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
         let fields = inject_trace_context(&trace, &BTreeMap::new(), None);
-        let pairs = fields.into_iter().map(|(k, v)| (k, JsonData::String(v)));
+        let entries = fields.into_iter();
+        let pairs = entries.map(|(key, value)| (key, JsonData::String(value)));
         ParentOtelSpan::Json(JsonData::Object(pairs.collect()))
     }
     fn has_route_setter(&self) -> bool {

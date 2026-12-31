@@ -1,5 +1,4 @@
-use super::auth::RequestState;
-use super::request::Observation;
+use super::{auth::RequestState, request::Observation};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeadersContext, HookOverrides, ProxyCallback, ProxyCallbackSource,
@@ -14,9 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use opentelemetry::{Context, trace::TraceContextExt as _};
-use std::collections::BTreeMap;
-use std::future::ready;
-use std::sync::Arc;
+use std::{collections::BTreeMap, future::ready, sync::Arc};
 pub(super) struct Source(pub(super) Arc<dyn ProxyCallback>);
 impl ProxyCallbackSource for Source {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {

@@ -2,9 +2,7 @@ use super::auth::RequestState;
 use crate::state::ServerState;
 use crate::virtual_key_auth::request_route;
 use axum::body::{Body, Bytes};
-use axum::extract::Request;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::{extract::Request, http::HeaderMap, response::Response};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
@@ -20,13 +18,11 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use opentelemetry::trace::{Status, TraceContextExt as _};
 use opentelemetry::{Context, ContextGuard};
-use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::future::{Future, poll_fn, ready};
 use std::pin::{Pin, pin};
-use std::str;
 use std::sync::{Arc, Weak};
 use std::task::{Context as TaskContext, Poll};
+use std::{cell::Cell, collections::BTreeMap, str};
 use tokio::sync::OnceCell;
 
 // B8680 takes ownership of the SERVER span after dispatch returns headers.
@@ -91,13 +87,13 @@ fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
 
 fn observe(response: Response, state: &RequestState, live: Context) -> Response {
     let code = response.status().as_u16();
-    set_response_status_code(state.legacy.get(), Some(i64::from(code)));
     if let Some(failure) = state.rejection.get() {
         failure.record(&live, code);
     } else if response.status().is_client_error() {
         live.span()
             .set_status(Status::error(response.status().to_string()));
     }
+    set_response_status_code(state.legacy.get(), Some(i64::from(code)));
     let kind = response.headers().get("content-type");
     let streaming = kind.is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
     let observation = state.observation.get().map(Arc::clone);
