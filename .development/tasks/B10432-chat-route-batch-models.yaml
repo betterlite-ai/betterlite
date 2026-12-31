@@ -101,6 +101,12 @@ description: >-
   error.type, error.param and error.code, and ignore error.message, Python's AttributeError text).
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/endpoints.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/tests.rs"
+    - "crates/betterlite-error/src/dispatch.rs"
+    - "crates/betterlite-provider/src/openai_dispatch.rs"
+    - "crates/betterlite-provider/src/operation.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
     - "crates/betterlite-sdk/src/router_single_calls.rs"
     - "crates/betterlite-sdk/src/router_single_calls/**"
     - "crates/betterlite-sdk/src/completion_call/**"
@@ -186,7 +192,8 @@ pitfalls:
   - "List items keep their own model: override_model never runs on a list, which has no model field."
   - "The two calls of a list run at once; no test or case compares upstream request order or the x-litellm-model-id header of a list answer."
   - "routes/chat/tests.rs is at 1000 lines; the new tests go in routes/chat/tests/batch.rs."
+  - "Live router streams for list items, and refreshing the fastest stream headers after a fallback: B5656 buffers every router stream into CallOutcome::ChatStream for all router calls, so changing that is a stream task of its own, not this one."
 review_level: standard
 budget:
-  max_changed_lines: 3000
+  max_changed_lines: 3300
   max_new_expects: 0
