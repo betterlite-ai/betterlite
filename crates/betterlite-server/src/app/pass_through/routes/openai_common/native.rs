@@ -142,7 +142,7 @@ pub fn provider_paths<Providers>(
 where
     Providers: IntoIterator<Item = Provider>,
 {
-    let mut router = Router::new();
+    let mut paths = Router::new();
     for provider in providers {
         // Only the OpenAI pass-through serves WebSocket upgrades.
         let owner = match provider.owner().zip(fallthroughs) {
@@ -163,21 +163,18 @@ where
                     None => on(route.served, forward).with_state(Arc::clone(native)),
                 },
                 Side::Relay(relays) => {
-                    let target = if route.item {
-                        owner.map(|(relay, _upgrades)| relay)
-                    } else {
-                        Some(relays)
-                    };
-                    let Some(relay) = target else {
-                        continue;
+                    let relay = match (route.item, owner) {
+                        (false, _) => relays,
+                        (true, Some((target, _))) => target,
+                        (true, None) => continue,
                     };
                     on(route.unserved, forward).with_state(Arc::clone(relay))
                 }
             };
-            router = router.route(&route.path, handler);
+            paths = paths.route(&route.path, handler);
         }
     }
-    router
+    paths
 }
 
 // the native create, upload and list handlers read the provider as the one path parameter, so the forwarded request matches the native router again

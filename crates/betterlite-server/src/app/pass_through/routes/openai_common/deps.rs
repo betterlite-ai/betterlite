@@ -17,12 +17,12 @@ use crate::app::pass_through::ports::router::AllowlistAdapter;
 use crate::app::pass_through::ports::vertex::KeyAuthAdapter;
 use crate::app::pass_through::routes::deps::{PassThroughState, RequestRoutes};
 use crate::app::pass_through::routes::sockets::SocketPorts;
-use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 
 #[must_use]
 pub fn common_deps(ps: &PassThroughState) -> CommonRoutesDeps {
-    let routes: Arc<dyn PassThroughRoutes> = Arc::<RequestRoutes>::clone(&ps.routes);
-    let factory = Arc::new(FactoryRoutes { routes });
+    let factory = Arc::new(FactoryRoutes {
+        routes: Arc::<RequestRoutes>::clone(&ps.routes),
+    });
     let router = Arc::clone(&ps.registries.credentials);
     let secrets = router
         .read()
