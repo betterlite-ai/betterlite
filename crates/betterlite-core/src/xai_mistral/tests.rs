@@ -154,6 +154,7 @@ fn shared_adapter_keeps_the_qualified_model(#[case] slug: &str) {
     assert_eq!(call.litellm_model, format!("{slug}/org/m"));
 }
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
 use crate::api::responses_create_http::config::{CreateConfig, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
@@ -209,7 +210,7 @@ async fn native_responses_use_xai_settings() {
     let (env, config, client) = xai_responses_fixture();
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -252,7 +253,7 @@ async fn native_responses_use_the_xai_base_and_key() {
     let (env, config, client) = xai_responses_fixture();
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -298,7 +299,7 @@ async fn xai_responses_require_an_api_key() {
     let client = proxied_client();
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -316,7 +317,7 @@ fn xai_responses_map_search_tools() {
     let (env, config, client) = xai_responses_fixture();
     let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -816,7 +817,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
     let runtime = SubscriptionRuntime::new(&config, &proxied_client(), Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,

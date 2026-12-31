@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 
 use super::attempt::generic_attempt;
@@ -53,6 +54,10 @@ pub(super) struct PlainAttempt {
 
 #[async_trait]
 impl GenericAttempt for PlainAttempt {
+    fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
+        self.scope.caller.clone()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
         generic_attempt(self, request).await
     }
@@ -66,6 +71,10 @@ struct WrappedAttempt {
 
 #[async_trait]
 impl GenericAttempt for WrappedAttempt {
+    fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
+        self.plain.caller()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
         self.attempt.attempt(request, Arc::clone(&self.plain)).await
     }
