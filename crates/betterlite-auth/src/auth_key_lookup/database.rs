@@ -48,33 +48,30 @@ struct KeyQueries<'db> {
     driver: Mutex<Option<Arc<DriverError>>>,
 }
 
-impl KeyQueries<'_> {
-    async fn query<Read, Output>(&self, hash: &KeyHash, read: Read) -> Output
-    where
-        Read: for<'db> FnOnce(&'db dyn KeyReadDatabase, &'db KeyHash) -> BoxFuture<'db, Output>,
-    {
-        // A plan repair can mark the replica unavailable between the query and its retry.
-        let routing = self
-            .stores
-            .client()
-            .routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]);
-        let database = PostgresKeyDatabase {
-            database: Some(WriterPinnedClient::Routed(&routing)),
-        };
-        read(&database, hash).await
-    }
-}
+type QueryFuture<'db, Row> = BoxFuture<'db, Result<Option<Row>, DatabaseFailure>>;
 
-impl KeyReadDatabase for KeyQueries<'_> {
-    fn read_row<'lookup>(
+impl KeyQueries<'_> {
+    fn query<'lookup, Read, Row>(
         &'lookup self,
         hash: &'lookup KeyHash,
-        use_writer: bool,
-    ) -> RowFuture<'lookup> {
+        read: Read,
+    ) -> QueryFuture<'lookup, Row>
+    where
+        Read: for<'db> FnOnce(&'db dyn KeyReadDatabase, &'db KeyHash) -> QueryFuture<'db, Row>
+            + Send
+            + 'lookup,
+        Row: 'lookup,
+    {
         Box::pin(async move {
-            let result = self
-                .query(hash, |database, token| database.read_row(token, use_writer))
-                .await;
+            // A plan repair can mark the replica unavailable between the query and its retry.
+            let routing = self
+                .stores
+                .client()
+                .routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]);
+            let database = PostgresKeyDatabase {
+                database: Some(WriterPinnedClient::Routed(&routing)),
+            };
+            let result = read(&database, hash).await;
             let last = if let Err(DatabaseFailure::Driver(error)) = &result {
                 Some(Arc::clone(error))
             } else {
@@ -84,6 +81,16 @@ impl KeyReadDatabase for KeyQueries<'_> {
             result
         })
     }
+}
+
+impl KeyReadDatabase for KeyQueries<'_> {
+    fn read_row<'lookup>(
+        &'lookup self,
+        hash: &'lookup KeyHash,
+        use_writer: bool,
+    ) -> RowFuture<'lookup> {
+        self.query(hash, move |db, token| db.read_row(token, use_writer))
+    }
 
     fn deprecated_row<'lookup>(
         &'lookup self,
@@ -91,9 +98,9 @@ impl KeyReadDatabase for KeyQueries<'_> {
         now: DateTime<Utc>,
         use_writer: bool,
     ) -> DeprecatedFuture<'lookup> {
-        Box::pin(self.query(hash, move |database, token| {
-            database.deprecated_row(token, now, use_writer)
-        }))
+        self.query(hash, move |db, token| {
+            db.deprecated_row(token, now, use_writer)
+        })
     }
 }
 

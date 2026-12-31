@@ -291,9 +291,7 @@ async fn writer_pinned_read_finds_the_key() {
     assert_eq!(view.token.user_id.as_deref(), Some(USER_ID));
 }
 
-#[tokio::test]
-async fn grace_hits_survive_the_deprecated_row() {
-    let database = database().await;
+async fn seed_grace(database: &Database) -> (String, String) {
     let live = hash_token(LIVE_KEY);
     database.execute(INSERT_KEY, &[&live, &USER_ID]).await;
     let old = hash_token(OLD_KEY);
@@ -304,6 +302,43 @@ async fn grace_hits_survive_the_deprecated_row() {
             &[&"dep-source", &old.as_str(), &live.as_str(), &revoke_at],
         )
         .await;
+    (old, live)
+}
+
+#[tokio::test]
+async fn deprecated_query_transport_failure_is_a_key_miss() {
+    let database = database().await;
+    let (old, _live) = seed_grace(&database).await;
+    let client = database.pool.session().await.unwrap();
+    client
+        .batch_execute(
+            r#"
+        CREATE SEQUENCE grace_reads;
+        CREATE FUNCTION fail_grace() RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM nextval('grace_reads');
+            RAISE EXCEPTION 'lost' USING ERRCODE = '08006';
+        END; $$;
+        ALTER TABLE "LiteLLM_DeprecatedVerificationToken" RENAME TO original_grace;
+        CREATE VIEW "LiteLLM_DeprecatedVerificationToken" AS SELECT * FROM original_grace WHERE fail_grace();
+    "#,
+        )
+        .await
+        .unwrap();
+    let source = key_source(&database, cache());
+    let found = source.read_key(&old, false, None).await.unwrap();
+    assert!(found.is_none());
+    let reads = client
+        .query_one("SELECT last_value FROM grace_reads WHERE is_called", &[])
+        .await
+        .unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 1);
+}
+
+#[tokio::test]
+async fn grace_hits_survive_the_deprecated_row() {
+    let database = database().await;
+    let (old, live) = seed_grace(&database).await;
     let source = key_source(&database, cache());
     let first = source
         .read_key(&old, false, None)
