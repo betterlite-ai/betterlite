@@ -192,6 +192,21 @@ async fn a_deployment_without_options_keeps_the_default_version_and_no_token() {
     assert_eq!(sent_header(&chat, "x-deployment"), None);
 }
 
+#[rstest]
+#[case::unmodified(r#"{"input":"a"}"#, "binary")]
+#[case::drop(
+    r#"{"input":"a","additional_drop_params":["encoding_format"]}"#,
+    "base64"
+)]
+#[tokio::test]
+async fn azure_receives_the_row_format_unless_dropped(#[case] body: &str, #[case] expected: &str) {
+    let mut row = row_options();
+    row.encoding_format = Some(String::from("binary"));
+    let (chat, _) = deployed_embedding(body, row).await;
+    let sent = support::parse(&chat.http.body);
+    assert_eq!(support::text_at(&sent, "encoding_format"), Some(expected));
+}
+
 // get_optional_params_embeddings takes model out of extra_body, and the SDK merges the rest into the JSON
 #[tokio::test]
 async fn an_extra_body_reaches_the_body_without_its_model() {

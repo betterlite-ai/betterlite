@@ -6,9 +6,6 @@ deviations:
   - what: 'An Azure embedding authenticates with the azure_ad_token the call or its model_list row gives, as a bearer header, and the token never reaches the JSON body.'
     why: 'For Azure, get_optional_params_embeddings moves the token kwarg into extra_body. The embedding branch removes only the top-level key, so the token can leak into the request body and body logs. The gateway extracts the token before preparing the body.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6462
-  - what: 'An encoding_format other than float or base64 is omitted on the typed Azure embedding path. LiteLLM passes that text through.'
-    why: 'The Azure embeddings API accepts float and base64. The OpenAI branch resolves arbitrary text and Cohere maps it to embedding_types, so those paths preserve it.'
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6396-L6418
   - what: 'An embedding whose merged headers and extra_headers, the row''s and the call''s together, hold more than 1024 entries or more than 61440 bytes answers 400 before any provider call.'
     why: 'LiteLLM forwards header maps of any size. betterlite applies the chat route''s caps so one request cannot make the gateway build an unbounded header map.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6362-L6367

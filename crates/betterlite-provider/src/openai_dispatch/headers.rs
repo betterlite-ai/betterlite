@@ -238,6 +238,7 @@ impl Wire {
                 "api_base",
                 "api_key",
                 "api_version",
+                "encoding_format",
                 "timeout",
                 "max_retries",
             ],

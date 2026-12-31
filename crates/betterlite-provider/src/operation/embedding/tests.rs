@@ -342,15 +342,15 @@ fn the_calls_own_values_win_and_its_token_leaves_the_request() {
     );
 }
 
-// a row format the request type cannot hold, such as none, travels as text to main.py's OpenAI format resolution
+// A format outside the typed choices must survive until the selected provider handles it.
 #[rstest]
-#[case::none_on_openai("none", "openai", true)]
-#[case::other_on_openai("binary", "openai", true)]
-#[case::none_on_azure("none", "azure", false)]
+#[case::none_on_openai("none", "openai")]
+#[case::other_on_openai("binary", "openai")]
+#[case::none_on_azure("none", "azure")]
+#[case::other_on_azure("binary", "azure")]
 fn a_row_format_outside_float_and_base64_travels_as_text(
     #[case] format: &str,
     #[case] provider: &str,
-    #[case] kept: bool,
 ) {
     let options = serde_json::from_str(&format!(r#"{{"encoding_format":"{format}"}}"#)).unwrap();
     let (merged, transport) = merged_request(&request(r#"{"input":"a"}"#), options).unwrap();
@@ -364,7 +364,12 @@ fn a_row_format_outside_float_and_base64_travels_as_text(
     );
     assert!(transport.token.is_none());
     let sent = checked_request(&merged, provider, &deployment(NEWER)).unwrap();
-    assert_eq!(sent.passthrough.contains_key("encoding_format"), kept);
+    assert_eq!(
+        sent.passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
+        Some(format)
+    );
 }
 
 #[rstest]
