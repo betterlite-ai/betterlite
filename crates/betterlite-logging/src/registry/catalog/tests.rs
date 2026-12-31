@@ -10,6 +10,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use opentelemetry_sdk::trace::SdkTracerProvider;
 use rstest::rstest;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -20,13 +21,14 @@ use tracing_subscriber::fmt::MakeWriter;
 use super::otel::legacy;
 use super::otel::shared::SharedOtel;
 use super::otel::tests::support::catalog_inputs;
-use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog};
+use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog, logfire, otel};
 use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
 use crate::otel::legacy_policy::config::OpenTelemetryConfig;
 use crate::otel::logger_runtime::LoggerRuntime;
+use crate::otel_provider_assembly::opentelemetry_legacy_provider::ProviderSlot as _;
 use crate::registry::error::RegistryError;
 use crate::registry::phases::{CallbackList, CallbackPhase};
 use crate::registry::{CallbackRegistry, Registration};
@@ -215,6 +217,69 @@ fn bare_legacy_arms_follow_the_projected_payload() {
     logger.log_success_event(&event(payload)).unwrap();
     let spans = shared.shared_exporter.get_finished_spans().unwrap();
     assert!(format!("{:?}", spans[0].attributes).contains("restored prompt"));
+}
+
+#[rstest]
+#[case::configured_off(true)]
+#[case::configured_on(false)]
+fn standalone_otel_uses_config(#[case] turn_off: bool) {
+    let source = catalog_inputs(
+        &format!("litellm_settings:\n  turn_off_message_logging: {turn_off}\n"),
+        &[("OTEL_EXPORTER", "in_memory")],
+    );
+    let shared = SharedOtel::new(&source);
+    let logger = otel::build(&source, None, &shared, &mut Vec::new()).unwrap();
+    let mut payload = payload_with_messages(r#"[{"role":"user","content":"private prompt"}]"#);
+    payload.response = Some(
+        serde_json::from_str(
+            r#"{"choices":[{"message":{"role":"assistant","content":"private reply"}}]}"#,
+        )
+        .unwrap(),
+    );
+    logger.log_success_event(&event(payload)).unwrap();
+    let spans = shared.shared_exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), if turn_off { 1 } else { 2 });
+    assert_eq!(spans[0].name, "litellm_request");
+    let attributes = format!("{:?}", spans[0].attributes);
+    assert_eq!(attributes.contains("private prompt"), !turn_off);
+    assert_eq!(attributes.contains("private reply"), !turn_off);
+    assert_eq!(
+        spans.iter().any(|span| span.name == "raw_gen_ai_request"),
+        !turn_off
+    );
+}
+
+#[test]
+fn logfire_uses_projected_payload() {
+    // Both unnamed callbacks can send to the same collector with identical provider settings.
+    let source = catalog_inputs(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[
+            ("OTEL_EXPORTER", "otlp_http"),
+            ("OTEL_ENDPOINT", "https://collector.example/v1/traces"),
+            ("OTEL_HEADERS", "Authorization=logfire-token"),
+            ("LOGFIRE_BASE_URL", "https://collector.example"),
+            ("LOGFIRE_TOKEN", "logfire-token"),
+        ],
+    );
+    let shared = SharedOtel::new(&source);
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(shared.shared_exporter.clone())
+        .build();
+    shared.globals.tracer.publish(&provider);
+    let mut loggers = Vec::new();
+    let generic = otel::build(&source, None, &shared, &mut loggers).unwrap();
+    let vendor = logfire::build(&source, None, &shared, &mut loggers).unwrap();
+    let request = event(payload_with_messages(
+        r#"[{"role":"user","content":"restored prompt"}]"#,
+    ));
+    generic.log_success_event(&request).unwrap();
+    vendor.log_success_event(&request).unwrap();
+    let spans = shared.shared_exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 3);
+    assert!(!format!("{:?}", spans[0].attributes).contains("restored prompt"));
+    assert!(format!("{:?}", spans[1].attributes).contains("restored prompt"));
+    assert_eq!(spans[2].name, "raw_gen_ai_request");
 }
 
 #[test]
