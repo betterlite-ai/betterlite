@@ -12,4 +12,7 @@ deviations:
   - what: When a routed text stream fails to open and the provider's error body is not JSON, the exception keeps the type, param and code betterlite mapped instead of carrying the raw text as its body. LiteLLM's body is then the response text, so code, param and type are None.
     why: The text transport keeps only a parsed body after redaction, and the raw text of an unparsed body is not kept, so there is no redacted text to pass on.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L423-L431
+  - what: When a set_model_list after a routed text stream opened registers the selected deployment again with a rate equal to the one it had at open, a request override of that rate still prices the final charge. LiteLLM's register_model writes the registered value over the request's own registration even when it did not change.
+    why: The stream reads the router's merged cost map at open and at the charge, and a field written again with the same value looks the same as a field left alone. Every rate the new registration does change replaces the request's value, as in LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3413-L3422
 kept_bugs: []
