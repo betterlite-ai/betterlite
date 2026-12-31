@@ -249,6 +249,7 @@ async fn edit_provider_headers(
     let edited = answer(fixture.router.oneshot(request).await.unwrap()).await;
     serving.finish().unwrap();
     assert_eq!(edited.status, 200);
+    assert_public_image(&edited);
     assert_eq!(edited.headers["x-ratelimit-remaining-requests"], "9");
     assert_eq!(
         edited.headers["llm_provider-x-ratelimit-remaining-requests"],
@@ -321,6 +322,7 @@ async fn openrouter_deployment_options(
     assert!(body["image_config"].get("image_size").is_none());
     assert!(!body.contains_key("response_format"));
     assert_eq!(answered.headers["x-litellm-model-api-base"], base.as_str());
+    assert_public_image(&answered);
     assert_openrouter_headers(&answered.headers, edit, price);
 }
 
@@ -418,6 +420,7 @@ async fn unpriced_image_uses_model_rate(
     serving.finish().unwrap();
     assert_eq!(answered.headers["x-litellm-model-id"], "selected");
     assert_eq!(answered.headers["x-litellm-response-cost"], price);
+    assert_public_image(&answered);
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params
@@ -466,6 +469,10 @@ fn assert_cost_headers(answered: &Answer, provider: Option<&str>) {
         header_of(&answered.headers, "llm_provider-x-litellm-response-cost").as_deref(),
         provider
     );
+    assert_public_image(answered);
+}
+
+fn assert_public_image(answered: &Answer) {
     let body = answered.body.as_ref().expect("a JSON body");
     assert_eq!(body["data"][0]["b64_json"], "QUJD");
     assert!(body.get("_hidden_params").is_none(), "{body}");
