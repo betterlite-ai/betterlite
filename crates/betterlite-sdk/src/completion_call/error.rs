@@ -10,7 +10,7 @@ use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
@@ -28,6 +28,8 @@ pub enum CompletionCallError {
     Dispatch(#[from] DispatchError),
     #[error(transparent)]
     Http(#[from] HttpError),
+    #[error(transparent)]
+    Stream(#[from] StreamReadError),
     #[error(transparent)]
     Body(#[from] serde_json::Error),
     #[error("{message}")]
@@ -187,9 +189,11 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
             | ChatMcpError::Assembly(_)
             | ChatMcpError::Record(_) => None,
         },
+        CompletionCallError::Stream(StreamReadError::Provider(failure)) => Some(failure.status),
         CompletionCallError::Dispatch(_)
         | CompletionCallError::Palm
         | CompletionCallError::Http(_)
+        | CompletionCallError::Stream(StreamReadError::Transport(_))
         | CompletionCallError::Body(_)
         | CompletionCallError::Conversion { .. }
         | CompletionCallError::Clock { .. }

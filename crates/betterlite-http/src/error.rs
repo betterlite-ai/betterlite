@@ -19,3 +19,21 @@ pub enum HttpError {
     #[error("the response body is larger than {limit} bytes")]
     TooLarge { limit: usize },
 }
+
+// a failed stream read: the provider's own error answer, or a broken transport
+#[derive(Debug, Error)]
+pub enum StreamReadError {
+    #[error("the provider failed the stream with status {}", .0.status)]
+    Provider(Box<ProviderFailure>),
+    #[error(transparent)]
+    Transport(#[from] HttpError),
+}
+
+// what the provider reported; its message only feeds the error mapper and never reaches the client
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderFailure {
+    pub status: u16,
+    pub error_type: Option<String>,
+    pub param: Option<String>,
+    pub message: String,
+}

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::{ControlOptions, InvalidControlOption};
 use betterlite_openai::chat::ChatRequest as ClientChatRequest;
@@ -75,7 +75,7 @@ pub struct ChatCompletionAnswer {
 }
 
 pub struct ChatStreamAnswer {
-    pub body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub body: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
     pub upstream_headers: HeaderMap,
     pub upstream_time: Duration,
 }
