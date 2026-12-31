@@ -27,6 +27,7 @@ use betterlite_openai::text_completion_execution::CompletionStreamAnswer;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_transport::sdk::SdkError;
 use betterlite_openai::text_completion_transport::stream::{PumpError, text_completion_error};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use rstest::rstest;
@@ -42,6 +43,7 @@ use super::{
 use crate::routes::completions::streaming::chunks::{
     ChatChunks, ChunkUsage, Origin, ProviderOrigin, frames_answer,
 };
+use crate::routes::completions::streaming::frames::stream_error_envelope;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 
 const FIRST: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"good\"},\"finish_reason\":null}]}\n\n";
@@ -630,4 +632,81 @@ async fn gemini_rejects_non_object() {
     let failure = serde_json::to_string(&written[1]).unwrap();
     assert!(failure.contains(r#""code":"500""#), "{text}");
     assert!(!text.contains("[DONE]"));
+}
+
+// after content an explicit status_code outranks the code and a symbolic code keeps the body; before content an event keeps its message-only class and plain code, with no ProxyException rule
+#[rstest]
+#[case::status_code(
+    r#"{"message":"refused","type":"invalid_request_error","param":"messages","code":"429","status_code":400}"#,
+    true,
+    r#""type":"invalid_request_error","param":"messages","code":"400""#
+)]
+#[case::numeric_code(
+    r#"{"message":"refused","type":"invalid_request_error","param":"messages","code":400}"#,
+    true,
+    r#""type":"invalid_request_error","param":"messages","code":"400""#
+)]
+#[case::symbolic_code(
+    r#"{"message":"Rate limit reached","type":"requests","param":"model","code":"rate_limit_exceeded"}"#,
+    true,
+    r#""type":"throttling_error","param":"model","code":"429""#
+)]
+#[case::string_no_deployment(
+    r#""No healthy deployment available""#,
+    true,
+    r#""type":null,"param":null,"code":"429""#
+)]
+#[case::string_tag_routing(
+    r#""Not allowed to access model due to tags configuration""#,
+    true,
+    r#""type":null,"param":null,"code":"401""#
+)]
+#[case::string_before_content(
+    r#""No healthy deployment available""#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::before_content(
+    r#"{"message":"refused","type":"invalid_request_error","param":"messages","code":400}"#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::before_content_no_healthy_deployment(
+    r#"{"message":"No healthy deployment available for chat","code":400}"#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::before_content_tag_routing(
+    r#"{"message":"Not allowed to access model due to tags configuration","code":400}"#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
+fn stream_error_envelope_reads_the_event(
+    #[case] reported: &str,
+    #[case] started: bool,
+    #[case] fields: &str,
+) {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let parsed: Json = serde_json::from_str(reported).unwrap();
+    let envelope = stream_error_envelope("openai", "chat", &parsed, &redactor, started);
+    let wire: Json = serde_json::from_slice(&serde_json::to_vec(&envelope).unwrap()).unwrap();
+    assert_eq!(wire, terminal(fields));
+}
+
+// The provider's message only feeds classification; the client reads fixed gateway text under the mapped code.
+#[rstest]
+#[case::throttling(r#"{"message":"ThrottlingException: slow down"}"#, "429")]
+#[case::denied(r#"{"message":"AccessDeniedException: sk-private"}"#, "403")]
+#[case::timeout_credential(r#"{"message":"Request timed out sk-private"}"#, "408")]
+#[case::unknown_credential(r#"{"message":"upstream failed sk-private"}"#, "500")]
+#[case::object_without_message(r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#, "500")]
+#[test]
+fn stream_errors_drop_the_provider_text_and_object(#[case] reported: &str, #[case] code: &str) {
+    let parsed: Json = serde_json::from_str(reported).expect("error object");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor, false);
+    assert_eq!(envelope.error.message, STREAM_FAILURE_MESSAGE);
+    assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
+    let wire = serde_json::to_string(&envelope).expect("envelope");
+    assert!(!wire.contains("sk-private"), "{wire}");
 }

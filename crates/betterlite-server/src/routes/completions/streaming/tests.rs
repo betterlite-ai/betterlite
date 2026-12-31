@@ -14,7 +14,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
-use betterlite_error::envelope::WireField;
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
@@ -24,7 +23,6 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
@@ -46,7 +44,7 @@ use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 
 fn deployment() -> ChatDeployment {
@@ -894,24 +892,6 @@ async fn ordinary_provider_error() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert!(text.contains(r#""type":"invalid_request_error""#), "{text}");
     assert!(text.contains(r#""param":"messages""#), "{text}");
-}
-
-// The provider's message only feeds classification; the client reads fixed gateway text under the mapped code.
-#[rstest]
-#[case::throttling(r#"{"message":"ThrottlingException: slow down"}"#, "429")]
-#[case::denied(r#"{"message":"AccessDeniedException: sk-private"}"#, "403")]
-#[case::timeout_credential(r#"{"message":"Request timed out sk-private"}"#, "408")]
-#[case::unknown_credential(r#"{"message":"upstream failed sk-private"}"#, "500")]
-#[case::object_without_message(r#"{"type":"AccessDeniedException","api_key":"sk-private"}"#, "500")]
-#[test]
-fn stream_errors_drop_the_provider_text_and_object(#[case] reported: &str, #[case] code: &str) {
-    let parsed: Json = serde_json::from_str(reported).expect("error object");
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
-    let envelope = stream_error_envelope("bedrock", "bedrock/test", &parsed, &redactor, false);
-    assert_eq!(envelope.error.message, STREAM_FAILURE_MESSAGE);
-    assert_eq!(envelope.error.code, WireField::Text(String::from(code)));
-    let wire = serde_json::to_string(&envelope).expect("envelope");
-    assert!(!wire.contains("sk-private"), "{wire}");
 }
 
 // A raw provider error event is classified with the slug dispatch resolved, and its own text never reaches the client.

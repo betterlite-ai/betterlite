@@ -33,8 +33,8 @@ pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
 use super::streaming::system_first::system_messages_first;
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
+use crate::routes::completions::streaming::frames::failure_envelope;
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
-use crate::server::error::failure_envelope;
 
 pub(super) const MISMATCHED: &str = "the provider answered a different operation";
 

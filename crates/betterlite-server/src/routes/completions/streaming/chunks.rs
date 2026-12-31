@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 
 use crate::server::chat_setup::provider_call::CallError;
-use crate::server::error::{failure_envelope, internal_envelope, stream_error_envelope};
+use crate::server::error::internal_envelope;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::{
@@ -34,6 +34,7 @@ use betterlite_server_management::{
 };
 use futures_util::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 
+use super::frames::{failure_envelope, stream_error_envelope};
 use super::pump::{FrameSource, Pump, next_frame};
 
 // which reader each upstream frame set goes through: the shared chat chunk reader, or the Anthropic adapter's own chunks

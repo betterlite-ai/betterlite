@@ -37,8 +37,8 @@ use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
+use crate::routes::completions::streaming::frames::failure_envelope;
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
-use crate::server::error::failure_envelope;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 

@@ -21,7 +21,8 @@ use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, 
 use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
-use crate::server::error::{STREAM_FAILURE_MESSAGE, failure_envelope, reported_status};
+use crate::routes::completions::streaming::frames::failure_envelope;
+use crate::server::error::{STREAM_FAILURE_MESSAGE, reported_status};
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };

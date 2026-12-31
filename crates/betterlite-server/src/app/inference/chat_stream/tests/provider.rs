@@ -1,9 +1,10 @@
-use std::str;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use std::{io, str};
 
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
+use axum::response::Response;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_error::envelope::WireField;
@@ -13,7 +14,12 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseParser;
-use futures_util::stream::{self, StreamExt as _};
+use betterlite_server_base::first_byte_sse::open_sse_before_first_byte;
+use betterlite_server_management::{
+    messages_first_chunk::answer::first_chunk_answer,
+    shared_stream::{call::StreamAbort, sse::Emitted},
+};
+use futures_util::stream::{self, BoxStream, StreamExt as _};
 use rstest::rstest;
 use tokio_util::task::TaskTracker;
 
@@ -21,7 +27,6 @@ use super::super::{ChatStreamInput, chat_stream, stream_caller};
 use super::{
     ChunkLog, FIRST, LAST, assert_relay_failure, booted, config, intake_caller, items_over, sse,
 };
-use crate::routes::completions::streaming::chunks::first_answer;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::state::ServerState;
 
@@ -59,7 +64,7 @@ async fn streamed(
         counter: Arc::clone(&state.chat_calls().unwrap().counter),
     };
     let frames = Box::pin(chat_stream(input)).await.unwrap();
-    let response = first_answer(frames, &HeaderMap::new(), false).await;
+    let response = first_response(frames).await;
     let status = response.status();
     let content_type = response.headers()["content-type"]
         .to_str()
@@ -71,6 +76,25 @@ async fn streamed(
         content_type,
         str::from_utf8(&body).unwrap().to_owned(),
     )
+}
+
+async fn first_response(frames: BoxStream<'static, Result<Bytes, io::Error>>) -> Response {
+    open_sse_before_first_byte(
+        async move {
+            let body = frames.map(|frame| {
+                frame.map(Emitted::Frame).map_err(|_error| StreamAbort {
+                    status: 500,
+                    detail: String::from(STREAM_FAILURE_MESSAGE),
+                })
+            });
+            Ok(first_chunk_answer(body.boxed(), HeaderMap::new(), None, false).await)
+        },
+        None,
+        "text/event-stream",
+        None,
+    )
+    .await
+    .unwrap()
 }
 
 // an SSE client drops an event that misses its closing blank line, so the parser must leave nothing behind
