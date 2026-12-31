@@ -27,6 +27,7 @@ use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use betterlite_tokenizer::count::Counter;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{StreamExt as _, TryStreamExt as _};
@@ -49,7 +50,6 @@ pub(super) struct RelaySource {
     pub(super) usage: Accumulator,
     pub(super) counter: Arc<Counter>,
     pub(super) executor: Arc<ChatExecutor>,
-    // before any chunk a provider failure aborts the relay as a broken read always did
     pub(super) sent: bool,
 }
 
@@ -59,14 +59,13 @@ impl FrameSource<io::Error> for RelaySource {
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
         let upstream = &mut self.upstream;
+        let redactor = Some(&self.executor.redactor);
         let events = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?
         {
             Batch::Events(events) => events,
-            Batch::Failed(failure) if self.sent => {
-                let redactor = Some(&self.executor.redactor);
-                let model = &self.model.requested;
-                let envelope = failure_envelope(&failure, model, &self.origin, redactor)?;
-                pending.push_back(Bytes::from(format!("data: {envelope}\n\n")));
+            Batch::Failed(cause) if self.sent => {
+                let text = failure_envelope(&cause, &self.model.requested, &self.origin, redactor)?;
+                pending.push_back(Bytes::from(format!("data: {text}\n\n")));
                 return Ok(true);
             }
             Batch::Failed(cause) => return Err(io::Error::other(StreamReadError::Provider(cause))),
@@ -81,7 +80,6 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
-            let redactor = Some(&self.executor.redactor);
             let model = &self.model.requested;
             let sanitized = match Event::decode(&event, model, &self.origin, redactor, self.sent)? {
                 Event::Failed(error) => {
@@ -116,10 +114,18 @@ impl FrameSource<StreamReadError> for TextSource {
             return Ok(true);
         };
         let chunk = item.map_err(text_failure)?;
-        let framed = chat_chunk(&chunk, &self.model, self.include_usage)?;
-        pending.extend(framed.map(|value| Bytes::from(format!("data: {value}\n\n"))));
+        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
         Ok(false)
     }
+}
+
+fn text_frame(
+    chunk: &TextChunk,
+    model: &str,
+    include_usage: bool,
+) -> serde_json::Result<Option<Bytes>> {
+    Ok(chat_chunk(chunk, model, include_usage)?
+        .map(|value| Bytes::from(format!("data: {value}\n\n"))))
 }
 
 pub(super) fn relay_bytes(
@@ -201,8 +207,8 @@ pub(in crate::routes) fn streamed_result(
         include_usage,
     };
     ChatResult::Stream(ChatStreamAnswer {
-        body: stream::unfold(Pump::new(source), next_frame::<TextSource, StreamReadError>)
-            .map_ok(|bytes| bytes.to_vec())
+        body: stream::unfold(Pump::new(source), next_frame)
+            .map(|item| item.map(|bytes| bytes.to_vec()))
             .boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: answer.upstream_time,
@@ -242,20 +248,21 @@ pub(super) fn anthropic_answer(
 pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, StreamReadError>>, ChatFailure> {
-    let frames = if let OperationResult::Regional(RegionalResult::Stream(hosted))
-    | OperationResult::SelfHosted(SelfHostedResult::Stream(hosted)) = result
+    if let OperationResult::Regional(RegionalResult::Stream(frames))
+    | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
     {
-        hosted
-    } else if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
-        frame_bytes(stream)
-    } else if let OperationResult::VertexAi(VertexAiResult::Stream(vertex)) = result {
-        return Ok(vertex.map_err(vertex_failure).boxed());
-    } else if let OperationResult::Stream(stream) = result {
-        stream.body_stream()
-    } else {
+        return Ok(frames.map_err(StreamReadError::from).boxed());
+    }
+    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
+        return Ok(frames.map_err(vertex_failure).boxed());
+    }
+    if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result {
+        return Ok(frame_bytes(stream).map_err(StreamReadError::from).boxed());
+    }
+    let OperationResult::Stream(stream) = result else {
         return Err(ChatFailure::Mismatched);
     };
-    Ok(frames.map_err(StreamReadError::from).boxed())
+    Ok(stream.body_stream().map_err(StreamReadError::from).boxed())
 }
 
 fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {
