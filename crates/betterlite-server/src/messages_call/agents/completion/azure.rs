@@ -1,12 +1,17 @@
-use super::{Arc, Authorized, BTreeMap, CallableTokenProvider, EntraTokens, Handle, SecretString};
-use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionClock};
-use crate::shared_ports::secrets::azure::ProductionAzureTokens;
-use betterlite_azure::azure_client_secret::SecretResolver;
+use super::{Arc, Authorized, AzureHttp, Handle, SecretString};
+use crate::redis_cloud_auth::azure_runtime::ProductionClock;
+use betterlite_azure::azure_client_secret::{
+    ClientSecretInput, SecretResolver, provider::ProviderCache,
+};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
-use betterlite_azure::credentials::source::{CredentialSources, SourceFailure};
+use betterlite_azure::azure_username_password::{
+    UsernamePasswordError, UsernamePasswordInput, provider::UsernamePasswordProvider,
+};
+use betterlite_azure::credentials::source::{
+    CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
+};
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
-use betterlite_config::sections::azure_default_chain::AzureCredentialType as Kind;
-use secrecy::ExposeSecret as _;
+use betterlite_foundry::chat::sources::NoSources;
 
 type Token<'a> = Arc<dyn CallableTokenProvider + 'a>;
 type Source<'a> = Result<Token<'a>, SourceFailure>;
@@ -18,44 +23,67 @@ impl SecretResolver for Authorized {
         result.ok().flatten()
     }
 }
-impl Authorized {
-    fn credential(&self, kind: Kind) -> BTreeMap<String, String> {
-        let mut environment = self.environment.clone();
-        environment.insert("AZURE_CREDENTIAL".to_owned(), kind.as_str().to_owned());
-        environment
+struct Issued(SecretString);
+impl CallableTokenProvider for Issued {
+    fn token(&self) -> Result<TokenReply, ProviderFailure> {
+        Ok(TokenReply::Text(self.0.clone()))
     }
-    fn grant(&self, audience: &str, environment: BTreeMap<String, String>) -> Token<'_> {
-        let tokens = ProductionAzureTokens { environment };
-        let scope = audience.to_owned();
-        (self.provider)(EntraTokens { tokens, scope })
+}
+fn unavailable<Error>(error: Error) -> SourceFailure
+where
+    UsernamePasswordError: From<Error>,
+{
+    let status = UsernamePasswordError::from(error).wire_status();
+    SourceFailure {
+        class: "ClientAuthenticationError".to_owned(),
+        status,
+        message: "agent token unavailable".to_owned(),
     }
 }
 impl CredentialSources for Authorized {
     fn client_secret(&self, record: &ClientSecretRecord) -> Source<'_> {
-        let mut env = self.credential(Kind::ClientSecretCredential);
-        env.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
-        env.insert("AZURE_TENANT_ID".to_owned(), record.tenant_id.clone());
-        let secret = record.client_secret.expose_secret().to_owned();
-        env.insert("AZURE_CLIENT_SECRET".to_owned(), secret);
-        Ok(self.grant(&record.scope, env))
+        let input = ClientSecretInput {
+            tenant_id: record.tenant_id.clone(),
+            client_id: record.client_id.clone(),
+            client_secret: record.client_secret.clone(),
+            scope: Some(record.scope.clone()),
+        };
+        let settings = &self.server.config.sections;
+        let mut providers = ProviderCache::new(
+            Arc::clone(&self.client),
+            Arc::new(ProductionClock),
+            settings.azure_client_secret.clone(),
+        );
+        let host = settings.azure_oidc_exchange.azure_authority_host.as_str();
+        let client = providers
+            .provider(&input, self, Some(host))
+            .map_err(unavailable)?;
+        Ok(Arc::new(Issued(client.token().map_err(unavailable)?.token)))
     }
     fn username_password(&self, record: &UsernamePasswordRecord) -> Source<'_> {
-        // Only the environment link reads password fields. A host tenant would select its secret or certificate first.
-        let mut env = self.credential(Kind::DefaultAzureCredential);
-        env.remove("AZURE_TENANT_ID");
-        let filter = "environmentcredential".to_owned();
-        env.insert("AZURE_TOKEN_CREDENTIALS".to_owned(), filter);
-        env.insert("AZURE_CLIENT_ID".to_owned(), record.client_id.clone());
-        env.insert("AZURE_USERNAME".to_owned(), record.username.clone());
-        let password = record.password.expose_secret().to_owned();
-        env.insert("AZURE_PASSWORD".to_owned(), password);
-        Ok(self.grant(&record.scope, env))
+        let input = UsernamePasswordInput {
+            client_id: record.client_id.clone(),
+            username: record.username.clone(),
+            password: record.password.clone(),
+            scope: Some(record.scope.clone()),
+        };
+        let settings = &self.server.config.sections;
+        let host = &settings.azure_oidc_exchange.azure_authority_host;
+        let user = UsernamePasswordProvider::new(
+            &input,
+            Some(host),
+            Arc::clone(&self.password),
+            Arc::new(ProductionClock),
+        )
+        .map_err(unavailable)?;
+        Ok(Arc::new(Issued(user.token().map_err(unavailable)?.token)))
     }
+    // AgentSecrets selects only explicit grants. It never falls back to the server's own identity.
     fn sdk_refresh(&self, scope: &str) -> Source<'_> {
-        Ok(self.grant(scope, self.environment.clone()))
+        NoSources.sdk_refresh(scope)
     }
     fn default_credential<'a>(&'a self, scope: &'a str) -> Option<Token<'a>> {
-        Some(self.grant(scope, self.credential(Kind::DefaultAzureCredential)))
+        NoSources.default_credential(scope)
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         let http = AzureHttp {

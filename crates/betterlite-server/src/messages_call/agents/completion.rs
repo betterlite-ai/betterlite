@@ -4,9 +4,10 @@ use super::{
 };
 use crate::app::inference::sdk_hooks::continuation::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
-use crate::shared_ports::secrets::azure::EntraTokens;
+use crate::redis_cloud_auth::azure_http::AzureHttp;
 use async_trait::async_trait;
-use betterlite_azure::credentials::source::CallableTokenProvider;
+use betterlite_azure::azure_client_secret::transport::Transport;
+use betterlite_azure::azure_username_password::transport::Transport as PasswordTransport;
 use betterlite_core::api::messages_chat_content::{
     ChatTarget, error::ChatContentError, translate_messages,
 };
@@ -79,7 +80,8 @@ struct Request {
 struct Authorized {
     agent: RegisteredA2aAgent,
     server: Arc<ServerState>,
-    provider: fn(EntraTokens) -> Arc<dyn CallableTokenProvider>,
+    client: Arc<dyn Transport>,
+    password: Arc<dyn PasswordTransport>,
     environment: BTreeMap<String, String>,
 }
 impl A2aAgentLookup for Authorized {
@@ -150,11 +152,16 @@ async fn environment(
 ) -> Result<(Url, HeaderMap), AgentError> {
     let server = &bridge.route.server;
     let entry = bridge.params.get().ok_or(A2aFailure::MissingApiBase)?;
+    let http = Arc::new(AzureHttp {
+        runtime: Handle::current(),
+        client: server.shared.client.clone(),
+    });
     let resolver = Authorized {
         agent: entry.clone(),
         environment: server.shared.live_secrets.environment.lock().await.clone(),
         server: Arc::clone(server),
-        provider: |tokens| Arc::new(tokens),
+        client: Arc::<AzureHttp>::clone(&http),
+        password: http,
     };
     let resolve = move || {
         let input = RegistryInput {
