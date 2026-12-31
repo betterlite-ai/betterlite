@@ -6,7 +6,7 @@ use std::io::Error;
 use rstest::rstest;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    Collection, CollectionError, KEY_ROOM, Layout, Scan, Tally, check_collections,
+    Collection, CollectionError, KEY_ROOM, Layout, Scan, check_collections,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -219,10 +219,10 @@ fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
 fn decoded_lengths(#[case] raw: &str, #[case] length: usize) {
     let mut scan = Scan {
         bytes: raw.as_bytes().iter(),
-        tally: Tally::default(),
+        ..Scan::default()
     };
     let kept = scan.string(Some(Collection::Drops), 0).unwrap();
-    assert_eq!(scan.tally.drops, (0, length));
+    assert_eq!(scan.drops, (0, length));
     assert!(kept.is_empty(), "a value kept {kept:?}");
 }
 
@@ -232,7 +232,7 @@ fn keys_keep_a_bounded_prefix() {
     let raw = format!("{}\"", "k".repeat(40));
     let mut scan = Scan {
         bytes: raw.as_bytes().iter(),
-        tally: Tally::default(),
+        ..Scan::default()
     };
     let kept = scan.string(None, KEY_ROOM).unwrap();
     assert_eq!(kept, b"k".repeat(KEY_ROOM));

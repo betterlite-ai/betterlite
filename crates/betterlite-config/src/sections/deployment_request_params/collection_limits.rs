@@ -32,46 +32,13 @@ enum Collection {
     Scopes,
 }
 
-impl Collection {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Drops => "additional_drop_params",
-            Self::Allowed => "allowed_openai_params",
-            Self::Scopes => "provider_specific_header",
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct Tally {
-    drops: (usize, usize),
-    allowed: (usize, usize),
-    scopes: (usize, usize),
-}
-
-impl Tally {
-    const fn charge(&mut self, of: Collection, add: (usize, usize)) -> Scanned<()> {
-        let used = match of {
-            Collection::Drops => &mut self.drops,
-            Collection::Allowed => &mut self.allowed,
-            Collection::Scopes => &mut self.scopes,
-        };
-        *used = (used.0.saturating_add(add.0), used.1.saturating_add(add.1));
-        if used.0 <= MAX_ENTRIES && used.1 <= MAX_BYTES {
-            return Ok(());
-        }
-        Err(CollectionError::Oversized { field: of.name() })
-    }
-}
-
+// a field's value, a list entry, an object's keys, or a counted header text
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Request,
     Envelope,
     Names(Collection),
     Name(Collection),
-    Scopes,
-    ScopeItem,
     Scope,
     Headers,
     Text,
@@ -85,7 +52,7 @@ impl Place {
             Self::Request => match name {
                 "additional_drop_params" => Self::Names(Collection::Drops),
                 "allowed_openai_params" => Self::Names(Collection::Allowed),
-                "provider_specific_header" => Self::Scopes,
+                "provider_specific_header" => Self::Names(Collection::Scopes),
                 _ => Self::Skip,
             },
             Self::Envelope if name == "arguments" => Self::Request,
@@ -95,13 +62,7 @@ impl Place {
                 _ => Self::Skip,
             },
             Self::Headers => Self::Text,
-            Self::Envelope
-            | Self::Names(_)
-            | Self::Name(_)
-            | Self::Scopes
-            | Self::ScopeItem
-            | Self::Text
-            | Self::Skip => Self::Skip,
+            Self::Envelope | Self::Names(_) | Self::Name(_) | Self::Text | Self::Skip => Self::Skip,
         }
     }
 }
@@ -111,9 +72,13 @@ struct Frame(Place, bool, Option<Place>);
 
 type Scanned<T> = Result<T, CollectionError>;
 
+// each collection's entries and bytes over the whole request, repeated keys included
+#[derive(Default)]
 struct Scan<'json> {
     bytes: Iter<'json, u8>,
-    tally: Tally,
+    drops: (usize, usize),
+    allowed: (usize, usize),
+    scopes: (usize, usize),
 }
 
 // Each string is charged while it is read, so a decoder that fails later has only read charged bytes.
@@ -124,7 +89,7 @@ pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
     };
     let mut scan = Scan {
         bytes: json.iter(),
-        tally: Tally::default(),
+        ..Scan::default()
     };
     let mut frames = vec![Frame(Place::Skip, false, Some(root))];
     while let Some(&byte) = scan.bytes.next()
@@ -160,48 +125,48 @@ pub fn check_collections(json: &[u8], layout: Layout) -> Scanned<()> {
 }
 
 impl Scan<'_> {
+    const fn charge(&mut self, of: Collection, add: (usize, usize)) -> Scanned<()> {
+        let (used, field) = match of {
+            Collection::Drops => (&mut self.drops, "additional_drop_params"),
+            Collection::Allowed => (&mut self.allowed, "allowed_openai_params"),
+            Collection::Scopes => (&mut self.scopes, "provider_specific_header"),
+        };
+        *used = (used.0.saturating_add(add.0), used.1.saturating_add(add.1));
+        if used.0 <= MAX_ENTRIES && used.1 <= MAX_BYTES {
+            return Ok(());
+        }
+        Err(CollectionError::Oversized { field })
+    }
+
     fn value(&mut self, byte: u8, place: Place) -> Scanned<Option<Frame>> {
-        let counted = match (place, byte) {
+        match (place, byte) {
             (Place::Request | Place::Envelope | Place::Headers, b'{') => {
-                return Ok(Some(Frame(place, true, None)));
+                Ok(Some(Frame(place, true, None)))
             }
             // serde reads a positional call as its arguments and then its settings
-            (Place::Envelope, b'[') => {
-                return Ok(Some(Frame(Place::Skip, false, Some(Place::Request))));
-            }
+            (Place::Envelope, b'[') => Ok(Some(Frame(Place::Skip, false, Some(Place::Request)))),
             (Place::Names(field), b'[') => {
-                return Ok(Some(Frame(
-                    Place::Name(field),
-                    false,
-                    Some(Place::Name(field)),
-                )));
+                let entry = Place::Name(field);
+                Ok(Some(Frame(entry, false, Some(entry))))
             }
-            (Place::Scopes, b'[') => {
-                return Ok(Some(Frame(Place::ScopeItem, false, Some(Place::ScopeItem))));
-            }
-            (Place::Scopes | Place::ScopeItem, b'{') => {
-                self.tally.charge(Collection::Scopes, (1, 0))?;
-                return Ok(Some(Frame(Place::Scope, true, None)));
+            (Place::Names(Collection::Scopes) | Place::Name(Collection::Scopes), b'{') => {
+                self.charge(Collection::Scopes, (1, 0))?;
+                Ok(Some(Frame(Place::Scope, true, None)))
             }
             // a derived ProviderHeader decodes from a list too, so a list or a provider string here is one
-            (Place::ScopeItem, b'[' | b'"') => return Err(CollectionError::Positional),
-            (Place::ScopeItem, _) => self
-                .tally
-                .charge(Collection::Scopes, (1, 0))
-                .map(|()| None)?,
-            (Place::Name(field), _) => self.tally.charge(field, (1, 0)).map(|()| Some(field))?,
-            (Place::Text, _) => Some(Collection::Scopes),
-            (
-                Place::Request
-                | Place::Envelope
-                | Place::Names(_)
-                | Place::Scopes
-                | Place::Scope
-                | Place::Headers
-                | Place::Skip,
-                _,
-            ) => None,
-        };
+            (Place::Name(Collection::Scopes), b'[' | b'"') => Err(CollectionError::Positional),
+            (Place::Name(field), _) => {
+                self.charge(field, (1, 0))?;
+                self.other(byte, Some(field))
+            }
+            (Place::Text, _) => self.other(byte, Some(Collection::Scopes)),
+            (Place::Request | Place::Envelope | Place::Names(_), _)
+            | (Place::Scope | Place::Headers | Place::Skip, _) => self.other(byte, None),
+        }
+    }
+
+    // a string is read and charged when counted, a container walked by depth, a scalar left to the loop
+    fn other(&mut self, byte: u8, counted: Option<Collection>) -> Scanned<Option<Frame>> {
         match byte {
             b'"' => self.string(counted, 0).map(|_text| None),
             b'{' | b'[' => self.skip().map(|()| None),
@@ -219,7 +184,7 @@ impl Scan<'_> {
                 _ => (1, byte),
             };
             if let Some(field) = counted {
-                self.tally.charge(field, (0, width))?;
+                self.charge(field, (0, width))?;
             }
             if kept.len() < room {
                 kept.push(decoded);
