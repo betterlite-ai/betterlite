@@ -21,6 +21,7 @@ use futures_util::StreamExt as _;
 
 use self::stages::StageLog;
 use super::hooks::hook_failure;
+use super::native::prepare_records;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
 use crate::guardrails::proxy_stream_wrapper::chain::ProxyStreamWrapper;
@@ -114,7 +115,10 @@ struct WrapParts {
 // The caller's key and the request data as the guardrails read them, with the guardrails listed now
 async fn wrap_parts(input: &WrapInput) -> Result<WrapParts, ProxyHookError> {
     let key_fields: UserApiKey = convert(&input.key)?;
-    let data: RequestData = convert(&input.request_data)?;
+    let mut data: RequestData = convert(&input.request_data)?;
+    if input.parking.is_some() {
+        prepare_records(&mut data);
+    }
     let route = if let Some(GuardrailValue::Text(text)) = key_fields.get("request_route") {
         Some(text.clone())
     } else {

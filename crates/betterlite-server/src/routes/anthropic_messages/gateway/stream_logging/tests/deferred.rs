@@ -22,10 +22,10 @@ use super::{
 };
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::app::inference::stream_generator::native::tests::{
-    assert_guardrail, install_guard, recording_stream,
+    GUARD, assert_guardrails, install_guards, recording_stream,
 };
 use crate::app::inference::success_logging::SuccessExit;
-use crate::app::inference::success_logging::tests::recording::SeenSuccesses;
+use crate::app::inference::success_logging::tests::recording::{Logged, SeenSuccesses};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::passthrough_runtime::PassThroughRuntime;
@@ -63,7 +63,7 @@ async fn open(fixture: &Harness, data: &JsonMap) -> Response {
     response
 }
 
-async fn native(fixture: &Harness) -> Response {
+async fn native(fixture: &Harness, with_metadata: bool) -> Response {
     let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
     let mut data = messages_body(Some(true));
     let base = format!("http://{}", provider.address);
@@ -73,6 +73,12 @@ async fn native(fixture: &Harness) -> Response {
     );
     data.insert("api_base".to_owned(), JsonValue::String(base));
     data.insert("api_key".to_owned(), JsonValue::from("sk-provider"));
+    if with_metadata {
+        data.insert(
+            "litellm_metadata".to_owned(),
+            JsonValue::Object(JsonMap::new()),
+        );
+    }
     let response = open(fixture, &data).await;
     assert!(last_request(provider).await.body.contains(MODEL));
     response
@@ -86,7 +92,7 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     let mut fixture = fixture();
     let dispatch = Arc::new(gateway(&fixture.server));
     let (runtime, seen) = streaming(&mut fixture, guarded, dispatch);
-    let response = native(&fixture).await;
+    let response = native(&fixture, true).await;
     assert!(seen.logged().is_empty());
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("message_stop"));
@@ -96,7 +102,7 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].call_id, CALL_ID);
     if guarded {
-        assert_guardrail(&rows[0]);
+        assert_guardrails(&rows[0], &[GUARD]);
         assert_eq!(runtime.messages_worker.stats().accepted, 0);
         assert_eq!(runtime.worker.stats().accepted, 1);
     } else {
@@ -105,8 +111,7 @@ async fn stream_deferred_success_at_eof(#[case] guarded: bool) {
     }
 }
 
-#[tokio::test]
-async fn stream_deferred_guardrail_error_keeps_record() {
+async fn guardrail_error(first: Option<&'static str>, with_metadata: bool) -> Logged {
     let mut fixture = fixture();
     let dispatch = Arc::new(gateway(&fixture.server));
     let (runtime, seen) = streaming(&mut fixture, false, dispatch);
@@ -114,8 +119,13 @@ async fn stream_deferred_guardrail_error_keeps_record() {
         status: 403,
         detail: "blocked at EOF".to_owned(),
     };
-    install_guard(&fixture.server, &runtime, &seen, Some(failure));
-    let response = native(&fixture).await;
+    let mut guards = Vec::new();
+    if let Some(name) = first {
+        guards.push((name, None));
+    }
+    guards.push((GUARD, Some(failure)));
+    install_guards(&fixture.server, &runtime, &seen, guards);
+    let response = native(&fixture, with_metadata).await;
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body = str::from_utf8(&bytes).unwrap();
     assert!(body.contains("message_stop"), "{body}");
@@ -124,9 +134,24 @@ async fn stream_deferred_guardrail_error_keeps_record() {
     runtime.stop_workers().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
     assert_eq!(runtime.worker.stats().accepted, 1);
-    let rows = seen.logged();
+    let mut rows = seen.logged();
     assert_eq!(rows.len(), 1);
-    assert_guardrail(&rows[0]);
+    rows.pop().unwrap()
+}
+
+#[tokio::test]
+async fn stream_deferred_guardrail_error_keeps_record() {
+    let row = guardrail_error(None, true).await;
+    assert_guardrails(&row, &[GUARD]);
+}
+
+#[rstest]
+#[case::missing_bucket(false)]
+#[case::litellm_metadata(true)]
+#[tokio::test]
+async fn stream_deferred_second_guardrail_error_keeps_both_records(#[case] with_metadata: bool) {
+    let row = guardrail_error(Some("first"), with_metadata).await;
+    assert_guardrails(&row, &["first", GUARD]);
 }
 
 #[rstest]
@@ -137,7 +162,7 @@ async fn stream_deferred_disconnect_bills_immediately(#[case] guarded: bool) {
     let mut fixture = fixture();
     let dispatch = Arc::new(gateway(&fixture.server));
     let (runtime, seen) = streaming(&mut fixture, guarded, dispatch);
-    let response = native(&fixture).await;
+    let response = native(&fixture, false).await;
     let stashes = &fixture.server.shared.proxy_logging.dynamic_stashes;
     let _slot = stashes.claim(Some(CALL_ID));
     assert!(!stashes.is_empty());
@@ -233,7 +258,7 @@ async fn stream_deferred_cached_replay() {
     assert_eq!(runtime.worker.stats().accepted, 1);
     let rows = seen.logged();
     assert_eq!(rows.len(), 1);
-    assert_guardrail(&rows[0]);
+    assert_guardrails(&rows[0], &[GUARD]);
     assert_eq!(rows[0].cache_hit, Some(true));
 }
 
@@ -250,6 +275,6 @@ async fn stream_deferred_bridge_arms_before_first_poll() {
     let rows = seen.logged();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].call_id, CALL_ID);
-    assert_guardrail(&rows[0]);
+    assert_guardrails(&rows[0], &[GUARD]);
     assert_eq!(rows[0].cache_hit, Some(true));
 }

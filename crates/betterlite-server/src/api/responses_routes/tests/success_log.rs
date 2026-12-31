@@ -24,7 +24,9 @@ use tower::ServiceExt as _;
 
 use super::RESPONSE;
 use super::create_stream_failure_and_security::parse_events;
-use crate::app::inference::stream_generator::native::tests::{assert_guardrail, recording_stream};
+use crate::app::inference::stream_generator::native::tests::{
+    GUARD, assert_guardrails, recording_stream,
+};
 use crate::app::inference::success_logging::tests::recording::{
     Logged, SeenSuccesses, record_successes,
 };
@@ -268,7 +270,7 @@ async fn responses_deferred_log_terminal(#[case] guarded: bool) {
     assert_eq!(fields.get("id"), answered.get("id"));
     if guarded {
         assert_eq!(runtime.worker.stats().accepted, 1);
-        assert_guardrail(&logged[0]);
+        assert_guardrails(&logged[0], &[GUARD]);
     } else {
         assert_eq!(runtime.worker.stats().accepted, 0);
         assert!(logged[0].guardrails.is_empty());
@@ -311,7 +313,7 @@ async fn responses_deferred_log_bridged_chat() {
         fields.get("id"),
         Some(&Json::Text("chatcmpl-log".to_owned()))
     );
-    assert_guardrail(&logged[0]);
+    assert_guardrails(&logged[0], &[GUARD]);
 }
 
 #[tokio::test]

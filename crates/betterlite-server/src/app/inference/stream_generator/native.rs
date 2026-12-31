@@ -19,7 +19,7 @@ use crate::app::inference::chat_stream::logging::{
 };
 use crate::app::inference::success_logging::deferred::StreamSuccess;
 use crate::app::inference::success_logging::write_back::write_back_edits;
-use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
+use crate::guardrails::pipeline_executor::data::{RECORDS_KEY, metadata_key};
 use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
 use crate::passthrough_runtime::cost::slot_costs::SlotCosts;
 use crate::pre_call::route_type::RouteType;
@@ -147,6 +147,12 @@ fn metadata(data: &SharedRequestData, sync_records: bool) -> JsonMap {
     if let Some(GuardrailValue::Object(fields)) = buckets.get_mut("metadata") {
         fields.remove(RECORDS_KEY);
     }
+    // An unused stage list must not mask records already present on the logging object.
+    if let Some(GuardrailValue::Object(fields)) = buckets.get_mut("litellm_metadata")
+        && matches!(fields.get(RECORDS_KEY), Some(GuardrailValue::Array(entries)) if entries.is_empty())
+    {
+        fields.remove(RECORDS_KEY);
+    }
     let mut target = GuardrailLogTarget {
         litellm_params: Some(buckets),
         model_call_params: None,
@@ -159,4 +165,21 @@ fn metadata(data: &SharedRequestData, sync_records: bool) -> JsonMap {
         tracing::warn!(%error, "the native stream's guardrail metadata could not be read");
         JsonMap::new()
     })
+}
+
+// Iterator stages merge appends only when every stage copied the same initial list.
+pub(super) fn prepare_records(data: &mut RequestData) {
+    let key = metadata_key(data);
+    let mut fields = if let Some(GuardrailValue::Object(bucket)) = data.remove(key) {
+        bucket
+    } else {
+        RequestData::new()
+    };
+    let records = match fields.remove(RECORDS_KEY) {
+        Some(GuardrailValue::Array(entries)) => entries,
+        Some(GuardrailValue::Null) | None => Vec::new(),
+        Some(single) => vec![single],
+    };
+    fields.insert(RECORDS_KEY.to_owned(), GuardrailValue::Array(records));
+    data.insert(key.to_owned(), GuardrailValue::Object(fields));
 }

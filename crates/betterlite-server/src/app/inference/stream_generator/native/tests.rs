@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_models::decisions::Json;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
+use rstest::rstest;
 
-use super::{metadata, write_back_edits};
+use super::{JsonMap, metadata, prepare_records, write_back_edits};
 use crate::api::anthropic_messages_routes::tests::support::logging_state;
 use crate::app::inference::success_logging::tests::recording::{
     Logged, SeenSuccesses, record_successes,
@@ -20,7 +22,7 @@ use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, ProxyCallback, pass_through,
 };
-use crate::guardrails::pipeline_executor::data::{RECORDS_KEY, metadata_key};
+use crate::guardrails::pipeline_executor::data::{RECORDS_KEY, append_guardrail_information};
 use crate::guardrails::proxy_stream_wrapper::env::{
     HookStream, ItemStream, IteratorCall, SharedRequestData,
 };
@@ -34,19 +36,22 @@ use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
 use crate::proxy_logging::stream_guardrails::install_stream_parts;
 use crate::state::ServerState;
 
-const GUARD: &str = "end-of-stream";
+pub(crate) const GUARD: &str = "end-of-stream";
 
-pub(crate) fn assert_guardrail(row: &Logged) {
-    assert_eq!(row.guardrails, [GUARD]);
-    let Some(Json::List(records)) = row.litellm_metadata.get(RECORDS_KEY) else {
-        panic!("missing guardrail records in callback metadata");
-    };
-    let [Json::Object(record)] = records.as_slice() else {
-        panic!("expected exactly one callback record, got {records:?}");
-    };
+pub(crate) fn assert_guardrails(row: &Logged, expected: &[&str]) {
+    assert_eq!(row.guardrails, expected);
+    let records = expected
+        .iter()
+        .map(|&name| {
+            Json::Object(IndexMap::from([(
+                "guardrail_name".to_owned(),
+                Json::Text(name.to_owned()),
+            )]))
+        })
+        .collect();
     assert_eq!(
-        record.get("guardrail_name"),
-        Some(&Json::Text(GUARD.to_owned()))
+        row.litellm_metadata.get(RECORDS_KEY),
+        Some(&Json::List(records))
     );
 }
 
@@ -64,7 +69,7 @@ impl ProxyCallback for EndGuard {
     }
 
     fn class_name(&self) -> &'static str {
-        GUARD
+        self.guard.name
     }
 
     fn is_base_logger(&self) -> bool {
@@ -103,24 +108,46 @@ impl ProxyCallback for EndGuard {
             ));
             let record = GuardrailValue::Object(BTreeMap::from([(
                 "guardrail_name".to_owned(),
-                GuardrailValue::Text(GUARD.to_owned()),
+                GuardrailValue::Text(self.guard.name.to_owned()),
             )]));
-            let bucket = if call.request_data.contains_key("messages") {
-                "litellm_metadata"
-            } else {
-                metadata_key(call.request_data)
-            };
-            let metadata = call.request_data.entry(bucket.to_owned())
-                .or_insert_with(|| GuardrailValue::Object(BTreeMap::new()));
-            let GuardrailValue::Object(fields) = metadata else {
-                panic!("expected a metadata bucket");
-            };
-            fields.insert(RECORDS_KEY.to_owned(), GuardrailValue::Array(vec![record]));
+            append_guardrail_information(call.request_data, &[record]);
             if let Some(failure) = self.failure.clone() {
                 yield Err(StreamHookError::Loop(StreamLoopError::Guardrail { source: failure }));
             }
         })
     }
+}
+
+#[rstest]
+#[case::absent("{}", r#"{"metadata":{"standard_logging_guardrail_information":[]}}"#)]
+#[case::null_bucket(
+    r#"{"litellm_metadata":null}"#,
+    r#"{"litellm_metadata":{"standard_logging_guardrail_information":[]}}"#
+)]
+#[case::null_records(
+    r#"{"metadata":{"standard_logging_guardrail_information":null}}"#,
+    r#"{"metadata":{"standard_logging_guardrail_information":[]}}"#
+)]
+#[case::single(
+    r#"{"metadata":{"standard_logging_guardrail_information":{"guardrail_name":"early"}}}"#,
+    r#"{"metadata":{"standard_logging_guardrail_information":[{"guardrail_name":"early"}]}}"#
+)]
+fn stage_records_start_with_the_selected_bucket(#[case] input: &str, #[case] expected: &str) {
+    let mut data = serde_json::from_str(input).unwrap();
+    prepare_records(&mut data);
+    assert_eq!(data, serde_json::from_str::<RequestData>(expected).unwrap());
+}
+
+#[test]
+fn empty_stage_list_does_not_override_logged_metadata() {
+    let input = r#"{"metadata":{"tag":"keep"},"litellm_metadata":{}}"#;
+    let mut fields = serde_json::from_str(input).unwrap();
+    prepare_records(&mut fields);
+    let data = SharedRequestData(Arc::new(Mutex::new(fields)));
+    assert_eq!(
+        metadata(&data, true),
+        serde_json::from_str::<JsonMap>(input).unwrap()
+    );
 }
 
 #[test]
@@ -135,9 +162,12 @@ fn metadata_sync_keeps_distinct_records_in_both_maps() {
     )
     .unwrap();
     let state = Mutex::new(initial);
-    let fields = serde_json::from_str(
+    let mut fields: RequestData = serde_json::from_str(
         r#"{"metadata":{"standard_logging_guardrail_information":["ignored"]},"litellm_metadata":{"standard_logging_guardrail_information":["shared","last","last"]}}"#,
     ).unwrap();
+    let original = fields.clone();
+    prepare_records(&mut fields);
+    assert_eq!(fields, original);
     let data = SharedRequestData(Arc::new(Mutex::new(fields)));
     let before = metadata(&data, false);
     let after = metadata(&data, true);
@@ -169,26 +199,29 @@ pub(crate) fn recording_stream(
     record_successes(server, &seen);
     let runtime = shared_runtime(server).unwrap();
     if guarded {
-        install_guard(server, &runtime, &seen, None);
+        install_guards(server, &runtime, &seen, vec![(GUARD, None)]);
     }
     (runtime, seen)
 }
 
-pub(crate) fn install_guard(
+pub(crate) fn install_guards(
     server: &ServerState,
     runtime: &Arc<PassThroughRuntime>,
     seen: &Arc<SeenSuccesses>,
-    failure: Option<GuardrailFailure>,
+    guards: Vec<(&'static str, Option<GuardrailFailure>)>,
 ) {
     let proxy = &server.shared.proxy_logging;
-    let mode = LitellmParamsMode::One("post_call".to_owned());
-    let bases = FakeBases(BTreeMap::from([(GUARD, Some(mode))]));
-    install_stream_parts(proxy, installed_parts(&hook_execution(bases))).unwrap();
-    let callback = EndGuard {
-        guard: FakeGuard::new(GUARD, Gate::Run(true)),
-        seen: Arc::clone(seen),
-        runtime: Arc::clone(runtime),
-        failure,
-    };
-    add_guardrail_callbacks(proxy, Arc::new(Listed(vec![Arc::new(callback)])));
+    let mut bases = BTreeMap::new();
+    let mut callbacks: Vec<Arc<dyn ProxyCallback>> = Vec::new();
+    for (name, failure) in guards {
+        bases.insert(name, Some(LitellmParamsMode::One("post_call".to_owned())));
+        callbacks.push(Arc::new(EndGuard {
+            guard: FakeGuard::new(name, Gate::Run(true)),
+            seen: Arc::clone(seen),
+            runtime: Arc::clone(runtime),
+            failure,
+        }));
+    }
+    install_stream_parts(proxy, installed_parts(&hook_execution(FakeBases(bases)))).unwrap();
+    add_guardrail_callbacks(proxy, Arc::new(Listed(callbacks)));
 }
