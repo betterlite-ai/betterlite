@@ -1,7 +1,7 @@
 use super::{JsonValue, json};
 use super::{
     McpLlmTools, McpState, Record, RecordingProxyHooks, UserAPIKeyAuth, boot, caller,
-    install_hooks_service, post_gateway, proxy_logging, shutdown,
+    gateway_reply, install_hooks_service, post_gateway, proxy_logging, shutdown,
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use async_trait::async_trait;
@@ -364,13 +364,8 @@ fn delegated_key() -> UserAPIKeyAuth {
 
 async fn attributed_call(state: &Arc<super::ServerState>, data: &JsonValue) {
     use crate::{auth_context::key_context, routes::tests::router};
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::Request,
-    };
+    use axum::{Router, body::Body, http::Request};
     use betterlite_auth::auth_key_lookup::KeyLookupOutcome;
-    use tower::ServiceExt as _;
     let auth = key_context(&KeyLookupOutcome {
         auth: delegated_key(),
         hashed_token: safe_hash_api_key("sk-sensitive"),
@@ -380,11 +375,7 @@ async fn attributed_call(state: &Arc<super::ServerState>, data: &JsonValue) {
         .header("content-type", "application/json")
         .body(Body::from(data.to_string()))
         .unwrap();
-    let response = router(Arc::clone(state), Router::new(), Router::new())
-        .oneshot(request)
-        .await
-        .unwrap();
-    let status = response.status();
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(status.is_success(), "{body:?}");
+    let app = router(Arc::clone(state), Router::new(), Router::new());
+    let (head, body) = gateway_reply(app, request).await;
+    assert!(head.status.is_success(), "{body}");
 }

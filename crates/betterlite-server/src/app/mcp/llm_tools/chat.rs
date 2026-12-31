@@ -292,3 +292,5 @@ fn stream_error(error: &dyn Display) -> HttpError {
     tracing::warn!(%error, "MCP stream stopped");
     HttpError::Timeout
 }
+
+mod tests;

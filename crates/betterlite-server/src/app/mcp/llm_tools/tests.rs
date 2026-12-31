@@ -44,7 +44,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{Request, StatusCode, response::Parts},
     response::IntoResponse as _,
     routing::post,
 };
@@ -422,6 +422,7 @@ async fn chat_auto_streams() {
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");
     assert!(body.contains("finished"));
     assert_eq!(events.next_back().map(str::trim), Some("[DONE]"));
+    assert!(events.all(|event| !event.contains("mcp_list_tools")));
     assert_eq!(body.matches("data: [DONE]").count(), 1);
     assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
 }
@@ -487,15 +488,27 @@ async fn selection_waits_for_registry() {
     shutdown(&state, &mut tasks).await;
 }
 
+async fn gateway_reply(app: Router, request: Request<Body>) -> (Parts, String) {
+    timeout(Duration::from_secs(30), async {
+        let response = app.oneshot(request).await.unwrap();
+        let (head, stream) = response.into_parts();
+        let bytes = to_bytes(stream, 0x0010_0000).await.unwrap();
+        (head, String::from_utf8(bytes.to_vec()).unwrap())
+    })
+    .await
+    .unwrap()
+}
+
 async fn post_gateway(app: Router, path: &str, data: &JsonValue) -> (StatusCode, String) {
     let request = Request::post(path)
         .header("authorization", "Bearer sk-master")
         .header("content-type", "application/json")
         .body(Body::from(data.to_string()))
         .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    if path.ends_with("chat/completions") && status == StatusCode::OK && data["stream"].is_boolean()
+    let (head, body) = gateway_reply(app, request).await;
+    if path.ends_with("chat/completions")
+        && head.status == StatusCode::OK
+        && data["stream"].is_boolean()
     {
         let expected = if data["stream"] == true || data["tools"][0]["require_approval"] != "never"
         {
@@ -503,19 +516,9 @@ async fn post_gateway(app: Router, path: &str, data: &JsonValue) -> (StatusCode,
         } else {
             "16"
         };
-        assert_eq!(
-            response.headers()["x-ratelimit-remaining-requests"],
-            expected
-        );
+        assert_eq!(head.headers["x-ratelimit-remaining-requests"], expected);
     }
-    let body = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    (status, body)
+    (head.status, body)
 }
 
 async fn manual(
