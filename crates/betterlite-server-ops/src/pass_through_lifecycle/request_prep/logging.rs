@@ -8,18 +8,31 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
+use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
+use betterlite_logging::passthrough_stream_lifecycle::ports::{
+    StreamJobKind, StreamLoggingJob, StreamLoggingQueue,
+};
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
+use betterlite_logging::reservation_binding::ReservationBinder;
+use betterlite_logging::worker::{Admission, Rejection};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset, Utc};
 use http::header::HeaderMap;
 use indexmap::IndexMap;
+use thiserror::Error;
+use tokio::sync::oneshot;
 
 use super::errors::{LoggingFailure, PassThroughError};
 use super::steps::to_request_data;
+use betterlite_server_passthrough::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
+use betterlite_server_passthrough::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
+use betterlite_server_passthrough::pass_through_logging::success_completion::exchange::UpstreamExchange;
+use betterlite_server_passthrough::pass_through_logging::success_completion::state::PassThroughRequestState;
 use betterlite_server_passthrough::passthrough::callbacks::TeamCallbackWiring;
 
 pub const PASS_THROUGH_FUNCTION_ID: &str = "1245";
@@ -82,15 +95,25 @@ pub(super) fn update_logging_environment(
     litellm_params: &RequestData,
     call_id: &str,
 ) -> Result<(), PassThroughError> {
+    let update = CallUpdate {
+        model: Some(model.to_owned()),
+        user: Some(UNKNOWN_USER.to_owned()),
+        optional_params: IndexMap::new(),
+        additional_params: IndexMap::new(),
+    };
+    update_environment(logging, &update, litellm_params, call_id)
+}
+
+// update_environment_variables with the call's own model and user, then the call id the success handlers read
+pub fn update_environment(
+    logging: &PassThroughLoggingObject,
+    update: &CallUpdate,
+    litellm_params: &RequestData,
+    call_id: &str,
+) -> Result<(), PassThroughError> {
     let mut failure = None;
     logging.object.edit(&mut |state| {
-        let update = CallUpdate {
-            model: Some(model.to_owned()),
-            user: Some(UNKNOWN_USER.to_owned()),
-            optional_params: IndexMap::new(),
-            additional_params: IndexMap::new(),
-        };
-        if let Err(error) = update_environment_variables(state, litellm_params, update) {
+        if let Err(error) = update_environment_variables(state, litellm_params, update.clone()) {
             failure = Some(error);
         }
         state
@@ -183,4 +206,47 @@ fn logged_headers(headers: &HeaderMap) -> IndexMap<String, Json> {
         logged.insert(name.as_str().to_owned(), Json::Text(text));
     }
     logged
+}
+
+// pass_through_async_success_handler's arguments, owned so the queued job can outlive the reply
+pub struct SuccessJob {
+    pub completion: Arc<PassThroughSuccessCompletion>,
+    pub logging_obj: Arc<StreamLoggingObject>,
+    pub call_log: LoggingState,
+    pub exchange: UpstreamExchange,
+    pub response_body: Option<PassThroughResponseBody>,
+    pub url_route: String,
+    pub start_time: DateTime<FixedOffset>,
+    pub end_time: DateTime<FixedOffset>,
+    pub request_body: JsonMap,
+    pub custom_llm_provider: Option<String>,
+    pub state: PassThroughRequestState,
+    pub kwargs: PassThroughLoggingKwargs,
+}
+
+#[derive(Debug, Error)]
+pub enum SuccessQueueError {
+    #[error("the logging worker refused the success job: {0:?}")]
+    Rejected(Rejection),
+    #[error("the queued success job stopped before reservation binding")]
+    Unbound,
+}
+
+// GLOBAL_LOGGING_WORKER.ensure_initialized_and_enqueue followed by the reservation bind
+pub fn submit_success(
+    job: SuccessJob,
+    worker: &dyn StreamLoggingQueue,
+    binder: &dyn ReservationBinder,
+) -> Result<(), SuccessQueueError> {
+    let logging_obj = Arc::clone(&job.logging_obj);
+    let (release, wait) = oneshot::channel();
+    let admission = worker.submit(StreamLoggingJob {
+        kind: StreamJobKind::Success,
+        work: job.work(wait),
+    });
+    if let Admission::Rejected(reason) = admission {
+        return Err(SuccessQueueError::Rejected(reason));
+    }
+    logging_obj.edit(&mut |state| binder.bind(&mut state.litellm_params));
+    release.send(()).map_err(|()| SuccessQueueError::Unbound)
 }
