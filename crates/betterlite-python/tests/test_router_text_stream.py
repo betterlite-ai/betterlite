@@ -554,7 +554,7 @@ async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -
     return await final_usage(require_text_stream(answer))
 
 
-def test_text_stream_rates_follow_set_model_list() -> None:
+def test_stream_rerated_deployment() -> None:
     with closing(text.TextServer()) as server:
         server.RequestHandlerClass = AdjustedUsageHandler
         usage = asyncio.run(updated_usage(server))
