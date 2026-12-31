@@ -247,6 +247,41 @@ async fn stream_recovers_and_logs_the_failed_attempt_once(
     assert_eq!(test.hooks.calls().failures, 0);
 }
 
+const POLICY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","code":"content_policy_violation","message":"unsafe request"}}"#;
+
+#[rstest]
+#[case::held_lifecycle(CUT, false)]
+#[case::after_output(TEXT_DELTA, true)]
+#[tokio::test]
+async fn stream_policy_failure_resumes_the_policy_chain(
+    #[case] first: &str,
+    #[case] continued: bool,
+) {
+    let data = format!("data: {first}\n\ndata: {POLICY}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let backup = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
+    let config = router_config(
+        primary.address,
+        Some(backup.address),
+        "num_retries: 0, content_policy_fallbacks: [{primary: [backup]}]",
+    );
+    let response = streamed(state_for(&config)).await;
+    if !continued {
+        assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+        assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
+    }
+    let body = content(response).await;
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(!body.contains("discarded"));
+    assert!(!body.contains("unsafe request"));
+    assert_eq!(body.contains("response.output_text.delta"), continued);
+    primary.finish().unwrap();
+    let request = backup.finish().unwrap();
+    assert!(request.head.contains("Bearer sk-backup"));
+    assert_eq!(request.body.contains("interrupted mid-stream"), continued);
+}
+
 #[tokio::test]
 async fn stream_forwards_a_complete_backup_response() {
     let primary = serve(reply("200 OK", &[SSE], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
