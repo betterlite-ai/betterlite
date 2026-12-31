@@ -86,6 +86,8 @@ pub(super) fn section_settings(case: &Case, env: &BTreeMap<String, String>) -> S
         headers: None,
         openrouter_key: nonempty(case.globals.openrouter_key.as_ref()).map(SecretString::from),
         environment: Environment {
+            edenai_api_key: secret("EDENAI_API_KEY"),
+            edenai_api_base: env.get("EDENAI_API_BASE").cloned(),
             openrouter_api_base: env.get("OPENROUTER_API_BASE").cloned(),
             openrouter_api_key: secret("OPENROUTER_API_KEY"),
             or_api_key: secret("OR_API_KEY"),

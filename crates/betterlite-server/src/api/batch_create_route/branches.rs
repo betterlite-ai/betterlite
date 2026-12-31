@@ -18,6 +18,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
+use secrecy::SecretString;
 
 use super::Call;
 use super::failure::{detail_error, raised, route_error, router_error, support_error};
@@ -174,20 +175,19 @@ async fn by_model(
 // scenario 3: the provider's own environment credentials, after the team's provider credentials
 async fn by_provider(
     call: &Call<'_>,
-    mut data: JsonObject,
+    data: JsonObject,
     requested: Option<&str>,
     provider: &str,
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
-    route
-        .access
-        .apply_team(&mut data, call.principal, provider)?;
     let message = format!(
         "No such File object: {}",
         text_of(&data, "input_file_id").unwrap_or_default()
     );
-    route.access.unservable(&data, requested, &message)?;
-    create_direct(call, &data, provider).await
+    let access = &route.access;
+    let args = access.provider_args(call.principal, provider, data)?;
+    access.unservable(args.key.as_ref(), requested, &message)?;
+    create_direct(call, &args.fields, provider, args.key).await
 }
 
 // prepare_data_with_credentials, then acreate_batch(custom_llm_provider=credentials["custom_llm_provider"], **data)
@@ -199,15 +199,17 @@ async fn create_with(
     let provider =
         text_of(credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
     let _snapshot = prepare_data_with_credentials(&mut data, credentials, None, false);
-    create_direct(call, &data, &provider).await
+    create_direct(call, &data, &provider, None).await
 }
 
 async fn create_direct(
     call: &Call<'_>,
     data: &JsonObject,
     provider: &str,
+    key: Option<SecretString>,
 ) -> Result<BatchObject, TuningError> {
-    Box::pin(call.route.provider.create(data, provider, call.resolution))
+    let service = &call.route.provider;
+    Box::pin(service.create(data, provider, call.resolution, key))
         .await
         .map_err(|error| raised(&error, Some(error.status())))
 }

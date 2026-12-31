@@ -1,3 +1,4 @@
+use betterlite_openai::edenai_common::EdenAiEnv;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -18,6 +19,8 @@ pub struct DispatchSettings<'settings> {
     pub api_base: Option<&'settings str>,
     pub api_key: Option<&'settings SecretString>,
     pub headers: Option<&'settings BTreeMap<String, String>>,
+    pub edenai_api_key: Option<&'settings SecretString>,
+    pub edenai_api_base: Option<&'settings str>,
     pub openrouter_key: Option<&'settings SecretString>,
     pub openrouter_api_base: Option<&'settings str>,
     pub openrouter_api_key: Option<&'settings SecretString>,
@@ -38,6 +41,8 @@ impl<'settings> From<&'settings SectionSettings> for DispatchSettings<'settings>
             api_base: settings.api_base.as_deref(),
             api_key: settings.api_key.as_ref(),
             headers: settings.headers.as_ref(),
+            edenai_api_key: environment.edenai_api_key.as_ref(),
+            edenai_api_base: environment.edenai_api_base.as_deref(),
             openrouter_key: settings.openrouter_key.as_ref(),
             openrouter_api_base: environment.openrouter_api_base.as_deref(),
             openrouter_api_key: environment.openrouter_api_key.as_ref(),
@@ -49,6 +54,16 @@ impl<'settings> From<&'settings SectionSettings> for DispatchSettings<'settings>
             vercel_oidc_token: environment.vercel_oidc_token.as_ref(),
             vercel_site_url: environment.vercel_site_url.as_deref(),
             vercel_app_name: environment.vercel_app_name.as_deref(),
+        }
+    }
+}
+
+impl From<DispatchSettings<'_>> for EdenAiEnv {
+    fn from(settings: DispatchSettings<'_>) -> Self {
+        Self {
+            api_key: settings.edenai_api_key.cloned(),
+            api_base: settings.edenai_api_base.map(str::to_owned),
+            global_api_key: settings.api_key.cloned(),
         }
     }
 }

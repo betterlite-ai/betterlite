@@ -25,6 +25,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::config_source::eden_request;
 use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
 use super::runway_config::separate_versions;
 use super::{MINIMAX_CONNECTION, retry_error, retry_submission};
@@ -119,6 +120,7 @@ where
         operation: SpeechOperation<'_>,
     ) -> Result<BinaryContent, SpeechCallError> {
         let request = match operation.provider.as_str() {
+            "edenai" => eden_request(&operation, self.settings, self.secrets).await?,
             "minimax" => return minimax::send(self, &operation).await,
             "runwayml" => return runway::send(self, operation).await,
             "elevenlabs" => {
@@ -147,14 +149,11 @@ where
                 });
             }
         };
-        let reply = self
-            .transport
-            .send(request)
-            .await
-            .map_err(|source| SpeechCallError::Sdk {
-                class: "APIConnectionError",
-                message: source.to_string(),
-            })?;
+        let sent = self.transport.send(request).await;
+        let reply = sent.map_err(|source| SpeechCallError::Sdk {
+            class: "APIConnectionError",
+            message: source.to_string(),
+        })?;
         transport::content(reply).await
     }
 }
@@ -210,7 +209,7 @@ fn body_error(error: SpeechError) -> SpeechCallError {
     }
 }
 
-fn json_request(
+pub(super) fn json_request(
     timeout: f64,
     url: &str,
     headers: HeaderMap,
@@ -222,7 +221,7 @@ fn json_request(
     transport::request(timeout, url, headers, RequestBody::Json(payload))
 }
 
-fn extra_headers(extra: Option<&Object>) -> Result<HeaderMap, SpeechCallError> {
+pub(super) fn extra_headers(extra: Option<&Object>) -> Result<HeaderMap, SpeechCallError> {
     let fields = extra.into_iter().flatten().map(|(name, value)| {
         let text = value.as_str().ok_or_else(|| SpeechCallError::Sdk {
             class: "ValueError",
@@ -250,7 +249,7 @@ pub fn check_extra_headers(headers: &IndexMap<String, String>) -> Result<(), Spe
     Ok(())
 }
 
-fn call_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {
+pub(super) fn call_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {
     operation
         .api_key
         .as_ref()
@@ -259,7 +258,7 @@ fn call_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {
         .or_else(|| elevenlabs::explicit_key(operation))
 }
 
-fn call_base<'call>(operation: &'call SpeechOperation<'_>) -> Option<&'call str> {
+pub(super) fn call_base<'call>(operation: &'call SpeechOperation<'_>) -> Option<&'call str> {
     operation
         .api_base
         .as_deref()
@@ -273,7 +272,7 @@ fn call_base<'call>(operation: &'call SpeechOperation<'_>) -> Option<&'call str>
         })
 }
 
-const fn provider_error(status: u16, message: String) -> SpeechCallError {
+pub(super) const fn provider_error(status: u16, message: String) -> SpeechCallError {
     SpeechCallError::Provider {
         status,
         message,

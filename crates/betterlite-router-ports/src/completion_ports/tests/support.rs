@@ -457,6 +457,7 @@ pub(crate) fn cooled_walk(
             access: None,
             budget: None,
             services,
+            observers: Vec::new(),
         }),
     }
 }
