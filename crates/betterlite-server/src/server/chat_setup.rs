@@ -102,7 +102,7 @@ fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSet
     mock_settings(&indexed, deployments)
 }
 
-fn custom_providers(config: &Config) -> BTreeSet<String> {
+pub(crate) fn custom_providers(config: &Config) -> BTreeSet<String> {
     config
         .sections
         .proxy_custom_dispatch

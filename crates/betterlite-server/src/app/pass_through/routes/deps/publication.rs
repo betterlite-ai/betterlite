@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::config::{FileEndpoints, file_endpoints};
-use super::resolution::check_files;
+use super::resolution::{check_files, resolve};
 use super::writes::{Snapshot, Writer};
 use crate::audit_events::enums::AuditAction;
 use crate::config_fields::error::ConfigFieldError;
@@ -62,18 +62,17 @@ async fn install(writer: &Writer, snapshot: &Snapshot) -> Result<(), ConfigField
     let files = FileEndpoints {
         entries: file_endpoints(&shared.proxy_config),
     };
-    let (staged, visible) = writer
-        .resolve(move |secrets, env| {
-            let staged = SharedPassThroughRoutes::default();
-            let visible = beside_file(&input.endpoints, &files, &env)?;
-            let install = initialize(&input, &staged, &files, &secrets, &env);
-            Handle::current().block_on(install).map_err(|error| {
-                tracing::error!(%error, "could not install committed pass-through routes");
-                ConfigFieldError::Internal
-            })?;
-            Ok((staged, visible))
-        })
-        .await?;
+    let (staged, visible) = resolve(writer, move |secrets, env| {
+        let staged = SharedPassThroughRoutes::default();
+        let visible = beside_file(&input.endpoints, &files, &env)?;
+        let install = initialize(&input, &staged, &files, &secrets, &env);
+        Handle::current().block_on(install).map_err(|error| {
+            tracing::error!(%error, "could not install committed pass-through routes");
+            ConfigFieldError::Internal
+        })?;
+        Ok((staged, visible))
+    })
+    .await?;
     let mut live = sync.live_config.lock().await;
     if writer.applied.load(Ordering::Acquire) >= snapshot.version {
         return Ok(());
