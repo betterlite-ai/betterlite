@@ -7,6 +7,7 @@ use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
+use super::http::HttpMode;
 use super::queue::{ClientQueue, QueueItem};
 use super::registry::{Slot, StreamRegistry};
 use super::retention::RetentionBudget;
@@ -39,6 +40,7 @@ pub(super) struct Pump<S, F> {
     pub(super) budget: RetentionBudget,
     pub(super) saw_terminal: bool,
     pub(super) drain: Option<Slot>,
+    pub(super) http: Option<HttpMode>,
 }
 
 impl<S, F> Pump<S, F>
@@ -89,6 +91,13 @@ where
         E: Send + Sync,
     {
         self.logging.record_first_chunk();
+        let chunk = match (&mut self.http, chunk) {
+            (Some(http), SseChunk::Bytes(bytes)) => {
+                http.retain(&mut self.budget, &mut self.collected, &bytes);
+                return self.deliver(bytes, queue, registry).await;
+            }
+            (_, other) => other,
+        };
         let decoded = match Self::decode(&chunk, &self.boundaries) {
             Ok(decoded) => decoded,
             Err(failure) => return self.limit_reached(queue, failure).await,
@@ -113,6 +122,15 @@ where
             return self.limit_reached(queue, failure).await;
         }
         self.collected.push(encoded.clone());
+        self.deliver(encoded, queue, registry).await
+    }
+
+    async fn deliver<E: Send + Sync>(
+        &mut self,
+        encoded: Vec<u8>,
+        queue: &ClientQueue<E>,
+        registry: &Arc<StreamRegistry>,
+    ) -> Step {
         if queue.client_detached.load(Ordering::SeqCst) {
             return self.detached_chunk(registry);
         }
@@ -161,6 +179,11 @@ where
     {
         if queue.client_detached.load(Ordering::SeqCst) {
             self.bill(true);
+            return;
+        }
+        if self.http.is_some() {
+            queue.flush().await;
+            self.bill(queue.client_detached.load(Ordering::SeqCst));
             return;
         }
         if !self.saw_terminal
@@ -227,6 +250,13 @@ where
     }
 
     fn bill(&mut self, teardown: bool) {
+        if self
+            .http
+            .as_ref()
+            .is_some_and(|http| http.superseded.load(Ordering::Acquire))
+        {
+            return;
+        }
         let collected = take(&mut self.collected);
         let _logged = self.logging.bill_collected_chunks(collected, teardown);
     }

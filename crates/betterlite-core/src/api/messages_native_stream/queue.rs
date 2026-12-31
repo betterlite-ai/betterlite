@@ -2,11 +2,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::Notify;
+use futures_util::future::select;
+use tokio::sync::{Notify, oneshot};
 
 pub(super) enum QueueItem<E> {
     Chunk(Vec<u8>),
     End,
+    Flush(oneshot::Sender<()>),
     Failed(Arc<E>),
 }
 
@@ -90,6 +92,17 @@ impl<E> ClientQueue<E> {
         state.items.push_back(item);
         drop(state);
         Ok(())
+    }
+
+    // A provider can finish while the router is still deciding whether to replace the last chunk.
+    pub(super) async fn flush(&self)
+    where
+        E: Send + Sync,
+    {
+        let (ready, consumed) = oneshot::channel();
+        if self.enqueue(QueueItem::Flush(ready)).await {
+            let _settled = select(consumed, Box::pin(self.wait_detached())).await;
+        }
     }
 
     pub(super) async fn wait_detached(&self)

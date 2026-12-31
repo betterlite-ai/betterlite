@@ -1,0 +1,75 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
+
+use super::registry::StreamRegistry;
+use super::retention::RetentionBudget;
+use super::{
+    MessagesChunkSource, RelayHandle, RelayLimits, StreamFailureLogging, relay_pump, spawn_relay,
+};
+use crate::api::api_boundaries::ApiLimits;
+use crate::api::messages_stream_logging::MessagesStreamLogging;
+use crate::api::messages_stream_logging::seams::{ReportedFailure, StreamSeams};
+
+// HTTP reads can split an event anywhere. The gateway's generator owns framing and its own wire limits.
+pub struct HttpRelay<S, F> {
+    pub logging: MessagesStreamLogging<S>,
+    pub failure_logging: Arc<F>,
+    pub request_body: IndexMap<String, Json>,
+    pub boundaries: ApiLimits,
+    pub limits: RelayLimits,
+    pub registry: Arc<StreamRegistry>,
+    pub superseded: Arc<AtomicBool>,
+    pub tasks: TaskTracker,
+}
+
+impl<S: StreamSeams + 'static, F: StreamFailureLogging + 'static> HttpRelay<S, F> {
+    pub fn start<P>(self, stream: P) -> RelayHandle<S, P::Error>
+    where
+        P: MessagesChunkSource + Send + 'static,
+        P::Error: Clone + Send + Sync + 'static,
+        ReportedFailure: From<P::Error>,
+    {
+        let mut pump = relay_pump(
+            self.logging,
+            self.failure_logging,
+            self.request_body,
+            self.boundaries,
+            self.limits,
+        );
+        pump.http = Some(HttpMode {
+            superseded: self.superseded,
+            tasks: self.tasks,
+            truncated: false,
+        });
+        spawn_relay(stream, pump, self.limits, self.registry, None)
+    }
+}
+
+pub(super) struct HttpMode {
+    pub(super) superseded: Arc<AtomicBool>,
+    pub(super) tasks: TaskTracker,
+    truncated: bool,
+}
+
+impl HttpMode {
+    pub(super) fn retain(
+        &mut self,
+        budget: &mut RetentionBudget,
+        chunks: &mut Vec<Vec<u8>>,
+        bytes: &[u8],
+    ) {
+        if self.truncated {
+            return;
+        }
+        if let Err(error) = budget.accept(bytes.len()) {
+            tracing::warn!(%error, chunks = budget.chunks, bytes = budget.bytes, "only the retained prefix of the messages stream will be logged");
+            self.truncated = true;
+            return;
+        }
+        chunks.push(bytes.to_vec());
+    }
+}
