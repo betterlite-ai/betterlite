@@ -53,23 +53,18 @@ fn object(value: JsonValue) -> JsonObject {
     serde_json::from_value(value).unwrap()
 }
 
-fn sent(method: &str, content_type: &str, body: &str) -> Request {
-    Request::builder()
+// The auth stage can buffer a body even when the transport body is empty.
+fn body_request(method: &str, content_type: &str, body: &str, auth_read: Option<&str>) -> Request {
+    let path = "/milvus/v2/vectordb/entities/search";
+    let mut request = Request::builder()
         .method(method)
-        .uri("/milvus/v2/vectordb/entities/search")
-        .header("content-type", content_type)
-        .header(CONTENT_LENGTH, body.len())
-        .body(Body::from(body.to_owned()))
-        .unwrap()
-}
-
-// auth_read is the body the auth stage buffered into RequestBodyInput, as it does for LLM API routes
-fn posted(content_type: &str, body: &str, auth_read: Option<&str>) -> Request {
-    let mut request = sent("POST", content_type, body);
+        .uri(path)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_LENGTH, body.len());
     if let Some(read) = auth_read {
-        request.extensions_mut().insert(RequestBodyInput {
-            method: "POST".to_owned(),
-            route_path: "/milvus/v2/vectordb/entities/search".to_owned(),
+        request = request.extension(RequestBodyInput {
+            method: method.to_owned(),
+            route_path: path.to_owned(),
             headers: BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
             query_params: BTreeMap::new(),
             body: read.as_bytes().to_vec(),
@@ -78,7 +73,7 @@ fn posted(content_type: &str, body: &str, auth_read: Option<&str>) -> Request {
             form_fields: None,
         });
     }
-    request
+    request.body(Body::from(body.to_owned())).unwrap()
 }
 
 fn stored() -> StoredBody {
@@ -152,7 +147,7 @@ async fn handler_route_calls_the_factory_and_answers_what_it_raises() {
         is_streaming_request: true,
         custom_llm_provider: Some("azure".to_owned()),
     };
-    let mut request = posted("application/json", "{}", None);
+    let mut request = body_request("POST", "application/json", "{}", None);
     let call = RouteCall {
         request: &mut request,
         response: Response::new(Body::empty()),
@@ -180,7 +175,7 @@ async fn stored_body_reads_a_body_the_auth_stage_left_unbuffered(
     #[case] body: &str,
     #[case] expected: Result<JsonObject, BodyError>,
 ) {
-    let mut request = posted("application/json", body, None);
+    let mut request = body_request("POST", "application/json", body, None);
     assert_eq!(stored().request_body(&mut request).await, expected);
     let left = to_bytes(request.into_body(), usize::MAX).await.unwrap();
     assert_eq!(left, body.as_bytes());
@@ -188,7 +183,12 @@ async fn stored_body_reads_a_body_the_auth_stage_left_unbuffered(
 
 #[tokio::test]
 async fn stored_body_reads_the_body_the_auth_stage_buffered() {
-    let mut request = posted("application/json", "", Some(r#"{"model": "oracle-group"}"#));
+    let mut request = body_request(
+        "POST",
+        "application/json",
+        "",
+        Some(r#"{"model": "oracle-group"}"#),
+    );
     let read = stored().request_body(&mut request).await;
     assert_eq!(read, Ok(object(json!({"model": "oracle-group"}))));
 }
@@ -253,7 +253,7 @@ async fn stored_body_reads_only_what_get_request_body_reads(
     #[case] body: &str,
     #[case] expected: Result<JsonObject, BodyError>,
 ) {
-    let mut request = sent(method, content_type, body);
+    let mut request = body_request(method, content_type, body, None);
     assert_eq!(stored().request_body(&mut request).await, expected);
 }
 
@@ -264,7 +264,7 @@ async fn stored_body_reads_only_what_get_request_body_reads(
 async fn form_lists_survive_the_auth_cache(#[case] buffered: bool) {
     let media = "application/x-www-form-urlencoded";
     let fields = "tag[]=one&tag[]=two&metadata=%7B%7D&collectionName=a&collectionName=b";
-    let mut request = posted(media, fields, buffered.then_some(fields));
+    let mut request = body_request("POST", media, fields, buffered.then_some(fields));
     if let Some(input) = request.extensions_mut().get_mut::<RequestBodyInput>() {
         let cached = object(json!({"tag[]": "two", "metadata": {}, "collectionName": "b"}));
         input.cached_body = Some(ParsedBody::from_client_body(cached));
@@ -279,7 +279,7 @@ async fn form_lists_survive_the_auth_cache(#[case] buffered: bool) {
 async fn azure_keeps_upload_bytes_out_of_the_stream_flag() {
     let media = "multipart/form-data; boundary=example";
     let body = "--example\r\nContent-Disposition: form-data; name=\"stream\"; filename=\"file.bin\"\r\n\r\ntrue\r\n--example--\r\n";
-    let mut request = sent("POST", media, body);
+    let mut request = body_request("POST", media, body, None);
     *request.uri_mut() = "/azure/openai/deployments/oracle-group/audio/transcriptions"
         .parse()
         .unwrap();
@@ -304,7 +304,7 @@ async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(
     } else {
         "collectionName=oracle-index"
     };
-    let mut request = posted(media, original, auth_read.then_some(original));
+    let mut request = body_request("POST", media, original, auth_read.then_some(original));
     let rewritten = object(json!({"collectionName": "provider-index"}));
     stored().set_parsed_body(&mut request, &rewritten);
     let expected = br#"{"collectionName":"provider-index"}"#;
