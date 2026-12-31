@@ -8,13 +8,13 @@ use betterlite_bedrock::aws_endpoints::live_reads::AWS_BEARER_TOKEN_BEDROCK;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json as ModelJson;
+use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
-
-use betterlite_models::model_registration::JsonObject;
 
 use super::super::tests::router_selection::routed;
 use super::super::tests::{config, message, request, serve_once};
@@ -105,20 +105,30 @@ async fn selected_provider_and_vertex_pins_override_the_startup_row() {
 }
 
 #[rstest]
-#[case::primary("vertex_credentials")]
-#[case::alias("vertex_ai_credentials")]
+#[case::primary("vertex_credentials", "{}")]
+#[case::alias("vertex_ai_credentials", "{}")]
+#[case::null_primary("vertex_ai_credentials", r#"{"vertex_credentials":null}"#)]
+#[case::empty_primary("vertex_ai_credentials", r#"{"vertex_credentials":""}"#)]
+#[case::both("vertex_credentials", r#"{"vertex_ai_credentials":"other.json"}"#)]
 #[tokio::test]
-async fn live_vertex_document_takes_precedence_over_global_credentials(#[case] key: &str) {
+async fn live_vertex_document_takes_precedence_over_global_credentials(
+    #[case] key: &str,
+    #[case] other: &str,
+) {
     let mut config = config(
         "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
     );
     config.sections.vertex_credential_sources.credentials =
         Some(ConfiguredCredentials::from_text("global.json".to_owned()).unwrap());
     let state = routed(&config);
-    let params = format!(
-        r#"{{"model":"vertex_ai/gemini-2.5-flash","{key}":{{"type":"service_account","project_id":"live-project","private_key":"test-key","client_email":"counter@example.org"}}}}"#
+    let mut params: JsonObject = serde_json::from_str(other).unwrap();
+    let document = r#"{"type":"service_account","project_id":"live-project","private_key":"test-key","client_email":"counter@example.org"}"#;
+    params.insert(key.to_owned(), serde_json::from_str(document).unwrap());
+    params.insert(
+        "model".to_owned(),
+        ModelJson::Text("vertex_ai/gemini-2.5-flash".to_owned()),
     );
-    add_deployment(&state, serde_json::from_str(&params).unwrap());
+    add_deployment(&state, params);
     let picked = select(&state, "fresh").await.unwrap();
     let (_deployment, choice) = picked.counter(&state).unwrap();
     let Some(ProviderCounter::Vertex(vertex)) = choice.counter else {
@@ -250,19 +260,25 @@ async fn live_gemini_selection_uses_the_deployment_gemini_api_key(
 }
 
 #[rstest]
-#[case::invalid_shape("17")]
-#[case::invalid_header(r#"{"Authorization":true}"#)]
+#[case::invalid_shape("gemini", "gemini_api_key", "17")]
+#[case::invalid_header("gemini", "gemini_api_key", r#"{"Authorization":true}"#)]
+#[case::invalid_document("vertex_ai", "vertex_credentials", "false")]
+#[case::invalid_alias("vertex_ai", "vertex_ai_credentials", "[]")]
 #[tokio::test]
-async fn invalid_gemini_auth_is_rejected_before_counting(#[case] auth: &str) {
+async fn invalid_provider_auth_is_rejected_before_counting(
+    #[case] provider: &str,
+    #[case] field: &str,
+    #[case] auth: &str,
+) {
     let initial = config(
         "model_list:\n  - model_name: initial\n    litellm_params: {model: openai/gpt-4o}\n",
     );
     let state = routed(&initial);
-    let params = format!(r#"{{"model":"gemini/gemini-2.0-flash","gemini_api_key":{auth}}}"#);
+    let params = format!(r#"{{"model":"{provider}/gemini-2.0-flash","{field}":{auth}}}"#);
     add_deployment(&state, serde_json::from_str(&params).unwrap());
     let picked = select(&state, "fresh").await.unwrap();
     let Err(error) = picked.counter(&state) else {
-        panic!("invalid gemini_api_key must not select global credentials");
+        panic!("invalid {field} must not select global credentials");
     };
-    assert!(error.to_string().contains("gemini_api_key"));
+    assert!(error.to_string().contains(field));
 }

@@ -178,23 +178,21 @@ impl Picked {
     }
 
     fn gemini_auth(&self) -> Result<Option<AuthValue>, UtilityRouteError> {
-        match self.litellm_params.get("gemini_api_key") {
-            None | Some(ModelJson::Null) => Ok(None),
-            Some(ModelJson::Text(key)) => Ok(Some(AuthValue::Key(SecretString::from(key.clone())))),
-            Some(ModelJson::Object(fields)) => {
-                let mut headers = Headers::new();
-                for (name, value) in fields {
-                    let ModelJson::Text(text) = value else {
-                        return Err(internal(&"gemini_api_key header values must be strings"));
-                    };
-                    headers.insert(name.clone(), SecretString::from(text.clone()));
-                }
-                Ok(Some(AuthValue::Headers(headers)))
+        let fields = match self.credential("gemini_api_key")? {
+            None => return Ok(None),
+            Some(Credential::Text(key)) => {
+                return Ok(Some(AuthValue::Key(SecretString::from(key))));
             }
-            Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
-                Err(internal(&"gemini_api_key must be a key or header map"))
-            }
+            Some(Credential::Object(fields)) => fields,
+        };
+        let mut headers = Headers::new();
+        for (name, value) in fields {
+            let ModelJson::Text(text) = value else {
+                return Err(internal(&"gemini_api_key header values must be strings"));
+            };
+            headers.insert(name.clone(), SecretString::from(text.clone()));
         }
+        Ok(Some(AuthValue::Headers(headers)))
     }
 
     fn apply_vertex(
@@ -213,31 +211,37 @@ impl Picked {
         if let Some(region) = location {
             settings.location = Some(region.to_owned());
         }
-        if let Some(credentials) = self.vertex_credentials()? {
+        for name in ["vertex_credentials", "vertex_ai_credentials"] {
+            let encoded = match self.credential(name)? {
+                None | Some(Credential::Text("")) => continue,
+                Some(Credential::Text(value)) => value.to_owned(),
+                Some(Credential::Object(document)) => {
+                    serde_json::to_string(document).map_err(|error| internal(&error))?
+                }
+            };
+            let credentials =
+                ConfiguredCredentials::from_text(encoded).map_err(|error| internal(&error))?;
             settings.credentials = Some(credentials);
+            break;
         }
         Ok(())
     }
 
-    fn vertex_credentials(&self) -> Result<Option<ConfiguredCredentials>, UtilityRouteError> {
-        for name in ["vertex_credentials", "vertex_ai_credentials"] {
-            let encoded = match self.litellm_params.get(name) {
-                None | Some(ModelJson::Null) => continue,
-                Some(ModelJson::Text(value)) if value.is_empty() => continue,
-                Some(ModelJson::Text(value)) => value.clone(),
-                Some(document @ ModelJson::Object(_)) => {
-                    serde_json::to_string(document).map_err(|error| internal(&error))?
-                }
-                Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
-                    return Err(internal(&format!("{name} must be a document or string")));
-                }
-            };
-            return ConfiguredCredentials::from_text(encoded)
-                .map(Some)
-                .map_err(|error| internal(&error));
+    fn credential(&self, name: &str) -> Result<Option<Credential<'_>>, UtilityRouteError> {
+        match self.litellm_params.get(name) {
+            None | Some(ModelJson::Null) => Ok(None),
+            Some(ModelJson::Text(text)) => Ok(Some(Credential::Text(text))),
+            Some(ModelJson::Object(fields)) => Ok(Some(Credential::Object(fields))),
+            Some(ModelJson::Bool(_) | ModelJson::Number(_) | ModelJson::List(_)) => {
+                Err(internal(&format!("{name} must be a string or object")))
+            }
         }
-        Ok(None)
     }
+}
+
+enum Credential<'a> {
+    Text(&'a str),
+    Object(&'a JsonObject),
 }
 
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
