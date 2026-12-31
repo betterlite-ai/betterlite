@@ -14,6 +14,7 @@ use super::super::*;
 use super::support::*;
 
 mod missing_target;
+mod preparation;
 mod stale_removal;
 mod trailing_slash;
 
