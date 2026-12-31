@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,12 +12,13 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_core::api::fine_tuning_create::{
     FineTuningCreateDispatch as _, FineTuningCreateTarget, VertexCreateCall,
 };
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::JobStatus;
@@ -28,7 +30,7 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use betterlite_vertex::token_cache::state::TokenState;
-use betterlite_vertex::vertex_fine_tuning::execution::{TuningExecutionError, TuningTransport};
+use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use http::Method;
 use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
@@ -38,6 +40,7 @@ use url::Url;
 
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
 use super::super::provider_error::{masked_content, provider_error, response_headers};
+use super::super::transport::HopClient;
 use super::dispatch::{client, request_header};
 use super::{body_of, data, field, openai_timeout};
 use crate::api::fine_tuning_dispatch::error::{
@@ -115,13 +118,33 @@ struct Regional {
     sent: AtomicBool,
 }
 
-impl TuningTransport for Regional {
-    async fn send(&self, mut request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        assert!(!self.sent.swap(true, Ordering::Relaxed));
-        assert_eq!(request.url.as_str(), TUNING_URL);
+impl Regional {
+    fn new(address: SocketAddr) -> Self {
+        let origin = Url::parse(&format!("http://{address}")).unwrap();
+        Self {
+            origin,
+            sent: AtomicBool::new(false),
+        }
+    }
+}
+
+impl HopClient for Regional {
+    fn body_limit(&self) -> usize {
+        TransportLimits::DEFAULT.body_bytes
+    }
+
+    async fn hop(&self, mut request: OutboundRequest) -> Result<StreamResponse, TransportError> {
+        if self.sent.swap(true, Ordering::Relaxed) {
+            assert_ne!(request.url.as_str(), TUNING_URL);
+        } else {
+            assert_eq!(request.url.as_str(), TUNING_URL);
+        }
         assert_eq!(request.deadline, Duration::from_secs(600));
-        request.url = self.origin.join(request.url.path()).unwrap();
-        TuningTransport::send(&client(), request).await
+        let mut local = self.origin.clone();
+        local.set_path(request.url.path());
+        local.set_query(request.url.query());
+        request.url = local;
+        client().send(request).await
     }
 }
 
@@ -134,10 +157,7 @@ fn fixture(status: &str, body: &str) -> (Regional, Serving) {
         ("x-debug", "two"),
     ];
     let upstream = serve(reply(status, &headers, body), Duration::ZERO).unwrap();
-    let transport = Regional {
-        origin: Url::parse(&format!("http://{}", upstream.address)).unwrap(),
-        sent: AtomicBool::new(false),
-    };
+    let transport = Regional::new(upstream.address);
     (transport, upstream)
 }
 
@@ -503,4 +523,74 @@ fn vertex_masks_every_json_string_before_collecting_fields(
     #[case] expected: &str,
 ) {
     assert_eq!(masked_content(body.as_bytes()), expected.as_bytes());
+}
+
+#[rstest]
+#[case::moved("301 Moved Permanently", "GET")]
+#[case::found("302 Found", "GET")]
+#[case::see_other("303 See Other", "GET")]
+#[case::temporary("307 Temporary Redirect", "POST")]
+#[case::permanent("308 Permanent Redirect", "POST")]
+#[tokio::test]
+async fn vertex_failure_reports_the_final_redirect_request(
+    #[case] status: &str,
+    #[case] method: &str,
+) {
+    let path = "/errors/provider?signature=private-value&retry=1";
+    let upstream = serve_each(vec![
+        reply(status, &[("location", path)], ""),
+        reply("403 Forbidden", &[], "denied"),
+    ])
+    .unwrap();
+    let transport = Regional::new(upstream.address);
+    let error = tuning(Some("vertex-token"))
+        .create(&transport, &vertex_call(None))
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?}").contains("private-value"));
+    let FineTuningDispatchError::Provider {
+        status: 403, wire, ..
+    } = error
+    else {
+        panic!("the provider rejection should survive the redirect");
+    };
+    assert_eq!(wire.method, method);
+    assert_eq!(
+        wire.url,
+        "https://us-central1-aiplatform.googleapis.com/errors/provider?signature=*****&retry=1"
+    );
+    let requests = upstream.finish().unwrap();
+    let [first, last] = requests.as_slice() else {
+        panic!("expected the POST and one redirect");
+    };
+    assert_eq!(last.line, format!("{method} {path} HTTP/1.1"));
+    assert_eq!(
+        request_header(last, "authorization"),
+        Some("Bearer vertex-token")
+    );
+    if method == "GET" {
+        assert!(last.body.is_empty());
+    } else {
+        assert_eq!(last.body, first.body);
+    }
+}
+
+#[rstest]
+#[case::downgrade("http://vertex.test/error", "HTTPS request to HTTP")]
+#[case::userinfo("https://user:pass@vertex.test/error", "user name or password")]
+#[case::scheme("ftp://vertex.test/error", "not http or https")]
+#[tokio::test]
+async fn vertex_forbids_unsafe_redirect_targets(#[case] location: &str, #[case] reason: &str) {
+    let upstream = serve(
+        reply("303 See Other", &[("location", location)], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let transport = Regional::new(upstream.address);
+    let error = tuning(Some("vertex-token"))
+        .create(&transport, &vertex_call(None))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(reason), "{error}");
+    upstream.finish().unwrap();
 }

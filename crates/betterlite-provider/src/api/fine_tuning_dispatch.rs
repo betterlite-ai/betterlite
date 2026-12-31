@@ -5,4 +5,5 @@ pub mod provider_error;
 mod requests;
 pub mod send;
 mod tests;
+mod transport;
 pub mod vertex;

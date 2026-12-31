@@ -17,6 +17,8 @@ use betterlite_core::api::resource_sdk_settings::timeout::TimeoutError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::fine_tuning_dispatch::error::{
     FineTuningDispatchError, ResponseOrigin, WireResponse,
@@ -339,6 +341,10 @@ fn vertex_503_rebuilds_the_python_exception_with_its_response(
     #[case] status: u16,
     #[case] text: &str,
 ) {
+    run_python(REBUILD, (status, text));
+}
+
+fn run_python(script: &CStr, fixture: (u16, &str)) {
     let packages = oracle_packages();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     Python::initialize();
@@ -348,9 +354,65 @@ fn vertex_503_rebuilds_the_python_exception_with_its_response(
         let trigger = wrap_pyfunction!(fail, py).unwrap();
         let paths = (source.to_str().unwrap(), packages.to_str().unwrap());
         globals.set_item("paths", paths).unwrap();
-        globals.set_item("reply", (status, text)).unwrap();
+        globals.set_item("reply", fixture).unwrap();
         globals.set_item("native", native).unwrap();
         globals.set_item("fail", trigger).unwrap();
-        py.run(REBUILD, Some(&globals), None).unwrap();
+        py.run(script, Some(&globals), None).unwrap();
     });
+}
+
+const REDIRECT: &CStr = c"import json
+import os
+import sys
+from unittest import TestCase
+from unittest.mock import patch
+
+with (
+    patch.dict(os.environ, {'LITELLM_MODE': 'PRODUCTION'}, clear=True),
+    patch.dict(sys.modules, {'betterlite._native': native}),
+    patch.object(sys, 'path', [*paths, *sys.path]),
+):
+    from betterlite.exceptions import PermissionDeniedError
+    check = TestCase()
+    status, origin = reply
+    body = {
+        'call': {'model': 'gpt-4o-mini', 'training_file': 'file_train'},
+        'settings': {'api_base': origin + '/v1', 'api_key': 'sk-test'},
+    }
+    session = native.NativeTuningSession()
+    with check.assertRaises(PermissionDeniedError) as raised:
+        session.create(json.dumps(body), [])
+    error = raised.exception
+    check.assertEqual(error.status_code, status)
+    check.assertEqual(error.response.status_code, status)
+    check.assertIs(error.request, error.response.request)
+    check.assertEqual(error.request.method, 'GET')
+    check.assertEqual(error.response.request.method, 'GET')
+    expected = origin + '/errors/provider?apiKey=*****&s%69g=*****'
+    check.assertEqual(error.request.url, expected)
+    check.assertEqual(error.response.request.url, expected)
+    check.assertNotIn('private-value', str(error.__cause__))
+";
+
+#[test]
+fn redirected_create_rebuilds_both_python_requests_from_the_final_get() {
+    let path = "/errors/provider?apiKey=private-value&s%69g=private-value";
+    let upstream = serve_each(vec![
+        reply("303 See Other", &[("location", path)], ""),
+        reply(
+            "403 Forbidden",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"denied"}}"#,
+        ),
+    ])
+    .unwrap();
+    let origin = format!("http://{}", upstream.address);
+    run_python(REDIRECT, (403, &origin));
+    let calls = upstream.finish().unwrap();
+    let [first, last] = calls.as_slice() else {
+        panic!("expected one redirect");
+    };
+    assert_eq!(first.line, "POST /v1/fine_tuning/jobs HTTP/1.1");
+    assert_eq!(last.line, format!("GET {path} HTTP/1.1"));
+    assert!(last.body.is_empty());
 }

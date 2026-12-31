@@ -4,14 +4,14 @@ use betterlite_core::api::fine_tuning_cancel_call::{
 use betterlite_core::api::fine_tuning_create::{FineTuningCreateDispatch, FineTuningCreateTarget};
 use betterlite_core::api::fine_tuning_read::{FineTuningReadDispatch, ReadTarget};
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, decode_fine_tune_job};
 
-use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
+use super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::provider_error::provider_error;
 use super::requests::{WireCall, cancel_call, read_call, request_for};
+use super::transport::follow;
 use super::vertex::VertexTuning;
 
 // The client every native fine-tuning call sends through.
@@ -21,25 +21,6 @@ pub struct WireDispatch {
 }
 
 impl WireDispatch {
-    async fn send(
-        &self,
-        request: OutboundRequest,
-    ) -> Result<UpstreamResponse, FineTuningDispatchError> {
-        let stream = self
-            .client
-            .send_following(request)
-            .await
-            .map_err(|source| FineTuningDispatchError::Transport {
-                source: Box::new(source),
-            })?;
-        stream
-            .buffered(TransportLimits::DEFAULT.body_bytes)
-            .await
-            .map_err(|source| FineTuningDispatchError::Transport {
-                source: Box::new(source),
-            })
-    }
-
     // Sends the request one call builds and keeps the provider's answer when it succeeded.
     async fn exchange(
         &self,
@@ -47,8 +28,11 @@ impl WireDispatch {
         integrations: Option<&[Json]>,
     ) -> Result<(UpstreamResponse, bool), FineTuningDispatchError> {
         let (request, is_azure) = request_for(call, integrations)?;
-        let wire = WireResponse::from(&request);
-        let response = self.send(request).await?;
+        let (response, wire) = follow(&self.client, request, TransportLimits::DEFAULT.body_bytes)
+            .await
+            .map_err(|source| FineTuningDispatchError::Transport {
+                source: Box::new(source),
+            })?;
         if (200..300).contains(&response.status) {
             return Ok((response, is_azure));
         }

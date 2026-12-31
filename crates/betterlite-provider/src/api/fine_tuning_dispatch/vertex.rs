@@ -19,9 +19,10 @@ use jiff::tz::TimeZone;
 use secrecy::ExposeSecret as _;
 use tokio::sync::OnceCell;
 
-use super::error::{FineTuningDispatchError, ResponseOrigin, WireResponse};
+use super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::provider_error::{masked_content, provider_error};
 use super::requests::deadline;
+use super::transport::{HopClient, follow};
 
 // The Vertex helper reduces a failed POST to status and text. Keep the provider response for this attempt only.
 struct Exchange<'call, Transport> {
@@ -31,11 +32,11 @@ struct Exchange<'call, Transport> {
 
 impl<Transport> TuningTransport for Exchange<'_, Transport>
 where
-    Transport: TuningTransport,
+    Transport: HopClient,
 {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        let wire = WireResponse::from(&request);
-        let mut response = self.transport.send(request).await?;
+        let (mut response, wire) =
+            follow(self.transport, request, self.transport.body_limit()).await?;
         if !(200..300).contains(&response.status) {
             let _first = self
                 .failure
@@ -62,7 +63,7 @@ impl VertexTuning {
         call: &VertexCreateCall,
     ) -> Result<FineTuneJob, FineTuningDispatchError>
     where
-        Transport: TuningTransport,
+        Transport: HopClient,
     {
         let original = OriginalHyperparameters {
             adapter_size: adapter_size(&call.original_hyperparameters),
