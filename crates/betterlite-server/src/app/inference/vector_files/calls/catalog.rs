@@ -1,0 +1,116 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
+use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_router::deployment_credentials::resolve::selected_credentials;
+use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_sdk::call_setup::RequestMap;
+use indexmap::IndexMap;
+use opentelemetry::{Context, context::FutureExt as _};
+use secrecy::SecretString;
+
+use super::text;
+use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
+use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
+use crate::credentials::registry::CredentialRegistry;
+use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
+
+pub struct FileCatalog {
+    content: ConfigCatalog,
+    credentials: Arc<CredentialRegistry>,
+}
+
+pub(crate) struct ModelHint {
+    pub(crate) id: String,
+    pub(crate) model: String,
+    pub(super) base: Option<String>,
+    pub(super) key: Option<SecretString>,
+}
+
+#[derive(Default)]
+pub(super) struct Resolution(pub(super) Mutex<Option<ModelHint>>);
+
+// Scope the entire file route, from its authorized catalog lookup through dispatch.
+pub async fn with_resolution<Work>(work: Work) -> Work::Output
+where
+    Work: Future,
+{
+    work.with_context(Context::current_with_value(Resolution::default()))
+        .await
+}
+
+impl FileCatalog {
+    #[must_use]
+    pub fn from_state(state: &ServerState) -> Option<Self> {
+        let router = state.shared.router.get()?;
+        Some(Self {
+            content: ConfigCatalog { router },
+            credentials: Arc::clone(&state.shared.credentials),
+        })
+    }
+}
+
+impl CredentialSource for FileCatalog {
+    type Error = ProxyException;
+
+    fn credentials_with_provider(
+        &self,
+        model_id: &str,
+        team_id: Option<&str>,
+    ) -> Result<Option<RequestMap>, ProxyException> {
+        let catalog = self.content.router.catalog_snapshot();
+        let Some(selected) =
+            credential_deployment(&catalog, model_id, team_id).map_err(|error| failed(&error))?
+        else {
+            return Ok(None);
+        };
+        let row = &selected.deployment;
+        let item = text(&row.litellm_params, "litellm_credential_name")
+            .and_then(|name| self.credentials.find_credential(name));
+        let credentials = selected_credentials(&selected, &snapshot(item.as_slice()))
+            .map_err(|error| failed(&error))?;
+        let key = credentials.secret("api_key");
+        let mut fields = credentials.fields;
+        for field in CREDENTIAL_FIELDS {
+            fields.shift_remove(field);
+        }
+        // The team fallback may inspect other providers before applying the one OpenAI result.
+        if text(&fields, "custom_llm_provider") == Some("openai") {
+            let context = Context::current();
+            let scope = context
+                .get::<Resolution>()
+                .ok_or_else(|| failed(&"missing vector file resolution scope"))?;
+            let id = row
+                .id()
+                .ok_or_else(|| failed(&"missing vector file deployment id"))?;
+            let hint = ModelHint {
+                id: id.to_owned(),
+                model: selected.model,
+                base: text(&fields, "api_base").map(str::to_owned),
+                key,
+            };
+            *scope.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(hint);
+        }
+        Ok(Some(fields))
+    }
+}
+
+impl CredentialCatalog for FileCatalog {
+    fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
+        self.content.model_names(team_id)
+    }
+
+    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
+        self.content.model_access_groups()
+    }
+
+    fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
+        self.content.deployments()
+    }
+
+    fn resolved_model_info(&self, model_id: &str) -> Result<Option<RequestMap>, ProxyException> {
+        self.content.resolved_model_info(model_id)
+    }
+}

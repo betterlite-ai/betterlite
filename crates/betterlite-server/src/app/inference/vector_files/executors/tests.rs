@@ -25,16 +25,18 @@ use tracing::Level;
 use tracing::subscriber::set_default;
 
 use super::{FileRoute, VectorFileCalls};
-use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
+use crate::api::file_content_route::catalog::ContentGrants;
 use crate::api::vector_file_resolution::model_hint::{ModelHintStep, model_hint_precedence};
 use crate::api::vector_file_resolution::store_overlay::apply_store_overlay;
-use crate::api::vector_file_resolution::{RoutingDeps, StoreDeps};
+use crate::api::vector_file_resolution::{Caller, RoutingDeps, StoreDeps};
 use crate::api::vector_file_routes::support::request_facts;
+use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_routing::failure::generic_failure;
+use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::messages_call::MessagesCallError;
 use crate::routes::tests::ReplicaPair;
 use crate::state::ServerState;
@@ -597,8 +599,11 @@ async fn list_uses_configured_store_destination(#[case] table: bool) {
         store.address
     );
     let state = server(global.address, global.address, &extra);
-    let args = store_overlay(&state, table);
-    send_list(&state, args, table).await;
+    with_resolution(async {
+        let args = store_overlay(&state, table);
+        send_list(&state, args, table).await;
+    })
+    .await;
     let sent = store.finish().unwrap();
     assert_eq!(sent.line, "GET /vector_stores/vs_a/files?limit=7 HTTP/1.1");
     assert!(
@@ -609,34 +614,35 @@ async fn list_uses_configured_store_destination(#[case] table: bool) {
     assert!(matches!(global.finish(), Err(FixtureError::NoRequest)));
 }
 
-async fn hint_overlay(state: &ServerState) -> RequestMap {
-    let catalog = ConfigCatalog {
-        router: state.shared.router.get().unwrap(),
-    };
+async fn hint_overlay(state: &ServerState, hint: &str) -> RequestMap {
+    let catalog = FileCatalog::from_state(state).unwrap();
     let deps = RoutingDeps {
         catalog: Some(&catalog),
-        grants: &ContentGrants::<ConfigCatalog>::Configured {
+        grants: &ContentGrants::<FileCatalog>::Configured {
             max_recurse_depth: 5,
         },
         managed_files: None,
         require_managed_files: false,
     };
-    let (parts, ()) = HttpRequest::get("/vector_stores/vs_a/files?model=vs-group")
+    let (parts, ()) = HttpRequest::get(format!("/vector_stores/vs_a/files?model={hint}"))
         .body(())
         .unwrap()
         .into_parts();
     let body = RequestBody::new();
     let facts = request_facts(&parts, &body);
-    let mut data =
-        serde_json::from_str(r#"{"model":"vs-group","vector_store_id":"vs_a"}"#).unwrap();
-    let step = model_hint_precedence(&mut data, &facts, None, &deps)
+    let auth = context(&format!(r#"{{"models":["{hint}"]}}"#));
+    let caller = Caller {
+        principal: &auth.principal,
+        auth: auth.principal.source_key.0.as_ref().unwrap(),
+    };
+    let mut data = RequestMap::from([
+        ("vector_store_id".to_owned(), Json::Text("vs_a".to_owned())),
+        ("model".to_owned(), Json::Text(hint.to_owned())),
+    ]);
+    let step = model_hint_precedence(&mut data, &facts, Some(&caller), &deps)
         .await
         .unwrap();
     assert_eq!(step, ModelHintStep::CredentialsApplied);
-    assert_eq!(
-        data["model"],
-        Json::Text("openai/text-embedding-3-small".to_owned())
-    );
     assert!(data.contains_key("api_base"));
     assert!(!data.contains_key("api_key"));
     data
@@ -650,8 +656,15 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let direct = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(deployed.address, direct.address, "");
-    let args = hint_overlay(&state).await;
-    send_list(&state, args, table).await;
+    with_resolution(async {
+        let args = hint_overlay(&state, "vs-group").await;
+        assert_eq!(
+            args["model"],
+            Json::Text("openai/text-embedding-3-small".to_owned())
+        );
+        send_list(&state, args, table).await;
+    })
+    .await;
     let sent = deployed.finish().unwrap();
     assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
     assert!(
@@ -670,13 +683,16 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
 async fn list_rejects_mismatched_hint_fields(#[case] field: &str, #[case] value: &str) {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(deployed.address, deployed.address, "");
-    let mut args = hint_overlay(&state).await;
-    args.insert(field.to_owned(), Json::Text(value.to_owned()));
-    let calls = router_calls(&state).unwrap();
-    let Err(failure) = calls.call_types.call(LIST, args).await else {
-        panic!("accepted mismatched model credentials");
-    };
-    assert_eq!(generic_failure(failure).status(), 400);
+    with_resolution(async {
+        let mut args = hint_overlay(&state, "vs-group").await;
+        args.insert(field.to_owned(), Json::Text(value.to_owned()));
+        let calls = router_calls(&state).unwrap();
+        let Err(failure) = calls.call_types.call(LIST, args).await else {
+            panic!("accepted mismatched model credentials");
+        };
+        assert_eq!(generic_failure(failure).status(), 400);
+    })
+    .await;
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
@@ -690,11 +706,14 @@ async fn store_destination_is_bound_to_the_requested_store() {
         store.address
     );
     let state = server(store.address, store.address, &extra);
-    let mut args = store_overlay(&state, true);
-    args.insert("vector_store_id".to_owned(), Json::Text("vs_b".to_owned()));
-    let failure = Box::pin(VectorFileCalls::new(&state).call(FileRoute::List, &args, None))
-        .await
-        .unwrap_err();
+    let failure = with_resolution(async {
+        let mut args = store_overlay(&state, true);
+        args.insert("vector_store_id".to_owned(), Json::Text("vs_b".to_owned()));
+        Box::pin(VectorFileCalls::new(&state).call(FileRoute::List, &args, None))
+            .await
+            .unwrap_err()
+    })
+    .await;
     assert_eq!(generic_failure(failure).status(), 400);
     assert!(matches!(store.finish(), Err(FixtureError::NoRequest)));
 }
@@ -715,7 +734,11 @@ async fn first_configured_store_wins_without_a_live_registry() {
     *state.shared.vector_stores.stores.write().unwrap() = None;
     let mut args = store_overlay(&state, false);
     let sdk = VectorFileCalls::new(&state);
-    Box::pin(sdk.call(FileRoute::List, &args, None))
+    let untrusted = Box::pin(sdk.call(FileRoute::List, &args, None))
+        .await
+        .unwrap_err();
+    assert_eq!(generic_failure(untrusted).status(), 400);
+    with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
         .await
         .unwrap();
     let sent = first.finish().unwrap();
@@ -728,9 +751,114 @@ async fn first_configured_store_wins_without_a_live_registry() {
         "api_base".to_owned(),
         Json::Text(format!("http://{}", later.address)),
     );
-    let error = Box::pin(sdk.call(FileRoute::List, &args, None))
+    let error = with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
         .await
         .unwrap_err();
     assert_eq!(generic_failure(error).status(), 400);
     assert!(matches!(later.finish(), Err(FixtureError::NoRequest)));
+}
+
+fn paired_deployments(first: SocketAddr, second: SocketAddr, group: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:
+  - model_name: other
+    model_info: {{id: vs-other}}
+    litellm_params: {{model: openai/embedding, api_base: 'http://{first}', api_key: sk-other}}
+  - model_name: {group}
+    model_info: {{id: vs-chosen}}
+    litellm_params: {{model: openai/embedding, api_base: 'http://{second}', api_key: sk-chosen}}
+router_settings: {{num_retries: 0}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    state
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::routed(true)]
+#[tokio::test]
+async fn shared_model_and_url_keep_the_authorized_group_key(#[case] table: bool) {
+    let shared = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = paired_deployments(shared.address, shared.address, "permitted");
+    with_resolution(async {
+        let args = hint_overlay(&state, "permitted").await;
+        send_list(&state, args, table).await;
+    })
+    .await;
+    let sent = shared.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-chosen")
+    );
+    assert!(!sent.head.contains("sk-other"));
+}
+
+#[tokio::test]
+async fn deployment_hint_keeps_its_endpoint_and_key_inside_a_group() {
+    let other = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let selected = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = paired_deployments(other.address, selected.address, "other");
+    with_resolution(async {
+        let args = hint_overlay(&state, "vs-chosen").await;
+        send_list(&state, args, true).await;
+    })
+    .await;
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+    let sent = selected.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-chosen")
+    );
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::routed(true)]
+#[tokio::test]
+async fn wildcard_hint_preserves_the_concrete_model(#[case] table: bool) {
+    let mock = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:
+  - model_name: 'openai/*'
+    model_info: {{id: vs-pattern}}
+    litellm_params: {{model: 'openai/*', api_base: 'http://{}', api_key: sk-pattern}}
+router_settings: {{num_retries: 0}}",
+        mock.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    with_resolution(async {
+        let args = hint_overlay(&state, "openai/embedding").await;
+        assert_eq!(args["model"], Json::Text("openai/embedding".to_owned()));
+        send_list(&state, args, table).await;
+    })
+    .await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-pattern")
+    );
+}
+
+#[tokio::test]
+async fn copying_resolved_fields_cannot_authorize_another_request() {
+    let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = server(deployed.address, deployed.address, "");
+    let args = with_resolution(hint_overlay(&state, "vs-group")).await;
+    let sdk = VectorFileCalls::new(&state);
+    let failure = with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
+        .await
+        .unwrap_err();
+    assert_eq!(generic_failure(failure).status(), 400);
+    let calls = router_calls(&state).unwrap();
+    let Err(error) = with_resolution(calls.call_types.call(LIST, args)).await else {
+        panic!("caller-supplied fields acquired a deployment credential");
+    };
+    assert_eq!(generic_failure(error).status(), 400);
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }

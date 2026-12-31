@@ -18,15 +18,19 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+use super::arguments::parse;
+use super::catalog::ModelHint;
 use super::failure::provider_message;
 use super::provider::{SetupError, Source};
 use super::{FileRoute, VectorFileCalls};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::router_routing::failure::generic_failure;
+use crate::credentials::registry::CredentialRegistry;
 use crate::messages_call::MessagesCallError;
 use crate::state::ServerState;
 
@@ -316,5 +320,45 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
         sent.head
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-live")
+    );
+}
+
+#[rstest]
+#[case::credentials(Some("http://chosen.test"), Some("sk-selected"))]
+#[case::defaults(None, None)]
+fn selected_fields_override_other_attempt_defaults(
+    #[case] base: Option<&str>,
+    #[case] key: Option<&str>,
+) {
+    let hint = ModelHint {
+        id: "chosen".to_owned(),
+        model: "openai/concrete".to_owned(),
+        base: base.map(str::to_owned),
+        key: key.map(|value| SecretString::from(value.to_owned())),
+    };
+    let args = serde_json::from_str(
+        r#"{"vector_store_id":"vs_a","model":"openai/*","api_base":"http://other.test","api_key":"sk-other"}"#,
+    ).unwrap();
+    let parsed = parse(
+        FileRoute::List,
+        &args,
+        &CredentialRegistry::default(),
+        Some(&hint),
+    )
+    .unwrap();
+    assert_eq!(parsed.fields["model"], "openai/concrete");
+    assert_eq!(
+        parsed
+            .fields
+            .get("api_base")
+            .map(|value| value.as_str().unwrap()),
+        base
+    );
+    assert_eq!(
+        parsed
+            .fields
+            .get("api_key")
+            .map(|value| value.as_str().unwrap()),
+        key
     );
 }

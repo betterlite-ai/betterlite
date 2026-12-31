@@ -1,4 +1,5 @@
 mod arguments;
+pub mod catalog;
 mod collection;
 pub(crate) mod destination;
 pub mod failure;
@@ -22,12 +23,12 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use secrecy::ExposeSecret as _;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::arguments::{Arguments, Collection, Item, bind};
+use self::catalog::ModelHint;
 use self::destination::Destinations;
 use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
@@ -116,17 +117,13 @@ impl VectorFileCalls {
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
-        if let Some(hint) = self.destinations.resolve(args)?
-            && let Some(key) = hint.key
-        {
-            let mut resolved = args.clone();
-            resolved.insert(
-                "api_key".to_owned(),
-                Json::Text(key.expose_secret().to_owned()),
-            );
-            return self.invoke(route_type, &resolved, logging).await;
-        }
-        self.invoke(route_type, args, logging).await
+        self.invoke(
+            route_type,
+            args,
+            logging,
+            self.destinations.resolve(args)?.as_ref(),
+        )
+        .await
     }
 
     pub(super) async fn invoke(
@@ -134,8 +131,9 @@ impl VectorFileCalls {
         route_type: FileRoute,
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
+        hint: Option<&ModelHint>,
     ) -> Result<Json, GenericError> {
-        let input = arguments::parse(route_type, args, &self.credentials)?;
+        let input = arguments::parse(route_type, args, &self.credentials, hint)?;
         let registry = self.registry();
         let local;
         let state = if let Some(handle) = logging {

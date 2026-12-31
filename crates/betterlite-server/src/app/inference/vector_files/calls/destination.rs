@@ -2,27 +2,19 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
-use secrecy::SecretString;
-use subtle::ConstantTimeEq as _;
+use opentelemetry::Context;
 
 use super::arguments::bad_request;
+use super::catalog::{ModelHint, Resolution};
 use super::text;
-use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 pub(crate) struct Destinations {
     pub(super) stores: Arc<VectorStores>,
     configured: Vec<(String, Option<String>)>,
-    router: Arc<RouterHandle>,
-}
-
-pub(crate) struct ModelHint {
-    pub(crate) group: String,
-    pub(super) key: Option<SecretString>,
 }
 
 impl From<&ServerState> for Destinations {
@@ -40,29 +32,44 @@ impl From<&ServerState> for Destinations {
         Self {
             stores: Arc::clone(&state.shared.vector_stores),
             configured,
-            router: Arc::clone(&state.shared.router),
         }
     }
 }
 
 impl Destinations {
-    // Resolution runs before the SDK boundary, so verify its overlay against the same store or deployment.
     pub(crate) fn resolve(&self, args: &RequestMap) -> Result<Option<ModelHint>, GenericError> {
         if args.contains_key("base_url") {
             return Err(bad_request("the request cannot set base_url".to_owned()));
         }
+        let context = Context::current();
+        let resolution = context.get::<Resolution>();
+        if let Some(scope) = resolution
+            && let Some(hint) = scope
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            && text(args, "model").is_some()
+        {
+            if text(args, "model") != Some(hint.model.as_str())
+                || text(args, "api_base") != hint.base.as_deref()
+                || args.contains_key("api_key")
+            {
+                return Err(bad_request(
+                    "invalid resolved vector file credentials".to_owned(),
+                ));
+            }
+            return Ok(Some(hint));
+        }
         let Some(value) = args.get("api_base") else {
             return Ok(None);
         };
-        if let Json::Text(base) = value {
-            if let Some(id) = text(args, "vector_store_id")
-                && self.matches_store(id, base)
-            {
-                return Ok(None);
-            }
-            if let Some(hint) = self.model_hint(args, base) {
-                return Ok(Some(hint));
-            }
+        if resolution.is_some()
+            && let Json::Text(base) = value
+            && let Some(id) = text(args, "vector_store_id")
+            && self.matches_store(id, base)
+        {
+            return Ok(None);
         }
         Err(bad_request("the request cannot set api_base".to_owned()))
     }
@@ -88,32 +95,4 @@ impl Destinations {
             .and_then(JsonValue::as_str)
             == Some(base)
     }
-
-    fn model_hint(&self, args: &RequestMap, base: &str) -> Option<ModelHint> {
-        let model = text(args, "model")?;
-        let catalog = self.router.get()?.catalog_snapshot();
-        let row = catalog.models.iter().find(|row| {
-            let params = &row.litellm_params;
-            !is_deployment_blocked(row)
-                && text(params, "model") == Some(model)
-                && text(params, "api_base") == Some(base)
-                && matches_key(args, params)
-        })?;
-        Some(ModelHint {
-            group: row.model_name.clone(),
-            key: text(&row.litellm_params, "api_key").map(|key| SecretString::from(key.to_owned())),
-        })
-    }
-}
-
-fn matches_key(args: &RequestMap, params: &RequestMap) -> bool {
-    // The file catalog normally strips api_key from the hint before processing.
-    let Some(value) = args.get("api_key") else {
-        return true;
-    };
-    let Json::Text(key) = value else {
-        return false;
-    };
-    text(params, "api_key")
-        .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(key.as_bytes())))
 }

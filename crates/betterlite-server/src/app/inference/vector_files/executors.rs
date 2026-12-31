@@ -15,6 +15,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use opentelemetry::{Context, context::FutureExt as _};
 use strum::VariantArray as _;
 
+use super::calls::catalog::ModelHint;
 use super::calls::destination::Destinations;
 use super::calls::{FileRoute, VectorFileCalls, text};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
@@ -29,7 +30,7 @@ pub(crate) struct FileRouting {
     pub(crate) destinations: Destinations,
 }
 
-struct CheckedDestination;
+struct CheckedDestination(Option<ModelHint>);
 
 #[async_trait]
 impl Engine for FileRouting {
@@ -50,15 +51,13 @@ impl Engine for FileRouting {
         if request.call_type.parse::<FileRoute>().is_err() {
             return self.engine.routed(request, executor, blocking).await;
         }
-        if let Some(hint) = self.destinations.resolve(&request.args)? {
-            // Let each router attempt supply its own endpoint and key, including on fallback.
+        let hint = self.destinations.resolve(&request.args)?;
+        if let Some(selected) = &hint {
             request
                 .args
-                .insert("model".to_owned(), Json::Text(hint.group));
-            request.args.shift_remove("api_base");
-            request.args.shift_remove("api_key");
+                .insert("model".to_owned(), Json::Text(selected.id.clone()));
         }
-        let context = Context::current_with_value(CheckedDestination);
+        let context = Context::current_with_value(CheckedDestination(hint));
         self.engine
             .routed(request, executor, blocking)
             .with_context(context)
@@ -105,8 +104,10 @@ impl GenericCallExecutor for Executor {
                 .get::<AttemptScope>()
                 .and_then(|scope| scope.logging.as_ref())
         });
-        let mut body = if context.get::<CheckedDestination>().is_some() {
-            Box::pin(self.calls.invoke(self.route, &request.args, logging)).await?
+        let checked = context.get::<CheckedDestination>();
+        let hint = checked.and_then(|entry| entry.0.as_ref());
+        let mut body = if checked.is_some() {
+            Box::pin(self.calls.invoke(self.route, &request.args, logging, hint)).await?
         } else {
             Box::pin(self.calls.call(self.route, &request.args, logging)).await?
         };
@@ -118,7 +119,9 @@ impl GenericCallExecutor for Executor {
         let update = MetadataUpdate {
             logging,
             call_type: &request.call_type,
-            model: text(&request.args, "model"),
+            model: hint
+                .map(|selected| selected.model.as_str())
+                .or_else(|| text(&request.args, "model")),
             request: &request.args,
             times: CallTimes {
                 start,
