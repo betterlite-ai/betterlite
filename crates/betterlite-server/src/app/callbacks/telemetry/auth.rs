@@ -39,6 +39,7 @@ use crate::virtual_key_auth::ports::{AuthScopes, IdentitySeal};
 #[derive(Default)]
 pub(super) struct RequestState {
     pub(super) legacy: OnceCell<LiveSpan>,
+    pub(super) observation: OnceCell<super::request::Observation>,
     pub(super) baggage: OnceCell<Vec<KeyValue>>,
 }
 

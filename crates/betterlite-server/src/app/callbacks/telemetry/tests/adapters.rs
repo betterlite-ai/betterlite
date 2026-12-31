@@ -6,20 +6,18 @@ use super::{REMOTE, TRACE};
 use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
 use crate::state::auth_errors::AuthFailureHook;
 use async_trait::async_trait;
-use axum::{
-    body::Body,
-    http::{Request, StatusCode},
-    response::IntoResponse as _,
-};
+use axum::{body::Body, http::Request, response::IntoResponse as _};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_logging::otel::v2_callback::registry::V2Registry;
 use betterlite_models::model_registration::JsonObject;
+use futures_util::FutureExt as _;
 use opentelemetry::context::FutureExt as _;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{Context, KeyValue, trace::Tracer as _};
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
@@ -201,8 +199,11 @@ async fn legacy_auth_shares_tracer() {
     live.lock().end();
 }
 
+#[rstest]
+#[case::cancelled(true)]
+#[case::completed(false)]
 #[tokio::test]
-async fn legacy_status_and_resolver() {
+async fn legacy_status_and_resolver(#[case] cancelled: bool) {
     let environment = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -223,14 +224,20 @@ async fn legacy_status_and_resolver() {
         .body(Body::empty())
         .unwrap();
     let retained = OnceCell::new();
-    let _response = mount(request, |_request| async {
+    let serving = mount(request, |_request| async {
         let _span = adapter.start_request_span(Utc::now(), &BTreeMap::new());
         let current = Context::current();
         let scoped = current.get::<Arc<RequestState>>().unwrap();
         retained.set(scoped.legacy.get().unwrap().clone()).unwrap();
-        StatusCode::NO_CONTENT.into_response()
-    })
-    .await;
+        if cancelled {
+            pending::<()>().await;
+        }
+        "streaming".into_response()
+    });
+    let response = serving.now_or_never();
+    assert_eq!(response.is_none(), cancelled);
+    assert_eq!(retained.get().unwrap().lock().is_recording(), !cancelled);
+    drop(response);
     assert!(!retained.get().unwrap().lock().is_recording());
 }
 

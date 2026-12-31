@@ -130,6 +130,7 @@ async fn launch(
         tracing::debug!("[LoggingWorker] atexit: No queue initialized");
     }
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
+    telemetry::stop(&state).await;
     served
 }
 

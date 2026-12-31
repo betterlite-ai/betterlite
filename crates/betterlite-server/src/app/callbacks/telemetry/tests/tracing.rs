@@ -1,24 +1,40 @@
-use super::super::request::{Capture, Observed, TelemetryInputs};
+use super::super::request::{Capture, mount};
+
+use super::super::boundary::Source;
 use super::{REMOTE, TRACE};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::registry::phases::CallbackPhase;
 use betterlite_models::decisions::Json;
 use betterlite_models::key_digest::hashing::hash_token;
-use futures_util::stream;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::FutureExt as _;
 use http_body::Body as _;
+use opentelemetry::context::FutureExt as _;
 use opentelemetry::{
     Context,
     trace::{TraceContextExt as _, Tracer as _, TracerProvider as _},
 };
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use opentelemetry::{global, trace::Span as _};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use opentelemetry_sdk::trace::SpanExporter;
 use std::collections::BTreeMap;
-use std::convert::Infallible;
+use std::future::pending;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::str;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
-use tokio::sync::OnceCell;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -420,9 +436,15 @@ async fn startup_rejects_bad_runtime() {
 
 #[tokio::test]
 async fn observer_preserves_body() {
-    let slot = Arc::new(OnceCell::new());
     let json = r#"{"messages":[]}"#;
-    let mut body = Observed::wrap(Body::from(json), Capture::Request(Arc::clone(&slot)));
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let request = Request::get("/v1/models")
+        .extension(Arc::clone(&boot.state))
+        .body(Body::empty())
+        .unwrap();
+    let mut body = mount(request, |_| async { Response::new(Body::from(json)) })
+        .await
+        .into_body();
     assert_eq!(body.size_hint().exact(), u64::try_from(json.len()).ok());
     assert!(!body.is_end_stream());
     let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
@@ -431,49 +453,150 @@ async fn observer_preserves_body() {
         .unwrap();
     assert_eq!(frame.into_data().unwrap(), json);
     assert!(body.is_end_stream());
-    assert!(slot.get().unwrap().contains_key("messages"));
 }
 
 #[rstest]
 #[case::exact(0, true)]
 #[case::above(1, false)]
-#[tokio::test]
-async fn capture_budget(#[case] extra: usize, #[case] captured: bool) {
-    let limit = ApiLimits::default().max_json_bytes;
-    let mut bytes = br#"{"messages":[]}"#.to_vec();
-    bytes.resize(limit.saturating_add(extra), b' ');
-    let size = bytes.len();
-    let slot = Arc::new(OnceCell::new());
-    let body = Body::from_stream(stream::iter([Ok::<_, Infallible>(bytes)]));
-    let observed = Body::new(Observed::wrap(body, Capture::Request(Arc::clone(&slot))));
-    let relayed = to_bytes(observed, usize::MAX).await.unwrap();
-    assert_eq!(relayed.len(), size);
-    assert_eq!(slot.get().is_some(), captured);
+fn capture_budget(#[case] extra: usize, #[case] captured: bool) {
+    let mut capture = Capture(Some(Vec::new()));
+    capture.append(&vec![0; ApiLimits::default().max_json_bytes]);
+    capture.append(&vec![0; extra]);
+    assert_eq!(capture.0.is_some(), captured);
 }
 
+struct Mask;
+#[async_trait]
+impl ProxyCallback for Mask {
+    fn overrides(&self) -> HookOverrides {
+        let mut hooks = HookOverrides::default();
+        hooks.request.pre_call = true;
+        hooks
+    }
+    fn class_name(&self) -> &str {
+        "Mask"
+    }
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+    async fn pre_call(
+        &self,
+        _auth: &UserAPIKeyAuth,
+        data: &mut JsonMap,
+        _kind: HookCallType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        let masked: JsonValue =
+            serde_json::from_str(r#"[{"role":"user","content":"masked"}]"#).unwrap();
+        data.insert("messages".to_owned(), masked);
+        Ok(PreCallReturn::Data(data.clone()))
+    }
+}
+
+#[rstest]
+#[case::azure("/openai/deployments/tracing-chat/chat/completions")]
+#[case::engine("/engines/tracing-chat/chat/completions")]
+#[case::short("/chat/completions")]
 #[tokio::test]
-async fn capture_only_on_inference() {
+async fn masked_alias_and_trace_controls(#[case] path: &str) {
+    let provider = serve(
+        reply("200 OK", &[("Content-Type", "application/json")], REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
     let boot = launch(
         "openai/gpt-4o",
-        "127.0.0.1:1",
+        &provider.address.to_string(),
         "langfuse_otel",
         "SPAN_AND_EVENT",
         true,
     )
     .await;
+    add_proxy_callbacks(
+        &boot.state.shared.proxy_logging,
+        Arc::new(Source(Arc::new(Mask))),
+    );
+    let body = r#"{"model":"tracing-chat","messages":[{"role":"user","content":"do not export"}],"metadata":{"trace_name":"order-help"}}"#;
+    let response = boot.request(path, body, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let received = provider.finish().unwrap();
+    assert!(received.body.contains("masked"));
+    let spans = boot.spans(LANGFUSE);
+    let server = root(&spans);
+    assert!(!format!("{spans:?}").contains("do not export"));
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "langfuse.observation.input"
+                && entry.value.to_string().contains("masked"))
+    );
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "langfuse.observation.output"
+                && entry.value.to_string().contains("hello"))
+    );
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|entry| entry.key.as_str() == "langfuse.trace.name"
+                && entry.value.to_string() == "order-help")
+    );
+}
+
+#[tokio::test]
+async fn cancelled_server_before_headers() {
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let callback = runtime.registered.registered_v2_logger().unwrap();
+    let tracer = global::tracer("test");
+    let server = tracer
+        .span_builder("cancelled")
+        .with_kind(SpanKind::Server)
+        .start(&tracer);
+    let id = server.span_context().span_id();
+    let registered = callback.roots.get(id).unwrap();
+    let context = Context::current_with_span(server);
+    let serving = pending::<Response>().with_context(context);
+    assert!(serving.now_or_never().is_none());
+    assert!(!registered.lock().is_recording());
+    assert!(callback.roots.get(id).is_none());
+    assert_eq!(boot.spans(ENDPOINT).len(), 1);
+}
+
+#[derive(Clone, Debug, Default)]
+struct Records(Arc<Mutex<Vec<SpanData>>>);
+impl SpanExporter for Records {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        lock(&self.0).extend(batch);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn shutdown_drains_batch() {
+    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let records = Records::default();
     let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(InMemorySpanExporter::default())
+        .with_batch_exporter(records.clone())
         .build();
-    let context = Context::current_with_span(provider.tracer("test").start("request"));
-    let active = TelemetryInputs {
-        server: &boot.state,
-        context,
-    };
-    assert!(active.content("/v1/models").is_none());
-    assert!(active.content("/v1/messages").is_some());
-    let no_root = TelemetryInputs {
-        server: &boot.state,
-        context: Context::new(),
-    };
-    assert!(no_root.content("/v1/messages").is_none());
+    *lock(&runtime.published) = Some(provider.clone());
+    provider.tracer("test").start("queued").end();
+    telemetry::stop(&boot.state).await;
+    assert!(lock(&runtime.published).is_none());
+    assert_eq!(lock(&records.0).len(), 1);
+    assert!(!provider.tracer("test").start("late").is_recording());
 }

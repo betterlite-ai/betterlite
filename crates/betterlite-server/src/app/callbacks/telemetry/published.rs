@@ -115,3 +115,13 @@ pub(super) fn register(state: &ServerState, selected: &V2Logger) {
         let _registration = registry.register(identity, sink, list);
     }
 }
+
+// Before the HTTP layer hands ownership to its body, cancellation can drop the last Context.
+impl Drop for SharedSpan {
+    fn drop(&mut self) {
+        let mut span = self.0.lock();
+        if span.is_recording() {
+            span.end();
+        }
+    }
+}

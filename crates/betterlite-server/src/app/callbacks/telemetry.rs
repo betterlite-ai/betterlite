@@ -1,4 +1,7 @@
 mod assembly;
+mod boundary;
+use self::boundary::{Boundary, Source};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 pub(crate) mod auth;
 mod published;
 pub(crate) mod request;
@@ -263,6 +266,12 @@ pub(crate) fn start(state: &ServerState) {
         Ok(selected) => selected,
     };
     published::register(state, &selected);
+    if let Some(hooks) = &selected.hooks {
+        add_proxy_callbacks(
+            &state.shared.proxy_logging,
+            Arc::new(Source(Arc::new(Boundary(hooks.clone())))),
+        );
+    }
     if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
         runtime.registered.register(callback);
     }
@@ -276,5 +285,23 @@ pub(crate) fn start(state: &ServerState) {
             previous,
             runtime: Arc::clone(runtime),
         }));
+    }
+}
+
+pub(crate) async fn stop(state: &ServerState) {
+    let Ok(runtime) = &state.callback_loggers.runtime else {
+        return;
+    };
+    let active = runtime
+        .published
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let Some(provider) = active else { return };
+    let timeout = std::time::Duration::from_secs(5);
+    let worker = tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(timeout));
+    match tokio::time::timeout(timeout, worker).await {
+        Ok(Ok(Ok(()))) => {}
+        outcome => tracing::warn!(?outcome, "OpenTelemetry shutdown did not finish cleanly"),
     }
 }
