@@ -1,5 +1,5 @@
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_error::facts::ProviderErrorFacts;
+use betterlite_error::facts::{ProviderErrorFacts, ResponseFacts};
 use betterlite_error::status::status_error_class;
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
     FailureView, TuningFailure, failure_view,
@@ -15,6 +15,12 @@ use crate::api::proxy_endpoint_support::CaughtException;
 pub(super) enum ServiceFailure {
     #[error("{message}")]
     Arguments { message: String },
+    #[error("the list argument {name} is invalid: {source}")]
+    Keyword {
+        name: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error(transparent)]
     Tuning(TuningFailure),
     #[error(transparent)]
@@ -24,31 +30,37 @@ pub(super) enum ServiceFailure {
 impl ServiceFailure {
     // a provider answer becomes the class exception_type maps its status to, so the router retries a 500 and the route keeps a 404; any other failure is a bare Exception
     pub(super) fn generic(&self, provider: &str) -> GenericError {
-        let (status, message) = self.status_and_message();
+        let Self::Tuning(failure) = self else {
+            return GenericError::from(plain_error(&self.to_string()));
+        };
+        let raised = match failure_view(failure) {
+            FailureView::Class(raised) => raised,
+            FailureView::ValueError(message) => return GenericError::from(plain_error(&message)),
+        };
         let facts = ProviderErrorFacts {
-            status_code: status,
+            status_code: raised.status,
             status_code_is_synthesized: false,
             message: None,
             body: None,
             headers: None,
-            response: None,
+            // BadRequestError takes the real 4xx status only when its response carries a request.
+            response: ResponseFacts::base_llm_exception(raised.status),
             litellm_response_headers: None,
             request: None,
         };
-        let class = status_error_class(&facts, &message, provider, None, Some(provider.to_owned()))
-            .unwrap_or_else(|| plain_error(&message));
-        GenericError::from(class)
-    }
-
-    // the status and message the SDK raises for the same failure, as the provider crate decides them once
-    fn status_and_message(&self) -> (Option<u16>, String) {
-        match self {
-            Self::Tuning(failure) => match failure_view(failure) {
-                FailureView::Class(raised) => (raised.status, raised.message),
-                FailureView::ValueError(message) => (None, message),
-            },
-            Self::Arguments { .. } | Self::Encode(_) => (None, self.to_string()),
+        let class = status_error_class(
+            &facts,
+            &raised.message,
+            provider,
+            None,
+            Some(provider.to_owned()),
+        )
+        .unwrap_or_else(|| plain_error(&raised.message));
+        let error = GenericError::from(class);
+        if let Some(response) = raised.response {
+            return error.with_response_headers(response.headers.into_iter().collect());
         }
+        error
     }
 }
 

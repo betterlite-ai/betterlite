@@ -54,6 +54,20 @@ pub fn executor(state: &Arc<ServerState>) -> Option<Arc<RouterTuning>> {
     }
 }
 
+pub(super) fn split_outcome(
+    name: &str,
+    outcome: &GenericOutcome,
+) -> Result<(JsonMap, JsonMap), Raised> {
+    let GenericOutcome::Json(answer) = outcome else {
+        return Err(Raised {
+            class: EXCEPTION,
+            message: format!("the router answered {name} without a JSON body"),
+            status: None,
+        });
+    };
+    split_answer(answer).map_err(Raised::from)
+}
+
 impl RouterTuning {
     // llm_router.<call>(**data): the route's map is the call's keyword arguments, and the JSON answer splits into the record and its hidden params
     async fn answer(
@@ -83,14 +97,7 @@ impl RouterTuning {
             caller: None,
         };
         let outcome = Box::pin(self.calls.generic.generic_call(request)).await?;
-        let GenericOutcome::Json(answer) = outcome else {
-            return Err(Raised {
-                class: EXCEPTION,
-                message: format!("the router answered {name} without a JSON body"),
-                status: None,
-            });
-        };
-        split_answer(&answer).map_err(Raised::from)
+        split_outcome(name, &outcome)
     }
 
     async fn job(&self, call_type: CallType, data: &JsonMap) -> Result<TuningJob, Raised> {
