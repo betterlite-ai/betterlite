@@ -19,6 +19,7 @@ use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::mcp::state::McpState;
@@ -76,6 +77,7 @@ pub(super) struct Mounted {
     pub(super) app: Router,
     pub(super) mcp: Arc<McpState>,
     pub(super) database: AgentDatabase,
+    tasks: TaskTracker,
 }
 
 impl Mounted {
@@ -94,14 +96,20 @@ impl Mounted {
         ));
         let mcp = McpState::shared(&state);
         install(&mcp, vec![server]).await;
+        let tasks = state.shared.audit.tasks.lock().unwrap().clone();
         Self {
             app: router(state, Router::new(), Router::new()),
             mcp,
             database,
+            tasks,
         }
     }
 
     pub(super) async fn close(self) {
+        self.tasks.close();
+        timeout(Duration::from_secs(5), self.tasks.wait())
+            .await
+            .unwrap();
         drop(self.app);
         drop(self.mcp);
         self.database.close().await;

@@ -1,11 +1,13 @@
 #![cfg(test)]
 
+use std::future::{Future, pending, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
 use betterlite_auth::auth_pubsub::endpoint::{
-    AuthPubSub as _, AuthPubSubSubscription as _, RedisAuthPubSub,
+    AuthPubSub, AuthPubSubSubscription as _, RedisAuthPubSub, RedisAuthSubscription, TransportError,
 };
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::server_record::MCPServer;
@@ -17,8 +19,12 @@ use betterlite_server_mcp::mcp_user_credential_routes::ports::{
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
-use super::Store;
+use super::{Store, peer_transport};
 use crate::app::mcp::user_routes::Rows;
 use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, install, send};
 use crate::budget_services::tests::support::redis_cache;
@@ -45,6 +51,83 @@ fn rows(mounted: &Mounted) -> Rows {
     Rows {
         credentials: Arc::clone(&mounted.mcp.tokens.credentials),
     }
+}
+
+struct StalledRedis {
+    started: Notify,
+    stopped: CancellationToken,
+}
+
+impl AuthPubSub for StalledRedis {
+    type Subscription = RedisAuthSubscription;
+
+    fn channel(&self) -> String {
+        "invalidations".to_owned()
+    }
+
+    async fn publish(&self, _message: &str) -> Result<(), TransportError> {
+        let _guard = self.stopped.clone().drop_guard();
+        self.started.notify_one();
+        pending().await
+    }
+
+    fn subscribe(&self) -> impl Future<Output = Result<Self::Subscription, TransportError>> + Send {
+        ready(Ok(RedisAuthSubscription { subscription: None }))
+    }
+}
+
+async fn pending_publication(
+    server: &TaskTracker,
+) -> (Arc<PubSubTransport<StalledRedis>>, CancellationToken) {
+    let redis = Arc::new(StalledRedis {
+        started: Notify::new(),
+        stopped: CancellationToken::new(),
+    });
+    let peers = peer_transport(Some(Arc::clone(&redis)), server);
+    peers
+        .publish("mcp_byok_credential:user:docs", None, None)
+        .await;
+    timeout(Duration::from_secs(1), redis.started.notified())
+        .await
+        .unwrap();
+    (peers, redis.stopped.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_shutdown_joins_a_pending_redis_publication() {
+    let server = TaskTracker::new();
+    let (peers, stopped) = pending_publication(&server).await;
+    sleep(Duration::from_secs(1)).await;
+    assert!(!stopped.is_cancelled());
+    assert_eq!(server.len(), 1);
+    // The ROI gateway retains the router while the server waits for background work.
+    server.close();
+    timeout(Duration::from_secs(1), server.wait())
+        .await
+        .unwrap();
+    assert!(stopped.is_cancelled());
+    drop(peers);
+}
+
+#[tokio::test(start_paused = true)]
+async fn releasing_the_router_retires_its_publication_worker() {
+    let server = TaskTracker::new();
+    let (peers, stopped) = pending_publication(&server).await;
+    assert_eq!(server.len(), 1);
+    drop(peers);
+    sleep(Duration::from_secs(1)).await;
+    assert!(stopped.is_cancelled());
+    assert!(server.is_empty());
+}
+
+#[tokio::test]
+async fn a_local_cache_needs_no_publication_worker() {
+    let server = TaskTracker::new();
+    let peers = peer_transport::<StalledRedis>(None, &server);
+    peers
+        .publish("mcp_byok_credential:user:docs", None, None)
+        .await;
+    assert!(server.is_empty());
 }
 
 // the revoke must reach UserTokenCaches.invalidate_oauth_store on McpState's caches, or the cached grant outlives its row

@@ -1,11 +1,14 @@
 mod tests;
 
-use std::sync::Arc;
+use std::future::ready;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
-use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
+use betterlite_auth::auth_pubsub::endpoint::{AuthPubSub, RedisAuthPubSub};
+use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::server_reads::get_mcp_servers;
 use betterlite_db::mcp::table_access::types::McpTableError;
@@ -31,6 +34,9 @@ use betterlite_server_mcp::mcp_user_credential_routes::ports::{
 use betterlite_server_mcp::mcp_user_credential_routes::router::routes as credential_routes;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::OnceCell;
+use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
 
 use super::Rows;
 use crate::app::mcp::identity::Callers;
@@ -109,17 +115,45 @@ impl ServerBatchRead for Rows {
     }
 }
 
+fn peer_transport<Endpoint: AuthPubSub + 'static>(
+    endpoint: Option<Arc<Endpoint>>,
+    server: &TaskTracker,
+) -> Arc<PubSubTransport<Endpoint>> {
+    let peers = Arc::new(PubSubTransport {
+        tasks: PublishTasks::default(),
+        endpoint,
+    });
+    if peers.endpoint.is_some() {
+        let pending = Arc::clone(&peers);
+        let closing = server.clone();
+        // Background closes the tracker after HTTP requests stop. A discarded router can retire earlier.
+        let _drain = server.spawn(async move {
+            while !closing.is_closed() && Arc::strong_count(&pending) > 1 {
+                sleep(Duration::from_millis(100)).await;
+            }
+            pending.tasks.shutdown().await;
+        });
+    }
+    peers
+}
+
 // LiteLLM's _invalidate_byok_cred_cache: this worker's entry first, then the key to every peer
 struct ByokDrop {
     cache: Arc<ByokCredentialCache>,
-    peers: PubSubTransport<RedisAuthPubSub>,
+    endpoint: Option<Arc<RedisAuthPubSub>>,
+    server: TaskTracker,
+    peers: OnceCell<Arc<PubSubTransport<RedisAuthPubSub>>>,
     tokens: Arc<Caches>,
 }
 
 #[async_trait]
 impl ByokCredentialInvalidation for ByokDrop {
     async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError> {
-        invalidate_byok(&self.cache, &self.peers, user_id, server_id).await;
+        let peers = self
+            .peers
+            .get_or_init(|| ready(peer_transport(self.endpoint.clone(), &self.server)))
+            .await;
+        invalidate_byok(&self.cache, peers.as_ref(), user_id, server_id).await;
         // A BYOK write or delete can replace or remove an OAuth grant at the same database key.
         invalidate_user_token_cache(self.tokens.as_ref(), user_id, server_id).await;
         Ok(())
@@ -133,6 +167,13 @@ pub(super) fn routes(
     rows: &Arc<Rows>,
 ) -> Router {
     let registry = &state.shared.mcp_registry;
+    let server = state
+        .shared
+        .audit
+        .tasks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let coordination = state.shared.redis.usage.as_ref();
     let endpoint = coordination.map(|cache| {
@@ -148,10 +189,9 @@ pub(super) fn routes(
         }),
         byok: Arc::new(ByokDrop {
             cache: Arc::clone(&registry.byok_credentials),
-            peers: PubSubTransport {
-                tasks: PublishTasks::default(),
-                endpoint,
-            },
+            endpoint,
+            server,
+            peers: OnceCell::new(),
             tokens: Arc::clone(&mcp.tokens.caches),
         }),
         // the per-user token store the tool calls read, so a revoked token is not served from it afterwards
