@@ -1,0 +1,28 @@
+# B4673: a forged gateway session bearer on the aggregate endpoint fails closed with the aggregate invalid_token challenge
+name: mcp-auth-parity-session-bearer-forged
+config: |-
+  model_list: []
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    plain: {server_id: test-plain, transport: http, url: "{{upstream}}/mcp", auth_type: none, available_on_public_internet: true}
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-session-bearer-forged, PROXY_BASE_URL: "https://gateway.example.test"}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer llm_session_forged
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
+# the startup tool listing initializes the server with no credential and gets this 401
+upstream:
+  - status: 401
+    headers: {content-type: application/json, www-authenticate: 'Bearer resource_metadata="https://upstream.example.test/.well-known/oauth-protected-resource/mcp"'}
+    body: {error: invalid_token}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: [www-authenticate]
+  upstream_headers: [accept, authorization]
+  ignore:
+    - {pointer: /upstream/0/body/params/clientInfo, why: each MCP client reports its own name and version at initialization}

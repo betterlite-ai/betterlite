@@ -69,6 +69,7 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
+        "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }
@@ -89,6 +90,13 @@ fn assert_vault_seed(case: HttpCase) {
         steps[1].request.path,
         "/config_overrides/hashicorp_vault/test_connection"
     );
+}
+
+fn assert_mcp_auth_seed(case: HttpCase) {
+    assert_eq!(case.request.method, "POST");
+    assert_eq!(case.request.path, "/mcp/");
+    assert_eq!(case.compare.headers_present, ["www-authenticate"]);
+    assert_eq!(case.upstream.len(), 1);
 }
 
 fn assert_banner_seed(case: HttpCase) {

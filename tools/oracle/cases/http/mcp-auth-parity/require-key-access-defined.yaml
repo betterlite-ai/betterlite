@@ -4,22 +4,12 @@ config: |-
   model_list: []
   general_settings: {master_key: oracle-master, user_url_validation: false, require_key_mcp_access_defined: true}
   mcp_servers:
-    alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json", access_groups: [group-a]}
-    beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json"}
+    alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json", access_groups: [group-a]}
+    beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json"}
 env: {ORACLE_CASE_GROUP: mcp-auth-parity-require-key-access-defined}
 database: {seed: {}}
-# both gateways fetch each server's spec, fixtures/openapi.json, from the mock at startup
-upstream:
-  - &spec
-    status: 200
-    headers: {content-type: application/json}
-    body:
-      openapi: "3.0.3"
-      info: {title: oracle tools, version: "1.0.0"}
-      paths:
-        /echo: {post: {operationId: echo, summary: Echo the text, requestBody: &text {required: true, content: {application/json: {schema: {type: object, properties: {text: {type: string}}, required: [text]}}}}, responses: {"200": {description: The echoed text}}}}
-        /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
-  - *spec
+# both gateways read each server's spec, fixtures/openapi.json, from disk at startup
+upstream: []
 steps:
   - request:
       method: POST
