@@ -14,9 +14,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::decisions::call::error::PrepareError;
 use betterlite_provider::provider::Provider as Dispatch;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor as _, GenericOutcome, GenericRequest,
-};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};

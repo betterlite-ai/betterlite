@@ -220,9 +220,9 @@ async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> St
 async fn azure_ai_override_base() {
     let keyed = ", api_base: 'BASE', api_key: trusted";
     let azure = azure_ai_override_sent("openai/*", "gpt-4o", keyed, &[]).await;
-    let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
-    assert!(azure.line.starts_with(deployment), "{}", azure.line);
-    let kept = azure_ai_override_sent("openai/*", "openai/m", keyed, &[]).await;
+    let qualified = "POST /openai/deployments/openai/gpt-4o/chat/completions";
+    assert!(azure.line.starts_with(qualified), "{}", azure.line);
+    let kept = azure_ai_override_sent("openai/*", "m", keyed, &[]).await;
     assert!(
         kept.line.starts_with("POST /") && !kept.line.contains("/openai/deployments/"),
         "{}",
@@ -231,13 +231,14 @@ async fn azure_ai_override_base() {
     assert!(kept.body.contains(r#""model":"openai/m""#), "{}", kept.body);
     // an azure_ai row stays azure_ai without a base, so only the row's base reaches the Azure OpenAI handler
     let own = azure_ai_override_sent("azure_ai/*", "azure_ai/gpt-4o", keyed, &[]).await;
+    let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
     assert!(own.line.starts_with(deployment), "{}", own.line);
 }
 
 // The rebuilt row resolves azure_ai again, so AZURE_AI_API_KEY and AZURE_AI_API_BASE fill what the row leaves out, and a row key still wins.
 #[tokio::test]
 async fn azure_ai_override_keeps_the_environment_credentials() {
-    let deployment = "POST /openai/deployments/gpt-4o/chat/completions";
+    let deployment = "POST /openai/deployments/openai/gpt-4o/chat/completions";
     let key = ("AZURE_AI_API_KEY", "azure-ai-env-key");
     let keyless = azure_ai_override_sent("openai/*", "gpt-4o", ", api_base: 'BASE'", &[key]).await;
     assert!(keyless.line.starts_with(deployment), "{}", keyless.line);
@@ -265,8 +266,10 @@ async fn azure_ai_override_sent(
     let caller = answering();
     let base = format!("http://{}", row.address);
     let row_params = params.replace("BASE", &base);
+    // The router cannot infer the openai/* group for the unknown model m.
     let source = format!(
         "litellm_settings: {{api_version: '2024-06-01'}}
+router_settings: {{model_group_alias: {{m: openai/m}}}}
 model_list:
   - model_name: '{backend}'
     litellm_params: {{model: '{backend}', ssl_verify: false{row_params}}}"
