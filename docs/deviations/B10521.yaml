@@ -1,5 +1,8 @@
 task: B10521
 deviations:
+  - what: Fine-tuning exceptions mask assignments such as api_key_value, redact callback parameters containing encoded URL user information, and withhold credential-bearing JSON with a UTF-8 byte-order mark and invalid bytes.
+    why: LiteLLM copies the original response content and headers into the exception. Both can expose credentials even when the message is masked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L568-L599
   - what: Fine-tuning provider exceptions redact credential-bearing headers and signed URLs before logging or serialization. Encoded parameters that contain a signed URL are masked as a unit. Values still encoded after four decoding passes are withheld.
     why: LiteLLM's masked HTTP status error retains response headers. A session cookie must never appear in a debug dump or native exception message.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L556-L605

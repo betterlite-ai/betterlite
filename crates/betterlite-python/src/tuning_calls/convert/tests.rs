@@ -200,10 +200,11 @@ with (
 ):
     from betterlite.exceptions import APIError, AuthenticationError, BadRequestError, InternalServerError, RateLimitError
     check = TestCase()
-    status, text = reply
+    status, data = reply
+    text = data.decode(errors='replace')
     expected = {503: APIError, 400: BadRequestError, 401: AuthenticationError, 502: InternalServerError, 429: RateLimitError}
     with check.assertRaises(expected[status]) as raised:
-        fail(status, text)
+        fail(status, data)
     error = raised.exception
     check.assertIsInstance(error.__cause__, native.NativeTuningError)
     messages = f'{error} {error.__cause__}'
@@ -213,15 +214,22 @@ with (
     check.assertEqual(error.response.status_code, status)
     check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
     check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
-    check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&next=*****&retry=1')
+    check.assertNotIn('private-value', str(error.response.headers))
     if status == 401:
+        check.assertEqual(error.response.headers['location'], '/errors?next=*****&retry=1')
         challenge = 'Bearer authorization_uri=\"https://login.example/tenant\", scope=\"fine_tuning\"'
         check.assertEqual(error.response.headers['www-authenticate'], challenge)
+    else:
+        check.assertEqual(error.response.headers['location'], '/errors?accessToken=*****&bearer%54%6F%6B%65%6E=*****&next=*****&retry=1')
     check.assertIs(error.request, error.response.request)
     check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
     content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
     if 'api_key' in text or 'idToken' in text or 'bearerToken' in text or 'accessToken' in text:
         content = text.replace('private-value', 'REDACTED')
+    if text.startswith('invalid api_key_value='):
+        content = 'invalid api_key_value=*****'
+    if data.startswith(b'\\xef\\xbb\\xbf'):
+        content = 'REDACTED'
     if status == 503 and text.startswith('{') and 'invalid key=' in text:
         masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
         content = json.dumps(masked, separators=(',', ':'))
@@ -272,31 +280,30 @@ fn oracle_packages() -> PathBuf {
 }
 
 #[pyfunction]
-fn fail(status: u16, text: &str) -> PyResult<()> {
+fn fail(status: u16, data: &[u8]) -> PyResult<()> {
     let mut headers = HeaderMap::new();
     let cookie = HeaderValue::from_static("session=private-cookie");
     headers.insert("set-cookie", cookie);
     headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
-    headers.insert(
-        "location",
-        HeaderValue::from_static(
-            "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&next=%2Fcallback%3FaccessToken%3Dprivate-value&retry=1",
-        ),
-    );
-    if status == 401 {
+    let location = if status == 401 {
         let challenge =
             r#"Bearer authorization_uri="https://login.example/tenant", scope="fine_tuning""#;
         headers.insert("www-authenticate", HeaderValue::from_static(challenge));
-    }
-    headers.insert("content-length", HeaderValue::from(text.len()));
+        "/errors?next=https%3A%2F%2Fuser%3Aprivate-value%40login.example%2F&retry=1"
+    } else {
+        "/errors?accessToken=private-value&bearer%54%6F%6B%65%6E=private-value&next=%2Fcallback%3FaccessToken%3Dprivate-value&retry=1"
+    };
+    headers.insert("location", HeaderValue::from_static(location));
+    headers.insert("content-length", HeaderValue::from(data.len()));
     headers.insert("content-encoding", HeaderValue::from_static("gzip"));
     let response = UpstreamResponse {
         status,
         headers,
-        body: text.as_bytes().to_vec(),
+        body: data.to_vec(),
     };
     let (origin, wire) = outbound(status);
     let failure = provider_error(&response, origin, wire);
+    assert!(!format!("{failure:?}").contains("private-value"));
     let cause = if status == 429 {
         TuningFailure::Read(FineTuningReadError::Dispatch(failure))
     } else {
@@ -337,6 +344,7 @@ fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
 #[rstest]
 #[case::vertex_json(503, r#"{"param": "ignored", "error": {"message": "try later"}}"#)]
 #[case::vertex_text(503, "busy")]
+#[case::vertex_suffix(503, "invalid api_key_value=private-value")]
 #[case::vertex_member(503, r#"{"?key=private-value":"denied"}"#)]
 #[case::vertex_repeated(503, r#"{"message":"key=private-value","message":"denied"}"#)]
 #[case::vertex_identity(503, r#"{"error":{"idToken":"private-value"}}"#)]
@@ -368,10 +376,16 @@ fn vertex_503_rebuilds_the_python_exception_with_its_response(
     #[case] status: u16,
     #[case] text: &str,
 ) {
-    run_python(REBUILD, (status, text));
+    run_python(REBUILD, (status, text.as_bytes()));
 }
 
-fn run_python(script: &CStr, fixture: (u16, &str)) {
+#[test]
+fn vertex_hides_invalid_bom_json() {
+    let body = b"\xef\xbb\xbf{\"api_key\":\"private-value\",\"detail\":\"\xff\"}";
+    run_python(REBUILD, (503, body));
+}
+
+fn run_python(script: &CStr, fixture: (u16, &[u8])) {
     let packages = oracle_packages();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     Python::initialize();
@@ -401,7 +415,8 @@ with (
 ):
     from betterlite.exceptions import PermissionDeniedError
     check = TestCase()
-    status, origin = reply
+    status, address = reply
+    origin = address.decode()
     body = {
         'call': {'model': 'gpt-4o-mini', 'training_file': 'file_train'},
         'settings': {'api_base': origin + '/v1', 'api_key': 'sk-test'},
@@ -434,7 +449,7 @@ fn redirected_create_rebuilds_both_python_requests_from_the_final_get() {
     ])
     .unwrap();
     let origin = format!("http://{}", upstream.address);
-    run_python(REDIRECT, (403, &origin));
+    run_python(REDIRECT, (403, origin.as_bytes()));
     let calls = upstream.finish().unwrap();
     let [first, last] = calls.as_slice() else {
         panic!("expected one redirect");

@@ -100,11 +100,7 @@ fn credential_prefix<'text>(
     let mut rest = field;
     while let Some((before, value)) = rest.split_once('=') {
         let name = before.rsplit(['?', '#', ';', '&']).next()?.trim();
-        // In prose or a challenge, distinguish a credential suffix from attributes such as authorization_uri.
-        let candidate = match name.rsplit_once(char::is_whitespace) {
-            Some((_, attribute)) => attribute.rsplit(['_', '-']).next()?,
-            None => name,
-        };
+        let candidate = name.rsplit(char::is_whitespace).next()?;
         if sensitive(candidate, classifier)
             || (name.contains(['\t', '\r', '\n']) && sensitive(name, classifier))
         {
@@ -122,7 +118,7 @@ fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
         let Cow::Owned(decoded) = percent_decode_str(&current).decode_utf8_lossy() else {
             return false;
         };
-        if credential_prefix(&decoded, classifier).is_some() {
+        if mask_location(&decoded) != decoded || credential_prefix(&decoded, classifier).is_some() {
             return true;
         }
         current = Cow::Owned(decoded);
@@ -130,16 +126,20 @@ fn encoded_credentials(value: &str, classifier: &SensitiveDataMasker) -> bool {
     current.contains('%')
 }
 
-fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
+fn mask_location(text: &str) -> Cow<'_, str> {
     // Use the URL masker for user information. Query classification also accounts for usage metadata.
     let (location, query) = text.split_at(text.find('?').unwrap_or(text.len()));
-    let base = if location.contains('@') {
+    if location.contains('@') {
         let mut stripped = mask_api_base(location);
         stripped.push_str(query);
         Cow::Owned(stripped)
     } else {
         Cow::Borrowed(text)
-    };
+    }
+}
+
+fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
+    let base = mask_location(text);
     if !base.contains(['=', '%']) {
         return base.into_owned();
     }
@@ -153,7 +153,7 @@ fn mask_keys(text: &str, classifier: &SensitiveDataMasker) -> String {
             output.push_str("*****");
             continue;
         }
-        if encoded_credentials(value, classifier) {
+        if mask_location(value) != value || encoded_credentials(value, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{name}=*****")));
         } else if let Some(prefix) = credential_prefix(field, classifier) {
             output.push_str(&mask_sensitive_info(&format!("{prefix}*****")));
@@ -202,8 +202,13 @@ pub fn masked_content(bytes: &[u8]) -> Vec<u8> {
     if let Ok(text) = from_utf8(bytes) {
         return masked_text(text);
     }
+    // Latin-1 would hide the UTF-8 mark from the malformed JSON check.
+    let mut payload = bytes;
+    while let Some(rest) = payload.trim_ascii_start().strip_prefix(b"\xef\xbb\xbf") {
+        payload = rest;
+    }
     // Latin-1 maps bytes one to one for inspection only. Never return re-encoded binary data.
-    let latin = decode_value(bytes, HeaderEncoding::Latin1);
+    let latin = decode_value(payload, HeaderEncoding::Latin1);
     if masked_text(&latin) == latin.as_bytes() {
         bytes.to_vec()
     } else {
