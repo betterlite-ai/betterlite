@@ -13,7 +13,7 @@ use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -338,6 +338,9 @@ async fn azure_ai_rename_strips_only_one_provider_prefix() {
     let sent = startup_sent("azure_ai/*", "azure_ai/*", model, None).await;
     let deployment = "POST /openai/deployments/azure_ai/gpt-4o/chat/completions";
     assert!(sent.line.starts_with(deployment), "{}", sent.line);
+    let keyed = ", api_base: 'BASE', api_key: trusted";
+    let explicit = azure_ai_override_sent("azure_ai/*", model, keyed, &[]).await;
+    assert!(explicit.line.starts_with(deployment), "{}", explicit.line);
 }
 
 async fn startup_sent(group: &str, row: &str, requested: &str, later: Option<&str>) -> Request {
@@ -367,10 +370,13 @@ model_list:
 async fn startup_pattern_resolves_again_only_for_azure_ai_and_ai21() {
     let kept = pattern_pick("cohere", "cohere/command-r-08-2024");
     let cohere = "cohere/command-r-08-2024".to_owned();
-    assert_eq!(kept, Provider::Unsupported { model: cohere });
+    assert_eq!(kept.provider, Provider::Unsupported { model: cohere });
+    assert_eq!(kept.rpm, 7);
+    let completion = pattern_pick("ai21", "ai21/j2-light");
+    assert_eq!(completion.rpm, 7);
     let renamed = pattern_pick("ai21", "ai21/jamba-1.5-mini");
     let chat = "ai21_chat/jamba-1.5-mini".to_owned();
-    assert_eq!(renamed, Provider::Unsupported { model: chat });
+    assert_eq!(renamed.provider, Provider::Unsupported { model: chat });
 }
 
 // A pattern call that names the row's own provider resolves to the same adapter, so the startup row and its limits serve it.
@@ -385,17 +391,17 @@ async fn startup_pattern_keeps_its_row_for_its_own_provider() {
     assert_eq!(target(&state).picker.pick(&request).unwrap().rpm, 7);
 }
 
-fn pattern_pick(provider: &str, requested: &str) -> Provider {
+fn pattern_pick(provider: &str, requested: &str) -> ChatDeployment {
     let source = format!(
         "model_list:
   - model_name: '{provider}/*'
     model_info: {{id: pattern}}
-    litellm_params: {{model: '{provider}/*', api_key: trusted}}"
+    litellm_params: {{model: '{provider}/*', api_key: trusted, rpm: 7}}"
     );
     let state = state_from(&source, &BTreeMap::new());
     let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
     request.insert("model".to_owned(), Json::Text(requested.to_owned()));
-    target(&state).picker.pick(&request).unwrap().provider
+    target(&state).picker.pick(&request).unwrap()
 }
 
 #[tokio::test]
