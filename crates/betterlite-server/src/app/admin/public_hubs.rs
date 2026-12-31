@@ -35,7 +35,22 @@ use crate::state::shared::shared_stores;
 
 // LiteLLM's public_endpoints and public_v1 routers: only the v1 model hub declares user_api_key_auth
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let hub = model_hub_state(state);
+    let shared = &state.shared;
+    let hub = ModelHubState {
+        catalog: Arc::new(InstalledRouter {
+            views: Arc::clone(&shared.router_views),
+        }),
+        public_model_groups: Arc::new(PublishedGroups {
+            overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+            seed: state
+                .config
+                .sections
+                .model_management
+                .public_model_groups
+                .clone(),
+        }),
+        health: health_snapshots(state),
+    };
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
@@ -55,34 +70,13 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(with_request_timeout(unkeyed.merge(keyed)))
 }
 
-fn model_hub_state(state: &Arc<ServerState>) -> ModelHubState {
-    let shared = &state.shared;
-    let health = shared
-        .db
-        .as_deref()
-        .map(|store| -> Arc<dyn HealthSnapshots> {
-            Arc::new(DatabaseHealthSnapshots {
-                rows: HealthCheckRows {
-                    store: store.clone(),
-                    new_id: Arc::new(|| Uuid::new_v4().to_string()),
-                },
-            })
-        });
-    ModelHubState {
-        catalog: Arc::new(InstalledRouter {
-            views: Arc::clone(&shared.router_views),
-        }),
-        public_model_groups: Arc::new(PublishedGroups {
-            overrides: Arc::clone(&shared.config_sync.runtime_overrides),
-            seed: state
-                .config
-                .sections
-                .model_management
-                .public_model_groups
-                .clone(),
-        }),
-        health,
-    }
+fn health_snapshots(state: &ServerState) -> Option<Arc<dyn HealthSnapshots>> {
+    let store = state.shared.db.as_deref()?;
+    let rows = HealthCheckRows {
+        store: store.clone(),
+        new_id: Arc::new(|| Uuid::new_v4().to_string()),
+    };
+    Some(Arc::new(DatabaseHealthSnapshots { rows }))
 }
 
 fn hub_surface(state: &Arc<ServerState>) -> HubSurface {
