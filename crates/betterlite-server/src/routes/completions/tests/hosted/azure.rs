@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
@@ -56,6 +57,61 @@ async fn azure_drops_text_extras_before_merging_the_body() {
     assert!(payload.get("verbosity").is_none(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
     assert!(payload.get("drop_params").is_none(), "{payload}");
+}
+
+#[rstest]
+#[case::configured("gpt-5", "")]
+#[case::caller_overrides("o3-mini", r#","base_model":"gpt-5""#)]
+#[tokio::test]
+async fn azure_base_model_selects_capabilities(#[case] base: &str, #[case] supplied: &str) {
+    let extra = format!("      base_model: {base}\n{AZURE_SETTINGS}");
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","verbosity":"low","allowed_openai_params":[]{supplied}}}"#
+    );
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let sent = result.unwrap();
+    assert!(sent.line.contains("/deployments/chat-up/"), "{}", sent.line);
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(payload["verbosity"], "low");
+    assert!(payload.get("base_model").is_none(), "{payload}");
+}
+
+#[tokio::test]
+async fn azure_extra_body_preserves_provider_overrides() {
+    let extra = format!(
+        "      extra_body: {{temperature: 0.2, model: hidden, base_model: hidden, allowed_openai_params: [stop], drop_params: true}}\n{AZURE_SETTINGS}"
+    );
+    let body = r#"{"model":"routed","prompt":"hello","temperature":0.8}"#;
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(
+        payload["temperature"],
+        serde_json::from_str::<JsonValue>("0.2").unwrap()
+    );
+    assert_ne!(payload["model"], "hidden");
+    assert!(payload.get("base_model").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
+    assert!(payload.get("drop_params").is_none());
+}
+
+#[rstest]
+#[case::merged("[]", Some(true))]
+#[case::nested(r#"["extra_body.echo"]"#, None)]
+#[case::flat(r#"["echo"]"#, None)]
+#[tokio::test]
+async fn azure_merges_text_extras_before_drops(#[case] drops: &str, #[case] echo: Option<bool>) {
+    let extra = format!(
+        "      best_of: 2\n      echo: true\n      extra_body: {{best_of: 5, echo: false}}\n{AZURE_SETTINGS}"
+    );
+    let body = format!(r#"{{"model":"routed","prompt":"hello","additional_drop_params":{drops}}}"#);
+    let (result, _test) =
+        text_exchange("stepped", "azure/chat-up", &extra, &body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["best_of"], 2_i64);
+    assert_eq!(payload.get("echo"), echo.map(JsonValue::Bool).as_ref());
+    assert!(payload.get("additional_drop_params").is_none(), "{payload}");
 }
 
 #[rstest]

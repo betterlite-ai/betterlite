@@ -761,6 +761,8 @@ async fn chat_bridge_keeps_only_the_prompt_cache_key() {
 #[case::response_format("openai/gpt-4", "response_format", r#"{"type":"json_object"}"#)]
 #[case::verbosity("openai/gpt-4o", "verbosity", r#""low""#)]
 #[case::azure("azure/chat-up", "verbosity", r#""low""#)]
+#[case::azure_o_series("azure/o3-mini", "top_p", "0.5")]
+#[case::azure_gpt5("azure/gpt-5", "stop", r#"["END"]"#)]
 #[case::nvidia_nim("nvidia_nim/meta/llama3-8b-instruct", "verbosity", r#""low""#)]
 #[tokio::test]
 async fn chat_bridge_allowlist(
@@ -821,6 +823,19 @@ async fn chat_bridge_named_drop_precedes_validation_and_restoration(
     assert!(payload.get("verbosity").is_none(), "{payload}");
     assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+}
+
+#[tokio::test]
+async fn groq_consumes_allowlisted_search_options() {
+    let extra = "      allowed_openai_params: [web_search_options, verbosity]\n";
+    let body = r#"{"model":"routed","prompt":"hello","web_search_options":{"search_context_size":"high"},"verbosity":"low"}"#;
+    let model = "groq/llama-3.1-8b-instant";
+    let (result, _test) = text_exchange("stepped", model, extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["tools"][0_usize]["type"], "browser_search");
+    assert_eq!(payload["verbosity"], "low");
+    assert!(payload.get("web_search_options").is_none(), "{payload}");
+    assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
 }
 
 #[tokio::test]
