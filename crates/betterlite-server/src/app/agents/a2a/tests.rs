@@ -25,6 +25,7 @@ use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
 };
 use futures_util::StreamExt as _;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use super::hooks::{A2aLogging, hook_failure};
@@ -41,7 +42,7 @@ use crate::app::inference::chat_stream::tests::logging_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::testing::proxy_logging;
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::state::ServerState;
 
 const AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a"}}"#;
@@ -360,6 +361,24 @@ async fn upstream_stream_without_an_agent_url_yields_one_error() {
         panic!("a stream without an agent url yields one agent error");
     };
     assert_eq!(failed.to_string(), MISSING_CLIENT);
+}
+
+#[rstest]
+#[case::set("bedrock-token", true)]
+#[case::empty("", false)]
+#[tokio::test]
+async fn agentcore_reads_the_bedrock_bearer_token_only_when_set(
+    #[case] token: &str,
+    #[case] configured: bool,
+) {
+    let environment = BTreeMap::from([("AWS_BEARER_TOKEN_BEDROCK".to_owned(), token.to_owned())]);
+    let state = state_in(&empty_config(), environment);
+    let runtime = a2a_runtime(&state).unwrap();
+    let bearer = runtime.providers.agentcore.configured_bearer;
+    assert_eq!(
+        bearer.map(|secret| secret.expose_secret().to_owned()),
+        configured.then(|| token.to_owned())
+    );
 }
 
 #[rstest]
