@@ -4,7 +4,7 @@ import inspect
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
-from typing import Final, Protocol, TypedDict, runtime_checkable
+from typing import Final, NotRequired, Protocol, TypedDict, runtime_checkable
 
 import pytest
 from completion_server import OPENAI, CallArgument, LiteLLMSync, stream_response
@@ -20,7 +20,7 @@ from test_completion import (
 from typing_extensions import Unpack, override
 
 from betterlite import Router
-from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
+from betterlite._completion.arguments import JSON, CallValue
 from betterlite._completion.completion import settle_outcome
 from betterlite._router.calls import RouterStream
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
@@ -61,18 +61,34 @@ class RouterFactory(Protocol):
 class Reference(Protocol):
     def __getattr__(self, name: str) -> RouterFactory: ...
 
-class Billed(TypedDict):
+class TokenCounts(TypedDict):
     prompt_tokens: int
     completion_tokens: int
+
+
+class Billed(TokenCounts):
     cost: float
+
 
 class Closing(TypedDict):
     usage: Billed
 
+
+class FallbackUsage(TokenCounts):
+    cost: NotRequired[float]
+
+
+class FallbackChunk(TypedDict):
+    usage: FallbackUsage
+
+
 class Modules(Protocol):
     def __getattr__(self, name: str) -> ReferenceRouter: ...
 
+
 CLOSING: Final = TypeAdapter(Closing)
+FALLBACK: Final = TypeAdapter(FallbackChunk)
+
 
 async def streamed(
     library: str, entry: dict[str, JsonValue] | None, data: dict[str, JsonValue],
@@ -238,8 +254,8 @@ def test_mock_alias_fallback(library: str, unknown: str, *, sync: bool) -> None:
     else:
         data["model"] = "custom"
     chunks = asyncio.run(streamed(library, None, data, options, sync=sync))
-    final = JSON_OBJECT.validate_json(chunks[-1].model_dump_json(exclude_none=True))
-    usage = JSON_OBJECT.validate_python(final["usage"])
+    final = FALLBACK.validate_json(chunks[-1].model_dump_json(exclude_none=True))
+    usage = final["usage"]
     assert [usage["prompt_tokens"], usage["completion_tokens"]] == [8, 1]
     assert "cost" not in usage
 
