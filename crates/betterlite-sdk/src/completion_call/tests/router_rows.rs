@@ -53,3 +53,14 @@ async fn allowed_max_retries_stays_a_transport_control() {
     assert_eq!(top_level_keys(&body, &["max_retries"]), Vec::<&str>::new());
     assert_eq!(dig(&body, &["extra_body"]), Some(&json("{}")));
 }
+
+#[tokio::test]
+async fn mcp_tool_credentials_reach_the_provider_body() {
+    let harness = Harness::new();
+    let tools = r#"[{"type":"mcp","server_label":"docs","server_url":"https://mcp.example.test/sse","headers":{"Authorization":"Bearer sentinel-0001"},"authorization":"sentinel-0002"},{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"token":{"type":"string"}}}}}]"#;
+    let extra_body = r#"{"providers":[{"api_key":"sentinel-0003"}]}"#;
+    let fields = format!(r#""model":"gpt-4o","tools":{tools},"extra_body":{extra_body}"#);
+    let body = sent_body(&harness, &fields).await;
+    assert_eq!(dig(&body, &["tools"]), Some(&json(tools)));
+    assert_eq!(dig(&body, &["extra_body"]), Some(&json(extra_body)));
+}

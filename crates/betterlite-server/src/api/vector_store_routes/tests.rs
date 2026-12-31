@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod read_router;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,7 +65,7 @@ vector_store_registry:
     (app, server)
 }
 
-async fn finish(server: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
@@ -551,7 +553,7 @@ async fn processor_receives_route_data(
         .data(&stores, &key, &parts, RENAME.as_bytes())
         .await
         .unwrap();
-    assert_eq!(route, expected);
+    assert_eq!(RouteType::from(route), expected);
     assert_eq!(
         JsonValue::Object(data),
         serde_json::from_str::<JsonValue>(fields).unwrap()
