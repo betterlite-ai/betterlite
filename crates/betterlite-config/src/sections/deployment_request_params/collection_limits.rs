@@ -147,10 +147,9 @@ impl<'de> Visitor<'de> for Scan<'_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let Self(place, tally) = self;
-        let (inner, entry) = place.item();
-        while seq.next_element_seed(Scan(inner, &mut *tally))?.is_some() {
-            tally.charge(entry, 0)?;
+        let (inner, entry) = self.0.item();
+        while seq.next_element_seed(Scan(inner, &mut *self.1))?.is_some() {
+            self.1.charge(entry, 0)?;
         }
         Ok(())
     }
