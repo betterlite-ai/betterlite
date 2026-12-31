@@ -1,4 +1,4 @@
-use crate::prepared::body::headers::CallerHeaders as _;
+use crate::prepared::TextHeaders;
 use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatMessage;
@@ -90,12 +90,18 @@ pub(super) fn prepare<'chat>(
             provider: <&'static str>::from(provider),
         },
     };
-    let explicit = match supplied {
-        Some(headers) => Some(headers),
-        None => chat.request.caller_headers().map_err(supplied_error)?,
+    let protected = TextHeaders::current().filter(|text| {
+        supplied.is_none() && provider != ProviderId::Maritalk && !text.merged.is_empty()
+    });
+    let headers = match (supplied, &protected) {
+        (Some(fields), _) => context_headers(&context, Some(fields)),
+        (None, Some(text)) => TextHeaders::public_values(&text.merged),
+        (None, None) => context_headers(
+            &context,
+            chat.request.supplied_headers().map_err(supplied_error)?,
+        ),
     };
-    let headers = context_headers(&context, explicit);
-    let request = build(&context, headers.clone(), stream)?;
+    let request = build(&context, headers.clone(), stream, protected.as_deref())?;
     Ok(Prepared {
         messages: &chat.request.messages,
         deployment: effective,
@@ -108,6 +114,7 @@ fn build(
     context: &Context<'_>,
     fields: Headers,
     stream: bool,
+    protected: Option<&TextHeaders>,
 ) -> Result<PreparedRequest, OperationError> {
     let mut mapped = mapped_parameters(context)?;
     let url = complete_url(context)?;
@@ -116,6 +123,13 @@ fn build(
         sdk_stream_options(context.deployment, url.as_str(), &mut mapped.optional)?;
     }
     let mut headers = headers(context, fields)?;
+    if let Some(text) = protected {
+        text.insert_compatible(
+            &mut headers,
+            context.provider,
+            context.deployment.api_key.is_some(),
+        )?;
+    }
     mark_sensitive(&mut headers);
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
     if stream || NATIVE_CHAT.contains(&context.provider) {

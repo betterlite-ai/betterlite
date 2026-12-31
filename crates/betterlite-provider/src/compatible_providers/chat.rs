@@ -1,7 +1,7 @@
 use super::error::BindingError;
 use super::parameters::Parameters;
 use crate::operation::ChatOperation;
-use crate::prepared::body::headers::CallerHeaders as _;
+use crate::prepared::TextHeaders;
 use crate::prepared::body::{
     convert, drop_nested_paths,
     headers::{mark_sensitive, supplied_error},
@@ -86,8 +86,11 @@ fn prepare_http(
     listed.call_drop |= deployment.global_drop_params;
     let mut optional = parameters.map(&listed)?;
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    let supplied = chat.request.caller_headers().map_err(supplied_error)?;
+    let supplied = chat.request.supplied_headers().map_err(supplied_error)?;
     let mut headers = super::wire::headers(provider, chat, deployment, supplied)?;
+    if let Some(text) = TextHeaders::current() {
+        text.insert_compatible(&mut headers, provider, false)?;
+    }
     mark_sensitive(&mut headers);
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;

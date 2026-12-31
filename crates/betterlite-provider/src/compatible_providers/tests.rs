@@ -260,5 +260,15 @@ async fn text_headers() {
         panic!("expected chat")
     };
     fixture::wire(&sent.http.headers, &sent.http.body);
-    assert_eq!(sent.http.headers["authorization"], "Bearer fixture-key");
+    let values: Vec<_> = sent
+        .http
+        .headers
+        .get_all("x-scope")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, ["first", "second"]);
+    assert_eq!(sent.http.headers.get_all("authorization").iter().count(), 1);
+    assert!(sent.http.headers["authorization"].is_sensitive());
+    assert_eq!(sent.http.headers["authorization"], "Bearer caller");
 }

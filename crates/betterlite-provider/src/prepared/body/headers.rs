@@ -9,9 +9,11 @@ pub(crate) use self::wire::{
     sdk_headers_from_entries, url_authorization, validated_wire_headers, wire_headers,
 };
 
+use crate::operation::OperationError;
 use crate::prepared::TextHeaders;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::headers::affinity::add_provider_affinity_header;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::{HeaderEntries, is_credential_header};
@@ -20,6 +22,7 @@ use betterlite_openai::text_completion_execution::http::headers::Headers as Prot
 use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_openai::text_completion_request::CompletionRequest;
+use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
 
@@ -28,6 +31,38 @@ use std::sync::{Arc, Weak};
 
 // A delayed send can keep its headers alive without extending the lifetime of a saved context.
 struct Attempt(Arc<TextHeaders>);
+
+fn configured(headers: &Headers, params: &Params) -> Result<Protected, CompletionFailure> {
+    let invalid = |message| CompletionFailure {
+        status: 400,
+        error_type: None,
+        param: None,
+        message,
+    };
+    let affinity = serde_json::to_vec(params)
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| invalid(error.to_string()))?;
+    let names = headers
+        .keys()
+        .map(|name| (name.clone(), String::new()))
+        .collect();
+    let updated = add_provider_affinity_header(&names, &affinity)
+        .map_err(|error| invalid(error.to_string()))?;
+    let merged: Protected = updated
+        .into_iter()
+        .map(|(key, generated)| {
+            let value = headers.get(&key).unwrap_or(&generated);
+            (key, HeaderSecret(SecretString::from(value.as_str())))
+        })
+        .collect();
+    check_size(
+        "extra_headers",
+        merged
+            .iter()
+            .map(|(key, value)| key.len().saturating_add(value.0.expose_secret().len())),
+    )?;
+    Ok(merged)
+}
 
 impl TextHeaders {
     pub async fn scope<F: Future>(self, call: F) -> F::Output {
@@ -58,35 +93,7 @@ impl TextHeaders {
                 .prepare(provided, &Params::new(), provider)?
                 .is_empty()
         {
-            let invalid = |message| CompletionFailure {
-                status: 400,
-                error_type: None,
-                param: None,
-                message,
-            };
-            let affinity = serde_json::to_vec(params)
-                .and_then(|bytes| serde_json::from_slice(&bytes))
-                .map_err(|error| invalid(error.to_string()))?;
-            let names = headers
-                .keys()
-                .map(|name| (name.clone(), String::new()))
-                .collect();
-            let updated = add_provider_affinity_header(&names, &affinity)
-                .map_err(|error| invalid(error.to_string()))?;
-            let merged: Protected = updated
-                .into_iter()
-                .map(|(key, generated)| {
-                    let value = headers.get(&key).unwrap_or(&generated);
-                    (key, HeaderSecret(SecretString::from(value.as_str())))
-                })
-                .collect();
-            check_size(
-                "extra_headers",
-                merged
-                    .iter()
-                    .map(|(key, value)| key.len().saturating_add(value.0.expose_secret().len())),
-            )?;
-            merged
+            configured(headers, params)?
         } else {
             request.scoped_headers.prepare(provided, params, provider)?
         };
@@ -122,6 +129,28 @@ impl TextHeaders {
             .filter(|(name, _)| !is_credential_header(&name.to_ascii_lowercase()))
             .map(|(name, value)| (name.clone(), value.0.expose_secret().to_owned()))
             .collect()
+    }
+
+    pub(crate) fn insert_compatible(
+        &self,
+        headers: &mut HeaderMap,
+        provider: ProviderId,
+        force_auth: bool,
+    ) -> Result<(), OperationError> {
+        let mut sources = self.sources();
+        if force_auth || provider == ProviderId::Bytez {
+            sources.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
+        if provider == ProviderId::Bytez {
+            sources.shift_remove("content-type");
+            sources.shift_remove("user-agent");
+        } else if provider == ProviderId::Gdc {
+            sources.retain(|name, _| !name.eq_ignore_ascii_case("x-goog-user-project"));
+        } else if provider == ProviderId::Novita {
+            sources.shift_remove("Content-Type");
+            sources.shift_remove("X-Novita-Source");
+        }
+        insert_sources(headers, sources)
     }
 
     pub(crate) fn sources(&self) -> OrderedHeaders<'static> {

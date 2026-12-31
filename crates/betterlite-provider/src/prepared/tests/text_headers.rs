@@ -50,7 +50,7 @@ pub(crate) fn for_chat(chat: &ChatRequest) -> TextHeaders {
 
 fn from_text(slug: &str) -> TextHeaders {
     let text = CompletionRequest::parse(
-        br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel"}}"#,
+        br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel"},"provider_specific_header":{"custom_llm_provider":"zai, empower","extra_headers":{"x-scope":"first","X-Scope":"second","Authorization":"Bearer caller"}}}"#,
     )
     .unwrap();
     TextHeaders::prepare(&text, &Params::new(), slug, None).unwrap()
