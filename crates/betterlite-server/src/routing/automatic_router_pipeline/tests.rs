@@ -156,27 +156,32 @@ async fn automatic_router_pipeline_behaviors() {
     );
 }
 
-#[tokio::test]
-async fn tagged_feedback_is_isolated_and_expires() {
-    use crate::proxy_router::tests::router_over;
-    use crate::routes::tests::{empty_config, state_for};
-    use crate::routing::strategy_registration::start;
-    use betterlite_router::adaptive_feedback::observation::CallObservation;
-    use betterlite_router::strategy_registration::registry::StrategyKey;
+use crate::proxy_router::tests::router_over;
+use crate::routes::tests::{empty_config, state_for};
+use crate::routing::strategy_registration::start;
+use crate::state::ServerState;
 
+async fn installed(models: &str) -> Arc<ServerState> {
     let state = state_for(&empty_config());
-    let entries = serde_json::from_str(r#"[
+    let entries = serde_json::from_str(models).unwrap();
+    let router = router_over(&state.config, entries);
+    assert!(state.shared.router.install(router));
+    start(&state).await.unwrap();
+    state
+}
+
+const ADAPTIVE: &str = r#"[
       {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
       {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["red"],"adaptive_router_config":{"available_models":["fast"]}}},
       {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],"adaptive_router_config":{"available_models":["fast"]}}}
-    ]"#).unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_over(&state.config, entries))
-    );
-    start(&state).await.unwrap();
+    ]"#;
+
+#[tokio::test]
+async fn tagged_feedback_is_isolated_and_expires() {
+    use betterlite_router::adaptive_feedback::observation::CallObservation;
+    use betterlite_router::strategy_registration::registry::StrategyKey;
+
+    let state = installed(ADAPTIVE).await;
     let live = state.shared.strategies.get().unwrap();
     let registry = live.registration.published.load_full();
     let tagged = &registry.adaptive.entries["smart"];

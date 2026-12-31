@@ -31,7 +31,7 @@ use betterlite_router::pre_routing_registry::bindings::Bindings;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_plugins::PluginMessages;
 use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
-use betterlite_router::semantic_router::service::AutoRouter;
+use betterlite_router::semantic_router::service::{AutoRouter, RouteEmbedder};
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
@@ -182,22 +182,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         router: &AutoRouter<RouterRouteEmbedder>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        let messages = messages::resolve(self.service, &call).await?;
-        let routed = decide(
-            router,
-            (call.messages.is_some() || !messages.is_empty()).then_some(messages.as_slice()),
-            &caller_request(call.request_kwargs),
-            self.privacy,
-        )
-        .await
-        .map_err(internal)?;
-        Ok(routed.map(|decision| PreRoutingResponse {
-            model: decision.model,
-            messages: call.messages.map(<[Message]>::to_vec),
-            routing_decision: None,
-            session_affinity_ttl_seconds: None,
-            litellm_params: None,
-        }))
+        semantic_response(self.service, router, &call, self.privacy).await
     }
 
     async fn complexity(
@@ -232,4 +217,31 @@ fn routing_metadata(kwargs: &mut JsonMap) -> Result<&mut JsonMap, ErrorClass> {
         return Err(failure(400, "invalid routing metadata".to_owned()));
     };
     Ok(metadata)
+}
+
+async fn semantic_response<E>(
+    service: &ServerHook<'_>,
+    router: &AutoRouter<E>,
+    call: &HookCall<'_>,
+    privacy: PrivacyContext,
+) -> Result<Option<PreRoutingResponse>, ErrorClass>
+where
+    E: RouteEmbedder + 'static,
+{
+    let messages = messages::resolve(service, call).await?;
+    let routed = decide(
+        router,
+        (call.messages.is_some() || !messages.is_empty()).then_some(messages.as_slice()),
+        &caller_request(call.request_kwargs),
+        privacy,
+    )
+    .await
+    .map_err(internal)?;
+    Ok(routed.map(|decision| PreRoutingResponse {
+        model: decision.model,
+        messages: call.messages.map(<[Message]>::to_vec),
+        routing_decision: None,
+        session_affinity_ttl_seconds: None,
+        litellm_params: None,
+    }))
 }

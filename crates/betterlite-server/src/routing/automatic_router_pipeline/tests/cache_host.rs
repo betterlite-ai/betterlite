@@ -37,7 +37,7 @@ use tokio::time::Instant;
 
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
 use crate::proxy_router::tests::{router_from_config, router_over};
-use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routes::tests::executor_and_shared;
 use crate::routing::automatic_router_pipeline::ServerHook;
 use crate::routing::automatic_router_pipeline::cache_host::{
     CacheRoutingSources, CallContext, ProxyCacheHost,
@@ -286,37 +286,38 @@ async fn automatic_router_pipeline_boundaries(
     assert_eq!(names(served.unwrap()), healthy);
 }
 
+pub(super) fn hook<'call>(
+    state: &'call Arc<ServerState>,
+    router: &'call Arc<ProxyRouter>,
+    surface: Surface,
+    caller: Option<&'call UserAPIKeyAuth>,
+) -> ServerHook<'call> {
+    ServerHook {
+        state,
+        router,
+        caller,
+        surface,
+        eligibility: &Probe(Some(true)),
+        compaction: None,
+        model_hop_armed: false,
+        on_decision: None,
+        deadline: Instant::now() + Duration::from_secs(10),
+    }
+}
+
 #[rstest]
 #[case::chat(Surface::Chat)]
 #[case::responses(Surface::Responses)]
 #[case::messages(Surface::Messages)]
 #[tokio::test]
 async fn live_hook_routes_each_surface(#[case] surface: Surface) {
-    let state = state_for(&empty_config());
-    let entries = serde_json::from_str(r#"[
+    let state = super::installed(r#"[
       {"model_name":"smart","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"}}}},
       {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
       {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"strong"}}
-    ]"#).unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_over(&state.config, entries))
-    );
-    start(&state).await.unwrap();
+    ]"#).await;
     let router = state.shared.router.get().unwrap();
-    let hook = ServerHook {
-        state: &state,
-        router: &router,
-        caller: None,
-        eligibility: &Probe(Some(true)),
-        surface,
-        compaction: None,
-        model_hop_armed: false,
-        on_decision: None,
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
+    let service = hook(&state, &router, surface, None);
     let mut kwargs = serde_json::from_str(r#"{"metadata":{}}"#).unwrap();
     let messages =
         serde_json::from_str::<Vec<Message>>(r#"[{"role":"user","content":"hello"}]"#).unwrap();
@@ -331,7 +332,7 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
         specific_deployment: false,
         request: &request,
     };
-    let selected = hook
+    let selected = service
         .hook(call, None, &mut StdRng::seed_from_u64(42))
         .await
         .unwrap()
@@ -362,32 +363,14 @@ async fn live_hook_routes_each_surface(#[case] surface: Surface) {
 )]
 #[tokio::test]
 async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u16) {
-    let state = state_for(&empty_config());
-    let entries = serde_json::from_str(r#"[
+    let state = super::installed(r#"[
       {"model_name":"smart","model_info":{"member_auto_router":true,"team_id":"owner"},"litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"}}}},
       {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
       {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"}}
-    ]"#).unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_over(&state.config, entries))
-    );
-    start(&state).await.unwrap();
+    ]"#).await;
     let router = state.shared.router.get().unwrap();
     let auth = actor.map(caller);
-    let hook = ServerHook {
-        state: &state,
-        router: &router,
-        caller: auth.as_ref(),
-        eligibility: &Probe(Some(true)),
-        surface: Surface::Chat,
-        compaction: None,
-        model_hop_armed: false,
-        on_decision: None,
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
+    let service = hook(&state, &router, Surface::Chat, auth.as_ref());
     let mut kwargs: JsonMap = serde_json::from_str(
         r#"{"metadata":{"user_api_key_auth":{"team_id":"owner","user_id":"forged"}}}"#,
     )
@@ -402,7 +385,7 @@ async fn trusted_member_identity(#[case] actor: Option<&str>, #[case] status: u1
         specific_deployment: false,
         request: &request,
     };
-    let error = hook
+    let error = service
         .hook(call, None, &mut StdRng::seed_from_u64(42))
         .await
         .unwrap_err();
@@ -424,11 +407,7 @@ async fn cache_checks_share_the_authenticated_caller(#[case] bucket: &str) {
 
     let gathered = sources(Proxy::Serving, &loaded()).await;
     let forged: Json = serde_json::from_str(
-        r#"{
-        "user_api_key_auth":{"api_key":"sk-open","models":["chat"]},
-        "user_api_key_hash":"other",
-        "session_id":"caller-session"
-    }"#,
+        r#"{"user_api_key_auth":{"api_key":"sk-open","models":["chat"]},"user_api_key_hash":"other","session_id":"caller-session"}"#,
     )
     .unwrap();
     let kwargs = JsonMap::from([(bucket.to_owned(), forged)]);
@@ -567,17 +546,7 @@ async fn live_hook_compares_authenticated_cache_costs(
         warm_prefix(&state, &auth).await;
     }
     let router = state.shared.router.get().unwrap();
-    let service = ServerHook {
-        state: &state,
-        router: &router,
-        caller: Some(&auth),
-        eligibility: &Probe(Some(true)),
-        surface: Surface::Messages,
-        compaction: None,
-        model_hop_armed: false,
-        on_decision: None,
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
+    let service = hook(&state, &router, Surface::Messages, Some(&auth));
     let (mut kwargs, messages) = cache_request();
     let call = HookCall {
         model: "smart",

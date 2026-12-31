@@ -282,8 +282,7 @@ async fn keyword_indexes_follow_tagged_instances() {
     use crate::routing::automatic_router_pipeline::resources::slot;
     use crate::routing::strategy_registration::catalog::{Admission, release};
 
-    let state = state_for(&empty_config());
-    let entries = serde_json::from_str(r#"[
+    let state = super::installed(r#"[
         {"model_name":"smart","model_info":{"id":"a"},"litellm_params":{"model":"auto_router/complexity_router","tags":["red"],
             "complexity_router_config":{"tiers":{"SIMPLE":"fast","MEDIUM":"big"},"semantic_keyword_matching":true,
                 "embedding_model":"openai/text-embedding-3-small","keyword_tier_rules":[{"keywords":["bill"],"tier":"SIMPLE"}]}}},
@@ -292,14 +291,7 @@ async fn keyword_indexes_follow_tagged_instances() {
                 "embedding_model":"openai/text-embedding-3-small","keyword_tier_rules":[{"keywords":["code"],"tier":"MEDIUM"}]}}},
         {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
         {"model_name":"big","litellm_params":{"model":"openai/gpt-4o"}}
-    ]"#).unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_over(&state.config, entries))
-    );
-    start(&state).await.unwrap();
+    ]"#).await;
     let live = state.shared.strategies.get().unwrap();
     let snapshot = live.registration.published.load_full();
     let tagged = &snapshot.complexity.entries["smart"];
@@ -414,19 +406,7 @@ async fn registered_final_calls_update_only_the_selected_router(#[case] phase: C
     use betterlite_server_ops::root_routes::ADAPTIVE_ROUTER_STATE_PATH;
     use tower::ServiceExt as _;
 
-    let state = state_for(&empty_config());
-    let entries = serde_json::from_str(r#"[
-      {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
-      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["red"],"adaptive_router_config":{"available_models":["fast"]}}},
-      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],"adaptive_router_config":{"available_models":["fast"]}}}
-    ]"#).unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(router_over(&state.config, entries))
-    );
-    start(&state).await.unwrap();
+    let state = super::installed(super::ADAPTIVE).await;
     notify_final(&state, phase).await;
     notify_final(&state, CallbackPhase::Success).await;
     let mut request = HttpRequest::builder()
@@ -445,4 +425,74 @@ async fn registered_final_calls_update_only_the_selected_router(#[case] phase: C
     assert_eq!(red.feedback_contexts_live, 0);
     assert_eq!(blue.feedback_contexts_live, 1);
     assert_eq!(blue.response_signal_updates_total, 1);
+}
+
+use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_router::semantic_router::service::{
+    AutoRouter, AutoRouterSettings, CallerContext, RouteEmbedder,
+};
+use std::io;
+use tokio_util::task::TaskTracker;
+
+struct QueryFailure(Mutex<Vec<String>>);
+
+impl RouteEmbedder for QueryFailure {
+    type Error = io::Error;
+
+    async fn embed_documents(
+        &self,
+        _model: &str,
+        texts: Vec<String>,
+    ) -> Result<Vec<Vec<f64>>, Self::Error> {
+        Ok(vec![vec![1.0, 0.0]; texts.len()])
+    }
+
+    async fn embed_query(
+        &self,
+        _model: &str,
+        text: String,
+        _raw_text: &str,
+        _caller: &CallerContext,
+    ) -> Result<Vec<Vec<f64>>, Self::Error> {
+        self.0.lock().unwrap().push(text);
+        Err(io::Error::other("query rejected"))
+    }
+}
+
+#[tokio::test]
+async fn semantic_query_failure_keeps_messages_and_uses_default() {
+    use crate::routing::automatic_router_pipeline::semantic_response;
+    let provider = Arc::new(QueryFailure(Mutex::new(Vec::new())));
+    let router = AutoRouter::new(
+        AutoRouterSettings {
+            config_path: None,
+            config_json: Some(r#"{"routes":[{"name":"code","utterances":["ask"]}]}"#.to_owned()),
+            default_model: "fallback".to_owned(),
+            embedding_model: "embed".to_owned(),
+            max_input_chars: None,
+        },
+        Arc::clone(&provider),
+        TaskTracker::new(),
+    )
+    .unwrap();
+    let state = super::installed(MODELS).await;
+    let live = state.shared.router.get().unwrap();
+    let service = super::cache_host::hook(&state, &live, Surface::Chat, None);
+    let rows: Vec<Message> = serde_json::from_str(r#"[{"role":"user","content":"ask"}]"#).unwrap();
+    let call = HookCall {
+        model: "smart",
+        messages: Some(&rows),
+        input: None,
+        request: &Request::default(),
+        specific_deployment: false,
+        request_kwargs: &mut JsonMap::new(),
+    };
+    let answer = semantic_response(&service, &router, &call, PrivacyContext::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*provider.0.lock().unwrap(), ["ask"]);
+    assert_eq!(answer.model, "fallback");
+    assert_eq!(answer.messages, Some(rows));
+    assert_eq!(answer.routing_decision, None);
 }
