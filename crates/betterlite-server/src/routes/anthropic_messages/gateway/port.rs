@@ -1,5 +1,5 @@
 use std::str::from_utf8;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -25,10 +25,11 @@ use betterlite_vertex::vertex_messages::PROVIDER as VERTEX_PROVIDER;
 use self::prepare::Target;
 use super::host::{GatewayHost, logging_state};
 use super::{GatewayMessagesConfig, GatewaySetupError};
+use crate::state::shared::Shared;
 
 mod logging;
 mod prepare;
-mod stream;
+pub(super) mod stream;
 mod vertex;
 
 type PortError = Box<NativeMessagesFailure>;
@@ -43,6 +44,7 @@ pub(super) struct GatewayNativePort<Host = Arc<GatewayHost>> {
 pub(super) struct NativeRequest {
     pub(super) host: Arc<GatewayHost>,
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
+    pub(super) shared: Weak<Shared>,
 }
 
 impl From<Arc<GatewayHost>> for NativeRequest {
@@ -50,6 +52,7 @@ impl From<Arc<GatewayHost>> for NativeRequest {
         Self {
             host,
             logging: None,
+            shared: Weak::new(),
         }
     }
 }
@@ -156,8 +159,7 @@ impl NativeRequest {
             Reply::Json(_) => context.status(status, text).into_native(),
         };
         if streaming {
-            return stream::answer(response, limits, context, self.logging.as_deref(), classify)
-                .await;
+            return stream::answer(response, self, context, classify).await;
         }
         let upstream = response
             .buffered(limits.body_bytes)

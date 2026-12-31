@@ -6,8 +6,7 @@ use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
     install_translations, translation_registry, translations,
 };
-use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id, headers::failure_headers};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
@@ -29,8 +28,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
 use inputs::ServerInputs;
 use shared_state::shared_from_startup;
-use std::sync::{Arc, atomic::AtomicBool};
-use std::time::Duration;
+use std::{sync::Arc, sync::atomic::AtomicBool, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
 
@@ -126,6 +124,9 @@ async fn launch(
         Box::pin(serve(Router::clone(&gateway), shared, background, bound)).await
     }
     .await;
+    if let Some(runtime) = state.shared.pass_through_logging.get() {
+        runtime.stop_workers().await;
+    }
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }

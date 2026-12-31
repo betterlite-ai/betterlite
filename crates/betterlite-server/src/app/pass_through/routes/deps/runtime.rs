@@ -7,12 +7,13 @@ use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_c
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::Sections;
 use betterlite_config::tls::Verification;
+use betterlite_core::api::messages_stream_logging::seams::LoggingJob;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingJob;
-use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
+use betterlite_logging::worker::{Callback, LoggingWorker, WorkerSettings};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -83,6 +84,7 @@ struct Built {
     wiring: Arc<LoggingWiring>,
     counters: Counters,
     worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    messages_worker: Arc<LoggingWorker<LoggingJob>>,
     credentials: SharedEndpointRouter,
     sts: StsClientKwargs,
     tinyfish: RunSettings,
@@ -98,6 +100,7 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     }
     let parts = built(state)?;
     let worker = Arc::clone(&parts.worker);
+    let messages_worker = Arc::clone(&parts.messages_worker);
     let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
@@ -108,15 +111,19 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     };
     let tasks = state.shared.audit.tasks.lock();
     let background = tasks.unwrap_or_else(PoisonError::into_inner).clone();
-    stop_worker(&background, worker, owner);
+    stop_worker(&background, worker, Weak::clone(&owner));
+    stop_worker(&background, messages_worker, owner);
     Ok(Arc::clone(stored))
 }
 
-pub fn stop_worker<Owner: Send + Sync + 'static>(
+pub fn stop_worker<Owner, Job>(
     tracker: &TaskTracker,
-    worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    worker: Arc<LoggingWorker<Job>>,
     owner: Weak<Owner>,
-) {
+) where
+    Owner: Send + Sync + 'static,
+    Job: Callback,
+{
     let Ok(handle) = Handle::try_current() else {
         return;
     };
@@ -176,11 +183,15 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
     let worker = LoggingWorker::start(settings)
         .map(Arc::new)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
+    let messages_worker = LoggingWorker::start(settings)
+        .map(Arc::new)
+        .map_err(|error| DepsError::Worker(Box::new(error)))?;
     Ok(Built {
         service: Arc::clone(service),
         wiring,
         counters: counted,
         worker,
+        messages_worker,
         credentials: credentials(shared),
         sts,
         tinyfish: tinyfish(&shared.environment),
@@ -254,6 +265,7 @@ fn runtime_inputs(shared: &Shared, sections: &Sections, built: Built) -> Runtime
         success: Arc::clone(&built.wiring.success),
         stream_assembler: Arc::clone(&shared.stream_assembler),
         worker: built.worker,
+        messages_worker: built.messages_worker,
         tasks: shared.http.tracker.clone(),
         http: shared.http.clone(),
         clock: Arc::clone(&built.wiring.success.clock),

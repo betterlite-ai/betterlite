@@ -2,6 +2,7 @@
 
 mod cost_ports;
 mod model_cost;
+mod stop;
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
@@ -433,6 +434,9 @@ fn base() -> RuntimeInputs {
         success: fixtures.success,
         stream_assembler: Arc::clone(&fixtures.assembler),
         worker: fixtures.worker,
+        messages_worker: Arc::new(
+            LoggingWorker::start(WorkerSettings::default()).expect("the messages worker starts"),
+        ),
         tasks: TaskTracker::new(),
         http: fixtures.client,
         clock: Arc::new(FixedClock),

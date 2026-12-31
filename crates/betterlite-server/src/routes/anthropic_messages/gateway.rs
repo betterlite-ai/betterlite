@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
@@ -11,6 +11,7 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::server::ServerError;
 use crate::server::error::ChatCallsError;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
+use crate::state::shared::Shared;
 use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::types::Config;
@@ -59,6 +60,7 @@ mod render;
 mod selector;
 mod service;
 mod standins;
+mod stream_logging;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
@@ -101,6 +103,8 @@ pub(super) struct GatewayParts {
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
     pub(super) redactor: Arc<Redactor>,
+    // weak, so a dispatcher held anywhere under Shared never keeps Shared alive
+    pub(super) shared: Weak<Shared>,
 }
 
 // litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send

@@ -82,6 +82,10 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         logging_objects: stream.objects,
         assembly_calls,
         tasks: inputs.tasks,
+        success: inputs.success,
+        clock: inputs.clock,
+        worker: inputs.worker,
+        messages_worker: inputs.messages_worker,
     }
 }
 

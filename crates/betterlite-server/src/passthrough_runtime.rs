@@ -22,6 +22,7 @@ use betterlite_auth::reservation_state::RequestReservationBinder;
 use betterlite_bedrock::aws_endpoints::sts::StsClientKwargs;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::request_headers::Settings;
+use betterlite_core::api::messages_stream_logging::seams::LoggingJob;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::openai_streaming_assembly::RelayTokenCounter;
 use betterlite_http::proxy::ProxiedClient;
@@ -63,6 +64,8 @@ pub struct RuntimeInputs {
     pub success: Arc<OwnedSuccessHandler>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    // /v1/messages streams log through their own job type, started with the same settings as worker
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
     pub tasks: TaskTracker,
     pub http: ProxiedClient,
     pub clock: Arc<dyn SuccessClock>,
@@ -109,6 +112,10 @@ pub struct PassThroughRuntime {
     pub logging_objects: Arc<LoggingObjects>,
     pub assembly_calls: Arc<AssemblyCallRegistry>,
     pub tasks: TaskTracker,
+    pub success: Arc<OwnedSuccessHandler>,
+    pub clock: Arc<dyn SuccessClock>,
+    pub worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    pub messages_worker: Arc<LoggingWorker<LoggingJob>>,
 }
 impl PassThroughRuntime {
     #[must_use]
@@ -121,5 +128,16 @@ impl PassThroughRuntime {
     // ast-grep-ignore: no-one-line-functions - B8931 exposes one binder per request
     pub fn binder(&self, reservation: Option<ReservationHandle>) -> Arc<dyn ReservationBinder> {
         Arc::new(RequestReservationBinder { reservation })
+    }
+    pub async fn stop_workers(&self) {
+        let messages = self.messages_worker.stop().await;
+        let streams = self.worker.stop().await;
+        if !messages.drained || !streams.drained {
+            tracing::warn!(
+                messages = messages.dropped,
+                streams = streams.dropped,
+                "the pass-through stream logging workers stopped before their queues drained"
+            );
+        }
     }
 }

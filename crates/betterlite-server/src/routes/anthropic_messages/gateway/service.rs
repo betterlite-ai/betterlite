@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::host::GatewayHost;
@@ -128,6 +128,7 @@ async fn native_entry(
         host: parts.host.clone().map(|ready| NativeRequest {
             host: ready,
             logging: call.logging.clone(),
+            shared: Weak::clone(&parts.shared),
         }),
     };
     let catalogs = CatalogSources {

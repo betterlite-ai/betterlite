@@ -26,6 +26,7 @@ use self::configured::{ConfiguredDispatch, configured_fallback};
 use self::routes::deps::PassThroughState;
 use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
+use self::routes::deps::runtime::shared_runtime;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::error_body::json_error;
@@ -146,9 +147,12 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     langfuse::mount_public(with_openai, &ps)
 }
 
+// /v1/messages streams log through the shared runtime, so it exists before the first pass-through request
 #[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
+pub fn start(state: &Arc<ServerState>) -> Ready<()> {
+    if let Err(error) = shared_runtime(state) {
+        tracing::error!(%error, "the pass-through logging runtime cannot be built, so no stream is logged");
+    }
     ready(())
 }
 
