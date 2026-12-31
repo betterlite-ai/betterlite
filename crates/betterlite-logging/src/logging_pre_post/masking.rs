@@ -206,9 +206,8 @@ fn masked_payload<Entry>(entry: &Entry) -> Result<Json, serde_json::Error>
 where
     Entry: Serialize,
 {
-    let encoded = serde_json::to_value(entry)?;
+    let masked = mask_credentials_in_payload(&serde_json::to_value(entry)?);
     // decoding through text keeps an integer past u64 that the untagged enum refuses from a value
-    let masked = mask_credentials_in_payload(&encoded);
     serde_json::from_str(&serde_json::to_string(&masked)?)
 }
 
@@ -255,7 +254,6 @@ where
     Ok(())
 }
 
-// The logged optional_params keep extra_body's names after a provider merged its fields into the body
 pub fn mask_logged_extra_fields(
     body: &mut IndexMap<String, Json>,
     optional_params: &IndexMap<String, Json>,
@@ -293,10 +291,9 @@ pub fn masked_tool_credentials(
 ) -> Result<IndexMap<String, Json>, serde_json::Error> {
     let mut masked = params.clone();
     for (name, value) in &mut masked {
-        if name == "extra_body" {
-            mask_entry(value)?;
-        } else {
-            mask_listed_entries(name, value)?;
+        match name.as_str() {
+            "extra_body" => mask_entry(value)?,
+            _ => mask_listed_entries(name, value)?,
         }
     }
     Ok(masked)
