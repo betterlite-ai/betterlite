@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
-use super::{start, unavailable};
+use super::{NoStore, start, unavailable};
 use crate::lifespan::tests::TRACING_CONFIG;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
@@ -13,10 +13,13 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::trace_types::SpendLogRecord;
 use betterlite_server::app::callbacks::telemetry::fixtures::CountingReceiver;
-use betterlite_server::app::callbacks::telemetry::receiver::Receiver;
+use betterlite_server::app::callbacks::telemetry::receiver::{Receiver, spend_loggers};
+use betterlite_server_ops::trace_lifecycle::error::{ReceiverFailure as _, StartupFailure};
 use betterlite_server_ops::trace_lifecycle::spend_logger::CALLBACK_NAME;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use std::time::Duration;
 
 #[derive(Default)]
 struct Storage(AtomicUsize);
@@ -72,7 +75,7 @@ async fn spend_logger_shares_registry() {
 #[case::missing_url(BTreeMap::new())]
 #[case::missing_backend(BTreeMap::from([("CLICKHOUSE_URL".to_owned(), "http://localhost".to_owned())]))]
 #[tokio::test]
-async fn unavailable_without_native_store(#[case] lookup: BTreeMap<String, String>) {
+async fn unavailable_without_store(#[case] lookup: BTreeMap<String, String>) {
     let config = ConfigLoader { lookup }.load(TRACING_CONFIG).unwrap();
     let callbacks = Arc::new(RwLock::new(CallbackRegistry::new(30)));
     assert!(
@@ -88,4 +91,52 @@ async fn unavailable_without_native_store(#[case] lookup: BTreeMap<String, Strin
             .list_identities(CallbackList::Success)
             .is_empty()
     );
+}
+
+#[test]
+fn unavailable_reasons() {
+    let absent = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(TRACING_CONFIG)
+    .unwrap();
+    let configured = ConfigLoader {
+        lookup: BTreeMap::from([("CLICKHOUSE_URL".to_owned(), "http://localhost".to_owned())]),
+    }
+    .load(TRACING_CONFIG)
+    .unwrap();
+    let Err(missing) = unavailable(&absent.sections.agent_tracing) else {
+        panic!("missing URL unexpectedly started")
+    };
+    let Err(backend) = unavailable(&configured.sections.agent_tracing) else {
+        panic!("missing bridge unexpectedly started")
+    };
+    assert_eq!(missing.startup_failure(), StartupFailure::MissingSetting);
+    assert_eq!(backend.startup_failure(), StartupFailure::Runtime);
+}
+
+#[test]
+fn automatic_batch_settings() {
+    let environment = BTreeMap::from([
+        ("CLICKHOUSE_URL".to_owned(), "http://localhost".to_owned()),
+        ("CLICKHOUSE_DATABASE".to_owned(), "tenant".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment,
+    }
+    .load(TRACING_CONFIG)
+    .unwrap();
+    let automatic = spend_loggers(&config.sections.agent_tracing);
+    assert_eq!(automatic.settings.url.expose_secret(), "http://localhost");
+    assert_eq!(automatic.settings.database, "tenant");
+    assert_eq!(automatic.settings.batch_size, 10_000);
+    assert_eq!(automatic.settings.max_retries, 3);
+    assert_eq!(automatic.settings.max_buffered_rows, 200_000);
+    assert_eq!(automatic.settings.flush_interval, Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn unavailable_rejects_writes() {
+    NoStore.ensure_schema(30, 90).await.unwrap_err();
+    NoStore.insert_rows("spend", &[]).await.unwrap_err();
 }

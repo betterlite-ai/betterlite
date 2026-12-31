@@ -49,7 +49,7 @@ use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
-    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TraceStart, UsageRedisInputs,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TraceStep, UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -508,7 +508,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _config: &'run Config,
         _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
-    ) -> StepFuture<'run, Option<TraceStart>> {
+    ) -> TraceStep<'run> {
         self.recorder.push("start_tracing".to_owned());
         Box::pin(async { Ok(None) })
     }

@@ -32,7 +32,7 @@ use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, StartupSteps, StepFuture,
-    StepResult, StepUnit, TraceStart, UsageRedisInputs,
+    StepResult, StepUnit, TraceStep, UsageRedisInputs,
 };
 use crate::lifespan::run_proxy;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -222,7 +222,7 @@ impl StartupSteps for ReportingStartup {
         &'run self,
         config: &'run Config,
         callbacks: &'run Arc<RwLock<CallbackRegistry>>,
-    ) -> StepFuture<'run, Option<TraceStart>> {
+    ) -> TraceStep<'run> {
         self.inner.start_tracing(config, callbacks)
     }
 }

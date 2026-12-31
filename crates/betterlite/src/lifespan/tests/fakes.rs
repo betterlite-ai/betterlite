@@ -55,7 +55,7 @@ use super::super::error::StepError;
 use super::super::ports::shutdown_step::ShutdownStep;
 use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
-    StepFuture, StepUnit, TraceStart, TracingSession, UsageRedisInputs,
+    StepFuture, StepUnit, TraceStart, TraceStep, TracingSession, UsageRedisInputs,
 };
 use super::handoff_support::{address, address_of, registered_jobs};
 use super::support;
@@ -525,7 +525,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _config: &'run Config,
         _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
-    ) -> StepFuture<'run, Option<TraceStart>> {
+    ) -> TraceStep<'run> {
         self.log.push("start_tracing");
         if self.tracing.is_yes() {
             let session: Box<dyn TracingSession> = Box::new(FakeTracing {

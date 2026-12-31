@@ -1,5 +1,5 @@
-use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
+use thiserror::Error;
 
 use betterlite_config::sections::agent_tracing::Settings;
 use betterlite_config::types::Config;
@@ -13,7 +13,7 @@ use betterlite_server_ops::trace_lifecycle;
 use betterlite_server_ops::trace_lifecycle::session::TraceSession;
 
 use crate::lifespan::error::StepError;
-use crate::lifespan::ports::{StepResult, StepUnit, TraceStart, TracingSession};
+use crate::lifespan::ports::{StepUnit, TraceStart, TracingSession};
 
 mod tests;
 
@@ -35,7 +35,7 @@ pub(super) async fn start<S, F>(
     config: &Config,
     callbacks: &Arc<RwLock<CallbackRegistry>>,
     connect: F,
-) -> StepResult<Option<TraceStart>>
+) -> Result<Option<TraceStart>, StepError>
 where
     S: ClickHouseStorage,
     F: Fn(&Settings) -> Result<Receiver<S>, BackendError<S::Error>> + Send + Sync,
@@ -55,21 +55,21 @@ where
     }))
 }
 
-// No value can inhabit this storage until the native bridge exists. In particular it cannot acknowledge a write.
-pub(super) enum NoStore {}
+// Even if handed directly to the batch logger this port cannot acknowledge a write.
+#[derive(Debug, Error)]
+#[error("no native ClickHouse trace backend is installed")]
+pub(super) struct NoStore;
 
 impl ClickHouseStorage for NoStore {
-    type Error = Infallible;
-    async fn insert_rows(&self, _table: &str, _rows: &[SpendLogRecord]) -> Result<(), Infallible> {
-        match *self {}
+    type Error = NoStore;
+    async fn insert_rows(&self, _table: &str, _rows: &[SpendLogRecord]) -> Result<(), NoStore> {
+        Err(Self)
     }
-    async fn ensure_schema(&self, _trace: u32, _spend: u32) -> Result<(), Infallible> {
-        match *self {}
+    async fn ensure_schema(&self, _trace: u32, _spend: u32) -> Result<(), NoStore> {
+        Err(Self)
     }
 }
-pub(super) fn unavailable(
-    settings: &Settings,
-) -> Result<Receiver<NoStore>, BackendError<Infallible>> {
+pub(super) fn unavailable(settings: &Settings) -> Result<Receiver<NoStore>, BackendError<NoStore>> {
     if settings.clickhouse_url.is_none() {
         return Err(BackendError::MissingUrl);
     }

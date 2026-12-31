@@ -45,7 +45,7 @@ use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, Db, Env, ModelInfoRefreshRequest, StartupSteps,
-    StepFuture, StepResult, StepUnit, TraceStart, UsageRedisInputs,
+    StepFuture, StepResult, StepUnit, TraceStep, UsageRedisInputs,
 };
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
@@ -275,7 +275,7 @@ impl StartupSteps for ProductionStartup {
         &'run self,
         config: &'run Config,
         callbacks: &'run Arc<RwLock<CallbackRegistry>>,
-    ) -> StepFuture<'run, Option<TraceStart>> {
+    ) -> TraceStep<'run> {
         Box::pin(start_receiver(config, callbacks, unavailable))
     }
 }

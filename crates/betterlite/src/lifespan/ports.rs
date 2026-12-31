@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
-use std::future;
 use std::sync::{Arc, RwLock};
+use std::{collections::BTreeMap, future};
 
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
@@ -165,6 +164,8 @@ impl ProxyServe for ComponentServe {
     }
 }
 
+pub type TraceStep<'run> = StepFuture<'run, Option<TraceStart>>;
+
 pub struct TraceStart {
     pub session: Box<dyn TracingSession>,
     pub receiver: Arc<dyn TraceRuntime>,
@@ -297,5 +298,5 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         config: &'run Config,
         callbacks: &'run Arc<RwLock<CallbackRegistry>>,
-    ) -> StepFuture<'run, Option<TraceStart>>;
+    ) -> TraceStep<'run>;
 }
