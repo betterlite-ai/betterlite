@@ -46,7 +46,9 @@ use tokio_util::task::TaskTracker;
 
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, McpBuilder, McpMutator, collaborators, prefix_policy, readers};
-use self::ports::{HttpMetadataFetcher, InstructionsCacheCell, ToolListerCell, prime_accepted};
+use self::ports::{
+    HttpMetadataFetcher, InstructionsCacheCell, McpSlots, ToolListerCell, prime_accepted,
+};
 
 pub struct McpRegistryInputs<'inputs, L> {
     pub config: &'inputs Config,
