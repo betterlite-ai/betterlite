@@ -122,3 +122,14 @@ async fn caller_allowed_params_return(#[case] kwargs: &str, #[case] expected: &s
     fixture.args.seed = Some(7);
     assert_eq!(params_of(&fixture).await, params(expected));
 }
+
+#[tokio::test]
+async fn prepared_options_debug_hides_credentials() {
+    let kwargs = r#"{"top_k":10,"aws_secret_access_key":"s3cr3t"}"#;
+    let call = call_of(run(&prepared("bedrock", kwargs)).await.unwrap());
+    assert!(call.options.params.contains_key("aws_secret_access_key"));
+    assert!(call.kwargs.contains_key("aws_secret_access_key"));
+    let printed = format!("{:?} {call:?}", call.options);
+    assert!(!printed.contains("s3cr3t"), "{printed}");
+    assert!(printed.contains("aws_secret_access_key"), "{printed}");
+}
