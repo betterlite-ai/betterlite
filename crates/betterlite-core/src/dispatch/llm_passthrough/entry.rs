@@ -1,9 +1,12 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object;
 
 use super::error::{LlmPassthroughError, ModelBlockedError};
 use super::route::{PassthroughRoute, PassthroughRouteInput, plan_passthrough_route};
 use crate::api::passthrough_call::{PassthroughCallArgs, PassthroughReply};
+use crate::api::user_router_ports::UserConfigRefusal;
 use crate::api::video_router_calls::route::VideoRouteView;
 use crate::operation::llm_passthrough::LlmPassthroughRequest;
 
@@ -19,6 +22,8 @@ const OVERRIDE_KEYS: [&str; 8] = [
     "enable_tag_filtering",
 ];
 
+const USER_CONFIG: &str = "user_config";
+
 // ROUTE_ENDPOINT_MAPPING has no entry for the passthrough route type, so the type is the name
 const ROUTE_NAME: &str = "allm_passthrough_route";
 
@@ -32,11 +37,17 @@ pub async fn execute(
         view,
         blocked,
         direct,
+        user_router,
     } = request;
     let plan = plan_passthrough_route(&input, view.as_deref(), blocked.as_ref());
     merge_overrides(&mut args, &input);
     match plan {
-        PassthroughRoute::UserConfig => Err(LlmPassthroughError::UserConfig),
+        PassthroughRoute::UserConfig => {
+            // the user router gets the data as it is: no team mapping and no specific_deployment
+            let config = take_user_config(&mut args.extra)?;
+            let port = user_router.for_config(config).await?;
+            port.call(*args).await.map_err(LlmPassthroughError::Call)
+        }
         PassthroughRoute::Blocked => Err(LlmPassthroughError::Blocked(ModelBlockedError {
             model: input.model.clone(),
         })),
@@ -56,6 +67,15 @@ pub async fn execute(
         }
         PassthroughRoute::Direct => direct.call(*args).await.map_err(LlmPassthroughError::Call),
     }
+}
+
+// _route_user_config_request pops the config; the pipeline puts every unnamed data key in extra, where the flag saw it
+fn take_user_config(extra: &mut Object) -> Result<Json, UserConfigRefusal> {
+    let document = extra.remove(USER_CONFIG).unwrap_or(JsonValue::Null);
+    serde_json::from_value::<Json>(document).map_err(|error| UserConfigRefusal::Invalid {
+        message: error.to_string(),
+        param: Some(String::from(USER_CONFIG)),
+    })
 }
 
 // The router_settings_override branch never runs for a call that carries api_key, api_base or user_config
