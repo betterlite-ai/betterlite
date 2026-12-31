@@ -1,8 +1,8 @@
 mod retrieve;
-use super::Calls;
 use super::creation::{Creator, Creators, HostedVllm};
 use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
 use super::sdk::rejected;
+use super::{Calls, eden_failure};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -247,7 +247,7 @@ impl Calls {
                 base,
             )
             .await
-            .map_err(|error| rejected(error.to_string()))?
+            .map_err(|error| eden_failure(&error))?
         } else {
             EdenAiEnv::default()
         };

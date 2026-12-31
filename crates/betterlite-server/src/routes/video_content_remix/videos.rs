@@ -137,7 +137,10 @@ impl From<Listing> for VideoListCall {
     }
 }
 
-fn eden_generation(request: &VideoGenerationRequest, resolution: &ResolutionContext<'_>) -> bool {
+pub(super) fn eden_generation(
+    request: &VideoGenerationRequest,
+    resolution: &ResolutionContext<'_>,
+) -> bool {
     let target = ResolutionRequest {
         model: request
             .model

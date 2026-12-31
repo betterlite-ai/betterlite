@@ -17,11 +17,15 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::api::videos_http_transport::video_config::Params;
 use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_openai::edenai_common::PROVIDER;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
@@ -127,6 +131,24 @@ impl Calls {
             allowed_hosts: policy.user_url_allowed_hosts.clone(),
         };
         Creators::for_call(hosted, self.now.timestamp(), params)
+    }
+}
+
+fn eden_failure(error: &SecretTextError) -> VideoRouterError {
+    let message = error.to_string();
+    let context = ErrorContext {
+        message: message.clone(),
+        model: None,
+        provider: Some(PROVIDER.to_owned()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    VideoRouterError::Mapped {
+        class: ErrorClass::InternalServer(Box::new(context)),
+        message,
     }
 }
 
