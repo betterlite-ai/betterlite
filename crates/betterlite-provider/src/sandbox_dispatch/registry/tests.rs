@@ -1,10 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
-use std::process;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use betterlite_models::sandbox_dispatch::{SandboxToolConfig, SandboxToolEntry};
@@ -16,7 +13,8 @@ use betterlite_secret_managers::secret_lookup::ports::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use tracing::Level;
-use tracing::subscriber::with_default;
+use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::fmt::writer::{MakeWriter, MutexGuardWriter};
 
 use super::{SandboxRegistryError, SandboxToolRegistry};
 
@@ -92,24 +90,28 @@ async fn register(
     SandboxToolRegistry { tools }
 }
 
-fn warn_log<T, F>(label: &str, run: F) -> (T, String)
-where
-    F: FnOnce() -> T,
-{
-    let path = env::temp_dir().join(format!(
-        "betterlite-sandbox-registry-{}-{label}.log",
-        process::id()
-    ));
-    let log = fs::File::create(&path).unwrap();
+struct WarningLog(Arc<Mutex<Vec<u8>>>);
+
+impl<'writer> MakeWriter<'writer> for WarningLog {
+    type Writer = MutexGuardWriter<'writer, Vec<u8>>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+}
+
+async fn register_with_warnings(entries: &[SandboxToolEntry]) -> (SandboxToolRegistry, String) {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(Level::WARN)
-        .with_writer(Arc::new(log))
+        .with_writer(WarningLog(Arc::clone(&bytes)))
         .finish();
-    let result = with_default(subscriber, run);
-    let logged = fs::read_to_string(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    (result, logged)
+    let registry = register(entries, &BTreeMap::new())
+        .with_subscriber(subscriber)
+        .await;
+    let logged = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+    (registry, logged)
 }
 
 #[tokio::test]
@@ -273,17 +275,12 @@ async fn a_secret_lookup_failure_names_the_reference() {
 
 #[tokio::test]
 async fn skips_an_entry_missing_a_name() {
-    let (registry, log) = warn_log("missing-name", || {
-        register(
-            &[
-                configured(None, Some("e2b"), Some("key"), None),
-                configured(Some(""), Some("e2b"), Some("key"), None),
-                configured(Some("kept"), Some("e2b"), Some("key"), None),
-            ],
-            &BTreeMap::new(),
-        )
-        .await
-    });
+    let (registry, log) = register_with_warnings(&[
+        configured(None, Some("e2b"), Some("key"), None),
+        configured(Some(""), Some("e2b"), Some("key"), None),
+        configured(Some("kept"), Some("e2b"), Some("key"), None),
+    ])
+    .await;
     assert!(registry.tools.contains_key("kept"));
     assert!(!registry.tools.contains_key(""));
     assert_eq!(
@@ -296,17 +293,12 @@ async fn skips_an_entry_missing_a_name() {
 
 #[tokio::test]
 async fn skips_an_entry_missing_a_provider() {
-    let (registry, log) = warn_log("missing-provider", || {
-        register(
-            &[
-                configured(Some("no-provider"), None, Some("key"), None),
-                configured(Some("empty-provider"), Some(""), Some("key"), None),
-                configured(Some("kept"), Some("e2b"), Some("key"), None),
-            ],
-            &BTreeMap::new(),
-        )
-        .await
-    });
+    let (registry, log) = register_with_warnings(&[
+        configured(Some("no-provider"), None, Some("key"), None),
+        configured(Some("empty-provider"), Some(""), Some("key"), None),
+        configured(Some("kept"), Some("e2b"), Some("key"), None),
+    ])
+    .await;
     assert!(!registry.tools.contains_key("no-provider"));
     assert!(!registry.tools.contains_key("empty-provider"));
     assert!(registry.tools.contains_key("kept"));
@@ -320,16 +312,11 @@ async fn skips_an_entry_missing_a_provider() {
 
 #[tokio::test]
 async fn skips_an_entry_that_is_not_an_object() {
-    let (registry, log) = warn_log("not-an-object", || {
-        register(
-            &[
-                SandboxToolEntry::NotAnObject,
-                configured(Some("kept"), Some("e2b"), None, None),
-            ],
-            &BTreeMap::new(),
-        )
-        .await
-    });
+    let (registry, log) = register_with_warnings(&[
+        SandboxToolEntry::NotAnObject,
+        configured(Some("kept"), Some("e2b"), None, None),
+    ])
+    .await;
     assert!(registry.tools.contains_key("kept"));
     assert_eq!(log.matches("skipping non-dict entry").count(), 1, "{log}");
 }
