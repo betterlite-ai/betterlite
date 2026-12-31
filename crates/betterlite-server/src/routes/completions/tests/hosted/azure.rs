@@ -51,15 +51,11 @@ async fn azure_drops_text_extras_before_merging_the_body() {
     assert_eq!(payload["logprobs"], 3_i64);
     assert_eq!(payload["guided_json"]["type"], "object");
     assert!(payload["guided_json"].get("description").is_none());
-    for key in [
-        "echo",
-        "guided_choice",
-        "verbosity",
-        "additional_drop_params",
-        "drop_params",
-    ] {
-        assert!(payload.get(key).is_none(), "{payload}");
-    }
+    assert!(payload.get("echo").is_none(), "{payload}");
+    assert!(payload.get("guided_choice").is_none(), "{payload}");
+    assert!(payload.get("verbosity").is_none(), "{payload}");
+    assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+    assert!(payload.get("drop_params").is_none(), "{payload}");
 }
 
 #[rstest]
