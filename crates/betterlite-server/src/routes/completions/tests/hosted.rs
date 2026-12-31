@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use rstest::rstest;
 
 use super::*;
@@ -735,6 +737,118 @@ async fn named_text_drops() {
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
 }
 
+// two deployments of one group differ only in best_of, so each one's answer is cached under its own key
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_defaults_split_the_cache_by_deployment() {
+    let served = ["alpha", "beta"].map(|text| {
+        let answer =
+            HOSTED_TEXT_REPLY.replace(r#""text":"answer""#, &format!(r#""text":"{text}""#));
+        let response = reply("200 OK", &[("content-type", "application/json")], &answer);
+        serve_http(response, Duration::ZERO).unwrap()
+    });
+    let [alpha, beta] = served;
+    let extra = format!(
+        "      best_of: 2\n      timeout: 5\n  - model_name: routed\n    litellm_params:\n      model: {TEXT_OPENAI}\n      api_key: sk-test\n      api_base: http://{}/v1\n      best_of: 3\n      timeout: 5\n",
+        beta.address
+    );
+    let (app, state, _test) = hooked_app(TEXT_OPENAI, alpha.address, &extra).await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    state.shared.cache_reinit.init_cache(&params).unwrap();
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, true, construction);
+    assert!(installed.unwrap());
+    let mut keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for _attempt in 0_u8..24 {
+        let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
+        let response = app.clone().oneshot(plain).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let key = response.headers().get("x-litellm-cache-key");
+        let named = key.map(|value| value.to_str().unwrap().to_owned());
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+        let text = answer["choices"][0]["text"].as_str().unwrap().to_owned();
+        keys.entry(text).or_default().extend(named);
+        let writes = &state.shared.cache_writes.tasks;
+        writes.close();
+        writes.wait().await;
+        writes.reopen();
+    }
+    let (Some(first), Some(second)) = (keys.get("alpha"), keys.get("beta")) else {
+        panic!("one deployment's answer was served for both: {keys:?}");
+    };
+    assert_eq!((first.len(), second.len()), (1, 1), "{keys:?}");
+    assert_ne!(first, second);
+    for (upstream, expected) in [(alpha, 2_i64), (beta, 3_i64)] {
+        let sent = capture(upstream).await.unwrap();
+        assert_eq!(sent_json(Ok(sent))["best_of"], expected);
+    }
+}
+
+// text_completion hands the deployment's echo to a chat model's call, where the caller's drop names still apply
+#[rstest]
+#[case::buffered("", HOSTED_CHAT_REPLY)]
+#[case::streamed(r#","stream":true"#, HOSTED_CHAT_STREAM)]
+#[tokio::test]
+async fn chat_bridge_named_drops(
+    #[values("", r#","additional_drop_params":["echo"]"#)] drops: &str,
+    #[case] stream: &str,
+    #[case] upstream: &str,
+) {
+    let body = format!(r#"{{"model":"routed","prompt":"hello"{stream}{drops}}}"#);
+    let extra = "      echo: true\n";
+    let (result, _test) = text_exchange("stepped", "openai/gpt-4o", extra, &body, upstream).await;
+    let sent = result.unwrap();
+    assert!(
+        sent.line.starts_with("POST /v1/chat/completions "),
+        "{}",
+        sent.line
+    );
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        payload.get("echo").is_none(),
+        !drops.is_empty(),
+        "{payload}"
+    );
+    assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+}
+
+// the deployment's allowlist lets a chat model take a param its config refuses, and a caller's [] restores the check
+#[rstest]
+#[case::deployment("")]
+#[case::caller_restores_the_check(r#","allowed_openai_params":[]"#)]
+#[tokio::test]
+async fn chat_bridge_allowlist(#[case] supplied: &str) {
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","response_format":{{"type":"json_object"}},"drop_params":false{supplied}}}"#
+    );
+    let extra = "      allowed_openai_params: [response_format]\n";
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-4", extra, &body, HOSTED_CHAT_REPLY).await;
+    match result {
+        Ok(sent) => {
+            assert!(
+                supplied.is_empty(),
+                "the caller's [] still sent {}",
+                sent.body
+            );
+            assert!(sent.line.starts_with("POST /v1/chat/completions "));
+            let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+            assert_eq!(payload["response_format"]["type"], "json_object");
+            assert!(payload.get("allowed_openai_params").is_none(), "{payload}");
+        }
+        Err(answer) => {
+            assert!(
+                !supplied.is_empty(),
+                "the deployment allowlist was ignored: {answer}"
+            );
+            assert!(answer.contains("response_format"), "{answer}");
+        }
+    }
+}
+
 // count items of width bytes, or for a provider count scopes of one header closed by x-scope: end
 fn raw_collection(provider: &str, count: usize, width: usize) -> String {
     let item = "x".repeat(width);
@@ -768,12 +882,12 @@ fn assert_refused(answer: &str, field: &str) {
 #[rstest]
 #[case::drops_at_count("additional_drop_params", "", (256, 1), true)]
 #[case::drops_over_count("additional_drop_params", "", (257, 1), false)]
-#[case::drops_at_bytes("additional_drop_params", "", (1, 65_536), true)]
-#[case::drops_over_bytes("additional_drop_params", "", (1, 65_537), false)]
+#[case::drops_at_bytes("additional_drop_params", "", (1, 0x0001_0000), true)]
+#[case::drops_over_bytes("additional_drop_params", "", (1, 0x0001_0001), false)]
 #[case::allowed_at_count("allowed_openai_params", "", (256, 1), true)]
 #[case::allowed_over_count("allowed_openai_params", "", (257, 1), false)]
-#[case::allowed_at_bytes("allowed_openai_params", "", (1, 65_536), true)]
-#[case::allowed_over_bytes("allowed_openai_params", "", (1, 65_537), false)]
+#[case::allowed_at_bytes("allowed_openai_params", "", (1, 0x0001_0000), true)]
+#[case::allowed_over_bytes("allowed_openai_params", "", (1, 0x0001_0001), false)]
 #[case::unmatched_at_count("provider_specific_header", "fireworks_ai", (255, 1), true)]
 #[case::unmatched_over_count("provider_specific_header", "fireworks_ai", (256, 1), false)]
 #[case::unmatched_at_bytes("provider_specific_header", "fireworks_ai", (1, 65_495), true)]

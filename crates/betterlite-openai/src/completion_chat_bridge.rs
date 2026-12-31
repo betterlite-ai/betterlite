@@ -9,6 +9,7 @@ use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::{ChatMessage, ChatRequest, MessageContent, Role};
 use crate::text_completion_execution::catalog::CompletionCatalog;
 use crate::text_completion_execution::failure::CompletionFailure;
+use crate::text_completion_execution::request::LISTS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
@@ -266,9 +267,10 @@ fn passthrough_params(
         "extra_body",
     ]
     .map(|name| (name, params.get(name)));
-    // the text endpoint's list leaves these out, and add_provider_specific_params_to_optional_params still sends them
-    let untyped = ["best_of", "echo"].map(|name| (name, request.passthrough.get(name)));
-    for (name, found) in typed.into_iter().chain(untyped) {
+    // the text endpoint's list leaves these out: the chat call sends the two options and applies the two lists
+    let untyped = ["best_of", "echo"].into_iter().chain(LISTS);
+    let named = untyped.map(|name| (name, request.passthrough.get(name)));
+    for (name, found) in typed.into_iter().chain(named) {
         if let Some(value) = found.filter(|value| !value.is_null()) {
             passthrough.insert(String::from(name), value.clone());
         }

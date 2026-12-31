@@ -327,14 +327,21 @@ fn the_guided_params_reach_the_chat_call_in_extra_body() {
 
 #[test]
 fn best_of_and_echo_reach_the_chat_call() {
-    let request = completion(r#"{"model":"m","prompt":"hi","best_of":2,"echo":false}"#);
+    let request = completion(
+        r#"{"model":"m","prompt":"hi","best_of":2,"echo":false,"additional_drop_params":["echo"],"allowed_openai_params":[]}"#,
+    );
     let chat = chat_request(&request).expect("chat");
     assert_eq!(chat.passthrough.get("best_of"), Some(&Value::from(2_i64)));
     assert_eq!(chat.passthrough.get("echo"), Some(&Value::Bool(false)));
+    let drops = chat.passthrough.get("additional_drop_params");
+    assert_eq!(drops, Some(&fixture(r#"["echo"]"#)));
+    let allowed = chat.passthrough.get("allowed_openai_params");
+    assert_eq!(allowed, Some(&fixture("[]")));
     let nulls = completion(r#"{"model":"m","prompt":"hi","best_of":null,"echo":null}"#);
     let plain = chat_request(&nulls).expect("chat");
     assert!(!plain.passthrough.contains_key("best_of"));
     assert!(!plain.passthrough.contains_key("echo"));
+    assert!(!plain.passthrough.contains_key("allowed_openai_params"));
 }
 
 #[test]
