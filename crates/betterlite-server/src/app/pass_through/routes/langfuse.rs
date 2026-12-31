@@ -29,15 +29,15 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
         tasks: ps.ports.allowlists.tasks.clone(),
         slots: Arc::new(Semaphore::new(32)),
     };
-    let routes = langfuse_router(deps).route_layer(from_fn_with_state(workers, intake::run));
-    router.merge(routes)
+    let langfuse_routes =
+        langfuse_router(deps).route_layer(from_fn_with_state(workers, intake::run));
+    router.merge(langfuse_routes)
 }
 
-fn dependencies<R: Resolve + 'static>(
-    ps: &PassThroughState,
-    auth: Arc<dyn VertexKeyAuth>,
-    resolver: R,
-) -> LangfuseDeps {
+fn dependencies<R>(ps: &PassThroughState, auth: Arc<dyn VertexKeyAuth>, resolver: R) -> LangfuseDeps
+where
+    R: Resolve + 'static,
+{
     let secrets = Arc::new(SecretAdapter {
         secrets: Arc::clone(&ps.secrets),
         environment: Arc::clone(&ps.environment),
