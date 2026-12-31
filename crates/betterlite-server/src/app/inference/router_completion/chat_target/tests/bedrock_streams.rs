@@ -10,6 +10,7 @@ use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_provider::provider::Provider;
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::NaiveDateTime;
@@ -193,12 +194,15 @@ async fn assert_handoff_private(state: &ServerState, index: usize, row: (&str, &
         panic!("the row is a Bedrock deployment");
     };
     let body = br#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-    let (inputs, chat) = provider_handoff(
-        &deployment,
-        &ChatRequest::parse(body).unwrap(),
-        route,
-        &provider,
-    );
+    let client = ChatRequest::parse(body).unwrap();
+    let (inputs, chat) = provider_handoff(&deployment, &client, route, &provider);
+    // only a self-hosted text stream names its route, so a Bedrock text stream hands over the same request
+    let text_route = StreamRoute {
+        usage: StreamUsage::Text,
+        ..route
+    };
+    let (_, text) = provider_handoff(&deployment, &client, text_route, &provider);
+    assert!(!text.passthrough.contains_key(TEXT_COMPLETION_ROUTE));
     for name in [
         "aws_access_key_id",
         "aws_secret_access_key",
