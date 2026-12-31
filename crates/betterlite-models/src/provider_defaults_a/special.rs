@@ -1,5 +1,3 @@
-use secrecy::SecretString;
-
 use crate::identity::provider_id::ProviderId;
 use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
 use crate::provider_defaults_a::error::ProviderDefaultsError;
@@ -114,20 +112,16 @@ pub(crate) fn guarded<E>(
     env: &E,
 ) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let (api_base, trusted) = guarded_base(&request, defaults, env)?;
     let key_env: &[&str] = if trusted { defaults.key.env } else { &[] };
-    let explicit = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let api_key = resolve_key(explicit, key_env, defaults.key.default, env);
+    let api_key = resolve_key(request.api_key, key_env, defaults.key.default, env);
     Ok(ResolvedProvider {
         provider: DefaultsProvider::Known(provider),
         model: request.model,
         api_base,
-        api_key: api_key.map(SecretString::from),
+        api_key,
     })
 }
 
@@ -137,7 +131,7 @@ fn guarded_base<E>(
     env: &E,
 ) -> Result<(Option<String>, bool), ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     match &defaults.base {
         BasePolicy::Defaulted {
@@ -161,10 +155,11 @@ where
             true,
         )),
         BasePolicy::Datarobot(policy) => {
-            let env_base =
-                first_set(env, policy.base_env).unwrap_or_else(|| policy.default_base.to_owned());
-            let source = request.api_base.as_deref().unwrap_or(env_base.as_str());
-            let base = datarobot_base(source, policy)?;
+            let source = request
+                .api_base
+                .clone()
+                .or_else(|| first_set(env, policy.base_env));
+            let base = datarobot_base(source.as_deref().unwrap_or(policy.default_base), policy)?;
             Ok((Some(base), true))
         }
     }
@@ -192,11 +187,7 @@ fn datarobot_base(
     source: &str,
     defaults: &DatarobotDefaults,
 ) -> Result<String, ProviderDefaultsError> {
-    let mut parts =
-        url::parse(source).map_err(|url_error| ProviderDefaultsError::InvalidApiBase {
-            api_base: source.to_owned(),
-            source: url_error,
-        })?;
+    let mut parts = url::parse(source)?;
     let path = &parts.path;
     let mut resolved = if path.is_empty() || path == "/" {
         format!("{path}{}", defaults.llmgw_suffix)
@@ -222,7 +213,7 @@ pub(crate) fn ai21<E>(
     env: &E,
 ) -> ResolvedProvider
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let applies = provider == ProviderId::Ai21Chat
         || (provider == ProviderId::Ai21 && models.ai21_chat.contains(&request.model));
@@ -234,16 +225,12 @@ where
             api_key: request.api_key,
         };
     }
-    let api_key = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), api_key, env);
+    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), request.api_key, env);
     ResolvedProvider {
         provider: DefaultsProvider::Known(ProviderId::Ai21Chat),
         model: request.model,
         api_base: base,
-        api_key: key.map(SecretString::from),
+        api_key: key,
     }
 }
 
