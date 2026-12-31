@@ -334,7 +334,7 @@ async fn failure_preserves_rejection() {
 #[tokio::test]
 async fn legacy_signals_share_lifecycle() {
     let environment = BTreeMap::from([
-        ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
+        ("OTEL_EXPORTER".to_owned(), "console".to_owned()),
         (
             "LITELLM_OTEL_INTEGRATION_ENABLE_METRICS".to_owned(),
             "true".to_owned(),
