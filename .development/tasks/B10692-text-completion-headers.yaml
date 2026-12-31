@@ -56,6 +56,11 @@ description: |-
   reaching logs or callbacks through chat JSON and record any further fixes.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/stepped/header_order.rs"
+    - "crates/betterlite-server/src/routes/completions/bridge.rs"
+    - "crates/betterlite-provider/src/vertex_partner_dispatch.rs"
+    - "crates/betterlite-provider/src/vertex_partner_dispatch/**"
+    - "crates/betterlite-provider/src/bedrock_dispatch/converse.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/gateway.rs"
     - "crates/betterlite-provider/src/regional_host_dispatch/gateway/execute.rs"
     - crates/betterlite-server/src/routes/completions.rs
