@@ -1,25 +1,17 @@
 use std::future::ready;
 use std::sync::Arc;
 
+use crate::api::vector_search_execution::config::{
+    EmbeddingEntry, Params, QueryEmbeddingExecutor, SearchConfig, StoreFailure,
+};
+use crate::api::vector_search_execution::openai::{OpenAiSearchConfig, globals};
+use crate::api::vector_search_execution::service::signing::{SignFuture, SignInput, SigningSeam};
+use crate::api::vector_store_http_create_read::config::{CreateReadConfig, OpenAiCreateReadConfig};
+use crate::api::vector_store_search::executor::{EmbeddingExecutorSource, SelectedExecutor};
+use crate::api::vector_store_search::service::{OptionalParamFilters, VectorStoreConfigs};
 use async_trait::async_trait;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_context::resource_config_selection::vector_stores::VectorStoresConfigTag;
-use betterlite_core::api::vector_search_execution::config::{
-    EmbeddingEntry, Params, QueryEmbeddingExecutor, SearchConfig, StoreFailure,
-};
-use betterlite_core::api::vector_search_execution::openai::OpenAiSearchConfig;
-use betterlite_core::api::vector_search_execution::service::signing::{
-    SignFuture, SignInput, SigningSeam,
-};
-use betterlite_core::api::vector_store_http_create_read::config::{
-    CreateReadConfig, OpenAiCreateReadConfig,
-};
-use betterlite_core::api::vector_store_search::executor::{
-    EmbeddingExecutorSource, SelectedExecutor,
-};
-use betterlite_core::api::vector_store_search::service::{
-    OptionalParamFilters, VectorStoreConfigs,
-};
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
@@ -45,7 +37,7 @@ const SEARCH_FIELDS: [&str; 4] = [
 ];
 
 // B1058 over an identity map_openai_params: the declared keys whose values are not null
-pub(crate) struct Filters;
+pub struct Filters;
 
 impl OptionalParamFilters for Filters {
     fn create_params(&self, params: &Params) -> Params {
@@ -66,24 +58,10 @@ fn declared(params: &Params, names: &[&str]) -> Params {
 }
 
 // B010's configs for the tags this build serves; every other provider has no vector store config yet
-pub(crate) struct Configs {
-    credentials: OpenAiCredentialsSettings,
-    globals: LiteLlmGlobals,
-    env_api_key: Option<SecretString>,
-}
-
-impl Configs {
-    pub(crate) const fn new(
-        credentials: OpenAiCredentialsSettings,
-        globals: LiteLlmGlobals,
-        env_api_key: Option<SecretString>,
-    ) -> Self {
-        Self {
-            credentials,
-            globals,
-            env_api_key,
-        }
-    }
+pub struct Configs {
+    pub credentials: OpenAiCredentialsSettings,
+    pub globals: LiteLlmGlobals,
+    pub env_api_key: Option<SecretString>,
 }
 
 impl VectorStoreConfigs for Configs {
@@ -133,18 +111,8 @@ const fn served(tag: VectorStoresConfigTag) -> bool {
     }
 }
 
-// B527 owns the credential source rules, so the globals are copied into the shape its resolver reads
-fn globals(source: &LiteLlmGlobals) -> LiteLlmGlobals {
-    LiteLlmGlobals {
-        api_base: source.api_base.clone(),
-        api_key: source.api_key.clone(),
-        openai_key: source.openai_key.clone(),
-        organization: source.organization.clone(),
-    }
-}
-
 // A search without a supplied executor: OpenAI embeds the query on the server, so nothing calls this one
-pub(crate) struct Executors;
+pub struct Executors;
 
 impl EmbeddingExecutorSource for Executors {
     fn select<'selection>(
@@ -180,7 +148,7 @@ impl QueryEmbeddingExecutor for UnavailableExecutor {
 }
 
 // B595's seam with no signer behind it: every served config's sign_request returns its headers unchanged
-pub(crate) struct Inline;
+pub struct Inline;
 
 impl SigningSeam for Inline {
     fn sign(&self, config: Arc<dyn SearchConfig>, request: SignInput) -> SignFuture<'_> {

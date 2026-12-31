@@ -1,3 +1,12 @@
+use crate::api::responses_mcp_execute::error::ExecuteError;
+use crate::dispatch::error::DispatchError as RouteError;
+use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_db::mcp_user_credentials::types::CredentialError as StoredError;
+use betterlite_mcp::{
+    allowed_union::UnionError, auth::object_permission_hydration::record::AuthDecodeError,
+    credential_contracts::errors::CredError, credentials::CredentialError,
+    faults::list_outcomes::ListCarrier, rest_access::error::RestAccessError,
+};
 use std::error::Error as StdError;
 
 use crate::api::assistant_records::error::class_name;
@@ -6,6 +15,12 @@ use crate::api::responses_chat_call::error::AsyncCallError;
 use crate::api::responses_compact_call::error::CompactFailure;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
+use crate::api::responses_mcp_discovery::error::{
+    DiscoveryPrepError, ResponsesMcpDiscoveryError as DiscoveryError,
+};
+use crate::api::responses_mcp_dispatch::interception::SessionFailure;
+use crate::api::responses_mcp_dispatch::{adapter::FollowUpError, error::DispatchError};
+use crate::api::responses_mcp_stream_loop::error::LoopError;
 use crate::api::responses_parameters::error::{
     ResponsesParametersError, UNSUPPORTED_PARAMS_STATUS,
 };
@@ -27,6 +42,106 @@ use thiserror::Error;
 #[error("{message}")]
 pub struct InterceptionError {
     pub message: String,
+    pub source: Option<Box<InterceptionCause>>,
+}
+#[derive(Debug, Error)]
+pub enum InterceptionCause {
+    #[error("{0}")]
+    Input(#[from] ResponseRewriteError),
+    #[error("{0}")]
+    Auth(#[from] AuthError),
+    #[error("{0}")]
+    Preparation(#[from] DiscoveryPrepError),
+    #[error("{0}")]
+    Stream(#[from] LoopError),
+    #[error("{0}")]
+    Discovery(#[from] DiscoveryError<ListingFailure>),
+    #[error(transparent)]
+    Dispatch(#[from] DispatchError<RoundError, RoundError, InterceptionError>),
+}
+#[derive(Debug, Error)]
+pub enum RoundError {
+    #[error("{0}")]
+    Request(#[from] FollowUpError),
+    #[error("{0}")]
+    Dispatch(#[from] RouteError),
+    #[error("{0}")]
+    Logging(#[from] ExecuteError),
+    #[error("{0}")]
+    Search(#[from] InterceptionError),
+    #[error("the session create call failed")]
+    Session(#[from] SessionFailure),
+}
+#[derive(Debug, Error)]
+pub enum ListingFailure {
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
+    Access(#[source] UnionError),
+    #[error("{0}")]
+    Read(#[source] RestAccessError),
+    #[error("{0}")]
+    Decode(#[source] AuthDecodeError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error("MCP caller facts unavailable")]
+    Caller,
+    #[error("MCP header resolution failed")]
+    HeaderSpec(#[source] CredError),
+    #[error("MCP header resolution failed")]
+    Headers(#[source] CredentialError),
+    #[error("MCP credential resolution failed")]
+    Spec(#[source] CredError),
+    #[error("MCP credential resolution failed")]
+    Byok(#[source] StoredError),
+    #[error("MCP credential resolution failed")]
+    Challenge(#[source] ByokChallenge),
+    #[error("MCP upstream listing failed")]
+    Upstream(ListCarrier),
+    #[error("the session denied access to {0}")]
+    SessionDenied(String),
+}
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct ByokChallenge {
+    pub status: u16,
+    pub error: &'static str,
+    pub server_id: String,
+    pub server_name: String,
+    pub message: &'static str,
+    pub www_authenticate: Option<String>,
+}
+impl InterceptionError {
+    pub(crate) fn caused_by<E>(error: E) -> Self
+    where
+        InterceptionCause: From<E>,
+    {
+        let cause = InterceptionCause::from(error);
+        let message = cause.to_string();
+        let source = Some(Box::new(cause));
+        Self { message, source }
+    }
+    pub(crate) fn discovery<E>(error: DiscoveryError<E>, port: fn(E) -> ListingFailure) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
+        Self::caused_by(match error {
+            DiscoveryError::Listing(source) => DiscoveryError::Listing(port(source)),
+            DiscoveryError::AllowedServers(source) => DiscoveryError::AllowedServers(port(source)),
+            DiscoveryError::Preparation(source) => return Self::caused_by(source),
+        })
+    }
+    #[must_use]
+    pub fn discovery_denial(&self) -> Option<&str> {
+        use DiscoveryError::{AllowedServers, Listing};
+        use InterceptionCause::{Auth, Discovery, Dispatch, Input, Preparation, Stream};
+        use ListingFailure::Forbidden;
+        match self.source.as_deref()? {
+            Discovery(Listing(Forbidden(msg)) | AllowedServers(Forbidden(msg))) => Some(msg),
+            Dispatch(DispatchError::Refetch(error)) => error.discovery_denial(),
+            Discovery(_) | Dispatch(_) | Auth(_) | Input(_) | Preparation(_) | Stream(_) => None,
+        }
+    }
 }
 #[derive(Debug, Error)]
 #[error("{message}")]
