@@ -1,0 +1,414 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
+use betterlite_server_passthrough::passthrough_common_routes::ports::{
+    ProviderTargetUrl as _, QueryRouteParams, QueryRoutePort as _, RequestStreaming as _,
+    TargetUrlError,
+};
+use betterlite_server_passthrough::passthrough_nvidia_relay::{
+    ModelListPort as _, NvidiaRelayCall, NvidiaRelayPort as _, RequestBodyPort as _,
+};
+use betterlite_server_passthrough::passthrough_openai_routes::ports::{RouteCall, RouteParams};
+use indexmap::IndexMap;
+use rstest::rstest;
+use serde::Deserialize;
+
+use super::super::deps::{caller_headers, nvidia_deps};
+use super::super::factory::{FactoryRoutes, RouteHelpers};
+use super::super::nvidia::{NimBody, NimRelay, late_reply};
+use super::{MASTER_KEY, MISSING_OPENAI_KEY, error_message, loaded, master_state, send};
+use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::first_byte_sse::ProducedResponse;
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
+use crate::passthrough_route_helpers::routes::PassThroughRoutes;
+use crate::routes::tests::{router, state_for};
+
+const BAD_BASE: &str = "not a url";
+const BAD_BASE_MESSAGE: &str = "the provider api base not a url is not a valid URL";
+const NIM_REJECTION: &str = "no NVIDIA NIM model group in the path; call /nvidia_nim/{model_group}/v1/infer with a model group from your `model_list` whose deployments all use `nvidia_nim/` models";
+
+#[derive(Deserialize)]
+struct Rejection {
+    detail: RejectionText,
+}
+
+#[derive(Deserialize)]
+struct RejectionText {
+    error: String,
+}
+
+// every provider base is unusable, so a route that answers proves it was reached without calling out
+fn provider_app() -> Router {
+    let state = master_state(&[
+        ("COHERE_API_BASE", BAD_BASE),
+        ("MISTRAL_API_BASE", BAD_BASE),
+        ("TYPESAFE_API_BASE", BAD_BASE),
+        ("OPENROUTER_API_BASE", BAD_BASE),
+        ("ANTHROPIC_API_BASE", BAD_BASE),
+        ("CURSOR_API_BASE", BAD_BASE),
+        ("CURSOR_API_KEY", "cursor-upstream"),
+        ("GEMINI_API_BASE", BAD_BASE),
+    ]);
+    router(state, Router::new(), Router::new())
+}
+
+fn keyed(method: &Method, path: &str) -> HttpRequest<Body> {
+    HttpRequest::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap()
+}
+
+fn user_key() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+}
+
+#[rstest]
+#[case::cohere(Method::POST, "/cohere/v1/chat")]
+#[case::mistral(Method::GET, "/mistral/v1/models")]
+#[case::typesafe(Method::PUT, "/typesafe/v1/jobs")]
+#[case::openrouter(Method::DELETE, "/openrouter/v1/chat/completions")]
+#[case::anthropic(Method::PATCH, "/anthropic/v1/messages")]
+#[case::cursor(Method::POST, "/cursor/v0/agents")]
+#[tokio::test]
+async fn provider_routes_answer_through_the_merged_app(#[case] method: Method, #[case] path: &str) {
+    let reply = send(provider_app(), keyed(&method, path)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error_message(&reply), BAD_BASE_MESSAGE);
+}
+
+#[rstest]
+#[case::openai_get(Method::GET, "/openai/v1/models")]
+#[case::openai_post(Method::POST, "/openai/v1/chat/completions")]
+#[case::openai_put(Method::PUT, "/openai/v1/files")]
+#[case::openai_delete(Method::DELETE, "/openai/v1/files/file-1")]
+#[case::openai_patch(Method::PATCH, "/openai/v1/assistants/a-1")]
+#[case::alias_get(Method::GET, "/openai_passthrough/v1/models")]
+#[case::alias_post(Method::POST, "/openai_passthrough/v1/responses")]
+#[case::alias_put(Method::PUT, "/openai_passthrough/v1/files")]
+#[case::alias_delete(Method::DELETE, "/openai_passthrough/v1/responses/resp-1")]
+#[case::alias_patch(Method::PATCH, "/openai_passthrough/v1/assistants/a-1")]
+#[tokio::test]
+async fn openai_routes_answer_the_missing_key(#[case] method: Method, #[case] path: &str) {
+    let reply = send(provider_app(), keyed(&method, path)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error_message(&reply), MISSING_OPENAI_KEY);
+}
+
+#[tokio::test]
+async fn openai_routes_sit_behind_the_key_auth() {
+    let request = HttpRequest::builder()
+        .uri("/openai/v1/models")
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(provider_app(), request).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn nvidia_route_rejects_a_path_with_no_model_group() {
+    let reply = send(
+        provider_app(),
+        keyed(&Method::POST, "/nvidia_nim/none/v1/infer"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let rejection: Rejection = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(rejection.detail.error, NIM_REJECTION);
+}
+
+// the socket port refuses a request that is not an upgrade, so only a mounted route answers 400
+#[rstest]
+#[case::listen("/deepgram/listen")]
+#[case::v1_listen("/deepgram/v1/listen")]
+#[tokio::test]
+async fn deepgram_paths_reach_the_socket_port(#[case] path: &str) {
+    let reply = send(provider_app(), keyed(&Method::GET, path)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+// the global key auth knows no ?key= or x-goog-api-key credential, so a reached route proves the Gemini route sits outside it
+#[rstest]
+#[case::query_key(format!("/gemini/v1beta/models?key={MASTER_KEY}"), None)]
+#[case::header_key("/gemini/v1beta/models".to_owned(), Some(MASTER_KEY))]
+#[tokio::test]
+async fn gemini_authenticates_its_own_key(#[case] path: String, #[case] header: Option<&str>) {
+    let mut builder = HttpRequest::builder().uri(path);
+    if let Some(value) = header {
+        builder = builder.header("x-goog-api-key", value);
+    }
+    let reply = send(provider_app(), builder.body(Body::empty()).unwrap()).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error_message(&reply), BAD_BASE_MESSAGE);
+}
+
+#[rstest]
+#[case::no_key("/gemini/v1beta/models", None)]
+#[case::wrong_query_key("/gemini/v1beta/models?key=sk-wrong", None)]
+#[case::wrong_header_key("/gemini/v1beta/models", Some("sk-wrong"))]
+#[tokio::test]
+async fn gemini_refuses_a_key_the_proxy_does_not_know(
+    #[case] path: &str,
+    #[case] header: Option<&str>,
+) {
+    let mut builder = HttpRequest::builder().uri(path);
+    if let Some(value) = header {
+        builder = builder.header("x-goog-api-key", value);
+    }
+    let reply = send(provider_app(), builder.body(Body::empty()).unwrap()).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_message(&reply), "No connected db.");
+}
+
+#[test]
+fn caller_headers_read_the_key_header_settings() {
+    let config = loaded(
+        "general_settings:\n  master_key: sk-caller\n  litellm_key_header_name: X-Proxy-Key\n  enable_jwt_auth: true\n  custom_auth: custom_auth.user_api_key_auth\n  pass_through_endpoints:\n    - path: /mapped\n      target: https://mapped.example\n      headers:\n        litellm_user_api_key: X-Mapped-Key\n    - path: /bare\n      target: https://bare.example\n",
+    );
+    let settings = caller_headers(&config);
+    assert!(settings.master_key.is_some());
+    assert!(settings.auth_mode.enable_jwt_auth.0);
+    assert!(!settings.auth_mode.enable_oauth2_auth.0);
+    assert!(settings.custom_auth_configured);
+    assert_eq!(
+        settings.litellm_key_header_name.as_deref(),
+        Some("X-Proxy-Key")
+    );
+    assert_eq!(settings.endpoint_headers.len(), 1);
+    let mapped = &settings.endpoint_headers[0];
+    assert_eq!(
+        mapped.get("litellm_user_api_key"),
+        Some(&Json::Text("X-Mapped-Key".to_owned()))
+    );
+}
+
+#[test]
+fn caller_headers_default_without_settings() {
+    let settings = caller_headers(&loaded("{}"));
+    assert!(settings.master_key.is_none());
+    assert!(!settings.custom_auth_configured);
+    assert!(settings.litellm_key_header_name.is_none());
+    assert!(settings.endpoint_headers.is_empty());
+}
+
+#[tokio::test]
+async fn nvidia_model_list_reads_each_deployment() {
+    let config = loaded(
+        "model_list:\n  - model_name: nim-ocr\n    litellm_params:\n      model: nvidia_nim/nvidia/ocr\n      api_base: https://nim.example\n  - model_name: nim-tagged\n    litellm_params:\n      model: nvidia/detect\n      custom_llm_provider: nvidia_nim\n      api_base: https://nim.example\n",
+    );
+    let ps = PassThroughState::new(&state_for(&config)).unwrap();
+    let models = nvidia_deps(&ps).router.unwrap().model_list();
+    let ocr = models
+        .iter()
+        .find(|deployment| deployment.model_name == "nim-ocr")
+        .unwrap();
+    assert_eq!(ocr.model.as_deref(), Some("nvidia_nim/nvidia/ocr"));
+    assert!(ocr.custom_llm_provider.is_none());
+    let tagged = models
+        .iter()
+        .find(|deployment| deployment.model_name == "nim-tagged")
+        .unwrap();
+    assert_eq!(tagged.model.as_deref(), Some("nvidia/detect"));
+    assert_eq!(tagged.custom_llm_provider.as_deref(), Some("nvidia_nim"));
+}
+
+#[rstest]
+#[case::flag(r#"{"stream": true}"#, true)]
+#[case::text_flag(r#"{"stream": "true"}"#, false)]
+#[case::false_flag(r#"{"stream": false}"#, false)]
+#[case::absent(r#"{"input": []}"#, false)]
+#[tokio::test]
+async fn nvidia_body_reads_the_json_and_its_stream_flag(#[case] body: &str, #[case] stream: bool) {
+    let mut request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/nvidia_nim/nim-ocr/v1/infer")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let object = NimBody.request_body(&mut request).await.unwrap();
+    assert!(!object.is_empty());
+    assert_eq!(NimRelay { hop: None }.is_streaming(&object), stream);
+}
+
+#[rstest]
+#[case::get(Method::GET, "application/json", r#"{"stream": true}"#)]
+#[case::form(Method::POST, "application/x-www-form-urlencoded", "stream=true")]
+#[tokio::test]
+async fn nvidia_body_is_empty_unless_a_json_post(
+    #[case] method: Method,
+    #[case] content_type: &str,
+    #[case] body: &str,
+) {
+    let mut request = HttpRequest::builder()
+        .method(method)
+        .uri("/nvidia_nim/nim-ocr/v1/infer")
+        .header("content-type", content_type)
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let object = NimBody.request_body(&mut request).await.unwrap();
+    assert!(object.is_empty());
+}
+
+#[tokio::test]
+async fn nvidia_body_refuses_an_unsupported_content_type() {
+    let mut request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/nvidia_nim/nim-ocr/v1/infer")
+        .header("content-type", "text/plain")
+        .body(Body::from("hello"))
+        .unwrap();
+    let error = NimBody.request_body(&mut request).await.unwrap_err();
+    assert_eq!(error.message, "Unsupported content type: text/plain");
+}
+
+#[tokio::test]
+async fn nvidia_relay_without_a_router_hop_is_an_internal_error() {
+    let call = NvidiaRelayCall {
+        model_group: "nim-ocr".to_owned(),
+        endpoint: "nim-ocr/v1/infer".to_owned(),
+        request: Request::new(Body::empty()),
+        body: BTreeMap::new(),
+        streaming: false,
+        ping_interval_seconds: None,
+        key: user_key(),
+    };
+    let response = NimRelay { hop: None }.relay(call).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[derive(Default)]
+struct RecordingRoutes {
+    failure: Option<ProxyException>,
+    calls: Mutex<Vec<PassThroughRouteParams>>,
+}
+
+#[async_trait]
+impl PassThroughRoutes for RecordingRoutes {
+    async fn call_route(
+        &self,
+        params: PassThroughRouteParams,
+        _call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        self.calls.lock().unwrap().push(params);
+        match &self.failure {
+            Some(exception) => Err(Box::new(exception.clone())),
+            None => Ok(Response::new(Body::empty())),
+        }
+    }
+}
+
+fn gemini_params() -> QueryRouteParams {
+    let mut query_params = IndexMap::new();
+    query_params.insert("key".to_owned(), "gemini-upstream".to_owned());
+    QueryRouteParams {
+        route: RouteParams {
+            endpoint: "v1beta/models".to_owned(),
+            target: "https://gemini.example/v1beta/models".to_owned(),
+            custom_headers: HeaderMap::new(),
+            is_streaming_request: true,
+            custom_llm_provider: Some("gemini".to_owned()),
+        },
+        query_params: Some(query_params),
+    }
+}
+
+#[tokio::test]
+async fn factory_routes_pass_the_route_arguments_through() {
+    let recorded = Arc::new(RecordingRoutes::default());
+    let factory = FactoryRoutes {
+        routes: Arc::<RecordingRoutes>::clone(&recorded),
+    };
+    let mut request = Request::new(Body::empty());
+    let key = user_key();
+    let call = RouteCall {
+        request: &mut request,
+        response: Response::new(Body::empty()),
+        key: &key,
+    };
+    let response = factory.call_route(gemini_params(), call).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let calls = recorded.calls.lock().unwrap();
+    let params = &calls[0];
+    assert_eq!(params.target, "https://gemini.example/v1beta/models");
+    assert_eq!(params.is_streaming_request, Some(true));
+    assert_eq!(params.custom_llm_provider.as_deref(), Some("gemini"));
+    assert_eq!(
+        params.query_params.as_ref().unwrap()["key"],
+        "gemini-upstream"
+    );
+}
+
+#[tokio::test]
+async fn factory_routes_answer_a_raised_exception() {
+    let recorded = Arc::new(RecordingRoutes {
+        failure: Some(ProxyException::new(ProxyExceptionInit {
+            message: "upstream refused".to_owned(),
+            error_type: "invalid_request_error".to_owned(),
+            param: None,
+            code: ExceptionCode::Status(429_i64),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        })),
+        calls: Mutex::new(Vec::new()),
+    });
+    let factory = FactoryRoutes { routes: recorded };
+    let mut request = Request::new(Body::empty());
+    let key = user_key();
+    let call = RouteCall {
+        request: &mut request,
+        response: Response::new(Body::empty()),
+        key: &key,
+    };
+    let response = factory.call_route(gemini_params(), call).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[test]
+fn route_helpers_join_the_provider_target() {
+    let joined = RouteHelpers
+        .target_url("https://api.cohere.com/base", "/v1/chat")
+        .unwrap();
+    assert_eq!(joined, "https://api.cohere.com/base/v1/chat");
+    let refused = RouteHelpers.target_url(BAD_BASE, "/v1/chat").unwrap_err();
+    assert!(matches!(refused, TargetUrlError::InvalidBase { base } if base == BAD_BASE));
+}
+
+#[tokio::test]
+async fn route_helpers_read_the_stream_flag_of_a_post() {
+    let mut request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/anthropic/v1/messages")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"stream": true}"#))
+        .unwrap();
+    assert!(RouteHelpers.is_streaming(&mut request).await.unwrap());
+}
+
+// open_sse_before_first_byte replays a StreamingResponse and frames any other late answer whole
+#[rstest]
+#[case::streamed(true, StatusCode::OK, true)]
+#[case::stream_refused(true, StatusCode::BAD_GATEWAY, false)]
+#[case::buffered(false, StatusCode::OK, false)]
+fn late_replies_stream_only_a_successful_stream(
+    #[case] streaming: bool,
+    #[case] status: StatusCode,
+    #[case] replayed: bool,
+) {
+    let mut answer = Response::new(Body::empty());
+    *answer.status_mut() = status;
+    let reply = late_reply(answer, streaming);
+    assert_eq!(matches!(reply, ProducedResponse::Streaming(_)), replayed);
+}
