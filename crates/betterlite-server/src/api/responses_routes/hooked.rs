@@ -1,5 +1,3 @@
-use futures_util::StreamExt as _;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -7,9 +5,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::api::responses_create::bridge::StampedResponse;
-use betterlite_core::api::responses_create_http::service::CreateLive;
+use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
@@ -20,7 +16,7 @@ use chrono::Utc;
 use opentelemetry::{Context, context::FutureExt as _};
 
 use super::answer::{CalledRequest, RequestLog};
-use super::attempt::{Attempts, Kept, Shape, events::RoutedSource};
+use super::attempt::{Attempts, Shape, events::RoutedSource};
 use super::blocked::hook_answer;
 use super::failed::{CreateExit, FailedCreate};
 use super::handler::{CreateState, Planned};
@@ -29,7 +25,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
 use crate::app::inference::router_routing::{responses_routing, routed, user_responses};
-use crate::app::inference::sdk_hooks::{SdkHooks, responses::CALL_TYPE};
+use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::step_port::PreCallOutput;
@@ -57,7 +53,7 @@ impl MessagesDispatch for Direct {
             caller: self.scope.caller.clone(),
         };
         let outcome = self.executor.call(request).await.map_err(generic_failure)?;
-        routed(outcome)
+        routed(outcome, false).await
     }
 }
 
@@ -81,7 +77,9 @@ fn steps(
         .executor(CALL_TYPE)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let read_through = server.model_read_through.read_through.clone();
-    let direct = hooked.data.contains_key("api_key") || hooked.data.contains_key("api_base");
+    let direct = ["api_key", "api_base", "router_settings_override"]
+        .iter()
+        .any(|key| hooked.data.contains_key(*key));
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
         .then(|| responses_routing(Arc::clone(&shared.router), table, scope.clone()));
     let parts = MessagesCallParts {
@@ -106,11 +104,23 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         failure,
     } = planned;
     let (id, mut hooked) = hooks.attach(prepared);
-    let attempts = attempts_for(state, &failure)?;
+    let attempts = Arc::new(Attempts {
+        chat: state.chat.clone(),
+        cache: Arc::clone(&state.cache),
+        logging: Arc::clone(&hooked.logging),
+        failure: Arc::clone(&failure.exit),
+        kept: Mutex::default(),
+        outputs: Mutex::default(),
+    });
     let streaming = hooked.data.get("stream").and_then(JsonValue::as_bool) == Some(true);
     exit.defer_for_guardrails(&hooked.logging, streaming).await;
     let outcome = invoke(&mut hooked, &id, &failure, &attempts, streaming).await?;
-    let (selected, kept) = selected_attempt(outcome, &attempts).await?;
+    let kept = attempts
+        .kept
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| Box::new(internal("missing Responses attempt")))?;
     let log = RequestLog {
         state: Arc::clone(&hooked.logging),
         exit,
@@ -124,56 +134,7 @@ pub(super) async fn call(planned: Planned, prepared: PreCallOutput, state: &Crea
         headers: HeaderMap::new(),
         cache_key: kept.cache.key,
     };
-    served(selected, kept.shape, called, attempts)
-}
-
-// A fallback can replace the stream before its first visible event. Use that attempt's provider, headers and cache write.
-async fn selected_attempt(
-    outcome: MessagesOutcome,
-    attempts: &Arc<Attempts>,
-) -> Result<(MessagesOutcome, Kept), Box<Response>> {
-    let take = || {
-        attempts
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    };
-    let first = take().ok_or_else(|| Box::new(internal("missing Responses attempt")))?;
-    let MessagesOutcome::Stream {
-        mut source,
-        mut hidden,
-    } = outcome
-    else {
-        return Ok((outcome, first));
-    };
-    let context = Context::current_with_value(Arc::clone(attempts));
-    let mut items = source.items.peekable();
-    let _first = Pin::new(&mut items).peek().with_context(context).await;
-    source.items = items.boxed();
-    let kept = if let Some(adopted) = take() {
-        hidden = transcode(&adopted.stream_headers)
-            .map_err(|error| Box::new(internal(&error.to_string())))?;
-        adopted
-    } else {
-        first
-    };
-    Ok((MessagesOutcome::Stream { source, hidden }, kept))
-}
-
-fn attempts_for(state: &CreateState, failure: &CreateExit) -> Result<Arc<Attempts>, Box<Response>> {
-    let server = &state.server;
-    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let attempts = Arc::new(Attempts {
-        sdk: Arc::new(sdk),
-        chat: state.chat.clone(),
-        cache: Arc::clone(&state.cache),
-        failure: Arc::clone(&failure.exit),
-        kept: Mutex::default(),
-        outputs: Mutex::default(),
-    });
-    Ok(attempts)
+    served(outcome, kept.shape, called, attempts)
 }
 
 async fn invoke(
@@ -224,25 +185,26 @@ fn served(
     attempts: Arc<Attempts>,
 ) -> Served {
     match (shape, outcome) {
-        (Shape::Raw(raw), MessagesOutcome::Message { hidden, .. }) => {
-            Ok((ResponsesResult::Raw(raw), called, hidden))
-        }
-        (Shape::Typed, MessagesOutcome::Message { body, hidden }) => {
-            let stamped = StampedResponse {
-                response: transcode(&body)
-                    .map_err(|error| Box::new(internal(&error.to_string())))?,
-                hidden: transcode(&hidden)
-                    .map_err(|error| Box::new(internal(&error.to_string())))?,
+        (Shape::Body(body), MessagesOutcome::Message { hidden, .. }) => Ok((body, called, hidden)),
+        (selected, MessagesOutcome::Stream { source, hidden }) => {
+            let setup = if let Shape::Stream(live) = selected {
+                *live
+            } else {
+                let name = hidden
+                    .get("litellm_model_name")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default();
+                let (provider, model) = name.split_once('/').unwrap_or(("openai", name));
+                StreamSetup {
+                    model: model.to_owned(),
+                    custom_llm_provider: provider.to_owned(),
+                    litellm_metadata: None,
+                    request_data: None,
+                    call_type: Some(CALL_TYPE.to_owned()),
+                }
             };
-            Ok((
-                ResponsesResult::Responses(Box::new(stamped)),
-                called,
-                hidden,
-            ))
-        }
-        (Shape::Stream(setup), MessagesOutcome::Stream { source, hidden }) => {
             let live = CreateLive {
-                setup: *setup,
+                setup,
                 source: Box::new(RoutedSource {
                     items: source.items,
                     attempts,
@@ -250,8 +212,7 @@ fn served(
             };
             Ok((ResponsesResult::Live(Box::new(live)), called, hidden))
         }
-        (Shape::Raw(_) | Shape::Typed, MessagesOutcome::Stream { .. })
-        | (Shape::Stream(_), MessagesOutcome::Message { .. }) => {
+        (Shape::Stream(_), MessagesOutcome::Message { .. }) => {
             Err(Box::new(internal("unexpected Responses answer shape")))
         }
     }

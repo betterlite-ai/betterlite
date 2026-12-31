@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
@@ -25,8 +25,8 @@ use betterlite_core::api::responses_hook_policy::callbacks::{
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::decisions::HiddenParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -53,6 +53,7 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
+    pub(super) stream_headers: Arc<OnceLock<HiddenParams>>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -64,13 +65,13 @@ pub(super) struct Provider {
 }
 
 impl ClientSource for Provider {
-    type Client = ProxiedClient;
+    type Client = Self;
     fn client(
         &self,
         _verify: Option<bool>,
         _session: Option<SharedSession>,
     ) -> Result<Self::Client, ClientError> {
-        Ok(self.server.shared.client.clone())
+        Ok(self.clone())
     }
 }
 
@@ -219,3 +220,5 @@ impl Provider {
         }
     }
 }
+
+mod transport;

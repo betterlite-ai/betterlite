@@ -64,12 +64,14 @@ pub(crate) fn responses_routing(
     })
 }
 
+type Routed = Result<MessagesOutcome, MessagesCallError>;
+
 // MessagesCallSteps returns UserConfig after it checks explicit credentials and validates the request.
 pub(crate) async fn user_responses(
     server: &Arc<ServerState>,
     scope: AttemptScope,
     source: &JsonMap,
-) -> Result<MessagesOutcome, MessagesCallError> {
+) -> Routed {
     let mock = server.config.sections.mock_testing_params;
     let mut data = shared_steps(CALL_TYPE, source, mock.allowed)?;
     let document = data
@@ -207,7 +209,7 @@ impl MessagesRouting for RouterRouting {
             }
         }
         .map_err(generic_failure)?;
-        routed(outcome)
+        routed(outcome, self.route_type == CALL_TYPE).await
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
@@ -222,7 +224,7 @@ impl MessagesRouting for RouterRouting {
 }
 
 // What the router's callable returned, in the shape the messages steps answer
-pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) async fn routed(outcome: GenericOutcome, prefetch: bool) -> Routed {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);
@@ -232,11 +234,11 @@ pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, Message
             })
         }
         GenericOutcome::Stream(source) => {
-            let hidden =
-                converted(source.hidden_params()).map_err(|class| class_failure(&class))?;
+            let (items, params) = opened(source, prefetch).await;
+            let hidden = converted(params).map_err(|class| class_failure(&class))?;
             Ok(MessagesOutcome::Stream {
                 source: SharedSource {
-                    items: stream_items(source),
+                    items,
                     snapshot: None,
                     buffered: None,
                 },
@@ -251,6 +253,25 @@ pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, Message
             "the router answered with neither a JSON object nor a stream",
         ))),
     }
+}
+
+async fn opened(mut source: Box<dyn GenericStream>, peek: bool) -> (ItemStream, HiddenParams) {
+    // The first pull can adopt another attempt. Read the wrapper's headers only after adoption.
+    let first = if peek {
+        source.next_chunk().await.transpose().map(|item| {
+            item.map(|bytes| StreamItem::Bytes(Bytes::from(bytes)))
+                .map_err(|error| stream_failure(error.to_string()))
+        })
+    } else {
+        None
+    };
+    let hidden = source.hidden_params();
+    let items = if peek && !matches!(first, Some(Ok(_))) {
+        stream::iter(first).boxed()
+    } else {
+        stream::iter(first).chain(stream_items(source)).boxed()
+    };
+    (items, hidden)
 }
 
 // get_hidden_params_dict: the response object's _hidden_params, taken off the body the route sends; any other value carries none

@@ -98,18 +98,24 @@ impl Dispatched {
 
 // LogContext needs an exclusive reference during I/O. Return the state to the router even if the attempt is cancelled.
 struct AttemptLog<'call> {
-    state: LoggingState,
+    state: &'call mut LoggingState,
     shared: Option<&'call Mutex<LoggingState>>,
+}
+
+impl AttemptLog<'_> {
+    fn exchange(&mut self) {
+        if let Some(shared) = self.shared {
+            swap(
+                self.state,
+                &mut shared.lock().unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
 }
 
 impl Drop for AttemptLog<'_> {
     fn drop(&mut self) {
-        if let Some(shared) = self.shared {
-            swap(
-                &mut self.state,
-                &mut shared.lock().unwrap_or_else(PoisonError::into_inner),
-            );
-        }
+        self.exchange();
     }
 }
 
@@ -119,7 +125,17 @@ impl ResponsesCall for Pipeline {
         &self,
         call: &ResponsesCreateCall,
     ) -> Result<ResponsesResult, ResponsesFailure> {
-        let mut logging = self.attempt_log()?;
+        let mut logging = self
+            .logging
+            .lock()
+            .map_err(|error| failure(error.to_string()))?
+            .take()
+            .ok_or_else(|| failure(String::from("Responses call already consumed")))?;
+        let mut held = AttemptLog {
+            state: &mut logging,
+            shared: self.shared.as_deref(),
+        };
+        held.exchange();
         let env = PrePostEnv {
             debug: DebugSettings::default(),
             globals: GlobalFlags::default(),
@@ -132,10 +148,10 @@ impl ResponsesCall for Pipeline {
             input_callbacks: &[],
             sentry: None,
             logger_fn: None,
-            now: logging.state.start_time,
+            now: held.state.start_time,
         };
         let mut log = LogContext {
-            state: &mut logging.state,
+            state: held.state,
             env: &env,
         };
         let answered = Box::pin(self.provider.invoke(call, &mut log)).await;
@@ -144,26 +160,6 @@ impl ResponsesCall for Pipeline {
 }
 
 impl Pipeline {
-    fn attempt_log(&self) -> Result<AttemptLog<'_>, ResponsesFailure> {
-        let state = self
-            .logging
-            .lock()
-            .map_err(|error| failure(error.to_string()))?
-            .take()
-            .ok_or_else(|| failure(String::from("Responses call already consumed")))?;
-        let mut logging = AttemptLog {
-            state,
-            shared: self.shared.as_deref(),
-        };
-        if let Some(shared) = logging.shared {
-            swap(
-                &mut logging.state,
-                &mut shared.lock().unwrap_or_else(PoisonError::into_inner),
-            );
-        }
-        Ok(logging)
-    }
-
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
         self.keep_rejection(error);
         let projected = error.sdk_failure(&self.provider.server.executor.redactor);

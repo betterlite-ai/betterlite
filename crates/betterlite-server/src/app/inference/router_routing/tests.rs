@@ -590,11 +590,13 @@ fn provider_headers_are_absent_on_a_class_failure() {
     assert_eq!(call_failure(Err(unknown)).provider_headers, None);
 }
 
-#[test]
-fn routed_json_moves_the_hidden_params_out_of_the_body() {
+#[tokio::test]
+async fn routed_json_moves_the_hidden_params_out_of_the_body() {
     let answer: Json =
         serde_json::from_str(r#"{"id":"one","_hidden_params":"not an object"}"#).unwrap();
-    let Ok(MessagesOutcome::Message { body, hidden }) = routed(GenericOutcome::Json(answer)) else {
+    let Ok(MessagesOutcome::Message { body, hidden }) =
+        routed(GenericOutcome::Json(answer), false).await
+    else {
         panic!("the JSON body was not a message");
     };
     assert!(hidden.is_empty());
@@ -605,8 +607,9 @@ fn routed_json_moves_the_hidden_params_out_of_the_body() {
 #[rstest]
 #[case::text(GenericOutcome::Json(Json::Text("plain".to_owned())))]
 #[case::bytes(GenericOutcome::Bytes(b"raw".to_vec()))]
-fn routed_answer_that_is_no_object_or_stream_fails(#[case] outcome: GenericOutcome) {
-    let failure = call_failure(routed(outcome));
+#[tokio::test]
+async fn routed_answer_that_is_no_object_or_stream_fails(#[case] outcome: GenericOutcome) {
+    let failure = call_failure(routed(outcome, false).await);
     assert_eq!(failure.status, Some(500));
 }
 

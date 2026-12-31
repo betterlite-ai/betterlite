@@ -1,21 +1,23 @@
 use std::collections::VecDeque;
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
-use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
+use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::hooks::pre_call_deployment_hook;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
-use serde_json::value::RawValue;
 
 use super::cached::{self, Looked, Lookup, StreamCache};
 use super::chat::BridgedReply;
@@ -39,24 +41,22 @@ use self::events::Events;
 
 // The cache write, stream setup and bridged reply cannot travel in router kwargs or client headers.
 pub(super) struct Attempts {
-    pub(super) sdk: Arc<SdkHooks>,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     pub(super) cache: CacheStepSlot,
     pub(super) failure: Arc<FailureExit>,
     pub(super) kept: Mutex<Option<Kept>>,
-    pub(super) outputs: Mutex<VecDeque<Option<Json>>>,
+    pub(super) logging: Arc<Mutex<LoggingState>>,
+    pub(super) outputs: Mutex<VecDeque<Vec<u8>>>,
 }
 
 pub(super) struct Kept {
     pub(super) bridged: BridgedReply,
     pub(super) cache: StreamCache,
     pub(super) shape: Shape,
-    pub(super) stream_headers: HiddenParams,
 }
 
 pub(super) enum Shape {
-    Typed,
-    Raw(Box<RawValue>),
+    Body(ResponsesResult),
     Stream(Box<StreamSetup>),
 }
 
@@ -78,31 +78,23 @@ pub(crate) async fn create(
     let context = Context::current();
     let attempts = context.get::<Arc<Attempts>>().map(Arc::as_ref);
     let caller = request.caller.as_deref();
-    let sdk = match attempts {
-        Some(steps) => Arc::clone(&steps.sdk),
-        None => Arc::new(
-            SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
-                .map_err(|error| plain_error(&error.to_string()))?,
-        ),
-    };
+    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
+        .map_err(|error| plain_error(&error.to_string()))?;
     let provider = Provider {
+        stream_headers: Arc::default(),
         auth: default_management_auth(caller).map_err(|error| plain_error(&error.to_string()))?,
         chat: attempts.map_or_else(|| server.chat_calls(), |steps| steps.chat.clone()),
         tool_calls: request_tool_calls(&server, caller),
         server,
         deployment,
         bridged: BridgedReply::default(),
-        sdk,
+        sdk: Arc::new(sdk),
     };
-    match invoke(provider, request, attempts).await {
-        Ok(reply) => Ok(reply),
-        Err(error) => {
-            if let (Some(handle), Some(steps)) = (&request.logging, attempts) {
-                attempt_failed(&steps.failure, &handle.state, &error).await;
-            }
-            Err(error)
-        }
+    let result = invoke(provider, request, attempts).await;
+    if let (Err(error), Some(steps)) = (&result, attempts) {
+        attempt_failed(&steps.failure, &steps.logging, error).await;
     }
+    result
 }
 
 async fn invoke(
@@ -173,8 +165,14 @@ async fn finish(
         .iter()
         .position(|item| item.model_id == row.model_id);
     let priced = Box::pin(processing::priced(server, result, index, data)).await;
-    let (mut reply, shape) = project_reply(priced).await?;
+    let (mut reply, shape) = project_reply(priced, Arc::clone(&server.redactor)).await?;
     let hidden = &mut reply.hidden;
+    if let Some(headers) = provider.stream_headers.get() {
+        hidden.insert(
+            "additional_headers".to_owned(),
+            Json::Object(headers.clone()),
+        );
+    }
     hidden.insert("model_id".to_owned(), Json::Text(row.model_id.clone()));
     hidden.insert("api_base".to_owned(), Json::Text(row.api_base.clone()));
     hidden.insert(
@@ -191,7 +189,6 @@ async fn finish(
             bridged: provider.bridged,
             cache,
             shape,
-            stream_headers: HiddenParams::new(),
         });
     }
     Ok(reply)
@@ -207,42 +204,38 @@ fn project(args: &RequestMap) -> Result<ResponsesCreateCall, GenericError> {
         })
 }
 
-async fn project_reply(created: ResponsesResult) -> Result<(Reply, Shape), GenericError> {
-    let (answer, hidden, shape) = match created {
-        ResponsesResult::Responses(stamped) => {
+async fn project_reply(
+    created: ResponsesResult,
+    redactor: Arc<Redactor>,
+) -> Result<(Reply, Shape), GenericError> {
+    let mut hidden = HiddenParams::new();
+    let (answer, shape) = match created {
+        ResponsesResult::Responses(mut stamped) => {
             let body =
                 transcode(&stamped.response).map_err(|error| plain_error(&error.to_string()))?;
-            (Answer::Body(body), stamped.hidden, Shape::Typed)
+            hidden = take(&mut stamped.hidden);
+            (
+                Answer::Body(body),
+                Shape::Body(ResponsesResult::Responses(stamped)),
+            )
         }
         ResponsesResult::Raw(raw) => {
             let body =
                 serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?;
-            (Answer::Body(body), HiddenParams::new(), Shape::Raw(raw))
+            (Answer::Body(body), Shape::Body(ResponsesResult::Raw(raw)))
         }
         ResponsesResult::Chat(_) => {
             return Err(GenericError::from(plain_error(
                 "unexpected unadapted chat response",
             )));
         }
-        ResponsesResult::Live(stream) => return Ok(live_reply(*stream)),
+        ResponsesResult::Live(stream) => Events::project(*stream, redactor),
         ResponsesResult::Synthetic(value) => {
-            let stream = stream::synthetic(*value)
+            let live = stream::synthetic(*value)
                 .await
                 .map_err(|error| plain_error(&error.to_string()))?;
-            return Ok(live_reply(stream));
+            Events::project(live, redactor)
         }
     };
     Ok((Reply { answer, hidden }, shape))
-}
-
-fn live_reply(live: CreateLive) -> (Reply, Shape) {
-    let setup = Box::new(live.setup.clone());
-    let events = Events::from(live);
-    (
-        Reply {
-            answer: Answer::Events(Box::new(events)),
-            hidden: HiddenParams::new(),
-        },
-        Shape::Stream(setup),
-    )
 }

@@ -235,7 +235,13 @@ async fn stream_recovers_and_logs_the_failed_attempt_once(
         !prefix.is_empty()
     );
     primary.finish().unwrap();
-    assert!(backup.finish().unwrap().head.contains("Bearer sk-backup"));
+    let request = backup.finish().unwrap();
+    assert!(request.head.contains("Bearer sk-backup"));
+    assert_eq!(
+        request.body.contains("interrupted mid-stream"),
+        !prefix.is_empty()
+    );
+    assert_eq!(request.body.contains("output_text"), !prefix.is_empty());
     drain_tasks(&server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     assert_eq!(test.hooks.calls().failures, 0);
