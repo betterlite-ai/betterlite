@@ -54,7 +54,8 @@ where
     let (origin, rows): (Vec<_>, Vec<_>) = specs.into_iter().unzip();
     let mut deferred = Deferred {
         origin,
-        ..Deferred::default()
+        routers: BTreeMap::new(),
+        preferences: BTreeMap::new(),
     };
     let mut loaded = deferred.load(&rows)?;
     // The global resolver validates every row. Only a new slot needs its adaptive settings.
