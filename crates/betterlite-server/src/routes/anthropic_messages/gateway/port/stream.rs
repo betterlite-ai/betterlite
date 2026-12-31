@@ -21,7 +21,8 @@ use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use h2::Error as H2Error;
+use h2::{Error as H2Error, Reason};
+use http::header::CONTENT_LENGTH;
 use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -44,6 +45,7 @@ type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
 struct Upstream {
     inner: Reads,
     httpx: bool,
+    has_content_length: bool,
     status: Arc<OnceCell<u16>>,
     first: Option<Arc<GatewayStreamSeams>>,
 }
@@ -60,7 +62,7 @@ impl MessagesProviderStream for Upstream {
             .next()
             .await
             .transpose()
-            .map_err(|error| read_failure(&error, &self.status, self.httpx))?;
+            .map_err(|error| self.read_failure(&error))?;
         if bytes.is_some()
             && let Some(seams) = self.first.take()
         {
@@ -70,41 +72,63 @@ impl MessagesProviderStream for Upstream {
     }
 }
 
-// A failed body read can have no status even when the response head was successful.
-fn read_failure(error: &HttpError, status: &OnceCell<u16>, httpx: bool) -> ReportedFailure {
-    let class = match error {
-        HttpError::Timeout => "ReadTimeout",
-        HttpError::Request(source) => {
-            if let Some(code) = source.status() {
-                let _set = status.set(code.as_u16());
+impl Upstream {
+    // A failed body read can have no status even when the response head was successful.
+    fn read_failure(&self, error: &HttpError) -> ReportedFailure {
+        let class = match error {
+            HttpError::Timeout => "ReadTimeout",
+            HttpError::Request(source) => {
+                if let Some(code) = source.status() {
+                    let _set = self.status.set(code.as_u16());
+                }
+                if source.is_timeout() {
+                    "ReadTimeout"
+                } else if self.httpx {
+                    successors(source.source(), |&cause| cause.source())
+                        .find_map(|cause| httpx_class(cause, self.has_content_length))
+                        .unwrap_or("ReadError")
+                } else {
+                    "ReadError"
+                }
             }
-            if source.is_timeout() {
-                "ReadTimeout"
-            } else if httpx
-                && successors(source.source(), |&cause| cause.source()).any(protocol_failure)
-            {
-                "RemoteProtocolError"
-            } else {
-                "ReadError"
-            }
+            HttpError::Client(_)
+            | HttpError::TooLarge { .. }
+            | HttpError::InvalidProxyUrl { .. }
+            | HttpError::UnsupportedProxyScheme { .. }
+            | HttpError::DotSegment { .. }
+            | HttpError::Required { .. } => "ReadError",
+        };
+        ReportedFailure {
+            kind: class.to_owned(),
+            message: error.to_string(),
         }
-        HttpError::Client(_)
-        | HttpError::TooLarge { .. }
-        | HttpError::InvalidProxyUrl { .. }
-        | HttpError::UnsupportedProxyScheme { .. }
-        | HttpError::DotSegment { .. }
-        | HttpError::Required { .. } => "ReadError",
-    };
-    ReportedFailure {
-        kind: class.to_owned(),
-        message: error.to_string(),
     }
 }
 
-fn protocol_failure(cause: &(dyn StdError + 'static)) -> bool {
-    if let Some(frame) = cause.downcast_ref::<H2Error>() {
-        return frame.is_remote();
+fn httpx_class(cause: &(dyn StdError + 'static), has_content_length: bool) -> Option<&'static str> {
+    let Some(frame) = cause.downcast_ref::<H2Error>() else {
+        return protocol_failure(cause).then_some("RemoteProtocolError");
+    };
+    // h2 reports EOF on an open stream as BrokenPipe, keeping TCP resets distinct.
+    if frame.is_remote()
+        || frame.get_io().is_some_and(|read| {
+            matches!(
+                read.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+            )
+        })
+    {
+        return Some("RemoteProtocolError");
     }
+    // h2 checks the declared length before exposing DATA, so the offending frame never reaches us.
+    (has_content_length
+        && frame.is_library()
+        && frame.is_reset()
+        && frame.reason() == Some(Reason::PROTOCOL_ERROR))
+    .then_some("InvalidBodyLengthError")
+}
+
+fn protocol_failure(cause: &(dyn StdError + 'static)) -> bool {
     if let Some(http) = cause.downcast_ref::<HyperError>() {
         return http.is_parse() || http.is_incomplete_message();
     }
@@ -171,9 +195,11 @@ impl<S> Drop for HostSseStream<S> {
 pub(in super::super) fn host_stream(
     inner: Reads,
     log: Option<StreamLog>,
+    has_content_length: bool,
 ) -> Box<dyn MessagesExecuteStream> {
     let source = Upstream {
         inner,
+        has_content_length,
         httpx: log.as_ref().is_some_and(|logging| logging.services.httpx),
         status: log.as_ref().map_or_else(Arc::default, |logging| {
             Arc::clone(&logging.seams.failure_status)
@@ -246,8 +272,10 @@ where
             .unwrap_or_else(PoisonError::into_inner)
             .httpx_response = Some(head);
     }
+    let has_content_length = response.response.headers().contains_key(CONTENT_LENGTH);
     Ok(MessagesEntryResult::Stream(host_stream(
         response.body_stream(),
         StreamLog::start(request),
+        has_content_length,
     )))
 }

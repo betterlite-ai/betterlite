@@ -281,20 +281,37 @@ async fn gateway_failure_log_bad_chunk_framing_uses_the_selected_transport(
     upstream.finish().unwrap();
 }
 
+#[derive(Debug)]
+enum Http2End {
+    StreamReset,
+    ConnectionEof,
+    TcpReset,
+    ShortBody,
+    LongBody,
+}
+
+const HTTPX: Option<(&str, &str)> = Some(("LITELLM_HTTP2", "true"));
+
 #[rstest]
-#[case::aiohttp(true, None, "ReadError")]
-#[case::httpx_stream_reset(true, Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
-#[case::httpx_socket_reset(false, Some(("LITELLM_HTTP2", "true")), "ReadError")]
+#[case::aiohttp(Some(Http2End::StreamReset), None, "ReadError")]
+#[case::httpx_stream_reset(Some(Http2End::StreamReset), HTTPX, "RemoteProtocolError")]
+#[case::httpx_socket_reset(None, HTTPX, "ReadError")]
+#[case::http2_eof_after_data(Some(Http2End::ConnectionEof), HTTPX, "RemoteProtocolError")]
+#[case::http2_tcp_reset(Some(Http2End::TcpReset), HTTPX, "ReadError")]
+#[case::short_final_data(Some(Http2End::ShortBody), HTTPX, "InvalidBodyLengthError")]
+#[case::long_final_data(Some(Http2End::LongBody), HTTPX, "InvalidBodyLengthError")]
+#[case::aiohttp_eof(Some(Http2End::ConnectionEof), None, "ReadError")]
+#[case::aiohttp_short_body(Some(Http2End::ShortBody), None, "ReadError")]
 #[tokio::test]
 async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
-    #[case] http2: bool,
+    #[case] http2: Option<Http2End>,
     #[case] variable: Option<(&str, &str)>,
     #[case] class: &str,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut server = stream_server(&base, "", variable);
-    if http2 {
+    if http2.is_some() {
         // Force h2c on the fixture connection independently of LiteLLM's transport selection.
         let state = Arc::get_mut(&mut server).unwrap();
         let client = base_builder()
@@ -308,8 +325,8 @@ async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
     let request = assert_stream_failure(&server, &base, class, &first);
     let upstream = async {
         let (mut socket, _peer) = listener.accept().await.unwrap();
-        if http2 {
-            reset_after_chunk(socket, &first).await;
+        if let Some(ending) = http2 {
+            end_after_chunk(socket, &first, ending).await;
         } else {
             socket.readable().await.unwrap();
             let response = format!("{CUT_HEADERS}{CUT_STREAM}");
@@ -323,23 +340,38 @@ async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
         .unwrap();
 }
 
-async fn reset_after_chunk(socket: TcpStream, first: &Notify) {
-    let mut connection = handshake(socket).await.unwrap();
+async fn end_after_chunk(mut socket: TcpStream, first: &Notify, ending: Http2End) {
+    let mut connection = handshake(&mut socket).await.unwrap();
     let (request, mut respond) = connection.accept().await.unwrap().unwrap();
     assert_eq!(request.method(), Method::POST);
     let head = Response::builder()
         .header("content-type", "text/event-stream")
+        .header("content-length", CUT_STREAM.len().saturating_add(2))
         .body(())
         .unwrap();
     let mut body = respond.send_response(head, false).unwrap();
     body.send_data(Bytes::from_static(CUT_STREAM.as_bytes()), false)
         .unwrap();
-    // Drive the connection until the client has received DATA so the reset cannot cancel the headers.
+    // Fail only after the client reads DATA so the response has already started.
     assert!(matches!(
         select(Box::pin(first.notified()), Box::pin(connection.accept())).await,
         Either::Left(_)
     ));
-    body.send_reset(Reason::PROTOCOL_ERROR);
+    match ending {
+        Http2End::StreamReset => body.send_reset(Reason::PROTOCOL_ERROR),
+        Http2End::ConnectionEof => {
+            drop(connection);
+            socket.shutdown().await.unwrap();
+            return;
+        }
+        Http2End::TcpReset => {
+            drop(connection);
+            socket.set_zero_linger().unwrap();
+            return;
+        }
+        Http2End::ShortBody => body.send_data(Bytes::from_static(b"x"), true).unwrap(),
+        Http2End::LongBody => body.send_data(Bytes::from_static(b"xyz"), true).unwrap(),
+    }
     connection.graceful_shutdown();
     assert!(connection.accept().await.is_none());
 }
@@ -384,7 +416,7 @@ async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &st
 #[tokio::test]
 async fn gateway_failure_log_a_stream_without_state_keeps_the_read_error() {
     let reads = stream::iter([Err(HttpError::Timeout)]).boxed();
-    let mut body = host_stream(reads, None);
+    let mut body = host_stream(reads, None, false);
     let MessagesExecuteError::Raised(error) = body.next_chunk().await.unwrap_err() else {
         panic!("expected the native stream's read exception");
     };
