@@ -16,7 +16,9 @@ use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::managed_resource_rows::ManagedRowsDecodeError;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::service::management::ManagementPayload;
@@ -198,12 +200,19 @@ async fn access_groups_do_not_depend_on_secret_decryption() {
     let db = AgentDatabase::start().await;
     db.run(
         r#"INSERT INTO "LiteLLM_MCPServerTable"
-           (server_id, server_name, url, mcp_access_groups, static_headers)
-           VALUES ('one', 'one', 'https://one.test', ARRAY['public'], '{}'),
-                  ('two', 'two', 'https://two.test', ARRAY['staff'], '"unreadable-ciphertext"')"#,
+           (server_id, server_name, url, mcp_access_groups, static_headers, approval_status)
+           VALUES ('one', 'one', 'https://one.test', ARRAY['public'], '{}', 'active'),
+                  ('two', 'two', 'https://two.test', ARRAY['staff'], '"unreadable-ciphertext"', 'active'),
+                  ('three', 'three', 'https://three.test', ARRAY['draft','public'], '{}', 'draft')"#,
     )
     .await;
-    let app = router(database_state(&db), Router::new(), Router::new());
+    let state = database_state(&db);
+    let catalog = services(&state, &McpState::shared(&state));
+    assert!(matches!(
+        catalog.server("two").await.unwrap_err(),
+        McpTableError::Decode(ManagedRowsDecodeError::SecretMap(_))
+    ));
+    let app = router(state, Router::new(), Router::new());
     let request = Request::get("/v1/mcp/access_groups")
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
@@ -211,7 +220,7 @@ async fn access_groups_do_not_depend_on_secret_decryption() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert_eq!(&*body, br#"{"access_groups":["public","staff"]}"#);
+    assert_eq!(&*body, br#"{"access_groups":["draft","public","staff"]}"#);
     db.close().await;
 }
 

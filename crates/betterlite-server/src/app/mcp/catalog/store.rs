@@ -39,8 +39,7 @@ impl Catalog {
 #[async_trait]
 impl CatalogDatabase for Catalog {
     async fn server_tables(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        // The group listing needs only the groups and the two required server fields.
-        // Never fetch or decrypt credentials for this projection.
+        // Project only groups and the required server fields so unreadable secrets cannot hide groups.
         let client = self.table()?.reader().session().await?;
         let rows = client
             .query(
