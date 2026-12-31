@@ -22,6 +22,7 @@ use crate::routing_timeouts::plan::RouterTimeouts;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use crate::static_eligibility::optional::OptionalPreCallCheck;
 use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
+use crate::strategy_dispatch::error::StrategyDispatchError;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 const ROUTING_STRATEGY: &str = "routing_strategy";
@@ -72,7 +73,11 @@ impl AppliedSettings {
                     message: error.to_string(),
                 })?;
         }
-        applied.strategy = applied_strategy(values)?;
+        applied.strategy =
+            applied_strategy(values).map_err(|error| RouterSettingsError::Target {
+                name: ROUTING_STRATEGY.to_owned(),
+                message: error.to_string(),
+            })?;
         Ok(applied)
     }
 
@@ -231,24 +236,20 @@ where
 // read from the stored values alone, so a router the sync rebuilds gets the same strategy on the next publish
 fn applied_strategy(
     values: &BTreeMap<String, JsonValue>,
-) -> Result<Option<AppliedStrategy>, RouterSettingsError> {
-    let failed = |message: String| RouterSettingsError::Target {
-        name: ROUTING_STRATEGY.to_owned(),
-        message,
-    };
+) -> Result<Option<AppliedStrategy>, StrategyDispatchError> {
     let (stored, name) = match values.get(ROUTING_STRATEGY) {
         None | Some(JsonValue::Null) => return Ok(None),
         Some(text @ JsonValue::String(given)) => (text, given),
-        Some(other) => return Err(failed(format!("{other} is not a routing strategy name"))),
+        Some(other) => return Err(StrategyDispatchError::NotAName(other.clone())),
     };
-    let strategy = RoutingStrategy::parse(name).map_err(|error| failed(error.to_string()))?;
+    let strategy = RoutingStrategy::parse(name)?;
     let null = JsonValue::Null;
     let stored_args = values.get("routing_strategy_args").unwrap_or(&null);
     let entries = [
         (ROUTING_STRATEGY, stored),
         ("routing_strategy_args", stored_args),
     ];
-    let args = selector_args(strategy, &entries).map_err(|error| failed(error.to_string()))?;
+    let args = selector_args(strategy, &entries).map_err(Box::new)?;
     Ok(Some(AppliedStrategy { strategy, args }))
 }
 
