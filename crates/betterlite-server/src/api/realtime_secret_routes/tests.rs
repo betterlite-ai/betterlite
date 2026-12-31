@@ -39,7 +39,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::app::inference::router_calls::realtime_executors::tests::{
-    add_live, configured, retry_upstream,
+    add_live, assert_provider_cooldown, configured, limited_attempts, retry_upstream,
 };
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
@@ -347,6 +347,25 @@ async fn request_session(server: &Arc<ServerState>, path: &str, model: &str) -> 
 }
 
 const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
+
+#[rstest]
+#[case::secret(CLIENT_SECRETS_PATH)]
+#[case::transcription(TRANSCRIPTION_SESSIONS_PATH)]
+#[tokio::test]
+async fn router_exhausted_session_429_uses_the_provider_cooldown(#[case] path: &str) {
+    let (server, upstream) = limited_attempts();
+    let (status, body) = request_session(&server, path, "voice").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        text(at(&body, &["error", "type"])),
+        Some("rate_limit_error")
+    );
+    let requests = upstream.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.first().unwrap().head.contains("Bearer first"));
+    assert!(requests.last().unwrap().head.contains("Bearer second"));
+    assert_provider_cooldown(&server);
+}
 
 #[tokio::test]
 async fn router_retries_client_secret() {

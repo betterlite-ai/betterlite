@@ -44,10 +44,14 @@ router_settings:
   num_retries: 1
 "
     );
+    signed_config(&source)
+}
+
+fn signed_config(source: &str) -> Config {
     let mut config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(&source)
+    .load(source)
     .unwrap();
     config.general_settings.cipher.signing_key =
         Some(SecretString::from("realtime-test".to_owned()));
@@ -296,4 +300,25 @@ router_settings:
 ",
         limited, available
     )
+}
+
+pub(crate) fn limited_attempts() -> (Arc<ServerState>, Serving<Vec<Request>>) {
+    let limited = reply(
+        "429 Too Many Requests",
+        &[("content-type", "application/json"), ("Retry-After", "37")],
+        r#"{"error":{"message":"slow down"}}"#,
+    );
+    let upstream = serve_each(vec![limited.clone(), limited]).unwrap();
+    let source = retry_group(upstream.address, upstream.address);
+    let state = state_for(&signed_config(&source));
+    assert!(install_router(&state, false));
+    (state, upstream)
+}
+
+pub(crate) fn assert_provider_cooldown(state: &ServerState) {
+    let runtime = state.token_limits.as_ref().unwrap();
+    let ids = [String::from("limited")];
+    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
+    let seconds = runtime.cooldowns.local_min_cooldown(&ids).unwrap();
+    assert!((36.99_f64..37.01_f64).contains(&seconds), "{seconds}");
 }

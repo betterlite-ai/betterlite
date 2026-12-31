@@ -14,7 +14,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::app::inference::router_calls::realtime_executors::tests::{
-    add_live, configured, retry_upstream,
+    add_live, assert_provider_cooldown, configured, limited_attempts, retry_upstream,
 };
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
@@ -51,6 +51,20 @@ async fn router_retries_webrtc() {
                 && request.body.contains("gpt-4o-realtime-preview")
                 && request.body.contains("v=0"))
     );
+}
+
+#[tokio::test]
+async fn router_exhausted_webrtc_429_uses_the_provider_cooldown() {
+    let (state, upstream) = limited_attempts();
+    let response = offer(&state, "voice", Body::from("v=0\r\n")).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(!response.headers().contains_key("x-litellm-version"));
+    assert!(!response.headers().contains_key("x-litellm-response-cost"));
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("rate_limit_error"), "{body}");
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+    assert_provider_cooldown(&state);
 }
 
 #[tokio::test]
