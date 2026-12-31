@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 
@@ -6,6 +8,11 @@ use super::health::HealthCheck;
 // llm_router.get_model_group_info: the router's metadata for one model group, None when it holds none.
 pub trait ModelGroupCatalog: Send + Sync {
     fn model_group_info(&self, name: &str) -> Result<Option<ModelGroupInfo>, CatalogError>;
+}
+
+// llm_router as each request finds it: None until a router is installed, so nothing freezes its absence at mount.
+pub trait RouterSource: Send + Sync {
+    fn current(&self) -> Option<Arc<dyn ModelGroupCatalog>>;
 }
 
 // litellm.public_model_groups: None until an operator publishes groups, which publishes no rows.
