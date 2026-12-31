@@ -77,6 +77,48 @@ async fn runtime_stop_runs_the_queued_jobs_and_rejects_later_ones() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn runtime_stop_reports_only_successes_during_the_drain() {
+    let runtime = PassThroughRuntime::new(base());
+    let ran = Arc::new(AtomicBool::new(false));
+    assert_eq!(
+        runtime.worker.enqueue(stream_job(&ran)),
+        Admission::Accepted
+    );
+    runtime.worker.flush().await;
+    let failed = LoggingJob {
+        future: Box::pin(async {
+            Err(ReportedFailure {
+                kind: "CallbackError".to_owned(),
+                message: "no result".to_owned(),
+            })
+        }),
+    };
+    assert_eq!(runtime.messages_worker.enqueue(failed), Admission::Accepted);
+    let next = Arc::new(AtomicBool::new(false));
+    assert_eq!(
+        runtime.messages_worker.enqueue(messages_job(&next)),
+        Admission::Accepted
+    );
+    assert_eq!(
+        runtime.worker.enqueue(stream_job(&next)),
+        Admission::Accepted
+    );
+    let (log, guard) = capture_logs(Level::DEBUG);
+    runtime.stop_workers().await;
+    let first = log.contents();
+    assert!(first.contains("Flushing 3 remaining events"));
+    assert!(first.contains("Successfully flushed 2 events"));
+    assert!(!first.contains("Queue is empty"));
+    assert_eq!(runtime.messages_worker.stats().failed, 1);
+    assert!(next.load(Ordering::SeqCst));
+    runtime.stop_workers().await;
+    drop(guard);
+    let both = log.contents();
+    assert!(both.contains("Queue is empty"));
+    assert_eq!(both.matches("Successfully flushed").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn runtime_stop_on_background_close_drains_messages_before_streams() {
     let server = state_for(&auth_config());
     shared_runtime(&server).unwrap();
@@ -156,13 +198,13 @@ enum Stalled {
 }
 
 #[rstest]
-#[case::both_drain(Stalled::Neither, false)]
-#[case::messages_hang(Stalled::Messages, true)]
-#[case::streams_hang(Stalled::Streams, true)]
+#[case::both_drain(Stalled::Neither, None)]
+#[case::messages_hang(Stalled::Messages, Some("messages=1 streams=0"))]
+#[case::streams_hang(Stalled::Streams, Some("messages=0 streams=1"))]
 #[tokio::test(start_paused = true)]
 async fn runtime_stop_warns_when_a_queue_does_not_drain(
     #[case] stalled: Stalled,
-    #[case] warned: bool,
+    #[case] counts: Option<&str>,
 ) {
     let (log, guard) = capture_logs(Level::WARN);
     let runtime = PassThroughRuntime::new(RuntimeInputs {
@@ -192,9 +234,12 @@ async fn runtime_stop_warns_when_a_queue_does_not_drain(
     sleep(Duration::from_millis(10)).await;
     runtime.stop_workers().await;
     drop(guard);
+    let output = log.contents();
     assert_eq!(
-        log.contents()
-            .contains("stopped before their queues drained"),
-        warned
+        output.contains("stopped before their queues drained"),
+        counts.is_some()
     );
+    if let Some(fields) = counts {
+        assert!(output.contains(fields), "{output}");
+    }
 }

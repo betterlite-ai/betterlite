@@ -1,7 +1,7 @@
 pub mod chat_setup;
 
+use self::{inputs::ServerInputs, shared_state::shared_from_startup};
 use crate::app::{self, inference::router_calls::router_calls, management::memory_sso};
-use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
     install_translations, translation_registry, translations,
@@ -11,8 +11,8 @@ use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::server::listener::{ListenerOptions, Listening};
-use crate::shutdown::build_shutdown_signal;
 use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
+use crate::{middleware::request_stack, shutdown::build_shutdown_signal};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
@@ -26,8 +26,6 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_provider::provider::Provider;
 use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
-use inputs::ServerInputs;
-use shared_state::shared_from_startup;
 use std::{sync::Arc, sync::atomic::AtomicBool, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
@@ -126,6 +124,8 @@ async fn launch(
     .await;
     if let Some(runtime) = state.shared.pass_through_logging.get() {
         runtime.stop_workers().await;
+    } else {
+        tracing::debug!("[LoggingWorker] atexit: No queue initialized");
     }
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
