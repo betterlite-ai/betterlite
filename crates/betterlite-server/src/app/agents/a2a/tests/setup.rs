@@ -3,22 +3,32 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::middleware::from_fn_with_state;
+use axum::routing::post;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::agents::json::AgentJson;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_forwarding::backend_auth::{
     AgentParams, AppAuth, HopAuth,
 };
 use betterlite_proxy::agent_endpoints::a2a_forwarding::headers::HeaderPairs;
 use betterlite_proxy::agent_endpoints::a2a_forwarding::validate_push_url;
+use betterlite_server_management::pre_call::failure::PreCallError;
+use betterlite_server_management::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use betterlite_server_mcp::agent_endpoints::a2a_routes::prepare::prepare;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::request::{RpcCall, read_call};
 use betterlite_server_mcp::agent_endpoints::a2a_routes::{A2aRouteState, A2aServices, Invocation};
 use futures_util::FutureExt as _;
 use opentelemetry::{Context, context::FutureExt as _};
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -27,9 +37,20 @@ use super::{
     AGENT, AnsweringAgent, MASTER_KEY, PARAMS, agent, empty_config, key, keyed_state,
     mounted_state, route_state, send_request, state_for,
 };
-use crate::app::agents::a2a::setup::{Backend, Setup};
+use crate::app::agents::a2a::reservation::{StreamBudget, hold_for_stream};
+use crate::app::agents::a2a::setup::{Backend, Setup, SetupDeadline};
 use crate::app::agents::a2a::state::ServerA2a;
-use crate::app::pass_through::IntakeDone;
+use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::pass_through::{IntakeDone, within_intake};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::adapters::LimiterHookSet;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_fakes::FakeCache;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
+use crate::proxy_logging::state::ProxyLogging;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::state::ServerState;
 
 fn invoke(method: &str, params: &str) -> Request<Body> {
     Request::post("/a2a/helper")
@@ -136,17 +157,12 @@ async fn only_generator_streams_wait_for_stalled_pricing(
     #[case] request: Request<Body>,
     #[case] expected: StatusCode,
 ) {
-    let state = keyed_state();
-    state.shared.agents.registry.register_agent(agent(AGENT));
+    let state = registered_state(true);
     let mut built = route_state(&state).unwrap();
     built.send = Arc::new(AnsweringAgent {
         delay: Duration::ZERO,
     });
     // Model an in-flight pricing lookup without blocking any of the backend's reads.
-    let mut config = empty_config();
-    config.sections.stream_usage_cost.enabled = true;
-    let pricing = state_for(&config);
-    built.generator = route_state(&pricing).unwrap().generator;
     let hooks = Arc::clone(&built.generator.hooks);
     let mut pricing_lookup = Box::pin(hooks.injection.get_or_init(pending));
     assert!(pricing_lookup.as_mut().now_or_never().is_none());
@@ -157,6 +173,177 @@ async fn only_generator_streams_wait_for_stalled_pricing(
         .unwrap();
     drop(pricing_lookup);
     assert_eq!(response.status(), expected);
+}
+
+struct SingleSlot {
+    logging: Arc<ProxyLogging>,
+    caller: UserAPIKeyAuth,
+    cache: Arc<FakeCache>,
+    admitted: Notify,
+}
+
+impl SingleSlot {
+    fn install(state: &ServerState) -> Arc<Self> {
+        let fake = fake_limiter();
+        let factory = V3LimiterCallbacks {
+            batch_store: fake.batch_store,
+            window_size: 60,
+        };
+        let stashes = Arc::new(RequestStashes::default());
+        let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
+        let logging = Arc::clone(&state.shared.proxy_logging);
+        logging.install_limiter(set).unwrap();
+        let fields = r#"{"api_key":"key-1","max_parallel_requests":1}"#;
+        let caller =
+            UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap()))
+                .unwrap();
+        Arc::new(Self {
+            logging,
+            caller,
+            cache: fake.cache,
+            admitted: Notify::new(),
+        })
+    }
+
+    async fn admit(&self, id: &str, data: &mut JsonMap) -> Result<(), ProxyHookError> {
+        data.insert(
+            "litellm_call_id".to_owned(),
+            AgentJson::String(id.to_owned()),
+        );
+        let limiter = self.logging.limiter.get().unwrap();
+        let call_type = HookCallType::Known(CallType::AsendMessage);
+        limiter
+            .callbacks
+            .proxy_hook
+            .pre_call(&self.caller, data, call_type)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PreCall<UserAPIKeyAuth> for SingleSlot {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        let mut data = input.data;
+        self.admit("setup-1", &mut data).await.unwrap();
+        let _slot = self.logging.dynamic_stashes.claim(Some("setup-1"));
+        assert_eq!(self.cache.active_slots(), 1);
+        let mut competing = data.clone();
+        let rejected = self.admit("competing", &mut competing).await.unwrap_err();
+        assert!(matches!(rejected, ProxyHookError::Proxy(error) if error.code == "429"));
+        self.admitted.notify_one();
+        Ok(PreCallOutput {
+            data,
+            logging: logging_state(),
+        })
+    }
+}
+
+fn registered_state(pricing: bool) -> Arc<ServerState> {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER_KEY));
+    config.sections.stream_usage_cost.enabled = pricing;
+    let state = state_for(&config);
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    state
+}
+
+fn limited_state(pricing: bool) -> (Arc<ServerState>, A2aRouteState<ServerA2a>, Arc<SingleSlot>) {
+    let state = registered_state(pricing);
+    let slot = SingleSlot::install(&state);
+    let mut built = route_state(&state).unwrap();
+    built.pre_call = Arc::new(SetupDeadline {
+        step: Arc::<SingleSlot>::clone(&slot),
+    });
+    (state, built, slot)
+}
+
+#[rstest]
+#[case::authentication(false)]
+#[case::pricing(true)]
+#[tokio::test(start_paused = true)]
+async fn setup_timeout_releases_the_stash_and_allows_the_next_request(#[case] pricing: bool) {
+    let (state, built, slot) = limited_state(pricing);
+    let hooks = Arc::clone(&built.generator.hooks);
+    let mut lookup = Box::pin(hooks.injection.get_or_init(pending));
+    let (app, request) = if pricing {
+        assert!(lookup.as_mut().now_or_never().is_none());
+        (
+            mounted_state(&state, built),
+            invoke("message/stream", PARAMS),
+        )
+    } else {
+        (mounted_state(&state, stall_auth(built)), send_request())
+    };
+    let response = timeout(Duration::from_secs(91), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(lookup);
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    check_released(&state, &slot).await;
+}
+
+async fn check_released(state: &ServerState, slot: &SingleSlot) {
+    slot.admitted.notified().now_or_never().unwrap();
+    drain_tasks(state).await;
+    assert!(slot.logging.limiter.get().unwrap().stashes.is_empty());
+    assert!(slot.logging.dynamic_stashes.is_empty());
+    assert_eq!(slot.cache.active_slots(), 0);
+    let mut next = serde_json::from_str(r#"{"model":"a2a_agent/helper"}"#).unwrap();
+    slot.admit("setup-2", &mut next).await.unwrap();
+    assert_eq!(slot.cache.active_slots(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timeout_waiting_for_push_validation_releases_the_slot() {
+    let (state, built, slot) = limited_state(false);
+    let budget = StreamBudget {
+        settlement: state.shared.budget.settlement(),
+        releaser: state.shared.budget.releaser(),
+        tracker: state.shared.http.tracker.clone(),
+    };
+    let streams = (Arc::new(budget), Arc::clone(&built.generator.hooks));
+    let done = Arc::new(Notify::new());
+    let mark = Arc::clone(&done);
+    let routes = Arc::new(built);
+    let handler = move || async move {
+        let (mut call, rpc) = push_call("tasks/pushNotificationConfig/set", BOTH, &mark).await;
+        let Ok(_prepared) = Box::pin(prepare(&routes, &mut call, &rpc)).await else {
+            panic!("agent preparation failed");
+        };
+        // Model a pending DNS lookup after successful backend authentication.
+        pending::<StatusCode>().await
+    };
+    let app = Router::new()
+        .route("/a2a/helper", post(handler))
+        .route_layer(from_fn_with_state(streams, hold_for_stream));
+    let serving = async {
+        app.oneshot(invoke("tasks/pushNotificationConfig/set", BOTH))
+            .await
+            .unwrap()
+    };
+    let response = timeout(Duration::from_secs(91), within_intake(serving, &done))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    check_released(&state, &slot).await;
+}
+
+#[tokio::test]
+async fn normal_stream_handoff_keeps_the_limiter_slot_for_the_generator() {
+    let (state, built, slot) = limited_state(false);
+    let app = mounted_state(&state, built);
+    let response = app.oneshot(invoke("message/stream", PARAMS)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drain_tasks(&state).await;
+    let limiter = slot.logging.limiter.get().unwrap();
+    assert!(limiter.stashes.slot(Some("setup-1")).get().is_some());
+    assert_eq!(slot.cache.active_slots(), 1);
+    drop(response);
 }
 
 const V03: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a","protocolVersion":"0.3"}}"#;

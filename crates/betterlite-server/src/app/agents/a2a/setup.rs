@@ -29,6 +29,7 @@ use crate::app::pass_through::IntakeDone;
 pub(super) struct Setup {
     card: OnceCell<JsonObject>,
     dispatch: OnceCell<Dispatch>,
+    pub(super) admitted: Arc<OnceCell<(String, UserAPIKeyAuth)>>,
 }
 
 struct Dispatch {
@@ -99,9 +100,15 @@ impl PreCall<UserAPIKeyAuth> for SetupDeadline {
         let context = Context::current();
         let setup = context.get::<Setup>();
         let dispatch = setup.and_then(|state| state.dispatch(&input));
+        let key = input.key;
         let prepared = self.step.pre_call(input).await?;
-        if let (Some(state), Some(plan)) = (setup, dispatch) {
-            let _stored = state.dispatch.set(plan);
+        if let Some(state) = setup {
+            if let Some(AgentJson::String(id)) = prepared.data.get("litellm_call_id") {
+                let _armed = state.admitted.set((id.clone(), key.clone()));
+            }
+            if let Some(plan) = dispatch {
+                let _stored = state.dispatch.set(plan);
+            }
         }
         Ok(prepared)
     }

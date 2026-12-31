@@ -99,11 +99,7 @@ fn push_urls(state: &ServerState) -> UrlValidator<SystemResolver> {
         Some(VerifySetting::Bool(false)) => Verification::Disabled,
         None | Some(VerifySetting::Bool(true) | VerifySetting::Path(_)) => Verification::Enabled,
     };
-    let hosts = state
-        .config
-        .sections
-        .user_url_policy
-        .user_url_allowed_hosts
-        .clone();
+    let policy = &state.config.sections.user_url_policy;
+    let hosts = policy.user_url_allowed_hosts.clone();
     UrlValidator::live(SystemResolver, Arc::new(PushPolicy(hosts)), &verification)
 }
