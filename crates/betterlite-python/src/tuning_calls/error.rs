@@ -4,10 +4,12 @@ use betterlite_config::loader::ConfigError;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::error::{
+    FineTuningDispatchError, WireResponse,
+};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError};
-use pyo3::types::{PyAnyMethods as _, PyBytes};
+use pyo3::types::{PyAnyMethods as _, PyBytes, PyDict};
 use pyo3::{PyErr, PyResult, Python};
 use serde::Serialize;
 
@@ -24,7 +26,7 @@ pub(crate) struct Failure {
     pub(crate) model: Option<String>,
     pub(crate) body: Option<Json>,
     #[serde(skip)]
-    pub(crate) content: Option<Box<[u8]>>,
+    pub(crate) wire: Option<Box<WireResponse>>,
     pub(crate) headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_headers: Option<BTreeMap<String, String>>,
@@ -61,7 +63,7 @@ pub(crate) enum Raised {
 }
 
 // The shared builder consumes sdk_body as response content. Restore the actual wire bytes separately.
-fn provider_exception(py: Python<'_>, text: String, content: &[u8]) -> PyResult<PyErr> {
+fn provider_exception(py: Python<'_>, text: String, wire: &WireResponse) -> PyResult<PyErr> {
     let errors = py.import("betterlite._completion.errors")?;
     let payload = errors
         .getattr("ERROR_PAYLOAD")?
@@ -70,15 +72,24 @@ fn provider_exception(py: Python<'_>, text: String, content: &[u8]) -> PyResult<
     let body = payload.call_method1("pop", ("body",))?;
     let error = errors.call_method1("_build_error", (&payload,))?;
     if !payload.contains("sdk_body")? {
-        error.setattr("body", body)?;
+        // A raw SDK envelope can contain a scalar or null error instead of a dictionary.
+        if body.is_instance_of::<PyDict>() && payload.get_item("llm_provider")?.is_none() {
+            error.setattr("body", body.get_item("error")?)?;
+        } else {
+            error.setattr("body", body)?;
+        }
+        error.setattr("type", py.None())?;
+        error.setattr("code", py.None())?;
+        error.setattr("param", py.None())?;
     }
     let status = payload.get_item("status_code")?;
     error.setattr("status_code", &status)?;
-    let request = error.getattr("request")?;
+    let request = errors.call_method1("Request", (wire.method.as_str(), &wire.url))?;
+    error.setattr("request", &request)?;
     let headers = payload.get_item("response_headers")?;
     let response = errors.call_method1(
         "Response",
-        (status, request, headers, PyBytes::new(py, content)),
+        (status, request, headers, PyBytes::new(py, &wire.bytes)),
     )?;
     error.setattr("response", response)?;
     let exception = PyErr::from_value(error);
@@ -95,10 +106,10 @@ impl Raised {
         let Ok(text) = serde_json::to_string(&failure) else {
             return PyRuntimeError::new_err(failure.message);
         };
-        let Some(content) = failure.content else {
+        let Some(wire) = failure.wire else {
             return NativeTuningError::new_err(text);
         };
-        Python::attach(|py| match provider_exception(py, text, &content) {
+        Python::attach(|py| match provider_exception(py, text, &wire) {
             Ok(exception) | Err(exception) => exception,
         })
     }

@@ -20,7 +20,7 @@ fn raised(view: FailureView) -> Raised {
                 .response
                 .as_ref()
                 .map(|response| response.headers.clone());
-            let (body, headers, llm_provider, model, content) = class.response.map_or_else(
+            let (body, headers, llm_provider, model, wire) = class.response.map_or_else(
                 || (None, BTreeMap::new(), None, None, None),
                 |response| {
                     (
@@ -28,7 +28,7 @@ fn raised(view: FailureView) -> Raised {
                         response.headers,
                         response.llm_provider,
                         response.model,
-                        response.content,
+                        response.wire,
                     )
                 },
             );
@@ -39,7 +39,7 @@ fn raised(view: FailureView) -> Raised {
                 llm_provider,
                 model,
                 body,
-                content,
+                wire,
                 headers,
                 response_headers,
                 sdk_body,
@@ -62,7 +62,7 @@ pub(crate) fn wire_failure(source: WireError) -> Raised {
                 llm_provider: None,
                 model: None,
                 body: None,
-                content: None,
+                wire: None,
                 headers: BTreeMap::new(),
                 response_headers: None,
                 sdk_body: None,

@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::resource_sdk_settings::Raw;
@@ -15,13 +16,15 @@ use betterlite_core::api::resource_sdk_settings::live_chains::LiveChainError;
 use betterlite_core::api::resource_sdk_settings::timeout::TimeoutError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::fine_tuning_dispatch::error::{
-    FineTuningDispatchError, ResponseOrigin,
+    FineTuningDispatchError, ResponseOrigin, WireResponse,
 };
 use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_provider::api::fine_tuning_dispatch::provider_error::provider_error;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use http::Method;
 use http::header::{HeaderMap, HeaderValue};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -93,7 +96,7 @@ fn error_a_provider_class_becomes_the_failure_json() {
     let failure = failure_of(wire_failure(WireError::Dispatch(
         FineTuningDispatchError::Provider {
             origin: ResponseOrigin::Sdk,
-            content: Box::default(),
+            wire: Box::default(),
             status: 429,
             body: body.clone(),
             headers: headers.clone(),
@@ -193,10 +196,10 @@ with (
     patch.dict(sys.modules, {'betterlite._native': native}),
     patch.object(sys, 'path', [*paths, *sys.path]),
 ):
-    from betterlite.exceptions import APIError, BadRequestError, InternalServerError
+    from betterlite.exceptions import APIError, BadRequestError, InternalServerError, RateLimitError
     check = TestCase()
     status, text = reply
-    expected = {503: APIError, 400: BadRequestError, 502: InternalServerError}
+    expected = {503: APIError, 400: BadRequestError, 502: InternalServerError, 429: RateLimitError}
     with check.assertRaises(expected[status]) as raised:
         fail(status, text)
     error = raised.exception
@@ -208,14 +211,30 @@ with (
     check.assertEqual(error.response.status_code, status)
     check.assertEqual(error.response.headers['x-request-id'], 'vertex-42')
     check.assertEqual(error.response.headers['set-cookie'], 'REDACTED')
-    check.assertEqual(error.response.content, text.replace('private-value', '[REDACTED_API_KEY]').encode())
+    check.assertIs(error.request, error.response.request)
+    check.assertEqual(error.request.method, 'GET' if status == 429 else 'POST')
+    content = text.replace('\"private-value\"', 'private-value').replace('private-value', '[REDACTED_API_KEY]')
+    if status == 503 and text.startswith('{') and 'private-value' in text:
+        masked = {'error': {'message': 'invalid key=[REDACTED_API_KEY]&retry=1'}}
+        content = json.dumps(masked, separators=(',', ':'))
+    check.assertEqual(error.response.content, content.encode())
+    if status == 503:
+        check.assertEqual(error.request.url, 'https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=[REDACTED_API_KEY]')
+        check.assertNotIn('content-encoding', error.response.headers)
+        check.assertEqual(int(error.response.headers.get('content-length', 0)), len(content.encode()))
+    if status == 429:
+        check.assertEqual(error.request.url, 'https://api.openai.com/v1/fine_tuning/jobs/ft-1')
     if status == 400:
         check.assertEqual(error.body, json.loads(text)['error'])
         check.assertEqual(error.param, 'training_file')
     elif status == 503:
         check.assertIsNone(error.param)
         if text.startswith('{'):
-            check.assertEqual(error.body, json.loads(text))
+            check.assertEqual(error.body, json.loads(content))
+    else:
+        check.assertEqual((error.type, error.code, error.param), (None, None, None))
+        expected_body = json.loads(text)['error'] if text.startswith('{') else text
+        check.assertEqual(error.body, expected_body)
 ";
 
 // Nextest may start before the oracle installs the wheel's Python dependencies.
@@ -249,30 +268,70 @@ fn fail(status: u16, text: &str) -> PyResult<()> {
     let cookie = HeaderValue::from_static("session=private-cookie");
     headers.insert("set-cookie", cookie);
     headers.insert("x-request-id", HeaderValue::from_static("vertex-42"));
+    headers.insert("content-length", HeaderValue::from(text.len()));
+    headers.insert("content-encoding", HeaderValue::from_static("gzip"));
     let response = UpstreamResponse {
         status,
         headers,
         body: text.as_bytes().to_vec(),
     };
-    let origin = if status == 503 {
-        ResponseOrigin::Vertex
+    let (origin, wire) = outbound(status);
+    let failure = provider_error(&response, origin, wire);
+    let cause = if status == 429 {
+        TuningFailure::Read(FineTuningReadError::Dispatch(failure))
     } else {
-        ResponseOrigin::Sdk
+        TuningFailure::Create(FineTuningCreateError::Dispatch(failure))
     };
-    let cause = FineTuningCreateError::Dispatch(provider_error(&response, origin));
-    Err(Raised::from(TuningFailure::Create(cause)).into_pyerr())
+    Err(Raised::from(cause).into_pyerr())
+}
+
+fn outbound(status: u16) -> (ResponseOrigin, WireResponse) {
+    let (origin, method, url) = match status {
+        503 => (
+            ResponseOrigin::Vertex,
+            Method::POST,
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p1/locations/us-central1/tuningJobs?key=private-value",
+        ),
+        429 => (
+            ResponseOrigin::Sdk,
+            Method::GET,
+            "https://api.openai.com/v1/fine_tuning/jobs/ft-1",
+        ),
+        _ => (
+            ResponseOrigin::Sdk,
+            Method::POST,
+            "https://api.openai.com/v1/fine_tuning/jobs",
+        ),
+    };
+    let wire = WireResponse::from(&OutboundRequest {
+        method,
+        url: url.parse().unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::ZERO,
+    });
+    (origin, wire)
 }
 
 #[rstest]
 #[case::vertex_json(503, r#"{"param": "ignored", "error": {"message": "try later"}}"#)]
 #[case::vertex_text(503, "busy")]
 #[case::vertex_empty(503, "")]
+#[case::vertex_quoted(503, r#"invalid key="private-value"&retry=1"#)]
+#[case::vertex_escaped(
+    503,
+    r#"{"error":{"message":"invalid key=\"private-value\"&retry=1"}}"#
+)]
+#[case::openai_retrieve(429, "slow down")]
 #[case::vertex_key(503, "https://vertex.test/?key=private-value&retry=1")]
 #[case::openai_file(
     400,
     r#"{"error":{"message":"bad file","param":"training_file"}, "trace":12}"#
 )]
 #[case::openai_gateway(502, "bad gateway")]
+#[case::openai_text_field(502, r#"{"error":"bad gateway","code":"ignored"}"#)]
+#[case::openai_null_field(429, r#"{"error":null,"param":"ignored"}"#)]
 fn vertex_503_rebuilds_the_python_exception_with_its_response(
     #[case] status: u16,
     #[case] text: &str,
