@@ -945,26 +945,26 @@ fn live_mistral() -> (Arc<CatalogStore>, Deployment) {
     (store, deployment)
 }
 
-fn swapped_body(
-    store: &CatalogStore,
-    deployment: &Deployment,
-    source: &str,
-) -> Result<Object, OperationError> {
+fn swapped_chat(store: &CatalogStore, deployment: &Deployment, source: &str) -> OperationRequest {
     store.store(Arc::new(CatalogSnapshot {
         catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
         cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
         provenance: CatalogProvenance::default(),
     }));
-    let chat = OperationRequest::Chat(Box::new(ChatOperation {
+    OperationRequest::Chat(Box::new(ChatOperation {
         model: deployment.model.clone(),
         control: ControlOptions::default(),
         request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#).unwrap(),
-    }));
-    let prepared = XaiMistral.prepare(&chat, deployment, &catalog())?;
+    }))
+}
+
+fn swapped_body(store: &CatalogStore, deployment: &Deployment, source: &str) -> Object {
+    let chat = swapped_chat(store, deployment, source);
+    let prepared = XaiMistral.prepare(&chat, deployment, &catalog()).unwrap();
     let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
         panic!("wrong provider")
     };
-    Ok(serde_json::from_slice(&plan.chat.http.body).unwrap())
+    serde_json::from_slice(&plan.chat.http.body).unwrap()
 }
 
 // supports_reasoning and the effort selector read one swapped map with its aliases expanded; a qualified entry without the flag falls back to the bare one
@@ -979,9 +979,9 @@ fn mistral_effort_follows_a_swapped_cost_map(#[case] head: &str, #[case] tail: &
             r#"{{{head}"litellm_provider":"mistral","mode":"chat","reasoning_effort_levels":["{level}"]{tail}}}}}"#
         )
     };
-    let high = swapped_body(&store, &deployment, &source("high")).unwrap();
+    let high = swapped_body(&store, &deployment, &source("high"));
     assert_eq!(high["reasoning_effort"], "high");
-    let low = swapped_body(&store, &deployment, &source("low")).unwrap();
+    let low = swapped_body(&store, &deployment, &source("low"));
     assert_eq!(low["reasoning_effort"], "low");
 }
 
@@ -989,9 +989,10 @@ fn mistral_effort_follows_a_swapped_cost_map(#[case] head: &str, #[case] tail: &
 fn mistral_refuses_reasoning_effort_a_qualified_entry_turns_off() {
     let (store, deployment) = live_mistral();
     let source = r#"{"mistral/mistral-canonical":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":false,"aliases":["mistral/mistral-live"]},"mistral-live":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true}}"#;
+    let chat = swapped_chat(&store, &deployment, source);
     let Err(OperationError::Parameters {
         source: ParameterError::Unsupported { names, .. },
-    }) = swapped_body(&store, &deployment, source)
+    }) = XaiMistral.prepare(&chat, &deployment, &catalog())
     else {
         panic!("an explicit false must not fall back to the bare entry")
     };

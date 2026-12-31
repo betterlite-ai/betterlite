@@ -219,6 +219,17 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
     );
 }
 
+const EXPANDED_KEYS: [&str; 8] = [
+    "first",
+    "second",
+    "third",
+    "sample_spec",
+    "zeta",
+    "shared",
+    "alpha",
+    "fallback_generalizations",
+];
+
 // LiteLLM's _finalize_model_cost_map: the generalization rules leave the map, aliases follow the canonical entries in declared order, a literal key or an earlier claim keeps its entry
 #[test]
 fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
@@ -238,29 +249,16 @@ fn the_expanded_map_adds_each_uncontested_alias_once_per_snapshot() {
     let expanded = catalogs.model_cost(&snapshot);
     assert!(Arc::ptr_eq(&expanded, &catalogs.model_cost(&snapshot)));
     let keys: Vec<&str> = expanded.map.entries.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        [
-            "first",
-            "second",
-            "third",
-            "sample_spec",
-            "zeta",
-            "shared",
-            "alpha",
-            "fallback_generalizations"
-        ]
-    );
+    assert_eq!(keys, EXPANDED_KEYS);
     let entry = |name: &str| expanded.map.entries[name].get().to_owned();
     assert_eq!(entry("second"), snapshot.cost_map.entries["second"].get());
     assert_eq!(entry("sample_spec"), "{}");
-    assert_eq!(entry("first"), r#"{"mode":"chat"}"#);
-    assert_eq!(entry("shared"), entry("first"));
+    assert_eq!([entry("first"), entry("shared")], [r#"{"mode":"chat"}"#; 2]);
+    let third = r#"{"mode":"completion","supports_sampling_params":false}"#;
     assert_eq!(
-        entry("alpha"),
-        r#"{"mode":"completion","supports_sampling_params":false}"#
+        [entry("alpha"), entry("fallback_generalizations")],
+        [third; 2]
     );
-    assert_eq!(entry("fallback_generalizations"), entry("alpha"));
     let raw = catalogs.current(&snapshot);
     assert!(raw.contains_key("zeta"));
     assert_eq!(

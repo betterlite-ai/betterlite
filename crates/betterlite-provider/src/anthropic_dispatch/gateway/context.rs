@@ -27,7 +27,7 @@ use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -239,7 +239,7 @@ fn expand(loaded: &CatalogSnapshot) -> IndexMap<String, Box<RawValue>> {
         let stripped = serde_json::from_str::<IndexMap<String, &RawValue>>(raw.get()).and_then(
             |mut fields| {
                 fields.shift_remove("aliases");
-                serde_json::value::to_raw_value(&fields)
+                to_raw_value(&fields)
             },
         );
         if let Ok(record) = stripped {
