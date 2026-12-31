@@ -4,7 +4,7 @@ use std::time::Duration;
 use betterlite_core::api::response_id_codecs::response::get_model_id_from_response_id;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -22,6 +22,7 @@ const RATE_HEADERS: [(&str, &str); 2] = [
     ("x-ratelimit-remaining-requests", "7"),
 ];
 const REJECTED: &str = r#"{"error":{"message":"Invalid input","type":"invalid_request_error","param":"input","code":"invalid_input"}}"#;
+const LIMITED: &str = r#"{"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}}"#;
 const READ_ARGS: &str =
     r#"{"model":"read-group","response_id":"resp_read","litellm_call_id":"read-call"}"#;
 const MODERATION_ARGS: &str =
@@ -154,4 +155,52 @@ async fn read_executors_moderation_failure_keeps_the_provider_fields() {
         "{}",
         sent.body
     );
+}
+
+// a 429 on GET is litellm.RateLimitError with the provider's headers, not a bare APIError
+#[tokio::test]
+async fn read_executors_read_failure_keeps_the_exception_class() {
+    let upstream = serve(reply("429 fixture", &RATE_HEADERS, LIMITED), Duration::ZERO).unwrap();
+    let state = installed(&read_config(upstream.address));
+    let calls = router_calls(&state).unwrap();
+    let answer = Box::pin(
+        calls
+            .call_types
+            .call("aget_responses", json_request(READ_ARGS)),
+    )
+    .await;
+    let Err(GenericError::Failed(failure)) = answer else {
+        panic!("the read did not fail");
+    };
+    let FailureCause::Class(ErrorClass::RateLimit(_)) = &failure.cause else {
+        panic!("the failure is no RateLimitError: {:?}", failure.cause);
+    };
+    let headers = failure.response_headers.as_ref().expect("provider headers");
+    assert_eq!(headers.get("x-ratelimit-remaining-requests"), Some("7"));
+    upstream.finish().unwrap();
+}
+
+// RateLimitErrorRetries names the class, so a rate-limited read retries where num_retries is 0
+#[tokio::test]
+async fn read_executors_retry_policy_reads_the_read_failure_class() {
+    let upstream = serve_each(vec![
+        reply("429 fixture", &RATE_HEADERS, LIMITED),
+        reply("200 fixture", &JSON_HEADERS, GET_BODY),
+    ])
+    .unwrap();
+    let config = read_config(upstream.address).replace(
+        "num_retries: 0\n",
+        "num_retries: 0\n  retry_policy:\n    RateLimitErrorRetries: 1\n",
+    );
+    let state = installed(&config);
+    let calls = router_calls(&state).unwrap();
+    Box::pin(
+        calls
+            .call_types
+            .call("aget_responses", json_request(READ_ARGS)),
+    )
+    .await
+    .unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.len(), 2, "the rate-limited read ran again");
 }

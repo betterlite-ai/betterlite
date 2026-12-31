@@ -5,6 +5,7 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_core::api::responses_lifecycle_call::error::{LifecycleError, LifecycleFailure};
 use betterlite_core::api::responses_read_http::error::ReadError;
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::proxy::ProxiedClient;
@@ -25,15 +26,32 @@ pub(crate) struct ProviderCallFailure {
 }
 
 impl ProviderCallFailure {
-    pub(crate) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
-        let headers = if let LifecycleError::Read(read_error) = &failure.error
-            && let ReadError::Provider(provider) = read_error.as_ref()
-        {
-            Some(Box::new(ResponseHeaders::from(&provider.headers)))
-        } else {
-            None
+    // exception_type() maps the read handler's BaseLLMException again, since LifecycleFailure keeps only the class name and the router's retry policy reads the family
+    pub(crate) fn from_lifecycle(
+        failure: &LifecycleFailure,
+        provider: &str,
+        redactor: &Redactor,
+    ) -> Self {
+        let LifecycleError::Read(read_error) = &failure.error else {
+            return Self::api(ProviderFailure::from_lifecycle(failure), None);
         };
-        Self::api(ProviderFailure::from_lifecycle(failure), headers)
+        let ReadError::Provider(raised) = read_error.as_ref() else {
+            return Self::api(ProviderFailure::from_lifecycle(failure), None);
+        };
+        let raw = RawException {
+            model: String::new(),
+            custom_llm_provider: provider.to_owned(),
+            error_str: raised.message.clone(),
+            status_code: Some(raised.status_code),
+            status_code_is_synthesized: raised.status_code_is_synthesized,
+            message: Some(raised.message.clone()),
+            body: None,
+            exception_type: String::from("BaseLLMException"),
+        };
+        Self {
+            class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
+            headers: Some(Box::new(ResponseHeaders::from(&raised.headers))),
+        }
     }
 
     // openai.APIError as the provider raised it: the status and the body's type, param and code

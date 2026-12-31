@@ -1,5 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::responses::ResponsesModelFacts;
+use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_lifecycle_call::executor::HttpReadExecutor;
 use betterlite_core::api::responses_lifecycle_call::input::{
     LifecycleTimeout, ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall,
@@ -54,14 +55,28 @@ pub(super) async fn read(
         }
     };
     let lifecycle = read_lifecycle(calls, deployment);
-    run_read_call(lifecycle, call, request.logging).await
+    run_read_call(
+        lifecycle,
+        call,
+        request.logging,
+        &provider_label(deployment),
+    )
+    .await
 }
 
 async fn run_read_call(
     lifecycle: ReadLifecycle,
     call: ReadCall,
     mut logging: LoggingState,
+    provider: &str,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
+    let failed = |error: Box<LifecycleFailure>| {
+        Box::new(ProviderCallFailure::from_lifecycle(
+            error.as_ref(),
+            provider,
+            &lifecycle.redactor,
+        ))
+    };
     let env = ServerProcessor::env(&lifecycle.redactor);
     let log = LifecycleLog {
         state: &mut logging,
@@ -72,7 +87,7 @@ async fn run_read_call(
             let reply = lifecycle
                 .aget_responses(&retrieve_call, log)
                 .await
-                .map_err(|error| Box::new(ProviderCallFailure::from_lifecycle(error.as_ref())))?;
+                .map_err(failed)?;
             let body = ProviderBody::Response(Box::new(reply.response));
             Ok((body, reply.additional_headers))
         }
@@ -80,7 +95,7 @@ async fn run_read_call(
             let items = lifecycle
                 .alist_input_items(items_call, log)
                 .await
-                .map_err(|error| Box::new(ProviderCallFailure::from_lifecycle(error.as_ref())))?;
+                .map_err(failed)?;
             Ok((ProviderBody::InputItems(items), AdditionalHeaders::new()))
         }
     }

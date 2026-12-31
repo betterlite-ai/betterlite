@@ -48,10 +48,12 @@ pub(super) fn render_failure(failure: Failure, call_id: &str, include_call_id: b
 // the handler's except over route_request: ProxyException(message, type, param, code=status_code), whose code a router with no deployment turns into 429
 pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
     let (status, error_type, param) = match error {
+        // RouterRateLimitError, the one failure the router's cooldown marks, has no param attribute, so getattr answers "None"
         MessagesCallError::Call(call) => (
             call.status.unwrap_or(500),
             call.error_type.clone(),
-            call.param.clone(),
+            call.cooldown
+                .map_or_else(|| call.param.clone(), |_seconds| Some(String::from("None"))),
         ),
         // PermissionDeniedError sets type and param to None, which the envelope writes as null
         MessagesCallError::Blocked => (error.status(), None, None),
