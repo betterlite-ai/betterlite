@@ -27,11 +27,12 @@ impl DeploymentSyncPort for CountingSync {
     }
 }
 
+// a model write reloads the serving router only when one is installed
 #[rstest]
 #[case::router_installed(true, 1)]
 #[case::no_router(false, 0)]
 #[tokio::test]
-async fn a_model_write_reloads_only_an_installed_router(
+async fn automatic_router_pipeline_behaviors(
     #[case] installed: bool,
     #[case] expected_calls: usize,
 ) {
