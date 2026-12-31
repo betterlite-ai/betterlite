@@ -200,8 +200,21 @@ fn row() -> RowOptions {
             String::from("1"),
         )])),
         api_version: Some(String::from("2024-02-01")),
+        max_retries: Some(4),
         azure_ad_token: Some(SecretString::from("row-token")),
     }
+}
+
+#[test]
+fn azure_receives_the_effective_retry_count_as_a_client_option() {
+    let given = request(r#"{"input":"a","max_retries":0,"timeout":5}"#);
+    let (merged, _) = merged_request(&given, row()).unwrap();
+    let sent = checked_request(&merged, "azure", &deployment(NEWER)).unwrap();
+    assert_eq!(sent.passthrough.get("max_retries").unwrap(), 0_u32);
+    assert_eq!(sent.passthrough.get("timeout").unwrap(), 5_u32);
+    let (defaults, _) = merged_request(&request(r#"{"input":"a"}"#), row()).unwrap();
+    let deployed = checked_request(&defaults, "azure", &deployment(NEWER)).unwrap();
+    assert_eq!(deployed.passthrough.get("max_retries").unwrap(), 4_u32);
 }
 
 #[test]

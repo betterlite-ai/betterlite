@@ -216,11 +216,7 @@ impl EmbeddingCall for Selected {
             } else {
                 self.context().await?.client
             };
-            let selected = Source::Catalog {
-                client,
-                configured: settings.configured,
-                row: Box::new(row),
-            };
+            let selected = Source::Catalog(client, settings.configured, Box::new(row));
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
@@ -293,7 +289,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         params: converted.deployments.pop().unwrap_or_default(),
         api_version: entry.litellm_params.api_version.clone(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
-        ..serde_json::from_value(serde_json::to_value(params)?)?
+        client: RowSource::client_options(params),
     };
     Ok((deployment, settings))
 }

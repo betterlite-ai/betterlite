@@ -2,19 +2,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
-use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
+use betterlite_config::sections::deployment_request_params::{
+    DeploymentRequestParams, EmbeddingDefaults,
+};
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::types::Config;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::operation::embedding::EmbeddingCallInput;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Extra;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
-use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::{OpenAi, headers::Transport};
@@ -28,9 +29,10 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::Serialize;
 
 use super::{CallError, Runtimes};
+use crate::proxy_router::handle::chat_params;
 use crate::server::chat_setup::legacy_providers::{Configured, handler};
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
@@ -103,11 +105,7 @@ pub(crate) async fn provider_embedding(
 
 pub(crate) enum Source<'client> {
     Startup,
-    Catalog {
-        client: &'client ProxiedClient,
-        configured: Configured,
-        row: Box<RowOptions>,
-    },
+    Catalog(&'client ProxiedClient, Configured, Box<RowOptions>),
 }
 
 impl<'client> Source<'client> {
@@ -117,7 +115,7 @@ impl<'client> Source<'client> {
     ) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
         let row = match self {
             Self::Startup => RowOptions::default(),
-            Self::Catalog { row, .. } => *row,
+            Self::Catalog(_, _, row) => *row,
         };
         let inputs = Deployment::from_chat(&call.deployment);
         embedding_operation(&call.deployment, &inputs, call.request, row)
@@ -135,11 +133,7 @@ impl<'client> Source<'client> {
                 let client = base.deployments.get(&deployment.model_id).unwrap_or(base);
                 (client, runtimes.inputs(deployment), RowOptions::default())
             }
-            Self::Catalog {
-                client,
-                configured,
-                row,
-            } => {
+            Self::Catalog(client, configured, row) => {
                 // Runtimes::inputs would otherwise read the startup credential flags by ID.
                 let legacy = runtimes.legacy.take();
                 let mut inputs = runtimes.inputs(deployment);
@@ -227,19 +221,31 @@ pub(crate) fn checked_mock(
         .map_err(|error| CallError::Route(EmbeddingError::from(error)))
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Default)]
 pub(crate) struct RowSource {
-    #[serde(skip)]
     pub params: DeploymentRequestParams,
-    #[serde(skip)]
     pub api_version: Option<String>,
-    #[serde(skip)]
     pub token: Option<SecretString>,
-    pub default_headers: Option<Headers>,
-    pub allowed_openai_params: Option<Vec<String>>,
+    pub client: Extra,
+}
+
+#[derive(Serialize)]
+struct Options<'row> {
+    #[serde(flatten)]
+    defaults: &'row EmbeddingDefaults,
+    #[serde(flatten)]
+    client: &'row Extra,
 }
 
 impl RowSource {
+    // Both sources use the router's resolved parameters for options outside EmbeddingDefaults.
+    pub(crate) fn client_options(params: &Extra) -> Extra {
+        ["default_headers", "allowed_openai_params", "max_retries"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
+            .collect()
+    }
+
     pub(crate) fn startup(config: &Config, index: usize) -> Option<Self> {
         let sections = &config.sections;
         let azure = sections.azure_credentials.deployments.get(index)?;
@@ -249,8 +255,7 @@ impl RowSource {
             params: requests.get(index)?.clone(),
             api_version: params.api_version.clone(),
             token: azure.azure_ad_token.clone(),
-            default_headers: None,
-            allowed_openai_params: None,
+            client: Self::client_options(&chat_params(config, index).unwrap_or_default()),
         })
     }
 
@@ -258,16 +263,17 @@ impl RowSource {
         &self,
         defaults: &EmbeddingDefaults,
     ) -> Result<RowOptions, CallError<EmbeddingError>> {
-        let encoded = serde_json::to_value(defaults).and_then(serde_json::from_value);
+        let fields = Options {
+            defaults,
+            client: &self.client,
+        };
+        let encoded = serde_json::to_value(fields).and_then(serde_json::from_value);
         let mut row: RowOptions =
             encoded.map_err(|source| CallError::Route(EmbeddingError::Encode { source }))?;
         row.user.clone_from(&self.params.user);
         row.extra_body.clone_from(&self.params.extra_body);
         row.api_version.clone_from(&self.api_version);
         row.azure_ad_token.clone_from(&self.token);
-        row.default_headers.clone_from(&self.default_headers);
-        row.allowed_openai_params
-            .clone_from(&self.allowed_openai_params);
         Ok(row)
     }
 }

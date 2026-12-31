@@ -9,8 +9,7 @@ use betterlite_context::non_default_params::filters::filter_out_litellm_params;
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::params::ParameterError;
+use betterlite_models::{identity::provider_id::ProviderId, params::ParameterError};
 use betterlite_openai::cohere_embedding::SUPPORTED_OPENAI_PARAMS as COHERE;
 use betterlite_openai::dashscope_embedding::SUPPORTED_OPENAI_PARAMS as DASHSCOPE;
 use betterlite_openai::edenai_embedding::SUPPORTED_PARAMS as EDENAI;
@@ -68,6 +67,7 @@ pub struct RowOptions {
     #[serde(skip_serializing)]
     pub extra_headers: Option<Headers>,
     pub api_version: Option<String>,
+    pub max_retries: Option<u32>,
     pub extra_body: Option<Json>,
     #[serde(skip)]
     pub azure_ad_token: Option<SecretString>,

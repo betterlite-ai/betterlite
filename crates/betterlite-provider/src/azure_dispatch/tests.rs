@@ -93,6 +93,7 @@ fn row_options() -> RowOptions {
             ("x-api-key", "row-secret"),
         ])),
         api_version: Some(String::from("2024-02-01")),
+        max_retries: Some(2),
         extra_body: None,
         azure_ad_token: Some(SecretString::from("deployment-token")),
     }
@@ -148,6 +149,7 @@ async fn a_token_only_deployment_sends_its_token_version_and_both_header_maps() 
     assert_eq!(support::at(&sent, "extra_headers"), None);
     assert_eq!(support::at(&sent, "headers"), None);
     assert_eq!(support::at(&sent, "azure_ad_token"), None);
+    assert_eq!(support::at(&sent, "max_retries"), None);
     let debug = format!("{chat:?}");
     assert!(!debug.contains("deployment-token"), "{debug}");
     assert!(!debug.contains("row-secret"), "{debug}");

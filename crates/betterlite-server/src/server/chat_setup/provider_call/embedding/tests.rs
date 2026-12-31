@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::LoadedDocument;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
@@ -543,6 +544,30 @@ async fn azure_header_maps_over_the_caps_together_answer_400(
     );
     let response = posted(list, false, &body).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn selected_startup_row_reads_client_settings_from_its_loaded_parameters() {
+    let source = format!("{OPENAI_EMBEDDING}{OLDER}      max_retries: 3\n");
+    let mut config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    // Test the forwarding boundary separately from the loader's supported YAML keys.
+    let document = format!(
+        "{source}      default_headers: {{x-default: '1'}}\n      allowed_openai_params: [dimensions]\n"
+    );
+    *config.document = LoadedDocument::from_source(&document).unwrap();
+    let settings = RowSource::startup(&config, 0).unwrap();
+    let defaults = &config.sections.deployment_request_params.embeddings[0];
+    let Ok(row) = settings.options(defaults) else {
+        panic!("the loaded client settings convert");
+    };
+    assert_eq!(row.allowed_openai_params.unwrap(), ["dimensions"]);
+    assert_eq!(row.default_headers.unwrap().get("x-default").unwrap(), "1");
+    assert_eq!(row.max_retries, Some(3));
+    assert!(!row.passthrough.contains_key("api_key"));
 }
 
 #[test]
