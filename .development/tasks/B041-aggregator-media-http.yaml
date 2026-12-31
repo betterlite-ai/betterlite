@@ -54,6 +54,10 @@ description: >-
   their owners' work. In particular, this task never merges any router again.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/image_routes/success.rs"
+    - "crates/betterlite-server/src/api/image_routes/tests/edit.rs"
+    - "crates/betterlite-server/src/api/image_routes/operations/tests/media_providers.rs"
+    - "crates/betterlite-server/src/api/image_routes/edit_providers/tests/media_providers.rs"
     - "crates/betterlite-server/src/api/image_routes/operations/generic.rs"
     - "crates/betterlite-server/src/api/image_routes/operations/generic/openrouter.rs"
     - "crates/betterlite-server/src/api/image_routes/operations/mapper.rs"
