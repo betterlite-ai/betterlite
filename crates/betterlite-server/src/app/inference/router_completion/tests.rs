@@ -46,7 +46,8 @@ use betterlite_tokenizer::count::request::{Message, MessageContent};
 use tokio::task::yield_now;
 
 use super::inputs::Inputs;
-use super::{RouterPortError, assemble_with_targets, proxy_seam, router_completion};
+use super::{RouterPortError, assemble_with_targets, attempt_exit, proxy_seam, router_completion};
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::routing::retry_policy;
 use crate::state::ServerState;
 
@@ -242,7 +243,10 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletio
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, &seam, async_target, sync_target)
+    let attempts = Arc::new(AttemptLogging {
+        exit: Arc::new(attempt_exit(state, &seam).unwrap()),
+    });
+    assemble_with_targets(state, &seam, async_target, sync_target, attempts)
         .unwrap()
         .assembled
         .completion

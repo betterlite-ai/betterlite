@@ -27,6 +27,7 @@ use self::assemble::parts;
 use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
@@ -73,6 +74,8 @@ pub enum RouterPortError {
 pub struct AssembledCompletion {
     pub completion: RouterCompletion,
     pub summary: Arc<RouterSummary>,
+    // the attempt step over this router's failure exit, which its chat targets and RouterCalls' executors share
+    pub attempts: Arc<AttemptLogging>,
 }
 
 // the assembled completion and the router services its selection reads, whose checks the proxy slot registers as loggers
@@ -150,7 +153,9 @@ pub(crate) fn assemble_completion(
     seam: &RouterSeam<'_>,
 ) -> Result<Assembled, RouterPortError> {
     let client = Arc::new(Client::over_calls(state, Arc::clone(&seam.calls)));
-    let failure = Arc::new(attempt_exit(state, seam)?);
+    let attempts = Arc::new(AttemptLogging {
+        exit: Arc::new(attempt_exit(state, seam)?),
+    });
     let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
@@ -164,10 +169,12 @@ pub(crate) fn assemble_completion(
                 rows: Arc::clone(&rows),
                 leg,
             },
-            failure: Arc::clone(&failure),
+            attempts: Arc::clone(&attempts),
         })
     };
-    assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))
+    let async_target = target(Leg::Async);
+    let sync_target = target(Leg::Blocking);
+    assemble_with_targets(state, seam, async_target, sync_target, attempts)
 }
 
 fn assemble_with_targets(
@@ -175,6 +182,7 @@ fn assemble_with_targets(
     seam: &RouterSeam<'_>,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
+    attempts: Arc<AttemptLogging>,
 ) -> Result<Assembled, RouterPortError> {
     let settings = Arc::new(router_settings(seam)?);
     let summary = Arc::new(RouterSummary::default());
@@ -189,6 +197,7 @@ fn assemble_with_targets(
         assembled: AssembledCompletion {
             completion,
             summary,
+            attempts,
         },
         services,
     })

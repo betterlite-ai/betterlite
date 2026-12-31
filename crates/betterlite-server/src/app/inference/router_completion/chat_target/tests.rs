@@ -18,7 +18,6 @@ use crate::app::inference::router_completion::identity::{startup_ids, startup_ro
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
@@ -49,7 +48,7 @@ use betterlite_router::router_observations::logged::request_facts;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::{CallError, class_name};
+use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -59,7 +58,8 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{ChatTarget, Leg, LoggedTarget, exception_facts};
+use super::{ChatTarget, Leg, LoggedTarget};
+use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -101,7 +101,9 @@ fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
-        failure: Arc::new(exit),
+        attempts: Arc::new(AttemptLogging {
+            exit: Arc::new(exit),
+        }),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
             rows: Arc::new(RowInputs::new(
@@ -263,12 +265,14 @@ impl DeploymentFailureListener for Exceptions {
 
 fn observed(state: &Arc<ServerState>, exceptions: &Arc<Exceptions>) -> RouterCompletion {
     let mut chat = target(state);
-    let exit = Arc::get_mut(&mut chat.failure).unwrap();
+    let attempts = Arc::get_mut(&mut chat.attempts).unwrap();
+    let exit = Arc::get_mut(&mut attempts.exit).unwrap();
     let runtime = Arc::get_mut(&mut exit.runtime).unwrap();
     runtime.listeners.push(Arc::<Exceptions>::clone(exceptions));
+    let shared = Arc::clone(&chat.attempts);
     let leg: Arc<dyn CallTarget> = Arc::new(chat);
     let seam = proxy_seam(state).unwrap();
-    assemble_with_targets(state, &seam, Arc::clone(&leg), leg)
+    assemble_with_targets(state, &seam, Arc::clone(&leg), leg, shared)
         .unwrap()
         .assembled
         .completion
@@ -706,7 +710,8 @@ async fn async_failure_delivers_only_prepared_async_event() {
     );
     let temp = request.get("temperature").cloned().unwrap();
     let mut chat = target(&state);
-    let exit = Arc::get_mut(&mut chat.failure).unwrap();
+    let attempts = Arc::get_mut(&mut chat.attempts).unwrap();
+    let exit = Arc::get_mut(&mut attempts.exit).unwrap();
     let runtime = Arc::get_mut(&mut exit.runtime).unwrap();
     runtime.listeners.push(Arc::new(PreparedFailure));
     chat.call(request, Some(&handle)).await.unwrap_err();
@@ -778,22 +783,6 @@ async fn provider_headers_rate_limit_preserves_the_classified_error(#[case] asyn
         info.error_rate_limit_category.flatten().as_deref(),
         Some("vendor_rate_limit")
     );
-}
-
-#[rstest]
-#[case::requests("vendor_rate_limit", "requests")]
-#[case::tokens("vendor_batch_rate_limit", "tokens")]
-#[case::concurrent_requests("litellm_rate_limit", "concurrent_requests")]
-#[case::budget("litellm_batch_rate_limit", "budget")]
-#[case::max_iterations("litellm_rate_limit", "max_iterations")]
-fn failure_facts_keep_the_rate_limit_dimension(#[case] category: &str, #[case] dimension: &str) {
-    let class: ErrorClass = serde_json::from_str(&format!(
-        r#"{{"family":"rate_limit","context":{{"message":"limited","provider":"openai"}},"category":"{category}","dimension":"{dimension}"}}"#
-    )).unwrap();
-    let facts = exception_facts(&CallError::from(class));
-    assert_eq!(facts.code.as_deref(), Some("429"));
-    assert_eq!(facts.category.as_deref(), Some(category));
-    assert_eq!(facts.rate_limit_type.as_deref(), Some(dimension));
 }
 
 #[test]

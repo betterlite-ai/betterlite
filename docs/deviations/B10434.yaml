@@ -1,0 +1,22 @@
+task: B10434
+deviations:
+  - what: >-
+      Every generic router attempt that carries the request's logging handle is stamped through the
+      same attempt step as chat, so B9946's two protections now cover them too: the key= query value
+      in api_base is masked at the top level and under metadata and litellm_metadata, and only
+      body.user and headers.user-agent of proxy_server_request reach the logging object.
+    why: >-
+      LiteLLM's get_litellm_params passes api_base and the whole proxy request to the logging object,
+      where failure callbacks can read a query-string API key or the caller's authorization header.
+      One attempt step keeps the generic call types on the same safe side as chat.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L214
+  - what: >-
+      A generic attempt whose request has no model, or a null one, writes nothing onto the logging
+      object, so the request keeps the model its route recorded; a failed attempt is still logged.
+    why: >-
+      LiteLLM's update_environment_variables sets the logging object's model to None and copies the
+      call's litellm_params there. The direct vector store and interaction calls that run without a
+      model merged no deployment, so there is no deployment to write, and the route's model stays in
+      the failure payload instead of an empty one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6437-L6443
+kept_bugs: []

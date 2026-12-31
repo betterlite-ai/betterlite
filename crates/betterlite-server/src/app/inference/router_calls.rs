@@ -1,4 +1,5 @@
 mod assistants;
+mod attempt_executor;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -41,6 +42,7 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
+use self::attempt_executor::attempt_executors;
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
@@ -135,24 +137,20 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
-    let ports = call_ports(state, seam, &completion)?;
+    let ports = call_ports(state, seam, &assembled.completion)?;
     let containers = container_sdk(state);
-    let mut listed = container_executors(&containers);
-    listed.extend(video_executors(video_client(state)?.entries()));
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    listed.extend(decisions_executors(&decisions));
-    listed.extend(executors);
+    unwrapped.extend(decisions_executors(&decisions));
+    let listed = attempt_executors(unwrapped, executors, &assembled.attempts);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic.clone(), listed.clone())
             .map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
@@ -163,7 +161,7 @@ fn assemble(
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
-        completion: Arc::new(completion),
+        completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
         decisions,
