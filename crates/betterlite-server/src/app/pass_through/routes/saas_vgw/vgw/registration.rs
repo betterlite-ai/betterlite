@@ -81,21 +81,26 @@ fn native_serves(found: Overlap<'_>, method: &Method) -> bool {
 }
 
 async fn native_items(state: State<Router>, mut request: Request, next: Next) -> Response {
-    let target = decoded_route_path(request.uri().path())
-        .filter(|route| overlap(route).is_some_and(|found| native_serves(found, request.method())))
-        .and_then(|route| native_uri(&route, request.uri().query()));
-    let Some(uri) = target else {
+    let served = decoded_route_path(request.uri().path())
+        .filter(|route| overlap(route).is_some_and(|found| native_serves(found, request.method())));
+    let Some(route) = served else {
         return next.run(request).await;
     };
-    *request.uri_mut() = uri;
+    // An escaped name or separator would not match the native pattern, so the route goes back canonical.
+    if route != request.uri().path() {
+        let Some(uri) = native_uri(&route, request.uri().query()) else {
+            return next.run(request).await;
+        };
+        *request.uri_mut() = uri;
+    }
     dispatch(state, request).await
 }
 
 fn native_uri(route: &str, query: Option<&str>) -> Option<Uri> {
     let mut target: String = utf8_percent_encode(route, ROUTE_ESCAPES).collect();
-    if let Some(query) = query {
+    if let Some(text) = query {
         target.push('?');
-        target.push_str(query);
+        target.push_str(text);
     }
     Uri::try_from(target).ok()
 }
