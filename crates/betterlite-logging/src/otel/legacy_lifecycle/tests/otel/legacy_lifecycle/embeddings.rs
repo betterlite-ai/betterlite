@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_error::normalize::Normalizer;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
@@ -53,18 +54,22 @@ fn registry(rig: &Rig, vendor: &str, privacy: Settings) -> RwLock<CallbackRegist
     RwLock::new(registry)
 }
 
-fn request(prefer_async_handlers: bool) -> SuccessRequest {
-    let response = serde_json::from_str(
-        r#"{"model":"provider-model","object":"list",
+fn request(call_type: &str, model: Option<&str>) -> SuccessRequest {
+    let mut response: IndexMap<String, Json> = serde_json::from_str(
+        r#"{"object":"list",
             "data":[{"index":0,"object":"embedding","embedding":"private-vector"}],
             "usage":{"prompt_tokens":7,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}"#,
     ).unwrap();
+    response.insert(
+        "model".to_owned(),
+        model.map_or(Json::Null, |name| Json::Text(name.to_owned())),
+    );
     SuccessRequest {
-        result: SuccessResult::Embeddings(response),
+        result: SuccessResult::Embeddings(Json::Object(response)),
         start_time: None,
         end_time: None,
         cache_hit: None,
-        prefer_async_handlers,
+        prefer_async_handlers: call_type == "aembedding",
         standard_logging_object: None,
         guardrail_snapshot: None,
     }
@@ -90,23 +95,32 @@ fn logging_state(
         || Duration::ZERO,
     )
     .unwrap();
-    if call_type == "aembedding" {
-        // The individual response and the combined billing totals can differ.
-        state.model_call_details.insert(
-            "combined_usage_object".to_owned(),
-            serde_json::from_str(r#"{"prompt_tokens":19,"total_tokens":19}"#).unwrap(),
-        );
-    }
+    // Both delivery modes must distinguish the provider response from combined billing totals.
+    state.model_call_details.insert(
+        "combined_usage_object".to_owned(),
+        serde_json::from_str(r#"{"prompt_tokens":19,"total_tokens":19}"#).unwrap(),
+    );
     state
 }
 
-async fn deliver(rig: &Rig, vendor: &str, call_type: &str, turn_off: bool) -> Json {
+async fn deliver(
+    rig: &Rig,
+    vendor: &str,
+    call: &SuccessRequest,
+    turn_off: bool,
+    excluded_fields: &[String],
+) -> StandardLoggingPayload {
     let privacy = Settings {
         turn_off_message_logging: turn_off,
         redact_user_api_key_info: false,
     };
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
     let mut context = CorrelationContext::default();
+    let call_type = if call.prefer_async_handlers {
+        "aembedding"
+    } else {
+        "embedding"
+    };
     let mut state = logging_state(call_type, &mut context, &redactor);
     let handler = SuccessHandler {
         registry: &registry(rig, vendor, privacy),
@@ -120,47 +134,50 @@ async fn deliver(rig: &Rig, vendor: &str, call_type: &str, turn_off: bool) -> Js
         }),
         stream_assembler: &ChatStreamAssembler,
         clock: &FixedClock,
-        excluded_fields: &[],
+        excluded_fields,
         known_callback: &|_| false,
         privacy,
         cost: None,
     };
-    let call = request(call_type == "aembedding");
     Box::pin(dispatch_success_handlers(
         &handler,
         &mut state,
         &mut context,
-        &call,
+        call,
     ))
     .await;
-    standard_logging_object(&state)
-        .unwrap()
-        .unwrap()
-        .response
-        .unwrap()
+    standard_logging_object(&state).unwrap().unwrap()
 }
 
 #[rstest]
-#[case::arize("arize", "aembedding", "provider-model")]
-#[case::phoenix("arize_phoenix", "aembedding", "provider-model")]
-#[case::weave("weave_otel", "aembedding", "provider-model")]
-#[case::sync_arize("arize", "embedding", "request-alias")]
-#[case::sync_weave("weave_otel", "embedding", "request-alias")]
+#[case::arize("arize", "aembedding", Vec::new())]
+#[case::phoenix("arize_phoenix", "aembedding", Vec::new())]
+#[case::weave("weave_otel", "aembedding", Vec::new())]
+#[case::sync_arize("arize", "embedding", Vec::new())]
+#[case::sync_weave("weave_otel", "embedding", Vec::new())]
+#[case::excluded_arize("arize", "aembedding", vec!["response".to_owned()])]
+#[case::excluded_weave("weave_otel", "aembedding", vec!["response".to_owned()])]
 #[tokio::test]
 async fn redacted_embedding_delivery(
     #[case] vendor: &str,
     #[case] call_type: &str,
-    #[case] expected_model: &str,
+    #[case] excluded: Vec<String>,
 ) {
     let rig = Rig::new();
-    let stored = deliver(&rig, vendor, call_type, true).await;
+    let call = request(call_type, Some("provider-model"));
+    let stored = deliver(&rig, vendor, &call, true, &excluded).await;
+    assert_eq!(stored.model, "request-alias");
+    assert_eq!(stored.total_tokens, 19);
     assert_eq!(
-        stored,
+        stored.response.unwrap(),
         serde_json::from_str::<Json>(r#"{"text":"redacted-by-litellm"}"#).unwrap()
     );
     assert_eq!(rig.names(), ["litellm_request"]);
     let span = rig.span("litellm_request");
-    assert_eq!(text_attribute(&span, "llm.response.model"), expected_model);
+    assert_eq!(
+        text_attribute(&span, "llm.response.model"),
+        "provider-model"
+    );
     assert_eq!(
         attribute(&span, "llm.token_count.prompt"),
         Some(&Value::I64(7))
@@ -181,11 +198,33 @@ async fn redacted_embedding_delivery(
     }
 }
 
+#[rstest]
+#[case::sync("embedding")]
+#[case::async_call("aembedding")]
+#[tokio::test]
+async fn null_embedding_model(#[case] call_type: &str) {
+    let rig = Rig::new();
+    let call = request(call_type, None);
+    let stored = deliver(&rig, "weave_otel", &call, true, &[]).await;
+    assert_eq!(stored.model, "request-alias");
+    let span = rig.span("litellm_request");
+    assert!(attribute(&span, "llm.response.model").is_none());
+    assert_eq!(
+        attribute(&span, "llm.token_count.prompt"),
+        Some(&Value::I64(7))
+    );
+    let output = text_attribute(&span, "output.value");
+    assert!(output.contains(r#""model":null"#));
+    assert!(output.contains(r#""data":[]"#));
+    assert!(!output.contains("private-vector"));
+}
+
 #[tokio::test]
 async fn visible_embedding_delivery() {
     let rig = Rig::new();
-    let stored = deliver(&rig, "weave_otel", "aembedding", false).await;
-    assert!(format!("{stored:?}").contains("private-vector"));
+    let call = request("aembedding", Some("provider-model"));
+    let stored = deliver(&rig, "weave_otel", &call, false, &[]).await;
+    assert!(format!("{:?}", stored.response).contains("private-vector"));
     let span = rig.span("litellm_request");
     assert!(text_attribute(&span, "output.value").contains("private-vector"));
     assert_eq!(

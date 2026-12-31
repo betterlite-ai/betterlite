@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::hook_call::LoggingHookCall;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::LifecycleEvent;
 use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
@@ -234,6 +235,54 @@ fn marker_without_usage_details(
         assert!(attribute(&span, "llm.response.model").is_none());
         assert!(attribute(&span, "llm.token_count.total").is_none());
     }
+}
+
+fn sync_embedding(logger: &LegacyOtelLogger, id: &str, model: &str) -> LoggerEvent {
+    let mut request = event(id);
+    let payload = Arc::make_mut(&mut request.payload);
+    payload.call_type = "embedding".to_owned();
+    payload.response = Some(serde_json::from_str(r#"{"text":"redacted-by-litellm"}"#).unwrap());
+    let mut details = IndexMap::from([(
+        "standard_logging_object".to_owned(),
+        serde_json::from_str(&serde_json::to_string(payload).unwrap()).unwrap(),
+    )]);
+    let mut result = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","data":[],"usage":{{"total_tokens":8}}}}"#
+    ))
+    .unwrap();
+    logger
+        .logging_hook(LoggingHookCall {
+            kwargs: &mut details,
+            result: &mut result,
+            call_type: "embedding",
+        })
+        .unwrap();
+    request
+}
+
+#[test]
+fn sync_results_follow_their_call() {
+    let rig = Rig::new();
+    let logger = LegacyOtelLogger::new(
+        Arc::new(rig.in_memory(Some("weave_otel"))),
+        Arc::new(Settings {
+            turn_off_message_logging: true,
+            redact_user_api_key_info: false,
+        }),
+    );
+    let first = sync_embedding(&logger, "first", "provider-a");
+    let second = sync_embedding(&logger, "second", "provider-b");
+    logger.log_success_event(&second).unwrap();
+    logger.log_success_event(&first).unwrap();
+    let spans = rig.spans();
+    assert_eq!(
+        text_attribute(&spans[0], "llm.response.model"),
+        "provider-b"
+    );
+    assert_eq!(
+        text_attribute(&spans[1], "llm.response.model"),
+        "provider-a"
+    );
 }
 
 #[test]

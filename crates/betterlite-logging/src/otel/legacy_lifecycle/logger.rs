@@ -6,11 +6,11 @@ use indexmap::IndexMap;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Number;
 
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
+use crate::callback_logger::hook_call::LoggingHookCall;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_privacy::PrivacySource;
 use crate::otel::legacy_policy::capture::LoggingFlags;
@@ -18,10 +18,17 @@ use crate::otel::legacy_policy::error_recording::RecordedException;
 use crate::otel::legacy_policy::span_time::SpanTime;
 use crate::otel::model::metadata::wire::MetadataMap;
 use crate::otel::model::utils::coercion::OtelModelValue;
-use crate::payload::response::{object_field, object_or_empty, response_model_name};
 use crate::spend_bodies::redaction::text_object;
 
+use super::embeddings::{Embedding, SyncEmbeddings};
 use super::lifecycle::{DEFAULT_CALLBACK_NAME, LegacyLifecycle, LifecycleCall, LifecycleEvent};
+
+#[derive(Clone, Copy)]
+enum Delivery<'call> {
+    SyncSuccess,
+    AsyncSuccess(Option<&'call SuccessCall>),
+    Failure,
+}
 
 #[derive(Serialize)]
 struct EventKwargs<'event> {
@@ -48,6 +55,7 @@ pub struct LegacyOtelLogger {
     lifecycle: Arc<LegacyLifecycle>,
     privacy: Arc<dyn PrivacySource>,
     callback_name: String,
+    sync_embeddings: SyncEmbeddings,
 }
 
 impl LegacyOtelLogger {
@@ -61,17 +69,17 @@ impl LegacyOtelLogger {
             lifecycle,
             privacy,
             callback_name,
+            sync_embeddings: SyncEmbeddings::default(),
         }
     }
 
-    fn run(
-        &self,
-        event: &LoggerEvent,
-        kind: LifecycleEvent,
-        result: Option<&Json>,
-    ) -> Result<(), LoggerError> {
+    fn run(&self, event: &LoggerEvent, delivery: Delivery<'_>) -> Result<(), LoggerError> {
+        let kind = match delivery {
+            Delivery::SyncSuccess | Delivery::AsyncSuccess(_) => LifecycleEvent::Success,
+            Delivery::Failure => LifecycleEvent::Failure,
+        };
         let kwargs = self.event_kwargs(event)?;
-        let response = self.event_response(&event.payload, kind, result)?;
+        let response = self.event_response(&event.payload, delivery)?;
         let exception = failure_exception(event, kind == LifecycleEvent::Failure);
         let call = LifecycleCall {
             kwargs: &kwargs,
@@ -104,20 +112,38 @@ impl LegacyOtelLogger {
     fn event_response(
         &self,
         payload: &StandardLoggingPayload,
-        kind: LifecycleEvent,
-        result: Option<&Json>,
+        delivery: Delivery<'_>,
     ) -> Result<Option<OtelModelValue>, LoggerError> {
-        let Some(stored) = &payload.response else {
-            return Ok(None);
-        };
-        if kind == LifecycleEvent::Success
-            && self.reads_call_details()
+        if self.reads_call_details()
             && matches!(payload.call_type.as_str(), "embedding" | "aembedding")
-            && *stored == text_object()
+            && let Some(result) = self.embedding_response(payload, delivery)
         {
-            return self.encoded(&embedding_metadata(payload, result)).map(Some);
+            return self.encoded(&result).map(Some);
         }
-        self.encoded(stored).map(Some)
+        payload
+            .response
+            .as_ref()
+            .map(|value| self.encoded(value))
+            .transpose()
+    }
+
+    fn embedding_response(
+        &self,
+        payload: &StandardLoggingPayload,
+        delivery: Delivery<'_>,
+    ) -> Option<Embedding> {
+        let marker = payload.response.as_ref() == Some(&text_object());
+        let supplied = match delivery {
+            Delivery::Failure => return None,
+            Delivery::SyncSuccess => self.sync_embeddings.take(payload),
+            Delivery::AsyncSuccess(Some(call))
+                if call.message_logging_redacted || marker || payload.response.is_none() =>
+            {
+                Embedding::from_result(&call.response)
+            }
+            Delivery::AsyncSuccess(_) => None,
+        };
+        supplied.or_else(|| marker.then(|| Embedding::from_payload(payload)))
     }
 
     // LiteLLM hands its callbacks the request kwargs; the typed event carries the same fields
@@ -164,12 +190,19 @@ impl CallbackLogger for LegacyOtelLogger {
         &self.callback_name
     }
 
+    fn logging_hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
+        if self.reads_call_details() && matches!(call.call_type, "embedding" | "aembedding") {
+            self.sync_embeddings.remember(&call);
+        }
+        Ok(())
+    }
+
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.run(event, LifecycleEvent::Success, None)
+        self.run(event, Delivery::SyncSuccess)
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.run(event, LifecycleEvent::Failure, None)
+        self.run(event, Delivery::Failure)
     }
 
     fn reads_call_details(&self) -> bool {
@@ -184,47 +217,16 @@ impl CallbackLogger for LegacyOtelLogger {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.run(&event, LifecycleEvent::Success, Some(&call.response))
+        self.run(&event, Delivery::AsyncSuccess(Some(&call)))
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.run(&event, LifecycleEvent::Success, None)
+        self.run(&event, Delivery::AsyncSuccess(None))
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.run(&event, LifecycleEvent::Failure, None)
+        self.run(&event, Delivery::Failure)
     }
-}
-
-// Async hooks redact the typed result separately. Sync delivery has only the payload and its totals.
-fn embedding_metadata(payload: &StandardLoggingPayload, result: Option<&Json>) -> Json {
-    let model = result
-        .and_then(response_model_name)
-        .unwrap_or(&payload.model);
-    let usage = if let Some(Json::Object(fields)) =
-        result.and_then(|response| object_field(response, "usage"))
-        && !fields.is_empty()
-    {
-        fields.clone()
-    } else {
-        let mut totals = object_or_empty(payload.metadata.usage_object.as_ref());
-        for (name, count) in [
-            ("prompt_tokens", payload.prompt_tokens),
-            ("completion_tokens", payload.completion_tokens),
-            ("total_tokens", payload.total_tokens),
-        ] {
-            totals
-                .entry(name.to_owned())
-                .or_insert_with(|| Json::Number(Number::from(count)));
-        }
-        totals
-    };
-    Json::Object(IndexMap::from([
-        ("model".to_owned(), Json::Text(model.to_owned())),
-        ("object".to_owned(), Json::Text("list".to_owned())),
-        ("usage".to_owned(), Json::Object(usage)),
-        ("data".to_owned(), Json::List(Vec::new())),
-    ]))
 }
 
 fn failure_exception(event: &LoggerEvent, failure: bool) -> Option<RecordedException> {

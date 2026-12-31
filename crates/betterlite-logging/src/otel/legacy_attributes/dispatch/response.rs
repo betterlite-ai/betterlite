@@ -32,14 +32,21 @@ pub(super) fn private_response(
             scrub_output(fields);
         }
         if let Some(Json::List(choices)) = fields.get_mut("choices") {
-            for choice in choices {
-                if let Json::Object(item) = choice {
-                    scrub_choice(item);
-                }
+            for choice in objects(choices) {
+                scrub_choice(choice);
             }
         }
     }
     Ok(serde_json::from_value(serde_json::to_value(projected)?)?)
+}
+
+fn objects(items: &mut [Json]) -> impl Iterator<Item = &mut Fields> {
+    items.iter_mut().filter_map(|item| {
+        let Json::Object(fields) = item else {
+            return None;
+        };
+        Some(fields)
+    })
 }
 
 fn is_embedding(kwargs: &MetadataMap, data: &[OtelModelValue]) -> bool {
@@ -71,10 +78,8 @@ fn scrub_choice(choice: &mut Fields) {
 }
 
 fn scrub_custom_inputs(calls: &mut [Json]) {
-    for call in calls {
-        if let Json::Object(fields) = call
-            && let Some(Json::Object(custom)) = fields.get_mut("custom")
-        {
+    for fields in objects(calls) {
+        if let Some(Json::Object(custom)) = fields.get_mut("custom") {
             clear(custom, &["input"]);
         }
     }
@@ -84,16 +89,12 @@ fn scrub_output(response: &mut Fields) {
     let Some(Json::List(items)) = response.get_mut("output") else {
         return;
     };
-    for item in items {
-        let Json::Object(fields) = item else {
+    for fields in objects(items) {
+        let Some(Json::List(content)) = fields.get_mut("content") else {
             continue;
         };
-        if let Some(Json::List(content)) = fields.get_mut("content") {
-            for part in content {
-                if let Json::Object(entry) = part {
-                    clear(entry, &["logprobs"]);
-                }
-            }
+        for entry in objects(content) {
+            clear(entry, &["logprobs"]);
         }
     }
 }
