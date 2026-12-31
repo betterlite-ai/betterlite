@@ -97,11 +97,16 @@ fn write_attempt(
             return Err(field_error("model", "a string"));
         }
     };
-    let environment = attempt_environment(model, request, call_type);
+    let mut environment = attempt_environment(model, request, call_type);
     let mut state = handle
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
+    mask_bases(
+        &mut environment.litellm_params,
+        &mut state.litellm_params,
+        request,
+    );
     // ChatTarget stamps acompletion for its async leg even when provider resolution fails.
     let sync_stream = call_type.is_some()
         || matches!(
@@ -125,26 +130,7 @@ fn generic_attempt(
     if let Some(flag) = call_type.async_flag() {
         params.insert(flag.to_owned(), Json::Bool(true));
     }
-    // The state merges updates, so a passthrough must overwrite both of the previous deployment's metadata buckets.
-    let routed = params
-        .entry("litellm_metadata".to_owned())
-        .or_insert(Json::Null);
-    // These functions bind metadata separately for the provider. Setup already copies the router bucket when metadata is absent.
-    if let AttemptCall::Routed(
-        RouterCallType::Aresponses
-        | RouterCallType::Responses
-        | RouterCallType::AvectorStoreCreate
-        | RouterCallType::VectorStoreCreate
-        | RouterCallType::AvectorStoreUpdate
-        | RouterCallType::VectorStoreUpdate,
-    ) = call_type
-        && let Some(Json::Object(_)) = request.get("metadata")
-    {
-        let metadata = routed.clone();
-        params.insert("metadata".to_owned(), metadata);
-    } else {
-        params.entry("metadata".to_owned()).or_insert(Json::Null);
-    }
+    select_metadata(params, request, call_type);
     let provider = if let Some(Json::Text(name)) = request.get("custom_llm_provider")
         && !name.is_empty()
     {
@@ -155,6 +141,33 @@ fn generic_attempt(
     set_provider(environment, provider);
     if let Some(Json::Text(user)) = request.get("user") {
         environment.update.user = Some(user.clone());
+    }
+}
+
+fn select_metadata(params: &mut RequestMap, request: &RequestMap, call_type: AttemptCall) {
+    let AttemptCall::Routed(
+        RouterCallType::Aresponses
+        | RouterCallType::Responses
+        | RouterCallType::AvectorStoreCreate
+        | RouterCallType::VectorStoreCreate
+        | RouterCallType::AvectorStoreUpdate
+        | RouterCallType::VectorStoreUpdate,
+    ) = call_type
+    else {
+        // A passthrough must clear both metadata buckets from the previous deployment.
+        for key in ["metadata", "litellm_metadata"] {
+            params.entry(key.to_owned()).or_insert(Json::Null);
+        }
+        return;
+    };
+    // These functions bind metadata separately for the provider. Omitting it from the update preserves the request's authenticated metadata.
+    let Some(routed) = params.get("litellm_metadata") else {
+        params.shift_remove("metadata");
+        return;
+    };
+    // Setup already copied the router bucket when provider metadata was absent or null.
+    if let Some(Json::Object(_)) = request.get("metadata") {
+        params.insert("metadata".to_owned(), routed.clone());
     }
 }
 
@@ -199,7 +212,6 @@ fn attempt_environment(
     if let Some(called) = call_type {
         generic_attempt(&mut environment, request, called);
     }
-    mask_bases(&mut environment, request);
     let info = request.get("model_info").cloned().unwrap_or(Json::Null);
     environment
         .litellm_params
@@ -228,8 +240,7 @@ fn attempt_environment(
 }
 
 // a query-string key in api_base never reaches the callbacks, with or without a picked deployment
-fn mask_bases(environment: &mut SetupEnvironment, request: &RequestMap) {
-    let params = &mut environment.litellm_params;
+fn mask_bases(params: &mut RequestMap, existing: &mut RequestMap, request: &RequestMap) {
     if let Some(base) = request.get("api_base") {
         let logged = match base {
             Json::Text(raw) => Json::Text(mask_api_base(raw)),
@@ -240,7 +251,7 @@ fn mask_bases(environment: &mut SetupEnvironment, request: &RequestMap) {
         params.insert("api_base".to_owned(), logged);
     }
     for key in ["metadata", "litellm_metadata"] {
-        if let Some(Json::Object(fields)) = params.get_mut(key)
+        if let Some(Json::Object(fields)) = params.get_mut(key).or_else(|| existing.get_mut(key))
             && let Some(Json::Text(base)) = fields.get_mut("api_base")
         {
             *base = mask_api_base(base);
