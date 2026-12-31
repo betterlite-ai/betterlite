@@ -1,0 +1,11 @@
+name: mcp-catalog-server-health-path-not-id
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/v1/mcp/server/health"
+  headers: {authorization: Bearer sk-mcp-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
