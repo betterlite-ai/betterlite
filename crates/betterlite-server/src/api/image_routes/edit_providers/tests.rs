@@ -18,10 +18,8 @@ use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
 };
 
-const OPENAI_REPLY: &str =
-    r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"total_tokens":3}}"#;
-// the SDK's model_dump of OPENAI_REPLY, which the route answers: every declared field the reply left out is null
-const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null}],"usage":{"total_tokens":3,"output_tokens_details":null},"background":null,"output_format":null,"quality":null,"size":null}"#;
+const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3}}"#;
+const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null,"provider_specific_fields":null}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3},"background":null,"output_format":null,"quality":null,"size":null}"#;
 const BEDROCK_REPLY: &str = r#"{"images": ["c3RhYg=="]}"#;
 const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/7.png"}]}"#;
 const FAL_REPLY: &str = r#"{"images":[{"url":"https://fal.media/1.png","width":1024,"height":768,"content_type":"image/png"}]}"#;
@@ -59,7 +57,7 @@ fn field(name: &str, value: &str) -> String {
     format!("name=\"{name}\"\r\n\r\n{value}\r\n")
 }
 
-// the OpenAI SDK's multipart edit still goes to the deployment's base with its key, a quality outside OpenAI's names included, and the route answers the raw body
+// The multipart edit uses the configured base and key, forwards quality, and returns image usage.
 #[tokio::test]
 async fn edit_route_openai_edit_sends_the_sdk_multipart_request() {
     let serving = answering(OPENAI_REPLY);

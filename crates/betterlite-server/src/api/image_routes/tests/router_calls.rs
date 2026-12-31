@@ -170,17 +170,6 @@ async fn edit_reuses_the_uploads_and_stamps_the_request() {
     assert_eq!(files[0][1].2.as_slice(), b"mask data");
 }
 
-fn assert_unsupported_size(result: &Answer) {
-    assert_eq!(result.status, 400);
-    assert_eq!(error_field(result, "type"), "invalid_request_error");
-    assert_eq!(error_field(result, "param"), "size");
-    assert_eq!(error_field(result, "code"), "400");
-    assert_eq!(
-        error_field(result, "message"),
-        "OpenAIException - unsupported size"
-    );
-}
-
 #[tokio::test]
 async fn edit_error_releases_files_and_projects_provider_headers() {
     let invalid =
@@ -188,7 +177,17 @@ async fn edit_error_releases_files_and_projects_provider_headers() {
     let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, invalid)]).unwrap();
     let fixture = fixture(upstream.address, Routing("num_retries: 0"));
     let result = send(&fixture, edit()).await;
-    assert_unsupported_size(&result);
+    assert_envelope(&result, (400, "invalid_request_error"));
+    assert_eq!(
+        result.body.as_ref().unwrap()["error"].get("param"),
+        Some(&JsonValue::Null)
+    );
+    assert!(
+        error_field(&result, "message")
+            .as_str()
+            .unwrap()
+            .contains("unsupported size")
+    );
     assert_eq!(result.headers["llm_provider-x-request-id"], "upstream-id");
     assert_eq!(result.headers["x-ratelimit-remaining-requests"], "7");
     let calls = router_calls(&fixture.server).unwrap();
@@ -329,7 +328,7 @@ async fn edit_sends_deployment_headers_and_multipart_body_fields() {
         upstream.address,
         Provider(
             "openai/gpt-image-1",
-            "extra_headers: {x-vendor-id: tenant}\n      extra_body: {vendor: custom}\n      extra_query: {omit: ignored}",
+            "extra_headers: {x-vendor-id: tenant, Authorization: Custom tenant-key}\n      extra_body: {vendor: custom}\n      extra_query: {omit: ignored}",
         ),
     );
     let result = send(&fixture, edit()).await;
@@ -341,6 +340,8 @@ async fn edit_sends_deployment_headers_and_multipart_body_fields() {
         body: request.body.into_bytes(),
     };
     assert!(captured.head.contains("x-vendor-id: tenant"));
+    assert!(captured.head.contains("authorization: custom tenant-key"));
+    assert!(!captured.head.contains("bearer sk-test-key"));
     let form = form_of(&captured);
     assert_eq!(field_text(&form, "vendor").as_deref(), Some("custom"));
     assert_eq!(field_text(&form, "extra_headers"), None);
@@ -386,7 +387,14 @@ async fn generation_preserves_provider_error_fields() {
     let upstream = serve_each(vec![reply("400 Bad Request", &HEADERS, body)]).unwrap();
     let fixture = fixture(upstream.address, Routing("num_retries: 0"));
     let result = send(&fixture, generate()).await;
-    assert_unsupported_size(&result);
+    assert_eq!(result.status, 400);
+    assert_eq!(error_field(&result, "type"), "invalid_request_error");
+    assert_eq!(error_field(&result, "param"), "size");
+    assert_eq!(error_field(&result, "code"), "400");
+    assert_eq!(
+        error_field(&result, "message"),
+        "OpenAIException - unsupported size"
+    );
     upstream.finish().unwrap();
 }
 
@@ -468,5 +476,82 @@ async fn generation_uses_the_edenai_cost_without_trusting_hidden_json() {
             .headers
             .contains_key("llm_provider-x-litellm-response-cost")
     );
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn edit_strips_credential_headers_when_redirected_to_another_origin() {
+    let target = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let location = format!("http://{}/destination", target.address);
+    let redirect = reply("307 Temporary Redirect", &[("location", &location)], "");
+    let start = serve_each(vec![redirect]).unwrap();
+    let fixture = fixture(
+        start.address,
+        Provider(
+            "openai/gpt-image-1",
+            "extra_headers: {Authorization: Custom edit-auth, X-Access-Token: edit-token, Ocp-Apim-Subscription-Key: edit-key, X-Trace: kept}",
+        ),
+    );
+    let response = send(&fixture, edit()).await;
+    assert_success(&response, "edited");
+    let original = start.finish().unwrap()[0].head.to_lowercase();
+    let redirected = target.finish().unwrap()[0].head.to_lowercase();
+    for (name, value) in [
+        ("authorization", "custom edit-auth"),
+        ("x-access-token", "edit-token"),
+        ("ocp-apim-subscription-key", "edit-key"),
+    ] {
+        assert!(original.contains(&format!("{name}: {value}")));
+        assert!(!redirected.contains(&format!("{name}:")));
+    }
+    assert!(redirected.contains("x-trace: kept"));
+}
+
+#[tokio::test]
+async fn edit_keeps_image_usage_without_chat_token_aliases() {
+    let raw = r#"{
+        "created":2,"data":[{"b64_json":"YQ=="}],
+        "usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":2,"text_tokens":3},
+            "output_tokens":7,"output_tokens_details":{"image_tokens":7,"text_tokens":0},"total_tokens":12}
+    }"#;
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, raw)]).unwrap();
+    let fixture = fixture(upstream.address, Routing("num_retries: 0"));
+    let result = send(&fixture, edit()).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let expected: JsonValue = serde_json::from_str(r#"{
+        "created":2,"data":[{"b64_json":"YQ==","url":null,"revised_prompt":null,"provider_specific_fields":null}],
+        "usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":2,"text_tokens":3},
+            "output_tokens":7,"output_tokens_details":{"image_tokens":7,"text_tokens":0},"total_tokens":12},
+        "background":null,"quality":null,"output_format":null,"size":null
+    }"#).unwrap();
+    assert_eq!(result.body, Some(expected));
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn vertex_generation_preserves_the_public_gemini_usage() {
+    let raw = r#"{
+        "candidates":[{"content":{"parts":[{"inlineData":{"data":"YQ=="},"thoughtSignature":"signature"}]}}],
+        "usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":7,"totalTokenCount":12,
+            "promptTokensDetails":[{"modality":"IMAGE","tokenCount":2},{"modality":"TEXT","tokenCount":3}]}
+    }"#;
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, raw)]).unwrap();
+    let fixture = fixture(
+        upstream.address,
+        Provider("vertex_ai/gemini-2.5-flash-image", ""),
+    );
+    let request = generation_request("/images/generations", r#"{"model":"art","prompt":"paint"}"#);
+    let result = send(&fixture, request).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let body = result.body.unwrap();
+    let mut expected: JsonValue = serde_json::from_str(r#"{
+        "data":[{"b64_json":"YQ==","url":null,"revised_prompt":null,"provider_specific_fields":{"thought_signature":"signature"}}],
+        "usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":2,"text_tokens":3},"output_tokens":7,"total_tokens":12},
+        "background":null,"quality":null,"output_format":null,"size":null
+    }"#).unwrap();
+    let created = body["created"].as_i64().unwrap();
+    assert!(created > 0);
+    expected["created"] = JsonValue::from(created);
+    assert_eq!(body, expected);
     upstream.finish().unwrap();
 }

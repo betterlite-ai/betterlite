@@ -228,3 +228,5 @@ fn field_part(name: &str, text: String) -> MultipartPart {
         data: text.into_bytes(),
     }
 }
+
+mod tests;

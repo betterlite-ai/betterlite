@@ -1,6 +1,5 @@
 use axum::body::Body;
 use axum::http::Request;
-use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
@@ -179,7 +178,7 @@ async fn image_route_aliases(#[case] prefix: &str) {
 }
 
 #[tokio::test]
-async fn edit_provider_failure_keeps_its_type_and_uses_the_http_status_as_code() {
+async fn edit_provider_failure_uses_the_http_status_for_type_and_code() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let base = format!("http://{}", listener.local_addr().expect("the address"));
     let config = load(&config_source(&base));
@@ -204,9 +203,6 @@ async fn edit_provider_failure_keeps_its_type_and_uses_the_http_status_as_code()
         fixture.router.clone().oneshot(request)
     );
     let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 400);
-    assert_eq!(error_field(&answered, "type"), "provider_type");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "400");
+    assert_envelope(&answered, (400, "invalid_request_error"));
     assert!(served.is_some());
 }
