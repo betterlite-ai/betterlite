@@ -1,6 +1,6 @@
 pub mod decode;
 
-mod cached;
+pub(crate) mod cached;
 pub(crate) mod direct;
 pub(crate) mod failure;
 pub(crate) mod handler;
