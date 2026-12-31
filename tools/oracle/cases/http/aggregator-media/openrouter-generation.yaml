@@ -23,6 +23,8 @@ config: |-
         api_base: "{{upstream}}/gateway?route=/chat/completions"
         api_key: oracle-OpenRouter-Key
         "n": 2
+        tools: [{type: web_search}]
+        web_search_options: {search_context_size: low}
         drop_params: true
         additional_drop_params: [quality]
       model_info: {id: openrouter-defaults-id}
@@ -33,6 +35,20 @@ config: |-
         api_key: oracle-pixel-key
         input_cost_per_pixel: 0.000001
       model_info: {id: openrouter-pixels-id}
+    - model_name: openrouter-tools
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+        tools: [{type: web_search}]
+      model_info: {id: openrouter-tools-id}
+    - model_name: openrouter-search
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+        web_search_options: {search_context_size: low}
+      model_info: {id: openrouter-search-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -198,3 +214,27 @@ steps:
     upstream: *unpriced
     capture: [{name: pixel_priced_generation, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
+  - name: generation-rejects-default-tools
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-tools, prompt: an island lighthouse}
+    upstream: []
+    capture: [{name: tools_error, pointer: /body/error/code}]
+    compare: &unsupported
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite names the unsupported option in its own words.}
+  - name: generation-rejects-default-search
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-search, prompt: an island lighthouse}
+    upstream: []
+    capture: [{name: search_error, pointer: /body/error/code}]
+    compare: *unsupported

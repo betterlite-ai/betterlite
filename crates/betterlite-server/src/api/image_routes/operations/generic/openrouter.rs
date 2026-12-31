@@ -187,10 +187,15 @@ impl Incoming {
         let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
             return;
         };
-        for name in ["response_format", "headers", "extra_headers"] {
-            if !edit && matches!(name, "headers" | "extra_headers") {
-                continue;
-            }
+        let specific: &[&str] = if edit {
+            &["headers"]
+        } else {
+            &["style", "imageConfig", "tools", "web_search_options"]
+        };
+        for name in ["response_format", "extra_headers"]
+            .into_iter()
+            .chain(specific.iter().copied())
+        {
             if let Some(value) = loaded.shift_remove(name) {
                 fill_default(options, name, || value);
             }

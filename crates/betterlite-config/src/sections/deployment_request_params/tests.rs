@@ -43,6 +43,8 @@ fn effort(value: &str) -> DeploymentRequestParams {
         user: None,
         size: None,
         quality: None,
+        style: None,
+        image_config: None,
         response_format: None,
         seed: None,
         guardrails: None,
@@ -164,6 +166,8 @@ fn full_params() -> DeploymentRequestParams {
         user: Some("alice".to_owned()),
         size: None,
         quality: None,
+        style: None,
+        image_config: None,
         response_format: Some(object(&[("type", text("json_object"))])),
         seed: Some(7),
         guardrails: None,
@@ -213,7 +217,7 @@ fn image_defaults_from_env() {
 model_list:
   - model_name: plain
   - model_name: image
-    litellm_params: {size: os.environ/IMAGE_SIZE, quality: os.environ/QUALITY}
+    litellm_params: {size: os.environ/IMAGE_SIZE, quality: os.environ/QUALITY, style: vivid, imageConfig: {aspectRatio: '1:1'}}
 ";
     let vars = [("IMAGE_SIZE", "1024x1536"), ("QUALITY", "medium")];
     let rows = settings(source, &vars).unwrap().deployments;
@@ -221,6 +225,11 @@ model_list:
     assert_eq!(rows[0].quality, None);
     assert_eq!(rows[1].size.as_deref(), Some("1024x1536"));
     assert_eq!(rows[1].quality.as_deref(), Some("medium"));
+    assert_eq!(rows[1].style.as_deref(), Some("vivid"));
+    assert_eq!(
+        rows[1].image_config,
+        Some(object(&[("aspectRatio", text("1:1"))]))
+    );
 }
 
 #[test]
@@ -440,6 +449,8 @@ model_list:
             user: Some("alice".to_owned()),
             size: None,
             quality: None,
+            style: None,
+            image_config: None,
             response_format: None,
             seed: Some(-1),
             guardrails: None,
@@ -593,6 +604,8 @@ fn an_empty_string_is_kept_as_configured() {
             user: Some(String::new()),
             size: None,
             quality: None,
+            style: None,
+            image_config: None,
             response_format: None,
             seed: None,
             guardrails: None,
@@ -681,6 +694,8 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::user("user", "1")]
 #[case::size("size", "512")]
 #[case::quality("quality", "[high]")]
+#[case::style("style", "[vivid]")]
+#[case::image_config("imageConfig", "5")]
 #[case::seed("seed", "true")]
 #[case::parallel_tool_calls("parallel_tool_calls", "1")]
 #[case::logprobs("logprobs", "1")]
@@ -885,6 +900,8 @@ fn replays_the_config_yaml_corpus(
                         user: None,
                         size: None,
                         quality: None,
+                        style: None,
+                        image_config: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,
@@ -925,6 +942,8 @@ fn replays_the_config_yaml_corpus(
                         user: None,
                         size: None,
                         quality: None,
+                        style: None,
+                        image_config: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,
