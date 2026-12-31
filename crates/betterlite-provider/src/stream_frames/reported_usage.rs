@@ -25,6 +25,9 @@ use thiserror::Error;
 use super::{Json, JsonObject, Projected, StreamRecord, for_log};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
 use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
+use totals::nonempty;
+
+mod totals;
 
 #[derive(Debug, Error)]
 pub enum ClosingError {
@@ -111,7 +114,7 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, ordinary, true)? else {
             return Ok((None, None));
         };
-        let show = self.visible(&mut projected)?;
+        let show = self.visible(&mut projected, incoming.usage.is_some())?;
         if !show && incoming.usage.is_none() && self.sent_last_chunk {
             if let Some(closing) = &mut self.closing {
                 closing.system_fingerprint = projected.chunk.system_fingerprint;
@@ -146,7 +149,7 @@ impl Accumulator {
         report.tokens
     }
 
-    fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
+    fn visible(&mut self, projected: &mut Projected, reported: bool) -> Result<bool, ChunkError> {
         let mut show = false;
         let choices = &mut projected.chunk.choices;
         for (position, (choice, extra)) in choices.iter_mut().zip(&projected.extensions).enumerate()
@@ -159,7 +162,9 @@ impl Accumulator {
                 choice.delta.role = None;
             }
             let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-            show |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(nonempty);
+            let mut fields = delta.iter().chain(extra);
+            let output = fields.any(|(key, value)| nonempty(key, value, reported));
+            show |= choice.logprobs.is_some() || output;
         }
         if show || self.sent_last_chunk {
             self.sent_first_chunk |= show;
@@ -287,13 +292,4 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
         .rev()
         .find_map(|record| resolve_provider_reported_cost(record.usage.as_ref()?.cost.as_ref()?));
     Ok(usage)
-}
-
-fn nonempty(value: &Json) -> bool {
-    match value {
-        Json::Object(fields) => !fields.is_empty(),
-        Json::List(items) => !items.is_empty(),
-        Json::Text(text) => !text.is_empty(),
-        Json::Null | Json::Number(_) | Json::Bool(_) => false,
-    }
 }

@@ -197,6 +197,8 @@ fn relay_event(delta: &str) -> String {
 #[case::empty_tool_calls(r#"{"tool_calls":[]},"finish_reason":"stop""#, Some(r#"["a"]"#))]
 #[case::annotations(r#"{"annotations":[{"type":"url_citation"}]}"#, None)]
 #[case::reasoning_items(r#"{"reasoning_items":[{"type":"reasoning"}]}"#, None)]
+#[case::empty_annotations(r#"{"annotations":[]}"#, None)]
+#[case::empty_reasoning_items(r#"{"reasoning_items":[]}"#, None)]
 fn relayed_frames_take_back_root_fields(#[case] delta: &str, #[case] citations: Option<&str>) {
     let mut accumulator = Accumulator::default();
     let text = relay_event(r#"{"content":"hi"}"#);
