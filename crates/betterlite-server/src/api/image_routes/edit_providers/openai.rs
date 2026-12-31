@@ -28,7 +28,6 @@ use betterlite_openai::image_edits::request::{
     ImageEditForm, ImageEditRequest as SdkEditRequest, transform_image_edit_request,
 };
 use betterlite_openai::image_edits::response::transform_image_edit_response;
-use betterlite_openai::image_generation::decode::original_response;
 use betterlite_openai::openai_base_config::Headers;
 use http::Method;
 use uuid::Uuid;
@@ -41,7 +40,6 @@ use super::OpenAiOptions;
 pub(super) struct OpenAiEdits<'call> {
     pub(super) client: &'call RecordingClient,
     pub(super) deployment: &'call ChatDeployment,
-    // the SDK's own reply and raw body, which the route answers instead of B999's response
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
 }
 
@@ -92,7 +90,7 @@ impl OpenAiEdits<'_> {
     }
 }
 
-// OpenAIImageEditConfig.transform_image_edit_response, kept with the raw body for the route to answer in place of B999's response
+// HTTPX edits keep the supplied image usage. Only the generation SDK adds chat aliases.
 pub(super) fn kept_reply(
     status: u16,
     body: &[u8],
@@ -100,7 +98,13 @@ pub(super) fn kept_reply(
 ) -> Result<ImageResponse, ImageEditError> {
     let reply = transform_image_edit_response(status, body, now_seconds())
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
-    let answered = original_response(body).map_err(|source| upstream(500, source.to_string()))?;
+    let mut answered = serde_json::to_value(&reply).and_then(serde_json::from_value)?;
+    if let Json::Object(fields) = &mut answered
+        && let Some(usage @ Json::Object(_)) =
+            serde_json::from_slice::<ImageParams>(body)?.shift_remove("usage")
+    {
+        fields.insert("usage".to_owned(), usage);
+    }
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
         reply,
         body: answered,

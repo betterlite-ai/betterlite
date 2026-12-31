@@ -1,4 +1,3 @@
-use super::operations::answer::answered;
 use super::transport::RecordingClient;
 use crate::api::rerank_routes::direct::environment;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
@@ -60,16 +59,15 @@ impl ImageProvider {
             client,
         });
         let operation = operation(calls, deployment, args, files);
-        let reply = match dispatch.execute(operation, &context).await {
-            Ok(CallResult::ImageGeneration(result)) => Ok(result.reply),
-            Ok(CallResult::ImageEdit(result)) => Ok(result.reply),
+        match dispatch.execute(operation, &context).await {
+            Ok(CallResult::ImageGeneration(result)) => Ok(result.body),
+            Ok(CallResult::ImageEdit(result)) => Ok(result.body),
             Ok(_other) => Err(error::provider_failure(
                 500,
                 "unexpected image result".to_owned(),
             )),
             Err(source) => Err(error::dispatch_failure(&source)),
-        }?;
-        Ok(answered(reply)?.body)
+        }
     }
 
     // Vertex bypasses the route's SDK adapters, so its media port needs the same attempt transport.

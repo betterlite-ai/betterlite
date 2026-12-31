@@ -31,14 +31,13 @@ use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
 use super::{azure, bedrock, bfl, generic, openai};
 
-// what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
+// Replies with fields outside B998's response type.
 pub(super) enum Kept {
-    Sdk(ImageGenerationResult),
     Reply(ImageGenerationReply),
     Eden(ImageReply),
 }
 
-// B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
+// B998's operations for one route call.
 pub(super) struct RouteImageOperations<'call> {
     pub(super) calls: &'call ImageCalls,
     pub(super) client: &'call RecordingClient,
@@ -46,12 +45,11 @@ pub(super) struct RouteImageOperations<'call> {
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
     pub(super) kept: Mutex<Option<Kept>>,
-    // ModelScope credentials and CometAPI response conversion depend on the config behind the OpenAI arm
+    // ModelScope credentials depend on the config behind the OpenAI arm.
     pub(super) picked: Mutex<Option<ImageGenerationConfigTag>>,
 }
 
 impl RouteImageOperations<'_> {
-    // CometAPI sends the SDK request but returns LiteLLM's converted ImageResponse
     pub(super) fn finish(
         &self,
         answer: Result<ImageGenerationAnswer, ImageGenerationException>,
@@ -62,18 +60,6 @@ impl RouteImageOperations<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         match (answer, kept) {
-            (Ok(_answer), Some(Kept::Sdk(result))) => {
-                let picked = self
-                    .picked
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                if matches!(picked, Some(ImageGenerationConfigTag::CometApi(_))) {
-                    answered(result.reply)
-                } else {
-                    Ok(result)
-                }
-            }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
             (Ok(_answer), Some(Kept::Eden(mut image))) => {
                 if let Some(Json::Object(headers)) =

@@ -3,7 +3,6 @@ use std::sync::PoisonError;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_core::api::image_generation_call::error::provider_failure;
 use betterlite_core::api::image_generation_call::operations::{BranchAnswer, OpenAiRequest};
-use betterlite_core::operation::image_generation::ImageGenerationResult;
 use betterlite_error::dispatch::RawException;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_openai::image_generation::call::{
@@ -44,14 +43,10 @@ pub(super) async fn send(
     let outcome = send_image_generation(&prepared, operations.client)
         .await
         .map_err(|source| raised(&source, model))?;
-    let kept = ImageGenerationResult {
-        reply: outcome.reply,
-        body: outcome.original_response,
-    };
     *operations
         .kept
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Sdk(kept));
+        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Reply(outcome.reply));
     Ok(BranchAnswer {
         response: ImageResponse::default(),
         hidden_model: None,

@@ -29,11 +29,15 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
+use self::azure::AzureEdits;
+use self::bedrock::BedrockEdits;
+use self::bfl::BflEdits;
 use self::edit_catalog::EditCatalog;
+use self::fal::FalEdits;
+use self::hosted_vllm::HostedVllmEdits;
+use self::openai::OpenAiEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
-use self::{azure::AzureEdits, bedrock::BedrockEdits, bfl::BflEdits};
-use self::{fal::FalEdits, hosted_vllm::HostedVllmEdits, openai::OpenAiEdits};
 use super::operations::answer::generated;
 use super::operations::{count, text};
 use super::{ImageCalls, error};
@@ -192,13 +196,12 @@ impl ImageEditLogger for RouteEditLogger {
 
 // litellm.aimage_edit for the picked deployment: its model, key, base and timeout, the form's uploads and its options
 pub(super) async fn edit(
-    port: (&ImageCalls, &RecordingClient),
+    (calls, client): (&ImageCalls, &RecordingClient),
     deployment: &ChatDeployment,
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
-    let calls = port.0;
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
@@ -209,7 +212,7 @@ pub(super) async fn edit(
         resolution: &context,
     };
     let kept = Mutex::new(None);
-    let providers = RouteEditProviders::new(port, deployment, azure, catalog, &kept);
+    let providers = RouteEditProviders::new((calls, client), deployment, azure, catalog, &kept);
     let edits = ImageEdits {
         settings: &setup.edit_settings,
         resolution: &context,
@@ -219,10 +222,12 @@ pub(super) async fn edit(
     };
     let redactor = &calls.executor.redactor;
     let model = &deployment.litellm_model;
-    let kwargs = call.kwargs.clone();
-    let state = logging_state(redactor, "aimage_edit", model, "", &kwargs)
+    let state = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)
         .map_err(|source| error::provider_failure(500, source.to_string()))?;
-    let mut logger = RouteEditLogger { state, kwargs };
+    let mut logger = RouteEditLogger {
+        state,
+        kwargs: call.kwargs.clone(),
+    };
     let operation = ImageEditEntry {
         operation: &edits,
         logger: &mut logger,
@@ -231,7 +236,7 @@ pub(super) async fn edit(
     let response = operation
         .aimage_edit(&call)
         .await
-        .map_err(|exception| port.1.mapped(exception.class, exception.message))?;
+        .map_err(|exception| client.mapped(exception.class, exception.message))?;
     if let Some(result) = kept.into_inner().unwrap_or_else(PoisonError::into_inner) {
         return Ok(result);
     }
