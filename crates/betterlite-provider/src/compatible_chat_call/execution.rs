@@ -4,7 +4,7 @@ use std::time::Duration;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
+use betterlite_logging::logging_pre_post::masking::masked_chat_body;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -90,6 +90,7 @@ struct Sent {
     url: String,
     headers: Headers,
     body: IndexMap<String, Json>,
+    recorded_body: IndexMap<String, Json>,
     messages: Json,
     stream: bool,
     base_model: Option<String>,
@@ -112,6 +113,7 @@ impl<'source> CompatibleChatExecution<'source> {
             url: sent.url,
             headers: sent.headers,
             body: sent.body,
+            recorded_body: sent.recorded_body,
             messages: sent.messages,
             reply: ReplySetup {
                 provider: self.custom_llm_provider.to_owned(),
@@ -165,17 +167,15 @@ impl<'source> CompatibleChatExecution<'source> {
         env: &PrePostEnv<'_>,
     ) -> Result<Sent, CompatibleChatError> {
         let (messages, mut body) = self.body(prepared.options, prepared.extra_body)?;
-        let mut recorded = body.clone();
-        if let Some(Json::Object(extra)) = self.optional_params.get("extra_body") {
-            mask_extra_fields(&mut recorded, extra.keys()).map_err(CompatibleChatError::Encode)?;
-        }
+        let mut recorded_body = masked_chat_body(&body, self.optional_params.get("extra_body"))
+            .map_err(CompatibleChatError::Encode)?;
         let logged = PreCall {
             input: messages.clone(),
             model: None,
             additional_args: AdditionalArgs {
                 api_base: Some(prepared.url.clone()),
                 headers: Some(headers_json(&prepared.headers)),
-                complete_input_dict: Some(RawBody::Object(recorded)),
+                complete_input_dict: Some(RawBody::Object(recorded_body.clone())),
                 request_str: None,
                 openai_sdk: None,
                 passthrough: IndexMap::new(),
@@ -185,11 +185,13 @@ impl<'source> CompatibleChatExecution<'source> {
         // acompletion_stream_function writes stream=true into the body after the pre-call log and before the send
         if self.mode == Mode::Async && prepared.stream {
             body.insert("stream".to_owned(), Json::Bool(true));
+            recorded_body.insert("stream".to_owned(), Json::Bool(true));
         }
         Ok(Sent {
             url: prepared.url,
             headers: prepared.headers,
             body,
+            recorded_body,
             messages,
             stream: prepared.stream,
             base_model: prepared.base_model,
