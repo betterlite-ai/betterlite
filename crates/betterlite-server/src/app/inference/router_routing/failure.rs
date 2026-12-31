@@ -82,7 +82,6 @@ pub(crate) fn audio_failure(error: GenericError) -> MessagesCallError {
     let MessagesCallError::Call(call) = &mut answer else {
         return answer;
     };
-    // getattr defaults only when the exception lacks the attribute.
     let kind = call.error_type.as_deref().unwrap_or_default();
     let cooled = ROUTER_RATE_LIMIT_TYPES.contains(&kind);
     if cooled || metadata.param == WireField::MISSING {

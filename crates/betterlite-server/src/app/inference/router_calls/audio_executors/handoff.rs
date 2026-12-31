@@ -13,7 +13,6 @@ use uuid::Uuid;
 
 use crate::api::audio_routes::calls::ServedSpeech;
 
-// A single call's JSON arguments travel through retries. Its file and live speech stream stay here.
 pub(crate) struct Media {
     fields: BTreeSet<String>,
     pub(super) api_key: Option<SecretString>,
@@ -94,7 +93,6 @@ impl UploadHandoff {
     }
 }
 
-// Drop also runs if the HTTP request is cancelled while waiting on the provider.
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let entries = &self.handoff.entries;

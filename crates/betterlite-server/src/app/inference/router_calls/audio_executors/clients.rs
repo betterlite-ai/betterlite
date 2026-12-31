@@ -15,7 +15,6 @@ struct Clients(Arc<dyn DeploymentClients>);
 impl DeploymentClients for Clients {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.0.update(deployment, request)?;
-        // This is the last point where the fallback's overrides are separate from the selected deployment's credentials.
         if request.contains_key(MEDIA_KEY) {
             let fields = ["custom_llm_provider", "api_key", "extra_headers"]
                 .into_iter()

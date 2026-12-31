@@ -25,7 +25,6 @@ use crate::state::ServerState;
 
 const REQUEST_TIMEOUT: u16 = 408;
 
-// LiteLLM's speech-to-completion bridge answers a Gemini TTS model with a chat completion on the deployment's own Vertex dispatch.
 pub(super) struct GeminiCompletions<'call> {
     pub(super) server: &'call ServerState,
     pub(super) deployment: &'call ChatDeployment,
@@ -39,7 +38,6 @@ fn internal(message: &str) -> SpeechCallError {
     }
 }
 
-// the chat request the bridge projects: the model, the user message and the audio modality, never the speech call's own parameters
 fn chat_request(kwargs: &IndexMap<String, Json>) -> Result<ChatRequest, SpeechCallError> {
     let chat: IndexMap<&str, &Json> = kwargs
         .iter()
@@ -50,7 +48,6 @@ fn chat_request(kwargs: &IndexMap<String, Json>) -> Result<ChatRequest, SpeechCa
     serde_json::from_slice(&bytes).map_err(|error| internal(&error.to_string()))
 }
 
-// LiteLLM raises the provider's status, a Timeout for a deadline and a connection error for a transport failure
 fn mapped(failure: VertexChatFailure, headers: &OnceLock<ResponseHeaders>) -> SpeechCallError {
     match failure {
         VertexChatFailure::Provider {
@@ -95,9 +92,7 @@ impl GeminiCompletions<'_> {
         let model = request.model.clone().unwrap_or_default();
         let operation = vertex_operation(&self.server.executor, self.deployment, &merged, model);
         let Some(OperationRequest::VertexAi(vertex)) = operation else {
-            return Err(internal(
-                "the Gemini speech bridge needs a Vertex deployment",
-            ));
+            return Err(internal("the speech bridge needs a Vertex deployment"));
         };
         Ok(vertex)
     }

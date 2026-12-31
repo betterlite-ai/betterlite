@@ -128,7 +128,6 @@ impl AudioCall<'_> {
             let field = match name.as_str() {
                 "api_base" | "base_url" | "model_info" | MEDIA_KEY => continue,
                 other if other.starts_with("_betterlite_") => continue,
-                // Keep key presence for route_request. Only the handoff needs the secret.
                 "api_key" if speech => JsonValue::Null,
                 "voice" if speech && matches!(value, Json::Object(_)) => {
                     JsonValue::String(key.to_owned())

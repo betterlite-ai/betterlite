@@ -175,7 +175,6 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
 }
 
 impl<Context: AudioContext> ProductionCalls<Context> {
-    // An isolated provider port without a mounted router has exactly one fixed target.
     fn standalone(
         &self,
         model: &str,

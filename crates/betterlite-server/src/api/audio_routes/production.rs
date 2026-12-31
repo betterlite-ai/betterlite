@@ -42,8 +42,7 @@ use betterlite_provider::xai_mistral::audio::{Audio, AudioError};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
@@ -68,7 +67,6 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) vertex_mint: &'call CredentialCache,
     pub(crate) cache: &'call CacheStepSlot,
     pub(crate) headers: OnceLock<ResponseHeaders>,
-    // the chat completion a Gemini speech call ran, priced in place of the speech input
     pub(crate) completion: OnceLock<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,

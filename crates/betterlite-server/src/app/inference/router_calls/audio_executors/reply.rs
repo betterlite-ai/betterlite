@@ -37,7 +37,12 @@ use crate::api::audio_routes::calls::{
 use crate::app::inference::google_sdk_call::converted;
 
 pub(super) enum Answer {
-    Speech(ServedSpeech, Option<ResponseHeaders>, Option<Arc<Media>>),
+    Speech(
+        ServedSpeech,
+        Option<ResponseHeaders>,
+        Option<Arc<Media>>,
+        Option<Json>,
+    ),
     Transcript(Box<ServedTranscription>, Arc<Media>),
 }
 
@@ -54,17 +59,20 @@ impl Answer {
         hidden.insert("_response_ms".to_owned(), Json::Number(millis));
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
+        let chat = match &self {
+            Self::Speech(.., chat) => chat.as_ref(),
+            Self::Transcript(..) => None,
+        };
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
-            call_type: &request.call_type,
+            call_type: chat.map_or(request.call_type.as_str(), |_| "acompletion"),
             model: text_field(&request.args, "model"),
             request: &request.args,
             times,
-            answer: None,
+            answer: chat,
         };
         update_answer(&executor.metadata, &mut result, update).await;
-        if let Self::Speech(speech, _, media) = self {
-            // RouterSingleCalls::carry_json accepts only an object for aspeech. Keep the stream live until the HTTP response owns it.
+        if let Self::Speech(speech, _, media, _) = self {
             let Some(slot) = media else {
                 return binary(speech, executor.limit).await;
             };
@@ -76,7 +84,7 @@ impl Answer {
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
         let mut hidden = JsonObject::new();
         let (body, id, base, extra) = match self {
-            Self::Speech(served, headers, _) => {
+            Self::Speech(served, headers, ..) => {
                 if let Some(cost) = served.response_cost {
                     hidden.insert("response_cost".to_owned(), decimal_json(cost));
                 }
@@ -108,7 +116,6 @@ fn transcript_fields(
 ) -> Result<JsonObject, GenericError> {
     let mut body: JsonObject = converted(&served.response)?;
     let existing = body.shift_remove("_hidden_params");
-    // The pricing service chooses token billing only when the usage includes positive counts.
     if !matches!(body.get("duration"), Some(Json::Number(_)))
         && let Some(file) = &media.upload
         && let Some(seconds) =
@@ -130,7 +137,6 @@ fn transcript_fields(
     Ok(body)
 }
 
-// Generic SDK callers without an HTTP stream consumer receive a bounded binary answer.
 async fn binary(served: ServedSpeech, limit: usize) -> Result<GenericOutcome, GenericError> {
     let response = SpeechResponse {
         status: 200,
@@ -196,11 +202,9 @@ fn classify(exception: ProxyException, headers: Option<&ResponseHeaders>) -> Err
     let status = exception.code.parse().unwrap_or(500);
     let mut facts = extract_facts(exception.message.as_bytes(), Some(status));
     facts.response = ResponseFacts::base_llm_exception(Some(status));
-    // Embedded provider errors may carry a synthesized 500 with a null type.
     facts.status_code_is_synthesized =
         status == 500 && headers.is_none() && matches!(exception.error_type.as_str(), "" | "None");
     let mapped = status_error_class(&facts, &exception.message, "audio", None, None);
-    // generic_failure fills a missing type and param with the text None, which no provider body carried
     let kind = Some(exception.error_type).filter(|name| !matches!(name.as_str(), "" | "None"));
     let param = exception.param.filter(|name| name != "None");
     let Some(mut class) = mapped.filter(|kind| !matches!(kind, ErrorClass::Api(_))) else {

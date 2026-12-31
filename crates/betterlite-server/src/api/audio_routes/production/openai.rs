@@ -63,7 +63,6 @@ fn declared<'call>(
     let params = index
         .and_then(|position| server.config.model_list.get(position))
         .map(|entry| &entry.litellm_params);
-    // A row installed by model read-through has no startup declaration.
     if index.is_none() {
         let base = (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str());
         return (base, request_key.or(deployment.api_key.as_ref()));
