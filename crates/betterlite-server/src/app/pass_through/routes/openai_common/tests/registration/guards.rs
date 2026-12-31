@@ -200,6 +200,7 @@ async fn a_public_route_keeps_the_request_checks(#[case] caller: &str, #[case] s
 #[case::keyed_native_batch("", "/openai/v1/batches/batch-1", true)]
 #[case::keyed_native_upload("", "/cohere/v1/files", true)]
 #[case::keyed_gemini_upload("", "/gemini/v1/files", true)]
+#[case::keyed_encoded_prefix("", "/%6Fpenai/v1/files", true)]
 #[tokio::test(start_paused = true)]
 async fn a_body_that_never_ends_times_out(
     #[case] settings: &str,
@@ -258,14 +259,17 @@ async fn the_key_auth_stage_ends_the_intake(
     }
 }
 
-// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it, so a native answer that comes after 90 seconds still arrives
+// route_match starts the deadline on the native files and batches paths ahead of the application's key auth, and the native route ends it; a provider prefix written encoded reaches the application's route directly, so route_match reads its body within the deadline instead; either way a native answer that comes after 90 seconds still arrives
+#[rstest]
+#[case::fronted("/cohere/v1/files")]
+#[case::encoded_prefix("/%6Fpenai/v1/files")]
 #[tokio::test(start_paused = true)]
-async fn a_native_route_answers_after_the_intake_ends() {
+async fn a_native_route_answers_after_the_intake_ends(#[case] path: &str) {
     let state = master_state("", &[]);
     let ps = PassThroughState::new(&state).unwrap();
     let application = Router::new().route("/{provider}/v1/files", post(outlives_the_intake));
     let app = with_key_auth(mount(application, &ps), &state);
-    let reply = send(app, sent(Method::POST, "/cohere/v1/files", &[], true)).await;
+    let reply = send(app, sent(Method::POST, path, &[], true)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
 }

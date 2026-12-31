@@ -19,7 +19,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::router::openai_rou
 
 use self::deps::{common_deps, nvidia_deps, openai_deps, socket_routes};
 use self::guards::{bounded_intake, end_intake, public_identity, refuse_head};
-use self::native::{Fallthroughs, GEMINI, PREFIXES, Side, provider_paths};
+use self::native::{Fallthroughs, GEMINI, KEYED, Side, provider_paths};
 use self::nvidia::nvidia_fallthrough;
 use self::sockets::{openai_fallthrough, socket_router};
 use super::deps::PassThroughState;
@@ -33,8 +33,8 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
         nvidia: Arc::new(nvidia_fallthrough(Arc::new(nvidia_deps(ps)))),
     };
     let application = Arc::new(router.clone());
-    let prefixes = PREFIXES.into_iter().chain(GEMINI);
-    let native = provider_paths(Side::Native(&application), prefixes, &fallthroughs)
+    let providers = KEYED.into_iter().chain(GEMINI);
+    let native = provider_paths(Side::Native(&application), providers, &fallthroughs)
         .route_layer(from_fn(end_intake))
         .route_layer(from_fn_with_state(
             Arc::clone(&ps.routes.server),
@@ -57,7 +57,7 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
         .merge(openai_router(openai_deps(ps, &common)))
         .merge(nvidia_nim_router(nvidia));
     let relay_set = Arc::new(relays.clone());
-    let keyed = provider_paths(Side::Relay(&relay_set), PREFIXES, &fallthroughs)
+    let keyed = provider_paths(Side::Relay(&relay_set), KEYED, &fallthroughs)
         .merge(relays)
         .merge(socket_router(sockets))
         .route_layer(from_fn(end_intake))

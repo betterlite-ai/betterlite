@@ -36,7 +36,7 @@ use tracing::subscriber::set_default;
 
 use super::super::deps::{caller_headers, nvidia_deps};
 use super::super::factory::{FactoryRoutes, RouteHelpers};
-use super::super::native::intake_methods;
+use super::super::native::{intake_methods, is_encoded_prefix};
 use super::super::nvidia::{NimBody, NimRelay, late_reply};
 use super::{
     MASTER_KEY, MISSING_OPENAI_KEY, RecordingRoutes, built, error_message, loaded, master_state,
@@ -210,6 +210,24 @@ async fn the_intake_list_names_only_the_provider_files_and_batches_templates(
     assert_eq!(String::from_utf8(reply.body).unwrap(), expected);
 }
 
+// only a mounted provider's decoded prefix on the application's own files and batches templates is a native route no route of this family fronts
+#[rstest]
+#[case::files("/{provider}/v1/files", "/openai/v1/files", true)]
+#[case::file_item("/{provider}/v1/files/{*rest}", "/nvidia_nim/v1/files/f", true)]
+#[case::batch_item("/{provider}/v1/batches/{*batch_id}", "/gemini/v1/batches/b", true)]
+#[case::unknown_prefix("/{provider}/v1/files", "/azure/v1/files", false)]
+#[case::bare_prefix("/{provider}/v1/files", "/openai", false)]
+#[case::fronted("/openai/v1/files", "/openai/v1/files", false)]
+#[case::relay("/openai/{*endpoint}", "/openai/v1/files", false)]
+#[case::other_template("/{provider}/v1/models", "/openai/v1/models", false)]
+fn an_encoded_prefix_is_a_mounted_provider_on_an_application_template(
+    #[case] template: &str,
+    #[case] route: &str,
+    #[case] encoded: bool,
+) {
+    assert_eq!(is_encoded_prefix(template, route), encoded);
+}
+
 // the native Gemini routes take the proxy key the way every keyed route does, and the other methods stay with gemini_proxy_route's own key check
 #[rstest]
 #[case::native_read(Method::GET, StatusCode::UNAUTHORIZED)]
@@ -257,6 +275,44 @@ async fn nvidia_route_rejects_a_path_with_no_model_group(
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let rejection: Rejection = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(rejection.detail.error, NIM_REJECTION);
+}
+
+// with model groups named v1/files and v1/batches, a method the native routes refuse on those paths reaches the NIM relay in either key auth stack, which forwards the endpoint after the group to the group's deployment
+#[rstest]
+#[case::file_group(Method::POST, "/nvidia_nim/v1/files/v1/infer")]
+#[case::batch_group(Method::POST, "/nvidia_nim/v1/batches/v1/infer")]
+#[case::batch_put(Method::PUT, "/nvidia_nim/v1/batches/v1/infer")]
+#[tokio::test]
+async fn nvidia_groups_named_like_files_or_batches_reach_their_deployment(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let answer = r#"{"id":"nim-relayed"}"#;
+    let media = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &media, answer), Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let settings = format!(
+        "model_list:\n  - model_name: v1/files\n    litellm_params:\n      model: nvidia_nim/nvidia/ocr\n      api_base: {base}\n      api_key: nim-key\n  - model_name: v1/batches\n    litellm_params:\n      model: nvidia_nim/nvidia/detect\n      api_base: {base}\n      api_key: nim-key\n"
+    );
+    let state = master_state(&settings, &[]);
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, construction)
+        .unwrap();
+    assert!(installed);
+    let app = router(state, Router::new(), Router::new());
+    let relayed = send(app, keyed(method.clone(), path)).await;
+    assert_eq!(relayed.status, StatusCode::OK);
+    assert_eq!(String::from_utf8(relayed.body).unwrap(), answer);
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.starts_with(&format!("{method} /")),
+        "{}",
+        sent.line
+    );
+    assert!(sent.line.contains("/v1/infer "), "{}", sent.line);
 }
 
 // the socket port refuses a request that is not an upgrade, so only a mounted route answers 400
