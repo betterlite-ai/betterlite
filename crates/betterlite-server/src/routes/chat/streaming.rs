@@ -156,9 +156,13 @@ impl ChatCall for ChatCalls {
             };
             return Ok(answer);
         }
-        let model = provider_input.model.as_deref();
-        let (completion, recovered) =
-            recovery::completed(self, result, upstream_headers, model).await?;
+        let (completion, recovered) = recovery::completed(
+            self,
+            result,
+            upstream_headers,
+            provider_input.model.as_deref(),
+        )
+        .await?;
         let body = serde_json::to_vec(&completion)
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
         #[rustfmt::skip]

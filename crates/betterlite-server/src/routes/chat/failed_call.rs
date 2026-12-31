@@ -1,4 +1,3 @@
-use betterlite_core::operation::CallResult;
 use std::sync::Arc;
 
 use crate::app::inference::sdk_hooks::selected::Selected;
@@ -6,7 +5,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::chat::{ChatFailure, ChatResult};
 use betterlite_error::openai::{
     OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_sdk_status,
 };
@@ -243,25 +241,6 @@ fn raised_failure(
     plain.param = param;
     plain.headers = flatten_headers(&headers).into_iter().collect();
     plain
-}
-
-pub(super) async fn finish(
-    sdk: &mut Option<Box<Selected>>,
-    result: Result<CallResult, DispatchError>,
-) -> Result<CallResult, DispatchError> {
-    // A dispatch failure leaves the SDK attempt for logged_failure. Settlement owns every successful send.
-    match (result?, sdk.take()) {
-        (CallResult::Chat(ChatResult::Completion(answer)), Some(selected)) => {
-            let settled = selected
-                .answer(answer)
-                .await
-                .map_err(|error| ChatFailure::Internal {
-                    message: error.to_string(),
-                })?;
-            Ok(CallResult::Chat(settled))
-        }
-        (sent, _) => Ok(sent),
-    }
 }
 
 async fn notify(sdk: &Selected, failure: &PlainFailure, call: &CallContext<'_>) {

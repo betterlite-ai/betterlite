@@ -17,6 +17,7 @@ use axum::routing::post;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::operation::chat::ChatFailure;
 use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
@@ -36,7 +37,7 @@ use crate::app::inference::chat_stream::StreamCaller;
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
-use crate::app::inference::sdk_hooks::selected::Selected;
+use crate::app::inference::sdk_hooks::selected::{AdapterError, Selected};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::mcp::llm_tools::chat::{ChatMcpCall, failure as mcp_failure};
 use crate::pre_call::rewrites::resolve_call_id;
@@ -276,6 +277,13 @@ async fn execute_chat(
             Some(deployment),
         ),
         Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
+    }
+}
+
+impl From<AdapterError> for DispatchError {
+    fn from(error: AdapterError) -> Self {
+        let message = error.to_string();
+        Self::from(ChatFailure::Internal { message })
     }
 }
 
