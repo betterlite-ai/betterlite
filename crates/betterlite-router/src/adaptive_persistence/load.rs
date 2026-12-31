@@ -48,38 +48,66 @@ pub async fn load_state_from_db<S>(service: &AdaptivePersistence<S>) -> LoadRepo
 where
     S: AdaptiveStore,
 {
-    // _state_loaded is set whether or not the load worked, so a database blip is not retried
-    service.loaded.store(true, Ordering::SeqCst);
-    let rows = match service.store.find_state_rows(&service.router_name).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(
-                router = %service.router_name,
-                %error,
-                "failed to load the adaptive state from DB"
-            );
-            return LoadReport {
-                loaded: 0,
-                failed: true,
-            };
-        }
+    let Some((applied, loaded)) = read_cells(service).await else {
+        return LoadReport {
+            loaded: 0,
+            failed: true,
+        };
     };
-    let (cells, loaded) = cells_from_rows(service, &rows);
-    *service
-        .cells
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = cells;
+    replace_cells(service, applied);
     LoadReport {
         loaded,
         failed: false,
     }
 }
 
+// A live router must merge only the persisted cells, since it can learn during the read.
+pub async fn load_applied_cells<S>(service: &AdaptivePersistence<S>) -> Vec<SnapshotCell>
+where
+    S: AdaptiveStore,
+{
+    read_cells(service)
+        .await
+        .map_or_else(Vec::new, |(applied, _)| {
+            let snapshot = snapshot_from_map(&applied);
+            replace_cells(service, applied);
+            snapshot
+        })
+}
+
+async fn read_cells<S>(service: &AdaptivePersistence<S>) -> Option<(Cells, usize)>
+where
+    S: AdaptiveStore,
+{
+    // _state_loaded is set whether or not the load worked, so a database blip is not retried.
+    service.loaded.store(true, Ordering::SeqCst);
+    match service.store.find_state_rows(&service.router_name).await {
+        Ok(rows) => Some(cells_from_rows(service, &rows)),
+        Err(error) => {
+            tracing::warn!(
+                router = %service.router_name,
+                %error,
+                "failed to load the adaptive state from DB"
+            );
+            None
+        }
+    }
+}
+
+fn replace_cells<S>(service: &AdaptivePersistence<S>, applied: Cells) {
+    let mut cells = service.cold.clone();
+    cells.extend(applied);
+    *service
+        .cells
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = cells;
+}
+
 fn cells_from_rows<S>(service: &AdaptivePersistence<S>, rows: &[StateRow]) -> (Cells, usize)
 where
     S: AdaptiveStore,
 {
-    let mut cells = service.cold.clone();
+    let mut cells = Cells::new();
     let mut loaded = 0_usize;
     for row in rows {
         if let Some((key, cell)) = applied_row(service, row) {
@@ -125,13 +153,17 @@ where
     S: AdaptiveStore,
 {
     let cells = service.cells.read().unwrap_or_else(PoisonError::into_inner);
-    let snapshot = snapshot_cells(
+    let snapshot = snapshot_from_map(&cells);
+    drop(cells);
+    snapshot
+}
+
+fn snapshot_from_map(cells: &Cells) -> Vec<SnapshotCell> {
+    snapshot_cells(
         cells
             .iter()
             .map(|((request_type, model), cell)| (*request_type, model.as_str(), cell)),
-    );
-    drop(cells);
-    snapshot
+    )
 }
 
 // pick_model over the loaded posterior: one Thompson draw per model, scored as B339 scores it

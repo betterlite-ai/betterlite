@@ -1,0 +1,2 @@
+{"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"role":"assistant","content":"A fig."}}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":0.00250000000000000001}}
+{"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}

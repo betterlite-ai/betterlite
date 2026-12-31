@@ -38,6 +38,7 @@ use super::super::calls::{
 use super::build_client;
 use super::provider_error::{client_failure, provider_failure};
 use super::support::{Routing, call_logging};
+use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
 
 pub(super) async fn speech(
@@ -49,9 +50,7 @@ pub(super) async fn speech(
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
-    let sections = &state.config.sections;
-    let providers = &sections.proxy_custom_dispatch.custom_provider_map;
-    let names = providers.iter().map(|item| item.provider.clone()).collect();
+    let names = custom_providers(&state.config);
     let mut context = routing.context(&snapshot.catalog);
     context.custom_providers = &names;
     let env = context.environment;
