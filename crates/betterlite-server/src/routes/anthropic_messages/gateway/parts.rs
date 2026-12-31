@@ -183,5 +183,6 @@ pub(super) fn gateway_parts(
             Arc::clone(&state.shared.config_sync.runtime_overrides),
         ),
         redactor: Arc::clone(&state.redactor),
+        shared: Arc::downgrade(&state.shared),
     }
 }

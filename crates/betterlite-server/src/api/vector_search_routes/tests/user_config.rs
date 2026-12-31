@@ -13,7 +13,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve_each};
 use rstest::rstest;
-use tokio::task::spawn_blocking;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{CREATE, RESULT, finish, master_caller, post, reply, routes, serve, state_for};
@@ -39,7 +39,7 @@ fn one_answer() -> Serving {
 }
 
 async fn untouched(upstream: Serving) {
-    let answered = spawn_blocking(move || upstream.finish()).await.unwrap();
+    let answered = finish(upstream).await;
     assert!(matches!(answered, Err(FixtureError::NoRequest)));
 }
 
@@ -95,10 +95,9 @@ async fn search_and_create(app: &Router, fields: &str) {
 }
 
 async fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
-    let calls = spawn_blocking(move || user.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || user.finish());
+    let calls = tasks.join_next().await.unwrap().unwrap().unwrap();
     let [search, create] = calls.as_slice() else {
         panic!("the user's upstream got {} calls", calls.len());
     };
@@ -123,10 +122,7 @@ async fn assert_user_calls(user: Serving<Vec<CapturedRequest>>) {
 
 // route_request's api_key and api_base branch comes before its user_config branch, so the proxy's router serves the call
 async fn assert_proxy_search(proxy: Serving, user: Serving) {
-    let sent = spawn_blocking(move || proxy.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = finish(proxy).await.unwrap();
     assert!(
         sent.line.starts_with("POST /v1/vector_stores/vs_a/search "),
         "{}",

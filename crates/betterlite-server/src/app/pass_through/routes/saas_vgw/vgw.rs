@@ -31,7 +31,7 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     }
 }
 
-fn route_deps(ps: &PassThroughState) -> Result<VgwRouteDeps<RenderedProcessor>, WatsonxError> {
+fn route_deps(ps: &PassThroughState) -> Result<VgwRouteDeps<RenderedProcessor>, Box<WatsonxError>> {
     let shared = &ps.routes.server.shared;
     let credentials = Arc::clone(&ps.registries.credentials);
     let secrets = credentials

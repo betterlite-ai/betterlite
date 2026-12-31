@@ -7,6 +7,7 @@ use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_c
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::Sections;
 use betterlite_config::tls::Verification;
+use betterlite_core::api::messages_stream_logging::seams::LoggingJob;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
 use betterlite_logging::logging_privacy::request::Decision;
@@ -83,6 +84,7 @@ struct Built {
     wiring: Arc<LoggingWiring>,
     counters: Counters,
     worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    messages_worker: Arc<LoggingWorker<LoggingJob>>,
     credentials: SharedEndpointRouter,
     sts: StsClientKwargs,
     tinyfish: RunSettings,
@@ -97,7 +99,6 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
         return Ok(Arc::clone(kept));
     }
     let parts = built(state)?;
-    let worker = Arc::clone(&parts.worker);
     let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
@@ -108,13 +109,13 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     };
     let tasks = state.shared.audit.tasks.lock();
     let background = tasks.unwrap_or_else(PoisonError::into_inner).clone();
-    stop_worker(&background, worker, owner);
+    stop_on_close(&background, assembled, owner);
     Ok(Arc::clone(stored))
 }
 
-pub fn stop_worker<Owner>(
+pub fn stop_on_close<Owner>(
     tracker: &TaskTracker,
-    worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    runtime: Arc<PassThroughRuntime>,
     owner: Weak<Owner>,
 ) where
     Owner: Send + Sync + 'static,
@@ -127,13 +128,7 @@ pub fn stop_worker<Owner>(
         while owner.strong_count() > 0 && !closing.is_closed() {
             sleep(CLOSE_POLL).await;
         }
-        let report = worker.stop().await;
-        if !report.drained {
-            tracing::warn!(
-                pending = report.dropped,
-                "the pass-through stream logging worker stopped before its queue drained"
-            );
-        }
+        runtime.stop_workers().await;
     };
     let _task = tracker.spawn_on(waiter, &handle);
 }
@@ -178,11 +173,15 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
     let worker = LoggingWorker::start(settings)
         .map(Arc::new)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
+    let messages_worker = LoggingWorker::start(settings)
+        .map(Arc::new)
+        .map_err(|error| DepsError::Worker(Box::new(error)))?;
     Ok(Built {
         service: Arc::clone(service),
         wiring,
         counters: counted,
         worker,
+        messages_worker,
         credentials: credentials(shared),
         sts,
         tinyfish: tinyfish(&shared.environment),
@@ -256,6 +255,7 @@ fn runtime_inputs(shared: &Shared, sections: &Sections, built: Built) -> Runtime
         success: Arc::clone(&built.wiring.success),
         stream_assembler: Arc::clone(&shared.stream_assembler),
         worker: built.worker,
+        messages_worker: built.messages_worker,
         tasks: shared.http.tracker.clone(),
         http: shared.http.clone(),
         clock: Arc::clone(&built.wiring.success.clock),

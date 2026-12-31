@@ -46,27 +46,22 @@ impl UserRouterPorts<dyn PassthroughCallPort> for CallerRouters {
     }
 }
 
-impl UserRouterSource {
-    pub(crate) async fn build_checked(
-        &self,
-        config: Json,
-    ) -> Result<UserRouter, UserConfigRefusal> {
-        if let Json::Object(fields) = &config {
-            if let Some(Json::List(rows)) = fields.get("model_list") {
-                rows.iter().try_for_each(check_deployment)?;
-            }
-            if let Some(defaults) = fields.get("default_litellm_params") {
-                check_parameters(defaults, false)?;
-            }
-            for targets in FALLBACK_FIELDS
-                .into_iter()
-                .filter_map(|key| fields.get(key))
-            {
-                check_parameters(targets, true)?;
-            }
+pub(super) fn check_config(config: &Json) -> Result<(), UserConfigRefusal> {
+    if let Json::Object(fields) = config {
+        if let Some(Json::List(rows)) = fields.get("model_list") {
+            rows.iter().try_for_each(check_deployment)?;
         }
-        self.build_for_call(config).await
+        if let Some(defaults) = fields.get("default_litellm_params") {
+            check_parameters(defaults, false)?;
+        }
+        for targets in FALLBACK_FIELDS
+            .into_iter()
+            .filter_map(|key| fields.get(key))
+        {
+            check_parameters(targets, true)?;
+        }
     }
+    Ok(())
 }
 
 fn check_deployment(row: &Json) -> Result<(), UserConfigRefusal> {

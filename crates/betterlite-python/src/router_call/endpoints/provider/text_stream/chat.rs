@@ -1,10 +1,11 @@
 mod mapping;
 use super::super::fields::{http_headers, opt_text, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
-use super::{Answer, ChatDeployment, ErrorClass, Errors, GenericError, GenericOutcome};
+use super::{Answer, ChatDeployment, ErrorBody, ErrorClass, Errors, GenericError, GenericOutcome};
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
 use super::{PreparedText, TextSession, TextStream, internal, mid_stream_failure};
 use crate::moderation::text::global_drop;
+use crate::router_call::streams::{TextFailure, masked};
 use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
@@ -30,10 +31,8 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue,
 use futures_util::StreamExt as _;
 use http::Method;
 use secrecy::SecretString;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Instant,
-};
+use std::collections::{BTreeMap, VecDeque};
+use std::{sync::PoisonError, time::Instant};
 use uuid::Uuid;
 type Checked<T> = Result<T, GenericError>;
 pub(in crate::router_call::endpoints) struct Policy {
@@ -162,6 +161,14 @@ fn request_headers(
     }
     http_headers(headers)
 }
+#[derive(serde::Deserialize)]
+struct SseError {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    param: Option<String>,
+    code: Option<Json>,
+    message: Option<String>,
+}
 pub(super) struct Chat {
     bytes: Option<BodyStream>,
     parser: SseParser,
@@ -181,6 +188,32 @@ fn wrapper(model: String, stream_options: Option<StreamOptions>) -> StreamWrappe
         next_id: Uuid::new_v4,
     };
     StreamWrapper::new("openai", setup)
+}
+type Reason = (String, Option<ErrorBody>, Option<Json>);
+fn failed(errors: &Errors, first: bool, state: &StreamWrapper, reason: Reason) -> GenericError {
+    let (message, body, sent) = reason;
+    let class = errors.classify(message, None, body);
+    let partial = state.decode.complete_response.clone();
+    let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
+    let cause = caught.original;
+    let stash = &errors.failure;
+    *stash.lock().unwrap_or_else(PoisonError::into_inner) = Some(TextFailure { cause, body: sent });
+    GenericError::from(caught.class)
+}
+const SDK_ERROR: &str = "An error occurred during streaming";
+fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<Reason>> {
+    let sent = masked(convert(raw)?, &errors.redactor);
+    let msg = object_field(&sent, "message").and_then(as_text);
+    let message = msg.filter(|text| !text.is_empty()).unwrap_or(SDK_ERROR);
+    let found = extract_error_from_chunk(&convert(&sent)?).map(|_| message.to_owned());
+    let body = convert::<SseError, _>(&sent).ok().map(|decoded| ErrorBody {
+        kind: decoded.kind,
+        param: decoded.param,
+        code: decoded.code.as_ref().and_then(as_text).map(str::to_owned),
+        message: decoded.message,
+        error: None,
+    });
+    Ok(found.map(|raised| (raised, body, Some(sent))))
 }
 fn remember_content(stream: &mut StreamWrapper, chunk: &Chunk) {
     let choice = chunk.choices.first();
@@ -222,18 +255,13 @@ impl Chat {
     }
     pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
         let stream = &mut self.wrapper;
-        let fail = |message, body, state: &StreamWrapper| {
-            let class = errors.classify(message, None, body);
-            let partial = state.decode.complete_response.clone();
-            let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-            GenericError::from(caught.class)
-        };
+        let fail = |text, state: &StreamWrapper| failed(errors, first, state, (text, None, None));
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
             {
                 let events = self.parser.push(&frame.map_err(internal)?);
-                let parsed = events.map_err(|error| fail(error.to_string(), None, stream))?;
+                let parsed = events.map_err(|error| fail(error.to_string(), stream))?;
                 self.events.extend(parsed);
                 continue;
             }
@@ -244,21 +272,21 @@ impl Chat {
             };
             self.budget.charge(payload.len()).map_err(internal)?;
             let fields = serde_json::from_slice::<JsonObject>(&payload)
-                .map_err(|error| fail(error.to_string(), None, stream))?;
+                .map_err(|error| fail(error.to_string(), stream))?;
             if let Some(raw) = fields.get("error")
-                && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
+                && let Some(reason) = sse_error(raw, errors)?
             {
-                return Err(fail(message, convert(raw).ok(), stream));
+                return Err(failed(errors, first, stream, reason));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
             let shaped = stream.push(&chunk);
-            if let Some(item) = shaped.map_err(|error| fail(error.to_string(), None, stream))? {
+            if let Some(item) = shaped.map_err(|error| fail(error.to_string(), stream))? {
                 remember_content(stream, &item);
                 return Ok(Some(item));
             }
         }
         let end = stream.finish().transpose();
-        end.map_err(|error| fail(error.to_string(), None, stream))
+        end.map_err(|error| fail(error.to_string(), stream))
     }
     pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;
