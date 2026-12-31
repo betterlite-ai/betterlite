@@ -322,7 +322,7 @@ async fn a_vertex_deployment_runs_through_the_dispatch_pipeline() {
 }
 
 #[test]
-fn the_installed_call_names_no_deployment_labels_or_caller_headers() {
+fn the_installed_call_defaults_to_no_deployment_labels_or_caller_headers() {
     let wire = Wire::answering(200, TEXT_ANSWER);
     let caller = calls(&wire, PINNED);
     let parsed = EmbeddingRequest::parse(TEXT_REQUEST.as_bytes()).expect("an embeddings request");
@@ -332,7 +332,6 @@ fn the_installed_call_names_no_deployment_labels_or_caller_headers() {
             request: &parsed,
         })
         .expect("a call input");
-    // the core seam carries neither, so LiteLLM's deployment labels and caller headers stop here
     assert!(input.litellm_params.is_none());
     assert!(input.extra_headers.is_empty());
     assert_eq!(input.timeout, Some(Duration::from_secs(30)));
@@ -418,10 +417,13 @@ async fn embed_content_usage_comes_from_the_reply() {
     let result = embed(
         &calls(&wire, PINNED),
         "vertex_ai/gemini-embedding-2",
-        TEXT_REQUEST,
+        r#"{"input":"hello","headers":{"x-trace":"base"},"extra_headers":{"x-trace":"extra"}}"#,
     )
     .await
     .expect("an embedding");
+    let sent = wire.only_request();
+    assert_eq!(sent.headers["x-trace"], "extra");
+    assert!(!body_text(&sent).contains("headers"));
     assert_eq!(result.response.usage.prompt_tokens, 3);
     assert_eq!(result.response.usage.total_tokens, 4);
     assert_eq!(result.response.usage.completion_tokens, 0);

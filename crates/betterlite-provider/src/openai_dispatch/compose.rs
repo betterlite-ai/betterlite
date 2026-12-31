@@ -1,11 +1,11 @@
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::credentials::{ExplicitCredentials, LiteLlmGlobals, get_openai_credentials};
-use betterlite_openai::embedding::{EmbeddingRequest, EncodingFormat};
+use betterlite_openai::embedding::EncodingFormat;
 use betterlite_openai::openai_base_config::{Headers, Object, OpenAiSettings};
 use http::Method;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use crate::operation::OperationError;
@@ -14,15 +14,13 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::transform_retry::TransformRetry;
 
-use super::EMBEDDING_BODY_LIMIT;
 use super::call::{ChatCall, Composition, Credentials, EmbeddingCall, Resolved};
 use super::error::OpenAiProviderError;
-use super::headers::{chat_headers, embedding_headers, logged_chat_headers};
-use super::headers::{present_text, resolved_headers};
+use super::headers::{chat_headers, embedding_headers, resolved_headers};
 use super::metadata::requester_metadata;
 use super::system_first::instructions_first;
+use super::{EMBEDDING_BODY_LIMIT, EmbeddingBody, requested_encoding_format};
 
-const NONE_FORMAT: &str = "none";
 const NEVER_SENT: &str = "mock_response mock_tool_calls headers extra_headers default_headers";
 
 // What a prepared chat call keeps for the failure log.
@@ -129,6 +127,18 @@ fn chat_body(
     Ok(encode(body)?)
 }
 
+// main.py logs the map completion() resolved; the experimental branch logs the map validate_environment wrote instead.
+fn logged_chat_headers(
+    composition: &Composition,
+    credentials: &Resolved,
+    headers: Option<&Headers>,
+) -> Option<Headers> {
+    if composition.provider.experimental_handler {
+        return experiment_logged_headers(headers, credentials.api_key.as_ref());
+    }
+    headers.cloned()
+}
+
 fn chat_http(
     composition: &Composition,
     deployment: &Deployment,
@@ -147,6 +157,31 @@ fn chat_http(
         deadline: deployment.timeout,
         body_limit: None,
     })
+}
+
+// B504's validate_environment writes the key and the content type into the map it was handed, which main.py then logs.
+fn experiment_logged_headers(
+    headers: Option<&Headers>,
+    api_key: Option<&SecretString>,
+) -> Option<Headers> {
+    // a call without caller headers passed None, and validate_environment mutated its own fresh map instead
+    let mut logged = headers.cloned()?;
+    if let Some(key) = api_key {
+        logged.insert(
+            String::from("Authorization"),
+            format!("Bearer {}", key.expose_secret()),
+        );
+    }
+    if !logged
+        .keys()
+        .any(|name| name.as_str() == "content-type" || name.as_str() == "Content-Type")
+    {
+        logged.insert(
+            String::from("Content-Type"),
+            String::from("application/json"),
+        );
+    }
+    Some(logged)
 }
 
 pub fn embedding_plan(
@@ -168,18 +203,7 @@ pub fn embedding_plan(
     Ok(embedding_prepared(&deployment, body)?)
 }
 
-// What main.py's OpenAI embedding branch hands the SDK: the body fields, the three format sources and the merged headers.
-pub(crate) struct EmbeddingBody<'call> {
-    pub(crate) model: &'call str,
-    pub(crate) request: &'call EmbeddingRequest,
-    pub(crate) explicit_format: Option<&'call str>,
-    pub(crate) configured_format: Option<&'call str>,
-    pub(crate) headers: Option<&'call Headers>,
-    pub(crate) client_model: Option<String>,
-}
-
-// The header maps travel as HTTP headers and never in the body; default_headers is a client option main.py keeps out too.
-pub(crate) fn embedding_prepared(
+pub(super) fn embedding_prepared(
     deployment: &Deployment,
     body: EmbeddingBody<'_>,
 ) -> Result<PreparedRequest, OperationError> {
@@ -196,14 +220,11 @@ pub(crate) fn embedding_prepared(
         }
     }
     // the SDK merges extra_body over the body it built, so its keys win over the typed ones; utils.py's EXTRA_BODY_ROUTING_KEYS keep the selected model
-    match fields.shift_remove("extra_body") {
-        Some(JsonValue::Object(extra)) => {
-            fields.extend(extra.into_iter().filter(|(name, _value)| name != "model"));
-        }
-        Some(other) => {
-            fields.insert(String::from("extra_body"), other);
-        }
-        None => {}
+    if let Some(JsonValue::Object(extra)) = fields.get_mut("extra_body") {
+        let mut overrides = std::mem::take(extra);
+        overrides.shift_remove("model");
+        fields.shift_remove("extra_body");
+        fields.extend(overrides);
     }
     let http = PreparedHttp {
         method: Method::POST,
@@ -220,15 +241,7 @@ pub(crate) fn embedding_prepared(
     })))
 }
 
-fn requested_encoding_format(body: &EmbeddingBody<'_>) -> Option<String> {
-    present_text(body.explicit_format)
-        .or_else(|| body.request.encoding_format.map(encoding_text))
-        .or(body.configured_format)
-        .filter(|format| !format.trim().eq_ignore_ascii_case(NONE_FORMAT))
-        .map(str::to_owned)
-}
-
-const fn encoding_text(format: EncodingFormat) -> &'static str {
+pub(super) const fn encoding_text(format: EncodingFormat) -> &'static str {
     match format {
         EncodingFormat::Float => "float",
         EncodingFormat::Base64 => "base64",

@@ -19,7 +19,8 @@ use serde_json::Number;
 
 use super::call::AdapterComposition;
 use super::{Azure, prepare_with_deployment};
-use crate::operation::embedding::{checked_request, merged_request};
+use crate::openai_dispatch::headers::merged_request;
+use crate::operation::embedding::checked_request;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest};

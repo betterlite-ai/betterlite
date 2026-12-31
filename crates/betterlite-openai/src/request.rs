@@ -69,7 +69,7 @@ pub struct EmbeddingRow {
     pub dimensions: Option<i64>,
     #[serde(skip_serializing)]
     pub encoding_format: Option<String>,
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     pub user: Option<String>,
     pub allowed_openai_params: Option<Vec<String>>,
     #[serde(skip_serializing)]
@@ -90,7 +90,7 @@ pub struct EmbeddingRow {
 
 // The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
 impl EmbeddingRow {
-    pub fn fill_typed(&self, merged: &mut EmbeddingRequest) -> Result<(), serde_json::Error> {
+    pub fn fill_defaults(&self, merged: &mut EmbeddingRequest) -> Result<(), serde_json::Error> {
         // router.py spreads the call over the row before anything reads it, so a row value the call replaced is never checked
         if merged.dimensions.is_none()
             && let Some(value) = self.dimensions
@@ -109,13 +109,18 @@ impl EmbeddingRow {
                 "float" => Some(EncodingFormat::Float),
                 "base64" => Some(EncodingFormat::Base64),
                 other => {
-                    merged.passthrough.insert(
-                        String::from("encoding_format"),
-                        Value::String(other.to_owned()),
-                    );
+                    let name = String::from("encoding_format");
+                    merged.passthrough.insert(name, Value::from(other));
                     None
                 }
             };
+        }
+        let defaults = IndexMap::<String, Value>::deserialize(serde_json::to_value(self)?)?;
+        for (name, value) in defaults {
+            let current = merged.passthrough.entry(name).or_default();
+            if current.is_null() {
+                *current = value;
+            }
         }
         Ok(())
     }

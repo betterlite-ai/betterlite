@@ -5,8 +5,12 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Recorded;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
@@ -27,15 +31,17 @@ use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
-use crate::openai_dispatch::headers::Transport;
-use crate::operation::embedding::{checked_request, merged_request};
+use crate::openai_dispatch::headers::{Transport, merged_request};
+use crate::operation::embedding::{Supported, checked_request};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
+use crate::provider::subscription::Subscription;
 use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gateway::Regional;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::xai_mistral::XaiMistral;
@@ -684,6 +690,124 @@ fn cohere_native_options_override_mapped_names_without_sending_client_controls()
     )
     .unwrap();
     assert_eq!(sent, expected);
+}
+
+#[test]
+fn copilot_maps_only_dimensions_left_after_call_drops() {
+    let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(proxy)).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let mut entry = deployment();
+    entry.subscription = Some(Arc::new(SubscriptionRuntime::new(
+        &config,
+        &client,
+        Arc::default(),
+    )));
+    let adapter = Subscription::GithubCopilot;
+    assert!(Supported::should_check(adapter.slug(), &entry.model, false));
+    let given = EmbeddingRequest::parse(
+        br#"{"input":"hi","dimensions":8,"additional_drop_params":["dimensions"]}"#,
+    )
+    .unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request: checked_request(&given, adapter.slug(), &entry).unwrap(),
+    }));
+    let prepared = adapter.prepare(&operation, &entry, &catalog()).unwrap();
+    let PreparedRequest::Subscription(call) = prepared else {
+        panic!("expected Copilot embedding");
+    };
+    let sent: BTreeMap<String, JsonValue> = serde_json::from_slice(&call.body).unwrap();
+    assert!(sent.contains_key("input"));
+    assert!(!sent.contains_key("dimensions"));
+}
+
+#[test]
+fn voyage_contextual_query_keeps_native_options_without_document_chunking() {
+    let adapter = EmbeddingRerank::from_slug("voyage").unwrap();
+    let mut entry = regional_deployment(None);
+    entry.model = String::from("voyage-context-3");
+    let given =
+        EmbeddingRequest::parse(br#"{"input":"hi","input_type":"query","dimensions":8}"#).unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request: checked_request(&given, "voyage", &entry).unwrap(),
+    }));
+    let prepared = adapter.prepare(&operation, &entry, &catalog()).unwrap();
+    let PreparedRequest::EmbeddingRerank(call) = prepared else {
+        panic!("expected Voyage embedding");
+    };
+    let http = OutboundRequest::from(&call).into_http().unwrap();
+    let sent: JsonValue = serde_json::from_slice(http.body()).unwrap();
+    let expected: JsonValue = serde_json::from_str(
+        r#"{"model":"voyage-context-3","inputs":["hi"],"input_type":"query","output_dimension":8}"#,
+    )
+    .unwrap();
+    assert_eq!(sent, expected);
+}
+
+async fn recorded_embedding(
+    provider: &Provider,
+    slug: &str,
+    model: &str,
+    input: &[u8],
+) -> Recorded {
+    let upstream = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let mut entry = regional_deployment(None);
+    entry.api_base = format!("http://{}/v1", upstream.address);
+    entry.endpoint = Url::parse(&format!("{}/chat/completions", entry.api_base)).unwrap();
+    model.clone_into(&mut entry.model);
+    let request = EmbeddingRequest::parse(input).unwrap();
+    let (merged, mut transport) = merged_request(&request, EmbeddingRow::default()).unwrap();
+    let mut checked = checked_request(&merged, slug, &entry).unwrap();
+    transport.route(slug, &mut checked).unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: entry.model.clone(),
+        request: checked,
+    }));
+    let prepared = transport
+        .prepare(provider, &operation, &mut entry, &catalog())
+        .await
+        .unwrap();
+    let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(proxy)).unwrap();
+    provider.execute(&client, &prepared, &entry).await.unwrap();
+    upstream.finish().unwrap()
+}
+
+#[rstest]
+#[case::fireworks(
+    Provider::HostedPlatform(HostedPlatform::FireworksAi),
+    "fireworks_ai",
+    "nomic-embed-text-v1"
+)]
+#[case::mistral(Provider::XaiMistral(XaiMistral), "mistral", "mistral/mistral-embed")]
+#[tokio::test]
+async fn shared_embedding_transports_omit_headers_for_fireworks_and_mistral(
+    #[case] provider: Provider,
+    #[case] slug: &str,
+    #[case] model: &str,
+) {
+    let input =
+        br#"{"input":"hi","headers":{"x-base":"base"},"extra_headers":{"x-trace":"extra"}}"#;
+    let sent = recorded_embedding(&provider, slug, model, input).await;
+    let head = sent.head.to_lowercase();
+    assert!(!head.contains("x-base"), "{head}");
+    assert!(!head.contains("x-trace"), "{head}");
+    assert!(!sent.body.contains("headers"), "{}", sent.body);
+}
+
+#[tokio::test]
+async fn volcengine_drops_the_invalid_format_under_the_calls_policy() {
+    let provider = Provider::Regional(Regional::Volcengine);
+    let input = br#"{"input":"hi","encoding_format":"int8","drop_params":true}"#;
+    let sent = recorded_embedding(&provider, "volcengine", "doubao-embedding", input).await;
+    assert!(!sent.body.contains("encoding_format"), "{}", sent.body);
+    assert!(!sent.body.contains("drop_params"), "{}", sent.body);
 }
 
 fn answer(status: u16, body: &str) -> Upstream {

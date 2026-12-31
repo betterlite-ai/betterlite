@@ -124,7 +124,7 @@ fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     )
 }
 
-// LiteLLM's Voyage builder keeps only the caller's parameters its variant declares
+// Keep native query options alongside the OpenAI parameters supported by this variant.
 fn voyage_options(
     non_default: &Object,
     variant: VoyageEmbeddingVariant,
@@ -135,12 +135,13 @@ fn voyage_options(
             &["encoding_format", "dimensions"]
         }
     };
-    let supplied: BaseObject = serde_json::from_value(serde_json::to_value(non_default)?)?;
-    Ok(BaseObject::from_iter(supported.iter().filter_map(|name| {
-        supplied
-            .get(*name)
-            .map(|value| ((*name).to_owned(), value.clone()))
-    })))
+    let mut supplied: BaseObject = serde_json::from_value(serde_json::to_value(non_default)?)?;
+    supplied.retain(|name, _| {
+        supported.contains(&name.as_str())
+            || (!EXCLUDED.split_whitespace().any(|arg| arg == name)
+                && !is_litellm_owned_kwarg(name))
+    });
+    Ok(supplied)
 }
 
 // LiteLLM counts the input with litellm.encoding when Cohere bills neither input nor image tokens

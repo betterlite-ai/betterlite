@@ -19,8 +19,9 @@ use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingRe
 use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
-use betterlite_provider::openai_dispatch::{OpenAi, headers::Transport};
-use betterlite_provider::operation::embedding::{Supported, checked_request, merged_request};
+use betterlite_provider::openai_dispatch::OpenAi;
+use betterlite_provider::openai_dispatch::headers::{Transport, merged_request};
+use betterlite_provider::operation::embedding::{Supported, checked_request};
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -119,12 +120,12 @@ impl<'client> Source<'client> {
                 let client = base.deployments.get(&deployment.model_id).unwrap_or(base);
                 (client, runtimes.inputs(deployment), EmbeddingRow::default())
             }
-            Self::Catalog(client, configured, row) => {
+            Self::Catalog(client, configured, options) => {
                 // Runtimes::inputs would otherwise read the startup credential flags by ID.
                 let legacy = runtimes.legacy.take();
-                let mut inputs = runtimes.inputs(deployment);
-                inputs.legacy = legacy.map(|all| all.inputs_for(configured));
-                (client, inputs, *row)
+                let mut row = runtimes.inputs(deployment);
+                row.legacy = legacy.map(|all| all.inputs_for(configured));
+                (client, row, *options)
             }
         }
     }
@@ -176,13 +177,11 @@ fn embedding_operation(
     row: EmbeddingRow,
     bypasses_adapter: bool,
 ) -> Result<(EmbeddingOperation, Transport), CallError<EmbeddingError>> {
-    let (sent, transport) = if Supported::should_check(slug, &inputs.model, bypasses_adapter) {
-        let (merged, beside) = merged_request(request, row).map_err(embedding_error)?;
-        let checked = checked_request(&merged, slug, inputs).map_err(embedding_error)?;
-        (checked, beside)
-    } else {
-        (request.clone(), Transport::default())
-    };
+    let (mut sent, mut transport) = merged_request(request, row).map_err(embedding_error)?;
+    if Supported::should_check(slug, &inputs.model, bypasses_adapter) {
+        sent = checked_request(&sent, slug, inputs).map_err(embedding_error)?;
+    }
+    transport.route(slug, &mut sent).map_err(embedding_error)?;
     let operation = EmbeddingOperation {
         model: inputs.model.clone(),
         request: sent,
@@ -230,6 +229,8 @@ pub(crate) struct RowSource {
 #[derive(Serialize)]
 struct Options<'row> {
     #[serde(flatten)]
+    params: &'row DeploymentRequestParams,
+    #[serde(flatten)]
     defaults: &'row EmbeddingDefaults,
     #[serde(flatten)]
     client: &'row Extra,
@@ -262,14 +263,13 @@ impl RowSource {
         defaults: &EmbeddingDefaults,
     ) -> Result<EmbeddingRow, CallError<EmbeddingError>> {
         let fields = Options {
+            params: &self.params,
             defaults,
             client: &self.client,
         };
         let encoded = serde_json::to_value(fields).and_then(serde_json::from_value);
         let mut row: EmbeddingRow =
             encoded.map_err(|source| CallError::Route(EmbeddingError::Encode { source }))?;
-        row.user.clone_from(&self.params.user);
-        row.extra_body.clone_from(&self.params.extra_body);
         row.api_version.clone_from(&self.api_version);
         row.azure_ad_token.clone_from(&self.token);
         Ok(row)
@@ -294,4 +294,4 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-mod tests;
+pub(crate) mod tests;

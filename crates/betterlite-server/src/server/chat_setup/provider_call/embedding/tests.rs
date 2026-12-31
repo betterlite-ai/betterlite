@@ -5,15 +5,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
-use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
-};
+use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_http_fixture::{
     error::FixtureError,
     reply::reply,
@@ -70,52 +67,32 @@ fn gemini_embedding(
     )
 }
 
-// main.py's gemini embedding key: the explicit key, GOOGLE_API_KEY or GEMINI_API_KEY, litellm.api_key
-#[test]
-fn a_gemini_embedding_takes_the_google_key_before_the_gemini_key_and_the_environment_base() {
+// main.py checks the Google key, Gemini key and global settings in order.
+#[rstest]
+#[case::google("google-key", "gemini-key", "google-key")]
+#[case::gemini("", "gemini-key", "gemini-key")]
+#[case::settings("", "", "settings-key")]
+fn studio_resolves_the_key_and_environment_base(
+    #[case] google: &str,
+    #[case] gemini: &str,
+    #[case] expected: &str,
+) {
     let environment = BTreeMap::from([
-        (String::from("GOOGLE_API_KEY"), String::from("google-key")),
-        (String::from("GEMINI_API_KEY"), String::from("gemini-key")),
+        (String::from("GOOGLE_API_KEY"), google.to_owned()),
+        (String::from("GEMINI_API_KEY"), gemini.to_owned()),
         (
             String::from("GEMINI_API_BASE"),
             String::from("https://env.example"),
         ),
     ]);
-    let (executor, mut inputs) = gemini_embedding(&environment, None, "");
-    assert!(inputs.api_key.is_none());
-    assert!(inputs.api_base.is_empty());
-    studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
-    assert_eq!(
-        inputs.api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("google-key")
-    );
-    assert_eq!(inputs.api_base, "https://env.example");
-}
-
-#[test]
-fn a_gemini_embedding_falls_back_to_the_gemini_key() {
-    let environment =
-        BTreeMap::from([(String::from("GEMINI_API_KEY"), String::from("gemini-key"))]);
-    let (executor, mut inputs) = gemini_embedding(&environment, None, "");
-    studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
-    assert_eq!(
-        inputs.api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("gemini-key")
-    );
-}
-
-// litellm_settings.api_key is litellm.api_key, the last key before the Studio call fails
-#[test]
-fn a_gemini_embedding_takes_litellm_settings_api_key_without_an_environment_key() {
-    let environment = BTreeMap::new();
     let (executor, mut inputs) =
         gemini_embedding(&environment, Some("  api_key: settings-key\n"), "");
     assert!(inputs.api_key.is_none());
+    assert!(inputs.api_base.is_empty());
     studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
-    assert_eq!(
-        inputs.api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some("settings-key")
-    );
+    let key = inputs.api_key.as_ref().map(ExposeSecret::expose_secret);
+    assert_eq!(key, Some(expected));
+    assert_eq!(inputs.api_base, "https://env.example");
 }
 
 // the deployment's own api_base is first in main.py's chain, so the environment base never overwrites it
@@ -228,14 +205,58 @@ fn additional_drop_params_removes_user_and_keeps_dimensions() {
     assert_eq!(request.dimensions, Some(8));
 }
 
-// the Studio adapter maps its own options, so the gateway hands it the request as the caller sent it
-#[test]
-fn a_provider_outside_the_check_gets_the_request_unchanged() {
-    let (executor, inputs) = gemini_embedding(&BTreeMap::new(), None, "");
-    let body = r#"{"input":"a","dimensions":8,"drop_params":true}"#;
-    let request = sent(operation(&executor, &inputs, body));
-    assert_eq!(request.dimensions, Some(8));
-    assert!(request.passthrough.contains_key("drop_params"));
+const STUDIO_ANSWER: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
+
+#[rstest]
+#[case::inherited("", 8)]
+#[case::overridden(r#","dimensions":16"#, 16)]
+#[tokio::test]
+async fn gemini_maps_the_selected_dimensions(
+    #[case] options: &str,
+    #[case] expected: u32,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(STUDIO_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: gemini/text-embedding-004, api_base: 'http://{}', api_key: own, dimensions: 8}}\n",
+        upstream.address
+    );
+    let body = format!(r#"{{"model":"emb","input":"a"{options}}}"#);
+    assert_eq!(posted(&list, routed, &body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert!(
+        sent.contains(&format!(r#""outputDimensionality":{expected}"#)),
+        "{sent}"
+    );
+}
+
+#[rstest]
+#[case::gemini("gemini/text-embedding-004", "encoding_format", "int8", STUDIO_ANSWER)]
+#[case::compatible("openai_like/embed", "user", "u", AZURE_ANSWER)]
+#[tokio::test]
+async fn live_validation_rejects_or_drops_before_the_adapter(
+    #[case] model: &str,
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] answer: &str,
+    #[values(false, true)] drop_params: bool,
+) {
+    let upstream = json_server(answer);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: {model}, api_base: 'http://{}', api_key: own}}\n",
+        upstream.address
+    );
+    let body =
+        format!(r#"{{"model":"emb","input":"a","{name}":"{value}","drop_params":{drop_params}}}"#);
+    let response = posted(&list, false, &body).await;
+    if drop_params {
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = upstream.finish().unwrap().body;
+        assert!(!sent.contains(name), "{sent}");
+    } else {
+        assert_refused(response, name).await;
+        assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    }
 }
 
 #[test]
@@ -280,7 +301,7 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
     );
 }
 
-const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+pub(crate) const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
 fn json_server(body: &str) -> Serving {
     serve(
@@ -314,7 +335,7 @@ async fn posted_with(settings: &str, list: &str, routed: bool, body: &str) -> Re
     post_to(state, None, body).await
 }
 
-async fn post_to(
+pub(crate) async fn post_to(
     state: Arc<ServerState>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     body: &str,
@@ -363,18 +384,29 @@ const BASE64_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","e
 
 // router.py spreads the row's litellm_params under the call before main.py builds the OpenAI request
 #[rstest]
+#[case::row("", "row-id")]
+#[case::call(r#","safety_identifier":"call-id""#, "call-id")]
 #[tokio::test]
 async fn an_openai_row_sends_its_own_dimensions_format_and_headers(
+    #[case] options: &str,
+    #[case] identifier: &str,
     #[values(false, true)] routed: bool,
 ) {
     let upstream = json_server(BASE64_ANSWER);
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, user: row-user, extra_body: {{custom: 1}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
+        "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, user: row-user, safety_identifier: row-id, extra_body: {{custom: 1}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
     );
-    let response = posted(&list, routed, r#"{"model":"emb","input":"hello"}"#).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let request = format!(r#"{{"model":"emb","input":"hello"{options}}}"#);
+    assert_eq!(
+        posted(&list, routed, &request).await.status(),
+        StatusCode::OK
+    );
     let sent = upstream.finish().unwrap();
+    assert!(
+        sent.body
+            .contains(&format!(r#""safety_identifier":"{identifier}""#))
+    );
     let head = sent.head.to_lowercase();
     assert!(head.contains("x-base: 1"), "{head}");
     assert!(head.contains("x-row: 1"), "{head}");
@@ -388,6 +420,7 @@ async fn an_openai_row_sends_its_own_dimensions_format_and_headers(
             "encoding_format",
             "input",
             "model",
+            "safety_identifier",
             "user"
         ]
     );
@@ -424,6 +457,7 @@ struct Refusal {
 struct Refused {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     param: Option<String>,
     code: String,
     message: String,
@@ -527,11 +561,16 @@ async fn the_global_drop_flag_drops_dimensions_before_the_provider_call(
 #[case::count(1024, 1)]
 #[case::bytes(1, 0xEFFD)]
 #[tokio::test]
-async fn azure_header_maps_over_the_caps_together_answer_400(
+async fn header_maps_over_the_caps_together_answer_400(
+    #[values("azure/embed-up", "gemini/text-embedding-004")] model: &str,
     #[case] count: usize,
     #[case] width: usize,
 ) {
-    let list = "- model_name: emb\n  litellm_params: {model: azure/embed-up, api_base: 'http://127.0.0.1:9', api_key: k, headers: {x-row: '1'}}\n";
+    let upstream = json_server(STUDIO_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: {model}, api_base: 'http://{}', api_key: k, headers: {{x-row: '1'}}}}\n",
+        upstream.address
+    );
     let value = "v".repeat(width);
     let entries: Vec<String> = (0..count)
         .map(|index| format!(r#""x-{index}":"{value}""#))
@@ -540,8 +579,9 @@ async fn azure_header_maps_over_the_caps_together_answer_400(
         r#"{{"model":"emb","input":"a","extra_headers":{{{}}}}}"#,
         entries.join(",")
     );
-    let response = posted(list, false, &body).await;
+    let response = posted(&list, false, &body).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[test]
@@ -954,45 +994,4 @@ async fn sent_under_a_base64_default(params: &str, body: &str) -> (String, Strin
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
     (sent.head.to_lowercase(), sent.body)
-}
-
-struct InspectVertex;
-
-#[async_trait]
-impl EmbeddingCall for InspectVertex {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        assert_eq!(call.request.user, None);
-        assert_eq!(call.request.dimensions, None);
-        assert!(!call.request.passthrough.contains_key("drop_params"));
-        Ok(EmbeddingResult {
-            response: serde_json::from_str(AZURE_ANSWER).unwrap(),
-            upstream_headers: HeaderMap::new(),
-            upstream_time: Duration::ZERO,
-        })
-    }
-}
-
-#[rstest]
-#[case::reject(false, StatusCode::BAD_REQUEST)]
-#[case::drop(true, StatusCode::OK)]
-#[tokio::test]
-async fn installed_vertex_receives_the_checked_parameters(
-    #[case] drop_user: bool,
-    #[case] expected: StatusCode,
-) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
-        "model_list:\n- model_name: emb\n  litellm_params: {model: vertex_ai/text-embedding-004}\n",
-    )
-    .unwrap();
-    let body = format!(
-        r#"{{"model":"emb","input":"hello","user":"u","dimensions":8,"drop_params":{drop_user},"additional_drop_params":["dimensions"]}}"#
-    );
-    let response = post_to(state_for(&config), Some(Arc::new(InspectVertex)), &body).await;
-    assert_eq!(response.status(), expected);
 }

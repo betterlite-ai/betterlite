@@ -3,8 +3,8 @@ deviations:
   - what: 'An older OpenAI embedding model refused for dimensions answers 400 with "betterlite does not support the dimensions request parameter yet" instead of the text of LiteLLM''s UnsupportedParamsError.'
     why: 'The gateway embedding route renders every refused parameter through one EmbeddingError variant that names the parameter. The 400 status matches, since UnsupportedParamsError always sets status_code 400.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3843-L3846
-  - what: 'An Azure embedding authenticates with the azure_ad_token the call or its model_list row gives, as a bearer header, and the token never reaches the JSON body.'
-    why: 'For Azure, get_optional_params_embeddings moves the token kwarg into extra_body. The embedding branch removes only the top-level key, so the token can leak into the request body and body logs. The gateway extracts the token before preparing the body.'
+  - what: 'An Azure embedding authenticates with the azure_ad_token the call or its model_list row gives, as a bearer header, and the token never reaches the JSON body of any provider.'
+    why: 'get_optional_params_embeddings moves the token kwarg into extra_body. The embedding branch removes only the top-level key, so the token can leak into the request body and body logs, and into a compatible provider such as Nebius that has no use for it. The gateway extracts the token before validating or preparing any provider body.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6462
   - what: 'An embedding whose merged headers and extra_headers, the row''s and the call''s together, hold more than 1024 entries or more than 61440 bytes answers 400 before any provider call.'
     why: 'LiteLLM forwards header maps of any size. betterlite applies the chat route''s caps so one request cannot make the gateway build an unbounded header map.'

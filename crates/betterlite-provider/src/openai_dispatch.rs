@@ -4,8 +4,8 @@ use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBre
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::request::passthrough_headers;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::Method;
@@ -26,7 +26,7 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest,
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
-use compose::{EmbeddingBody, embedding_prepared};
+use compose::embedding_prepared;
 
 pub mod call;
 pub mod compose;
@@ -268,24 +268,42 @@ fn stream_fields(
     }
 }
 
+// What main.py's OpenAI embedding branch hands the SDK: the body fields, the three format sources and the merged headers.
+struct EmbeddingBody<'call> {
+    model: &'call str,
+    request: &'call EmbeddingRequest,
+    explicit_format: Option<&'call str>,
+    configured_format: Option<&'call str>,
+    headers: Option<&'call Headers>,
+    client_model: Option<String>,
+}
+
+fn requested_encoding_format(body: &EmbeddingBody<'_>) -> Option<String> {
+    headers::present_text(body.explicit_format)
+        .or_else(|| body.request.encoding_format.map(compose::encoding_text))
+        .or(body.configured_format)
+        .filter(|format| !format.trim().eq_ignore_ascii_case("none"))
+        .map(str::to_owned)
+}
+
 fn embedding_request(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
-        .map_err(supplied_error)?;
+    let request = &embedding.request;
+    let headers =
+        passthrough_headers(&request.passthrough, None, [None, None]).map_err(supplied_error)?;
     let body = EmbeddingBody {
         model: &embedding.model,
-        request: &embedding.request,
+        request,
         // a row's format text the typed field cannot hold, or the configured default checked_request gave only the OpenAI branch
-        explicit_format: embedding
-            .request
+        explicit_format: request
             .passthrough
             .get("encoding_format")
             .and_then(|value| value.as_str()),
         configured_format: None,
         headers: Some(&headers),
-        client_model: embedding.request.model.clone(),
+        client_model: request.model.clone(),
     };
     embedding_prepared(deployment, body)
 }

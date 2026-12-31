@@ -13,7 +13,8 @@ use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
-use super::{Supported, checked_request, merged_request};
+use super::{Supported, checked_request};
+use crate::openai_dispatch::headers::merged_request;
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 
@@ -577,15 +578,42 @@ fn compatible_models_honor_the_call_drop_list(#[case] provider: &str) {
 #[case::nebius("nebius")]
 #[case::wandb("wandb")]
 #[case::cometapi("cometapi")]
+#[case::openai_like("openai_like")]
+#[case::copilot("github_copilot")]
 fn each_plain_provider_checks_its_options_with_an_empty_list(#[case] provider: &str) {
     let support = Supported::for_provider(provider, NEWER).expect("a checked provider");
     assert!(support.0.is_empty());
 }
 
+#[rstest]
+#[case::unsupported("int8", false, None)]
+#[case::dropped("int8", true, None)]
+#[case::supported("base64", true, Some("base64"))]
+fn volcengine_validates_the_format_value_before_answering_a_mock(
+    #[case] format: &str,
+    #[case] drop_params: bool,
+    #[case] retained: Option<&str>,
+) {
+    let body =
+        format!(r#"{{"input":"hi","encoding_format":"{format}","drop_params":{drop_params}}}"#);
+    let given = EmbeddingRequest::parse(body.as_bytes()).unwrap();
+    let checked = checked_request(&given, "volcengine", &deployment("doubao-embedding"));
+    if !drop_params {
+        assert!(checked.is_err());
+        return;
+    }
+    let sent = checked.unwrap();
+    assert!(!sent.passthrough.contains_key("encoding_format"));
+    let encoded = sent
+        .encoding_format
+        .map(|value| serde_json::to_string(&value).unwrap());
+    assert_eq!(encoded, retained.map(|text| format!("\"{text}\"")));
+}
+
 #[test]
 fn a_provider_outside_the_check_has_no_support_list() {
     assert!(Supported::for_provider("bedrock", NEWER).is_none());
-    assert!(Supported::for_provider("openai_like", NEWER).is_none());
+    assert!(Supported::for_provider("ollama", NEWER).is_none());
     assert!(Supported::for_provider("custom_endpoint", NEWER).is_none());
 }
 
@@ -607,7 +635,6 @@ fn a_provider_outside_the_check_has_no_support_list() {
 #[case::lm_studio("lm_studio", NEWER, None, None)]
 #[case::watsonx("watsonx", NEWER, None, None)]
 #[case::triton("triton", NEWER, None, None)]
-#[case::openai_like("openai_like", NEWER, None, None)]
 #[case::custom("custom_endpoint", NEWER, None, None)]
 fn mocks_use_the_models_support_list_without_changing_live_adapter_selection(
     #[case] provider: &str,

@@ -24,21 +24,21 @@ use betterlite_openai::jina_embedding::SUPPORTED_OPENAI_PARAMS as JINA;
 use betterlite_openai::local_servers::lm_studio::EMBEDDING_SUPPORTED_PARAMS as STUDIO;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::nvidia_nim_embedding::SUPPORTED_OPENAI_PARAMS as NVIDIA_NIM;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openrouter_embedding::SUPPORTED_OPENAI_PARAMS as OPENROUTER;
 use betterlite_openai::ovhcloud_embedding::request::SUPPORTED_OPENAI_PARAMS as OVHCLOUD;
 use betterlite_openai::perplexity_embedding::SUPPORTED_OPENAI_PARAMS as PERPLEXITY;
-use betterlite_openai::request::EmbeddingRow;
 use betterlite_openai::sambanova_embedding::SUPPORTED_OPENAI_PARAMS as SAMBANOVA;
-use betterlite_openai::volcengine_embedding::params::SUPPORTED_OPENAI_PARAMS as VOLCENGINE;
+use betterlite_openai::volcengine_embedding::params as volcengine;
 use betterlite_openai::voyage_embedding::VoyageEmbeddingVariant as Voyage;
 use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS as VERTEX;
-use indexmap::IndexMap;
+use serde::de::Error as _;
 
+use self::Slug::{Cometapi, GithubCopilot, Nebius, OpenaiLike, Wandb};
 use self::Validation::{Config, Native};
-use self::Wire::{Adapter, Azure, Mistral, OpenAi, Standard, Vertex};
+use self::Wire::{Adapter, Azure, OpenAi, Rechecked, Standard, Vertex};
 use super::OperationError;
 use crate::oci_embed::SUPPORTED_OPENAI_PARAMS as OCI;
-use crate::openai_dispatch::headers::Transport;
 use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::{convert, parameter_policy};
 use crate::prepared::deployment::Deployment;
@@ -51,23 +51,6 @@ pub(crate) const EXCLUDED: &str = "user dimensions request_timeout api_base api_
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     headers extra_headers drop_params additional_drop_params allowed_openai_params";
 
-pub fn merged_request(
-    request: &Request,
-    row: EmbeddingRow,
-) -> Result<(Request, Transport), OperationError> {
-    let mut merged = request.clone();
-    row.fill_typed(&mut merged).map_err(supplied_error)?;
-    let spread: IndexMap<String, _> = convert(&row)?;
-    for (name, value) in spread {
-        let current = merged.passthrough.entry(name).or_default();
-        if current.is_null() {
-            *current = value;
-        }
-    }
-    let transport = Transport::extract(&mut merged, row)?;
-    Ok((merged, transport))
-}
-
 const TYPED: [&str; 5] = ["model", "input", "dimensions", "user", "encoding_format"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,7 +58,7 @@ enum Wire {
     Adapter,
     OpenAi,
     Azure,
-    Mistral,
+    Rechecked,
     Vertex,
     Standard,
 }
@@ -84,8 +67,8 @@ impl Wire {
     fn keeps(self, name: &str) -> bool {
         match self {
             OpenAi => matches!(name, "headers" | "extra_headers"),
-            // The Mistral adapter reads this list again, so a call override must still shadow the deployment list.
-            Mistral => name == "additional_drop_params",
+            // Live Gemini and Mistral adapters recheck the drop list, including an explicit empty override.
+            Rechecked => name == "additional_drop_params",
             Azure => matches!(
                 name,
                 "api_base" | "api_key" | "api_version" | "timeout" | "max_retries"
@@ -103,22 +86,19 @@ impl Wire {
     ) -> Result<Request, OperationError> {
         let openai = self == Self::OpenAi;
         let mut sent = request.clone();
-        let keep_format = openai || returned.contains_key("encoding_format");
+        let retained = |name: &str| returned.contains_key(name);
+        let keep_format = openai || retained("encoding_format");
         let fields = &mut sent.passthrough;
         fields.retain(|name, _| self.keeps(name) || (keep_format && name == "encoding_format"));
-        sent.dimensions = sent
-            .dimensions
-            .filter(|_| returned.contains_key("dimensions"));
-        sent.user = sent.user.filter(|_| returned.contains_key("user"));
+        sent.dimensions = sent.dimensions.filter(|_| retained("dimensions"));
+        sent.user = sent.user.filter(|_| retained("user"));
         sent.encoding_format = sent.encoding_format.filter(|_| keep_format);
         for (name, value) in returned {
             if !TYPED.contains(&name.as_str()) {
                 fields.insert(name, convert(value)?);
             }
         }
-        let format = fields
-            .get("encoding_format")
-            .and_then(|value| value.as_str());
+        let format = fields.get("encoding_format").and_then(|v| v.as_str());
         if openai
             && sent.encoding_format.is_none()
             && format.is_none_or(str::is_empty)
@@ -143,7 +123,7 @@ pub struct Supported(&'static [&'static str], Validation, Wire);
 macro_rules! outside_gateway {
     () => {
         outside_gateway! {
-            Chatgpt, OpenaiLike, Xai, Zai, CustomOpenai, TextCompletionOpenai, Clarifai, Anthropic,
+            Chatgpt, Xai, Zai, CustomOpenai, TextCompletionOpenai, Clarifai, Anthropic,
             AnthropicText, Bytez, Replicate, Reducto, AwsTextract, Runwayml, AwsPolly, Transcribe,
             Huggingface, Datarobot, VertexAiBeta, Ai21, Baseten, BlackForestLabs, AzureText,
             AzureAi, SagemakerChat, SagemakerNova, Vllm, NlpCloud, Petals,
@@ -154,7 +134,7 @@ macro_rules! outside_gateway {
             FeatherlessAi, WatsonxText, Predibase, Databricks, Empower, Github,
             Ragflow, Compactifai, DockerModelRunner, Custom, HostedVllm, Tencent, Llamafile,
             Galadriel, Deepgram, Elevenlabs, Novita, AiohttpOpenai, Langfuse, Humanloop,
-            Topaz, Assemblyai, AzureSpeech, CharityEngine, GithubCopilot,
+            Topaz, Assemblyai, AzureSpeech, CharityEngine,
             Snowflake, GradientAi, Llama, Nscale, PgVector, S3Vectors, Valkey, Mongodb, Helicone,
             Hyperbolic, Recraft, FalAi, Stability, Heroku, Aiml, AutoRouter, VercelAiGateway,
             Dotprompt, Manus, Scaleway, Lemonade, AmazonNova, A2aAgent, Langgraph, Langflow,
@@ -191,9 +171,9 @@ impl Supported {
         Some(match slug.parse::<Slug>().ok()? {
             Slug::Openai | Slug::TogetherAi | Slug::LitellmProxy => Self(&[], Native, OpenAi),
             Slug::Azure => Self(&[], Native, Azure),
-            Slug::Nebius | Slug::Wandb | Slug::Cometapi => Self(&[], Native, Standard),
+            OpenaiLike | GithubCopilot | Nebius | Wandb | Cometapi => Self(&[], Native, Standard),
             Slug::VertexAi => Self(&VERTEX, Native, Vertex),
-            Slug::Gemini => Self(&VERTEX, Native, Adapter),
+            Slug::Gemini => Self(&VERTEX, Native, Rechecked),
             Slug::Bedrock => Self(bedrock_params(model)?, Native, Adapter),
             Slug::Watsonx | Slug::Triton => Self(&[], Config, Adapter),
             Slug::LmStudio => Self(&STUDIO, Native, Adapter),
@@ -211,10 +191,10 @@ impl Supported {
             Slug::NvidiaNim => Self(&NVIDIA_NIM, Config, OpenAi),
             Slug::Ovhcloud => Self(&OVHCLOUD, Config, Standard),
             Slug::Cohere | Slug::CohereChat => Self(&COHERE, Config, Standard),
-            Slug::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Mistral),
+            Slug::Mistral => Self(&MistralEmbeddingConfig::SUPPORTED_PARAMS, Native, Rechecked),
             Slug::JinaAi => Self(&JINA, Config, Standard),
             Slug::Perplexity => Self(&PERPLEXITY, Config, Standard),
-            Slug::Volcengine => Self(&VOLCENGINE, Config, Standard),
+            Slug::Volcengine => Self(&volcengine::SUPPORTED_OPENAI_PARAMS, Config, Standard),
             Slug::Gigachat => Self(&GIGACHAT, Config, Standard),
             Slug::Dashscope | Slug::Qwencloud | Slug::QwenAiPlatform => {
                 Self(&DASHSCOPE, Config, Standard)
@@ -281,7 +261,7 @@ pub fn checked_request(
         Native => (Some(support.supported_openai_params(model)), None),
         Config => (None, Some(&support)),
     };
-    let returned = embedding_optional_params(&ParamsRequest {
+    let mut returned = embedding_optional_params(&ParamsRequest {
         model,
         custom_llm_provider: provider,
         passed_params: &passed,
@@ -296,5 +276,11 @@ pub fn checked_request(
         mapper: Some(&support),
         supported: names.as_deref(),
     })?;
+    if provider == "volcengine" {
+        let mut mapped = Object::new();
+        volcengine::map_openai_params(&convert(&returned)?, &mut mapped, call_drop)
+            .map_err(|error| supplied_error(serde_json::Error::custom(error)))?;
+        returned = convert(mapped)?;
+    }
     wire.sent_request(request, returned, deployment)
 }

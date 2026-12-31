@@ -15,7 +15,7 @@ use crate::prepared::body::headers::{deployment_source_headers, insert_headers, 
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 
-use super::call::{Composition, Resolved};
+use super::call::Composition;
 use super::error::OpenAiProviderError;
 
 // completion() takes the supplied headers or else the extra headers, then litellm.headers, and the extra headers win a shared name.
@@ -84,36 +84,6 @@ pub const fn present_text(value: Option<&str>) -> Option<&str> {
     }
 }
 
-// main.py logs the map completion() resolved; under the experimental handler B504's validate_environment first writes the key and the content type into it.
-#[must_use]
-pub fn logged_chat_headers(
-    composition: &Composition,
-    credentials: &Resolved,
-    headers: Option<&Headers>,
-) -> Option<Headers> {
-    // a call without caller headers passed None, and validate_environment mutated its own fresh map instead
-    let mut logged = headers.cloned()?;
-    if !composition.provider.experimental_handler {
-        return Some(logged);
-    }
-    if let Some(key) = credentials.api_key.as_ref() {
-        logged.insert(
-            String::from("Authorization"),
-            format!("Bearer {}", key.expose_secret()),
-        );
-    }
-    if !logged
-        .keys()
-        .any(|name| name.as_str() == "content-type" || name.as_str() == "Content-Type")
-    {
-        logged.insert(
-            String::from("Content-Type"),
-            String::from("application/json"),
-        );
-    }
-    Some(logged)
-}
-
 // The azure_ad_token and all header maps travel beside the request, so no Debug print of a request carries a credential.
 #[derive(Default)]
 pub struct Transport {
@@ -121,27 +91,54 @@ pub struct Transport {
     pub headers: Headers,
 }
 
+pub fn merged_request(
+    request: &EmbeddingRequest,
+    row: EmbeddingRow,
+) -> Result<(EmbeddingRequest, Transport), OperationError> {
+    let mut merged = request.clone();
+    row.fill_defaults(&mut merged).map_err(supplied_error)?;
+    let fields = &mut merged.passthrough;
+    let token = fields.shift_remove("azure_ad_token");
+    let given: Option<String> = token.map(convert).transpose()?.flatten();
+    let headers = passthrough_headers(
+        fields,
+        row.default_headers,
+        [row.headers, row.extra_headers],
+    )
+    .map_err(supplied_error)?;
+    for key in ["headers", "extra_headers", "default_headers"] {
+        fields.shift_remove(key);
+    }
+    let transport = Transport {
+        token: given.map(SecretString::from).or(row.azure_ad_token),
+        headers,
+    };
+    Ok((merged, transport))
+}
+
 impl Transport {
-    pub(crate) fn extract(
-        merged: &mut EmbeddingRequest,
-        row: EmbeddingRow,
-    ) -> Result<Self, OperationError> {
-        let fields = &mut merged.passthrough;
-        let token = fields.shift_remove("azure_ad_token");
-        let given: Option<String> = token.map(convert).transpose()?.flatten();
-        let headers = passthrough_headers(
-            fields,
-            row.default_headers,
-            [row.headers, row.extra_headers],
-        )
-        .map_err(supplied_error)?;
-        for key in ["headers", "extra_headers", "default_headers"] {
-            fields.shift_remove(key);
+    // main.py passes the merged map as extra_headers to the Studio, Vertex, vLLM and OCI branches; the listed adapters merge it themselves and every other branch gets none.
+    pub fn route(
+        &mut self,
+        slug: &str,
+        request: &mut EmbeddingRequest,
+    ) -> Result<(), OperationError> {
+        let map = match slug {
+            "gemini" | "vertex_ai" | "hosted_vllm" | "oci" => Some(&self.headers),
+            "openai" | "azure" | "together_ai" | "nvidia_nim" | "litellm_proxy" | "cohere"
+            | "cohere_chat" | "edenai" | "openrouter" | "vercel_ai_gateway" => None,
+            _ => {
+                self.headers.clear();
+                None
+            }
+        };
+        if let Some(selected) = map.filter(|values| !values.is_empty()) {
+            let headers = convert(selected)?;
+            request
+                .passthrough
+                .insert("extra_headers".to_owned(), headers);
         }
-        Ok(Self {
-            token: given.map(SecretString::from).or(row.azure_ad_token),
-            headers,
-        })
+        Ok(())
     }
 
     pub async fn prepare(

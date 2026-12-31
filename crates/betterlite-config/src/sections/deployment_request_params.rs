@@ -58,9 +58,10 @@ macro_rules! options {
             allowed_openai_params: Option<RawModalities>,
             $($direct: Option<$shape>,)+
         }
-        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        #[serde_with::skip_serializing_none]
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
         pub struct DeploymentRequestParams {
-            $($(pub $chat: Option<$output>,)+)+
+            $($($(#[serde(rename = $key)])? pub $chat: Option<$output>,)+)+
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
