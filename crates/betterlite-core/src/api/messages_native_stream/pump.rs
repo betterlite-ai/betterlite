@@ -186,29 +186,29 @@ where
     where
         E: Send + Sync,
     {
-        if queue.client_detached.load(Ordering::SeqCst) {
-            self.bill(true);
-            return;
-        }
-        if self.http.is_none()
-            && !self.saw_terminal
-            && !queue
-                .enqueue(QueueItem::Chunk(incomplete_error_sse_event()))
-                .await
-        {
-            self.bill(true);
-            return;
-        }
+        let incomplete = self.http.is_none() && !self.saw_terminal;
+        let teardown = queue.client_detached.load(Ordering::SeqCst)
+            || (incomplete
+                && !queue
+                    .enqueue(QueueItem::Chunk(incomplete_error_sse_event()))
+                    .await);
         // The HTTP reader can claim the staged log on drop as soon as the upstream finishes.
-        self.bill(false);
-        if let Some(http) = &self.http {
-            let _queued = queue.write_http(None).await;
-            if http.superseded.load(Ordering::Acquire) {
-                drop(http.slots.take_pending());
-            } else if queue.client_detached.load(Ordering::SeqCst) {
-                let _dispatched = self.logging.dispatch_pending_logging();
+        self.bill(teardown);
+        if teardown {
+            return;
+        }
+        let abandoned = match &self.http {
+            None => !queue.enqueue(QueueItem::End).await,
+            Some(http) => {
+                let _queued = queue.write_http(None).await;
+                if http.superseded.load(Ordering::Acquire) {
+                    drop(http.slots.take_pending());
+                    return;
+                }
+                queue.client_detached.load(Ordering::SeqCst)
             }
-        } else if !queue.enqueue(QueueItem::End).await {
+        };
+        if abandoned {
             let _dispatched = self.logging.dispatch_pending_logging();
         }
     }

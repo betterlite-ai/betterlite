@@ -206,15 +206,11 @@ where
     S: MessagesProviderStream<Error = ReportedFailure> + Send,
 {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        let chunk = self
-            .inner
-            .next_chunk()
-            .await
-            .map_err(|error| raised("InternalServerError", error.message, Some(500_u16)))?;
-        if chunk.is_none() {
+        let result = self.inner.next_chunk().await;
+        if matches!(result, Ok(None)) {
             self.finish(false);
         }
-        Ok(chunk)
+        result.map_err(|error| raised("InternalServerError", error.message, Some(500_u16)))
     }
 }
 

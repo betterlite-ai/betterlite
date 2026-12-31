@@ -249,6 +249,7 @@ async fn stream_logging_a_stalled_reader_cannot_hold_the_pump_past_its_deadline(
     let mut log = StreamLog::start(&native).unwrap();
     log.limits.queue_maxsize = capacity;
     let registry = Arc::clone(&log.services.registry);
+    let slots = Arc::clone(&log.seams.slots);
     let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Ok(TAIL.as_bytes().to_vec())]);
     let body = host_stream(reads.boxed(), Some(log));
     tokio::task::yield_now().await;
@@ -261,6 +262,12 @@ async fn stream_logging_a_stalled_reader_cannot_hold_the_pump_past_its_deadline(
     advance(Duration::from_secs(2)).await;
     tokio::task::yield_now().await;
     assert_eq!(registry.sizes().live_pumps, 0);
+    // Dropping the body could submit a stale job and hide a missed deadline in the pump.
+    assert!(slots.fields.lock().unwrap().deferred_args.is_none());
+    assert_eq!(
+        runtime.messages_worker.stats().accepted,
+        usize::from(!superseded)
+    );
     drop(body);
     runtime.messages_worker.flush().await;
     assert_eq!(recorder.count(), usize::from(!superseded));
