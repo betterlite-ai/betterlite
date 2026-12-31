@@ -99,11 +99,7 @@ impl VideoRuntime {
     pub(crate) fn bind_jobs(&self, request: &mut VideoContentRequest, key: &UserAPIKeyAuth) {
         request.view = Some(Arc::<RouteViews>::clone(&self.view));
         let sdk = VideoSession::Jobs(Arc::clone(&request.direct));
-        let proxy = self.bind(sdk, &request.fields, key);
-        // the route always hands the user_config source, so only a request built without ports has none to extend
-        if let Some(ports) = request.router.as_mut() {
-            ports.proxy = Some(proxy);
-        }
+        request.router = Some(self.bind(sdk, &request.fields, key));
     }
 }
 

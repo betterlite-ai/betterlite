@@ -61,14 +61,12 @@ pub(super) async fn plan(
             model,
             specific_deployment,
         } => {
-            let proxy = request.router.and_then(|ports| ports.proxy);
-            let calls = proxy.ok_or_else(|| invalid_reply(kind))?;
+            let calls = request.router.ok_or_else(|| invalid_reply(kind))?;
             args.specific_deployment = specific_deployment;
             Ok(Target::Router(calls, model, args))
         }
         VideoRoute::UserConfig { model } => {
-            let ports = request.router.ok_or_else(|| invalid_reply(kind))?;
-            let calls = user_calls(ports.users.as_ref(), &mut args)
+            let calls = user_calls(request.users.as_ref(), &mut args)
                 .await
                 .map_err(rejected)?;
             Ok(Target::Router(calls, model, args))

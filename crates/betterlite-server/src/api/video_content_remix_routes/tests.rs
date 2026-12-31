@@ -16,6 +16,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
+use betterlite_core::api::video_router_calls::user_config::VideoUserPorts;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_core::operation::video_generation::Job;
 use betterlite_http_fixture::error::FixtureError;
@@ -34,6 +35,7 @@ use tower::ServiceExt as _;
 
 use super::{Endpoint, Routes, Startup, mount, prepare};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::key_auth::with_key_auth;
@@ -452,11 +454,14 @@ impl Direct for RecordingCalls {
 }
 
 fn recording_routes(state: &Arc<ServerState>) -> Routes {
+    let users: Arc<VideoUserPorts> = Arc::new(UserRouterSource {
+        state: Arc::clone(state),
+    });
     Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
         resolve: Arc::new(|_| panic!("no model id supplied")),
-        bind: Arc::new(|output, _| {
+        bind: Arc::new(move |output, _| {
             let call_type = if output.data.contains_key("prompt") {
                 "avideo_remix"
             } else {
@@ -469,6 +474,7 @@ fn recording_routes(state: &Arc<ServerState>) -> Routes {
                 user_model: Some("user".to_owned()),
                 direct: Arc::new(RecordingCalls),
                 router: None,
+                users: Arc::clone(&users),
                 team_id: None,
                 admin_without_team: false,
                 uploads: Vec::new(),

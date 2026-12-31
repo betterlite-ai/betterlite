@@ -13,6 +13,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
+use crate::api::video_content_remix_routes::tests::captured;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
 
@@ -62,7 +63,7 @@ async fn video_port_generates_on_the_users_row() {
         panic!("expected a video object")
     };
     assert_eq!(video["status"], "queued");
-    let sent = user.finish().unwrap();
+    let sent = captured(user).await.unwrap();
     assert_eq!(sent.line, "POST /v1/videos HTTP/1.1");
     assert!(
         sent.head
@@ -70,7 +71,10 @@ async fn video_port_generates_on_the_users_row() {
             .contains("authorization: bearer sk-user")
     );
     assert!(sent.body.contains("a red ball"));
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        captured(proxy).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[tokio::test]
@@ -83,5 +87,8 @@ async fn video_port_refuses_a_config_that_is_not_an_object() {
         panic!("a user_config that is not an object is refused")
     };
     assert_eq!(refusal.status(), 400);
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        captured(proxy).await,
+        Err(FixtureError::NoRequest)
+    ));
 }

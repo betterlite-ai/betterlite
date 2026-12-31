@@ -16,7 +16,7 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
-use betterlite_core::operation::video_content::{VideoContentRequest, VideoPorts};
+use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
@@ -158,12 +158,9 @@ fn bind(
             pool,
         }),
         view: None,
-        // LiteLLM runs the user_config branch with or without a router; bind_jobs adds the proxy's
-        router: Some(VideoPorts {
-            proxy: None,
-            users: Arc::new(UserRouterSource {
-                state: Arc::clone(state),
-            }),
+        router: None,
+        users: Arc::new(UserRouterSource {
+            state: Arc::clone(state),
         }),
     }
 }

@@ -101,21 +101,16 @@ impl UserRouterPorts<dyn VideoRouterCalls> for UserPorts {
 struct Recording(Calls);
 
 impl Recording {
-    fn answer(
-        &self,
-        method: &'static str,
-        model: &str,
-        args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    fn answer(&self, method: &'static str, model: &str, args: VideoCallArgs) -> VideoReply {
         self.0.lock().unwrap().push(UserCall {
             method,
             model: model.to_owned(),
             args,
         });
         if method == "avideo_content" {
-            Ok(VideoReply::Bytes(b"user".to_vec()))
+            VideoReply::Bytes(b"user".to_vec())
         } else {
-            Ok(VideoReply::Json(JsonValue::from("user")))
+            VideoReply::Json(JsonValue::from("user"))
         }
     }
 }
@@ -129,7 +124,7 @@ macro_rules! recorded_calls {
                 model: &str,
                 args: VideoCallArgs,
             ) -> Result<VideoReply, VideoRouterError> {
-                self.answer(stringify!($method), model, args)
+                Ok(self.answer(stringify!($method), model, args))
             })+
         }
     };

@@ -18,7 +18,7 @@ use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::tests::support::{Trace, context};
 use crate::dispatch::{Dispatch, NoRules};
-use crate::operation::video_content::{Direct, VideoContentRequest, VideoPorts};
+use crate::operation::video_content::{Direct, VideoContentRequest};
 use crate::operation::video_generation::Job;
 use crate::operation::{CallResult, Operation};
 
@@ -152,10 +152,8 @@ pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest
         fields,
         uploads: Vec::new(),
         view: Some(view),
-        router: Some(VideoPorts {
-            proxy: Some(router),
-            users: Arc::new(UserPorts::default()),
-        }),
+        router: Some(router),
+        users: Arc::new(UserPorts::default()),
         direct: calls,
         team_id: Some("studio".to_owned()),
         admin_without_team: false,
@@ -172,10 +170,7 @@ pub(crate) fn user_job(
     let mut job = request(trace, model);
     let document = serde_json::from_str::<JsonValue>(DOCUMENT).unwrap();
     job.fields.insert("user_config".to_owned(), document);
-    job.router = Some(VideoPorts {
-        proxy: Some(Arc::new(trace.clone())),
-        users: Arc::<UserPorts>::clone(users),
-    });
+    job.users = Arc::<UserPorts>::clone(users);
     job
 }
 
@@ -198,10 +193,7 @@ async fn user_config_runs_without_a_proxy_router() {
     let users = Arc::new(UserPorts::default());
     let mut job = user_job(&trace, &users, Some("sora"));
     job.view = None;
-    job.router = Some(VideoPorts {
-        proxy: None,
-        users: Arc::<UserPorts>::clone(&users),
-    });
+    job.router = None;
     let bytes = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
         .await
         .unwrap();
@@ -225,22 +217,6 @@ async fn user_config_refusal_answers_content_with_its_status(
     .unwrap_err();
     assert_refused(failure, kind, &users);
     assert!(trace.steps().is_empty());
-}
-
-#[tokio::test]
-async fn user_config_without_ports_is_internal() {
-    let trace = Trace::default();
-    let users = Arc::new(UserPorts::default());
-    let mut job = user_job(&trace, &users, Some("cinema"));
-    job.router = None;
-    let failure = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        failure,
-        DispatchError::Rejected { status: 500, .. }
-    ));
-    assert!(users.configs.lock().unwrap().is_empty());
 }
 
 #[rstest]

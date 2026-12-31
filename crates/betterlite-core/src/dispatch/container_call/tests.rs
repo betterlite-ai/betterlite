@@ -199,6 +199,36 @@ async fn user_config_refusal_answers_its_status(
     assert!(router.calls.lock().unwrap().is_empty());
 }
 
+// a multipart upload's form field is always text, and B10467's builder refuses a config that is not an object
+#[tokio::test]
+async fn user_config_upload_text_answers_the_builders_400() {
+    let router = recorder("router", false);
+    let direct = recorder("direct", false);
+    let user = recorder("user", false);
+    let users = user_ports(
+        &user,
+        Some(UserConfigRefusal::Invalid {
+            message: String::from("user_config must be an object"),
+            param: Some(String::from("user_config")),
+        }),
+    );
+    let form = r#"{"user_config": "{\"model_list\": []}"}"#;
+    let mut call = request(form, None, Some(&router), &direct);
+    call.route = ContainerRouteType::UploadFile;
+    call.users = Arc::<Users>::clone(&users);
+    let answer = run(call).await.unwrap_err().rejected();
+    let DispatchError::Rejected { status, param, .. } = answer else {
+        panic!("rejected always answers Rejected");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(param.as_deref(), Some("user_config"));
+    let text = Json::Text(String::from(r#"{"model_list": []}"#));
+    assert_eq!(*users.configs.lock().unwrap(), [text]);
+    for port in [&router, &direct, &user] {
+        assert!(port.calls.lock().unwrap().is_empty(), "{}", port.name);
+    }
+}
+
 #[tokio::test]
 async fn user_config_comes_after_the_credential_shortcut() {
     let router = recorder("router", false);

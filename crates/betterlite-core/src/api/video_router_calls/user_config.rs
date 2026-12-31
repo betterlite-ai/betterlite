@@ -16,24 +16,25 @@ pub type VideoUserPorts = dyn UserRouterPorts<dyn VideoRouterCalls>;
 // the routes answer a mapped router failure with its class, so a refusal keeps its 400 or 500 there
 impl From<UserConfigRefusal> for VideoRouterError {
     fn from(refusal: UserConfigRefusal) -> Self {
-        let message = refusal.to_string();
+        let rendered = refusal.to_string();
         let class = match refusal {
-            UserConfigRefusal::Invalid { message, param } => {
-                ErrorClass::BadRequest(Box::new(ResponseDetails {
-                    message,
-                    model: None,
-                    provider: None,
-                    max_retries: None,
-                    num_retries: None,
-                    body_type: None,
-                    body_param: param,
-                    body_code: None,
-                    status: ResponseStatus::default(),
-                }))
-            }
-            UserConfigRefusal::Build(message) => {
+            UserConfigRefusal::Invalid {
+                message: detail,
+                param,
+            } => ErrorClass::BadRequest(Box::new(ResponseDetails {
+                message: detail,
+                model: None,
+                provider: None,
+                max_retries: None,
+                num_retries: None,
+                body_type: None,
+                body_param: param,
+                body_code: None,
+                status: ResponseStatus::default(),
+            })),
+            UserConfigRefusal::Build(reason) => {
                 ErrorClass::InternalServer(Box::new(ErrorContext {
-                    message,
+                    message: reason,
                     model: None,
                     provider: None,
                     max_retries: None,
@@ -44,7 +45,10 @@ impl From<UserConfigRefusal> for VideoRouterError {
                 }))
             }
         };
-        Self::Mapped { class, message }
+        Self::Mapped {
+            class,
+            message: rendered,
+        }
     }
 }
 

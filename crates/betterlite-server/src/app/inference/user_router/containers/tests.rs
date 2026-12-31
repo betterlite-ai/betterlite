@@ -15,6 +15,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
+use crate::api::video_content_remix_routes::tests::captured;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
 
@@ -65,7 +66,7 @@ async fn container_port_creates_on_the_users_row() {
     };
     assert_eq!(container["name"], "box");
     assert_eq!(container["status"], "running");
-    let sent = user.finish().unwrap();
+    let sent = captured(user).await.unwrap();
     assert_eq!(sent.line, "POST /v1/containers HTTP/1.1");
     assert!(
         sent.head
@@ -73,5 +74,8 @@ async fn container_port_creates_on_the_users_row() {
             .contains("authorization: bearer sk-user")
     );
     assert!(sent.body.contains("box"));
-    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        captured(proxy).await,
+        Err(FixtureError::NoRequest)
+    ));
 }

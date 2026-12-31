@@ -25,15 +25,10 @@ pub struct VideoContentRequest {
     pub admin_without_team: bool,
     pub user_model: Option<String>,
     pub view: Option<Arc<dyn VideoRouteView + Send + Sync>>,
-    // every route hands both ports; None is a request built for the direct call alone
-    pub router: Option<VideoPorts>,
-    pub direct: Arc<dyn Direct>,
-}
-
-pub struct VideoPorts {
-    // None when the proxy has no router, where LiteLLM still runs the user_config branch
-    pub proxy: Option<Arc<dyn VideoRouterCalls>>,
+    pub router: Option<Arc<dyn VideoRouterCalls>>,
+    // LiteLLM runs the user_config branch whether or not the proxy has a router
     pub users: Arc<VideoUserPorts>,
+    pub direct: Arc<dyn Direct>,
 }
 
 pub type VideoContentResult = Vec<u8>;

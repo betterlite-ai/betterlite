@@ -140,7 +140,7 @@ fn private_request() -> VideoCreateCharacterRequest {
     }
 }
 
-// the proxy plan would pick its router with a specific deployment; the user's router takes the call instead
+// seeds a stale specific_deployment flag so the tests see the user router branch clear it
 fn user_request(users: &Arc<UserPorts>) -> VideoCreateCharacterRequest {
     let mut request = private_request();
     request.admin = true;
