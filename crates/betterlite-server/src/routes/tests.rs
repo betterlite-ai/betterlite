@@ -458,3 +458,24 @@ async fn installed_sandbox_hooks_consult_the_manager_at_each_phase() {
     hook.agentic_loop_cleanup(&plan, &empty).await.unwrap();
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"; 3]);
 }
+
+#[tokio::test]
+async fn sandbox_response_inserts_the_execution_before_the_message() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let response = RawValue::from_string(r#"{"output":[{"type":"message"}]}"#.to_owned()).unwrap();
+    let plan: AgenticLoopPlan = serde_json::from_str(
+        r#"{"metadata":{"code_interpreter_calls":[{"type":"code_interpreter_call"}]}}"#,
+    )
+    .unwrap();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &JsonMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.get(),
+        r#"{"output":[{"type":"code_interpreter_call"},{"type":"message"}]}"#
+    );
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"]);
+}

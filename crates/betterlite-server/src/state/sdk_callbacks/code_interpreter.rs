@@ -77,6 +77,29 @@ pub fn build(inputs: &BuildInputs<'_>) -> Result<SdkCallbackEntry, RegistryError
 }
 
 impl CodeInterpreterCallback {
+    async fn finish_sandbox(
+        &self,
+        plan: &AgenticLoopPlan,
+        response: Option<&mut Box<RawValue>>,
+    ) -> Result<(), AgenticHookError> {
+        let metadata = plan_metadata(plan)?;
+        let pending = response
+            .map(|body| serde_json::from_str(body.get()).map(|parsed| (body, parsed)))
+            .transpose()
+            .map_err(|error| agentic_error(error.to_string()))?;
+        let tools = self.tools.resolved().await;
+        let mut logger = self.logger.lock().await;
+        let (provider, cache) = self.sandbox(&mut logger, &tools);
+        if let Some((body, parsed)) = pending {
+            let merged = provider.post_response_hook(cache, &metadata, parsed).await;
+            drop(logger);
+            *body = to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))?;
+        } else {
+            provider.cleanup_hook(cache, &metadata).await;
+        }
+        Ok(())
+    }
+
     fn sandbox<'call>(
         &'call self,
         logger: &'call mut InterceptionLogger<NoSandboxConfig>,
@@ -216,19 +239,12 @@ impl AgenticCallback for CodeInterpreterCallback {
 
     async fn post_agentic_loop_response(
         &self,
-        response: Box<RawValue>,
+        mut response: Box<RawValue>,
         plan: &AgenticLoopPlan,
         _kwargs: &JsonMap,
     ) -> Result<Box<RawValue>, AgenticHookError> {
-        let metadata = plan_metadata(plan)?;
-        let parsed = serde_json::from_str(response.get())
-            .map_err(|error| agentic_error(error.to_string()))?;
-        let tools = self.tools.resolved().await;
-        let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger, &tools);
-        let merged = provider.post_response_hook(cache, &metadata, parsed).await;
-        drop(logger);
-        to_raw_value(&merged).map_err(|error| agentic_error(error.to_string()))
+        self.finish_sandbox(plan, Some(&mut response)).await?;
+        Ok(response)
     }
 
     async fn agentic_loop_cleanup(
@@ -236,12 +252,7 @@ impl AgenticCallback for CodeInterpreterCallback {
         plan: &AgenticLoopPlan,
         _kwargs: &JsonMap,
     ) -> Result<(), AgenticHookError> {
-        let metadata = plan_metadata(plan)?;
-        let tools = self.tools.resolved().await;
-        let mut logger = self.logger.lock().await;
-        let (provider, cache) = self.sandbox(&mut logger, &tools);
-        provider.cleanup_hook(cache, &metadata).await;
-        Ok(())
+        self.finish_sandbox(plan, None).await
     }
 }
 
