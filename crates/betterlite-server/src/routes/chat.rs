@@ -25,6 +25,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::completion_call::error::CompletionCallError;
 use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,13 +38,14 @@ use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::sdk_hooks::selected::Selected;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::app::mcp::llm_tools::chat::{ChatMcpCall, failure as mcp_failure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::cached::store_answer;
-use self::call_hooks::{Hooked, StepSlot, dispatch_with, request_data};
+use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_with, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -223,27 +225,35 @@ pub(crate) struct Stepped {
     pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
-async fn execute_chat(
+fn plan_failure(error: CompletionCallError) -> CallFailure<DispatchError> {
+    if let CompletionCallError::Dispatch(source) = error {
+        return CallFailure::Call(source);
+    }
+    CallFailure::Call(DispatchError::from(mcp_failure(error)))
+}
+
+async fn dispatch_chat(
     state: &ChatRouteState,
-    mut prepared: PreparedChat,
+    prepared: &mut PreparedChat,
     deployment: &ChatDeployment,
-    call: &CallContext<'_>,
-) -> Response {
+    call_id: &str,
+) -> Result<CallResult, CallFailure<DispatchError>> {
     // Dispatch must resolve the request's routed deployment, including intake overrides.
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
+    let calls = ChatMcpCall::select(prepared, deployment, &state.calls)
+        .await
+        .map_err(plan_failure)?;
+    let stepped = prepared.stepped.as_ref();
     let operation = Operation::Chat(DispatchChatRequest {
-        call_id: call.id.to_owned(),
+        call_id: call_id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
-        calls: Arc::clone(&state.calls),
-        logging: prepared
-            .stepped
-            .as_ref()
-            .map(|step| Arc::clone(&step.hooked.logging)),
+        calls,
+        logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });
-    if let Some(step) = &prepared.stepped {
+    if let Some(step) = stepped {
         let streaming = prepared.request.stream;
         let logging = &step.hooked.logging;
         step.exit.defer_for_guardrails(logging, streaming).await;
@@ -252,8 +262,16 @@ async fn execute_chat(
         .stepped
         .as_mut()
         .map(|step| (&mut step.hooked, step.sdk.as_deref()));
-    let result = dispatch_with(&dispatch, operation, call.id, hooked).await;
-    match result {
+    dispatch_with(&dispatch, operation, call_id, hooked).await
+}
+
+async fn execute_chat(
+    state: &ChatRouteState,
+    mut prepared: PreparedChat,
+    deployment: &ChatDeployment,
+    call: &CallContext<'_>,
+) -> Response {
+    match dispatch_chat(state, &mut prepared, deployment, call.id).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await

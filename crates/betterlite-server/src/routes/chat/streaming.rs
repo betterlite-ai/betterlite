@@ -34,9 +34,11 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
+use crate::routes::completions::streaming::system_first::system_messages_first;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
@@ -60,8 +62,9 @@ pub(crate) struct ChatCalls {
     // the one text executor bridged chat calls send through, so its completion sets are built once per map
     pub(crate) completion: CompletionExecutor,
     pub(crate) legacy: Arc<LegacyProviders>,
-    // litellm_settings.openai_system_messages_first, the value every call through this port reads
-    pub(crate) system_messages_first: bool,
+    // litellm_settings.openai_system_messages_first at startup; a stored row in overrides replaces it per call
+    pub(crate) system_first: bool,
+    pub(crate) overrides: Arc<RuntimeOverrides>,
 }
 
 impl ChatCalls {
@@ -75,6 +78,7 @@ impl ChatCalls {
             &Arc::new(executor.client.clone()),
             &executor.model_cost.load().catalog,
         )?;
+        let content = &config.sections.openai_chat_content;
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
@@ -89,10 +93,8 @@ impl ChatCalls {
             azure: Arc::clone(&state.azure_runtime.composition),
             completion,
             legacy: Arc::clone(&state.shared.legacy_providers),
-            system_messages_first: config
-                .sections
-                .openai_chat_content
-                .openai_system_messages_first,
+            system_first: content.openai_system_messages_first,
+            overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
         })
     }
 
@@ -103,7 +105,7 @@ impl ChatCalls {
     }
 
     // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
-    const fn runtimes<'call>(
+    fn runtimes<'call>(
         &'call self,
         logging: Option<&'call Mutex<LoggingState>>,
     ) -> Runtimes<'call> {
@@ -115,7 +117,7 @@ impl ChatCalls {
             azure: &self.azure,
             logging,
             legacy: Some(&self.legacy),
-            system_messages_first: self.system_messages_first,
+            system_messages_first: system_messages_first(&self.overrides, self.system_first),
         }
     }
 }
@@ -154,13 +156,9 @@ impl ChatCall for ChatCalls {
             };
             return Ok(answer);
         }
-        let (completion, recovered) = recovery::completed(
-            self,
-            result,
-            upstream_headers,
-            provider_input.model.as_deref(),
-        )
-        .await?;
+        let model = provider_input.model.as_deref();
+        let (completion, recovered) =
+            recovery::completed(self, result, upstream_headers, model).await?;
         let body = serde_json::to_vec(&completion)
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
         #[rustfmt::skip]

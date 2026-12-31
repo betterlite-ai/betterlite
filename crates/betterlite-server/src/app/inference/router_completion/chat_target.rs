@@ -2,46 +2,41 @@ mod sdk;
 pub(crate) mod tests;
 
 use std::slice;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_error::error::class_message;
-use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
-use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
-use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
-use betterlite_logging::logging_state::updates::update_environment_variables;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::{
-    CallError, class_name, class_status, field_error, plain_error,
-};
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
 use super::identity::{STARTUP_INDEX, r#override, position};
-use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
+use super::{RouterPortError, RouterSeam, attempt_exit};
+use crate::app::inference::attempt_logging::AttemptLogging;
+// the fine-tuning executors still stamp their attempt through this path
+pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
+use crate::state::ServerState;
 use crate::state::sdk_callbacks::Slot;
 
-// acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
     Async,
     Blocking,
 }
 
-// Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
 #[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
@@ -66,37 +61,36 @@ impl LoggedTarget {
         if model_info_id(&request).is_none() {
             return self.picker.direct(request, logging, attempt).await;
         }
-        let clock = &self.failure.runtime.clock;
-        let start = clock.now();
-        if let Some(handle) = logging {
-            request.insert(
-                "acompletion".to_owned(),
-                Json::Bool(matches!(self.picker.leg, Leg::Async)),
-            );
-            record_attempt(handle, &request)?;
-        }
-        let outcome = self.dispatch(request, logging, attempt).await;
-        if let (Some(handle), Err(error)) = (logging, &outcome) {
-            let end = clock.now();
-            let mut exception = exception_facts(error);
-            // The blocking SDK can leave the provider empty, even on a timeout before headers.
-            if matches!(exception.llm_provider.as_deref(), None | Some("")) {
-                let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-                exception
-                    .llm_provider
-                    .clone_from(&state.custom_llm_provider);
+        let attempts = AttemptLogging {
+            exit: Arc::clone(&self.failure),
+        };
+        let stamped = match logging {
+            Some(handle) => {
+                let leg = Json::Bool(matches!(self.picker.leg, Leg::Async));
+                request.insert("acompletion".to_owned(), leg);
+                Some((handle, attempts.stamp(handle, &request, None)?))
             }
-            let report = FailureReport {
-                exception: Arc::new(exception),
-                traceback: String::new(),
-                start_time: Some(start),
-                end_time: Some(end),
-            };
-            // The retry must see the cooldown before it picks a deployment and overwrites this attempt's state.
-            self.failure.log_call(&handle.state, report).await;
+            None => None,
+        };
+        let outcome = self.dispatch(request, logging, attempt).await;
+        if let (Some((handle, started)), Err(error)) = (stamped, &outcome) {
+            let headers = error.response_headers.as_deref();
+            attempts
+                .failed(handle, &error.class, headers, started)
+                .await;
         }
         outcome
     }
+}
+
+// the attempt step RouterCalls wraps its generic executors in, over a failure exit built as this router's chat attempts build theirs
+pub(in crate::app::inference) fn attempt_logging(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<Arc<AttemptLogging>, RouterPortError> {
+    Ok(Arc::new(AttemptLogging {
+        exit: Arc::new(attempt_exit(state, seam)?),
+    }))
 }
 
 #[async_trait]
@@ -116,6 +110,24 @@ impl CallTarget for LoggedTarget {
         self.attempt(request, logging, Attempt::Call).await
     }
 
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        let Some(picker) = for_tools(&self.picker, &request, caller)? else {
+            return self.call(request, logging).await;
+        };
+        Self {
+            callbacks: self.callbacks.clone(),
+            picker,
+            failure: Arc::clone(&self.failure),
+        }
+        .call(request, logging)
+        .await
+    }
+
     async fn retry(
         &self,
         request: RequestMap,
@@ -123,41 +135,6 @@ impl CallTarget for LoggedTarget {
     ) -> Result<CallOutcome, CallError> {
         self.attempt(request, logging, Attempt::Retry).await
     }
-}
-
-fn exception_facts(error: &CallError) -> ExceptionFacts {
-    let metadata = error.class.metadata();
-    let mut facts = failure_facts(
-        class_name(&error.class),
-        class_message(&error.class),
-        class_status(&error.class),
-    );
-    facts.llm_provider = metadata.provider;
-    facts.code = metadata.openai_code;
-    facts.category = metadata.rate_limit_category.map(|category| {
-        match category {
-            RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
-            RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
-            RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
-            RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
-        }
-        .to_owned()
-    });
-    facts.rate_limit_type = metadata.rate_limit_dimension.map(|dimension| {
-        match dimension {
-            RateLimitDimension::Requests => "requests",
-            RateLimitDimension::Tokens => "tokens",
-            RateLimitDimension::ConcurrentRequests => "concurrent_requests",
-            RateLimitDimension::Budget => "budget",
-            RateLimitDimension::MaxIterations => "max_iterations",
-        }
-        .to_owned()
-    });
-    facts.litellm_response_headers = error
-        .response_headers
-        .as_ref()
-        .map(|headers| headers.0.clone());
-    facts
 }
 
 impl DeploymentPick for ChatTarget {
@@ -205,23 +182,6 @@ impl DeploymentPick for ChatTarget {
     }
 }
 
-// main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
-pub(in crate::app::inference) fn record_attempt(
-    handle: &LoggingHandle,
-    request: &RequestMap,
-) -> Result<(), CallError> {
-    let Some(Json::Text(model)) = request.get("model") else {
-        return Err(field_error("model", "a string"));
-    };
-    let environment = sdk::attempt_environment(model.clone(), request);
-    let mut state = handle
-        .state
-        .lock()
-        .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
-        .map_err(|error| CallError::from(plain_error(&error.to_string())))
-}
-
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
 fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> ModelDeployment {
     let model = resolved.or_else(|| text(request, "model"));
@@ -262,7 +222,6 @@ fn row_of(request: &RequestMap, id: Option<&str>, resolved: Option<String>) -> M
     }
 }
 
-// an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error

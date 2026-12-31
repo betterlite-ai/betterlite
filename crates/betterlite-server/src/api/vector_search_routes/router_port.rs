@@ -1,7 +1,11 @@
+mod store;
+
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::vector_store_http_write::error::HeaderMap;
 use betterlite_core::api::vector_store_search::error::raised_exception;
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -15,17 +19,19 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 
 use super::TIMED_OUT;
-use super::leg::leg_arguments;
-use super::processing::{invoke, provider_headers};
+use super::processing::provider_headers;
 use super::registry::{RegistryError, Stores};
 use super::sdk::InvokeError;
+use crate::api::vector_store_routes::executor::{Action, read_executors};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_calls::CallExecutors;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::messages_call::plan::MessagesRouteInput;
 use crate::pre_call::route_type::RouteType;
@@ -35,9 +41,14 @@ use crate::state::shared::routed_stores;
 pub(crate) const SEARCH: &str = "avector_store_search";
 pub(crate) const CREATE: &str = "avector_store_create";
 
-type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
+pub(in crate::api) type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
-// Router.avector_store_search and Router.avector_store_create; None while the proxy's router slot is empty, so the route calls the SDK itself
+pub(crate) struct StoreContext {
+    pub(crate) caller: Arc<UserAPIKeyAuth>,
+    pub(crate) logging: LoggingHandle,
+}
+
+// An empty router slot leaves the SDK call to the route.
 #[async_trait]
 pub(crate) trait VectorStoreRouter: Send + Sync {
     async fn search(
@@ -50,14 +61,36 @@ pub(crate) trait VectorStoreRouter: Send + Sync {
         data: Object,
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>>;
+    async fn retrieve(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+        context: StoreContext,
+    ) -> Option<Result<Json, GenericError>>;
+    async fn list(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+        context: StoreContext,
+    ) -> Option<Result<Json, GenericError>>;
+    async fn delete(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+        context: StoreContext,
+    ) -> Option<Result<Json, GenericError>>;
 }
 
-// factory_function's litellm.vector_stores.asearch and acreate: the merged arguments run the SDK call the route makes without a router
+pub(in crate::api) enum Endpoint {
+    SearchCreate(RouteType),
+    Store(Action),
+}
+
 struct VectorStoreExecutor {
     server: Arc<ServerState>,
     // a store setup failure answers each call, so the router's other call types still build
     stores: Arc<Result<Stores, RegistryError>>,
-    route: RouteType,
+    route: Endpoint,
     metadata: Arc<AttemptMetadata>,
     clock: Arc<dyn WrapperClock>,
 }
@@ -65,17 +98,13 @@ struct VectorStoreExecutor {
 // the search executor first, then the create one
 pub(crate) fn vector_store_executors(
     state: &Arc<ServerState>,
-) -> Result<[NamedExecutor; 2], RouterCallsError> {
+) -> Result<CallExecutors, RouterCallsError> {
     let metadata = Arc::new(router_metadata(state)?);
     let stores = Arc::new(Stores::new(state, routed_stores(state)));
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
         start: Instant::now(),
     });
-    let calls = [
-        (SEARCH, RouteType::VectorStoreSearch),
-        (CREATE, RouteType::VectorStoreCreate),
-    ];
-    Ok(calls.map(|(name, route)| {
+    let named = |name: &str, route| {
         let executor: Arc<dyn GenericCallExecutor> = Arc::new(VectorStoreExecutor {
             server: Arc::clone(state),
             stores: Arc::clone(&stores),
@@ -84,7 +113,13 @@ pub(crate) fn vector_store_executors(
             clock: Arc::clone(&clock),
         });
         (String::from(name), executor)
-    }))
+    };
+    let mut calls = vec![
+        named(SEARCH, Endpoint::SearchCreate(RouteType::VectorStoreSearch)),
+        named(CREATE, Endpoint::SearchCreate(RouteType::VectorStoreCreate)),
+    ];
+    calls.extend(read_executors(named));
+    Ok(calls)
 }
 
 #[async_trait]
@@ -97,18 +132,12 @@ impl GenericCallExecutor for VectorStoreExecutor {
             .as_ref()
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let kwargs = &request.args;
-        let mut logging = self
+        let logging = self
             .logging(&request)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let arguments = serde_json::to_value(kwargs)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        let (args, provider) = leg_arguments(arguments).map_err(GenericError::from)?;
-        let server = self.server.as_ref();
-        let redactor = &server.executor.redactor;
-        let call = invoke(server, stores, self.route, args, &mut logging);
-        let mut body = Box::pin(call)
-            .await
-            .map_err(|error| reraised(&error, redactor, &provider))?;
+        let mut body = Box::pin(self.run(stores, arguments, logging)).await?;
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
             call_type: &request.call_type,
@@ -158,6 +187,13 @@ fn reraised(error: &InvokeError, redactor: &Redactor, provider: &str) -> Generic
         | InvokeError::Closed(_)
         | InvokeError::Worker(_) => None,
     };
+    generic_failure(route_class(error, redactor, provider), headers)
+}
+
+pub(in crate::api) fn generic_failure(
+    class: ErrorClass,
+    headers: Option<&HeaderMap>,
+) -> GenericError {
     // header_map writes every provider header as text
     let response_headers = headers.map(|held| {
         let texts = held.iter().filter_map(|(name, value)| match value {
@@ -167,7 +203,7 @@ fn reraised(error: &InvokeError, redactor: &Redactor, provider: &str) -> Generic
         Box::new(texts.collect::<ResponseHeaders>())
     });
     GenericError::Failed(Box::new(GenericFailure {
-        cause: FailureCause::Class(route_class(error, redactor, provider)),
+        cause: FailureCause::Class(class),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
         response_headers,

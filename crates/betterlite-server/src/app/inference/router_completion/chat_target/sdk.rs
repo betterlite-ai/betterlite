@@ -11,9 +11,6 @@ use betterlite_models::resolution::{ResolutionError, ResolutionRequest, Resolved
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::function_setup::environment::{
-    SetupEnvironment, setup_environment,
-};
 use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -24,7 +21,8 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg, LoggedTarget, model_info_id, record_attempt, text};
+use super::{ChatTarget, Leg, LoggedTarget, text};
+use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
@@ -34,63 +32,6 @@ use crate::app::inference::router_completion::deadlines::{
 };
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
-
-// Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
-fn logged_proxy_request(request: &RequestMap) -> Json {
-    let Some(Json::Object(proxy)) = request.get("proxy_server_request") else {
-        return Json::Null;
-    };
-    let mut logged = RequestMap::new();
-    for (section, field) in [("body", "user"), ("headers", "user-agent")] {
-        if let Some(Json::Object(fields)) = proxy.get(section)
-            && let Some(Json::Text(value)) = fields.get(field)
-        {
-            let selected = RequestMap::from([(field.to_owned(), Json::Text(value.clone()))]);
-            logged.insert(section.to_owned(), Json::Object(selected));
-        }
-    }
-    Json::Object(logged)
-}
-
-pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
-    let mut environment = setup_environment(model, request);
-    let params = &mut environment.litellm_params;
-    if let Some(info) = request.get("model_info") {
-        params.insert("model_info".to_owned(), info.clone());
-    }
-    if model_info_id(request).is_none() {
-        if let Some(base) = request.get("api_base") {
-            params.insert("api_base".to_owned(), base.clone());
-        }
-        return environment;
-    }
-    let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
-    params.insert("no-log".to_owned(), Json::Bool(private));
-    // Provider resolution can fail before the SDK has an environment to log.
-    params.insert("custom_llm_provider".to_owned(), Json::Null);
-    environment
-        .update
-        .additional_params
-        .insert("custom_llm_provider".to_owned(), Json::Null);
-    params.insert(
-        "proxy_server_request".to_owned(),
-        logged_proxy_request(request),
-    );
-    if let Some(value) = request.get("acompletion") {
-        params.insert("acompletion".to_owned(), value.clone());
-    }
-    if let Some(Json::Text(base)) = request.get("api_base") {
-        params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
-    }
-    for key in ["metadata", "litellm_metadata"] {
-        if let Some(Json::Object(fields)) = params.get_mut(key)
-            && let Some(Json::Text(base)) = fields.get_mut("api_base")
-        {
-            *base = mask_api_base(base);
-        }
-    }
-    environment
-}
 
 struct Prepared<'call>(Option<&'call LoggingHandle>);
 

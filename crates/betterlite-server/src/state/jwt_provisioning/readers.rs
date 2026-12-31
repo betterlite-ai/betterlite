@@ -10,8 +10,8 @@ use betterlite_auth::identity_grants::resolver::GrantResolver;
 use betterlite_auth::jwt_provisioning::objects::IdentityReader;
 use betterlite_auth::jwt_provisioning::ports::EndUserRead;
 use betterlite_auth::membership_load::MembershipLookup;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use std::sync::Arc;
 
 pub(super) struct Identity {
@@ -38,7 +38,7 @@ impl IdentityReader for Identity {
 
 pub(super) struct EndUsers {
     pub rows: Option<Arc<DatabaseEndUsers>>,
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub cache: Arc<GatewayCache>,
     pub registry: EndUserRegistry,
     pub max_budget: Option<String>,
@@ -49,16 +49,13 @@ impl EndUserRead for EndUsers {
         &self,
         request: &EndUserRequest<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
-        let store = self
-            .store
-            .as_deref()
-            .ok_or(EndUserObjectError::NoDatabase)?;
+        let stores = self.stores.as_ref().ok_or(EndUserObjectError::NoDatabase)?;
         EndUserObjects {
             rows: self.rows.as_deref(),
             budgets: self.rows.as_deref(),
             cache: self.cache.as_ref(),
             registry: &self.registry,
-            store,
+            store: stores.read_target(),
             max_end_user_budget_id: self.max_budget.as_deref(),
         }
         .get_end_user_object(request)

@@ -8,6 +8,7 @@ use super::error::DispatchError;
 use crate::api::video_router_calls::calls::VideoRouterError;
 use crate::api::video_router_calls::route::VideoRoute;
 use crate::api::video_router_calls::types::VideoCallKind as Kind;
+use crate::api::video_router_calls::user_config::user_calls;
 use crate::operation::video_create_character::{
     VideoCreateCharacterRequest, VideoCreateCharacterResult,
 };
@@ -28,23 +29,29 @@ pub(super) async fn dispatch(
     kind: Kind,
 ) -> Result<VideoCreateCharacterResult, VideoRouterError> {
     let mut args = request.args;
-    let model = match plan {
+    let (calls, model) = match plan {
         VideoRoute::Direct => return request.direct.call(args).await,
         VideoRoute::NotFound { model } => return Err(VideoRouterError::not_found(kind, &model)),
         VideoRoute::Router {
             model,
             specific_deployment,
         } => {
+            let Some(routing) = request.routing else {
+                return Err(VideoRouterError::not_found(kind, &model));
+            };
             args.specific_deployment = specific_deployment;
-            model
+            (routing.calls, model)
+        }
+        VideoRoute::UserConfig { model } => {
+            (user_calls(request.users.as_ref(), &mut args).await?, model)
         }
     };
-    let missing = || VideoRouterError::not_found(kind, &model);
-    let calls = request.routing.ok_or_else(missing)?.calls;
     match kind {
         Kind::CreateCharacter => calls.avideo_create_character(&model, args).await,
         Kind::GetCharacter => calls.avideo_get_character(&model, args).await,
-        Generation | List | Status | Content | Remix | Edit | Extension => Err(missing()),
+        Generation | List | Status | Content | Remix | Edit | Extension => {
+            Err(VideoRouterError::not_found(kind, &model))
+        }
     }
 }
 
