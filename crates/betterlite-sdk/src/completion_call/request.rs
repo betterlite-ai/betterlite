@@ -33,10 +33,8 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::ser::Error as _;
 use serde_json::Number;
-use std::iter::once;
-use std::sync::Arc;
-use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
+use std::{iter::once, sync::Arc, sync::PoisonError};
 use uuid::Uuid;
 const MAX_MOCK_TIERS: usize = 128;
 const MAX_TIER_BYTES: usize = 64 * 1024;
@@ -138,6 +136,9 @@ pub fn chat_body(call: &PreparedCall) -> Result<Vec<u8>, CompletionCallError> {
         }
         let encoded = serde_json::to_value(value)?;
         fields.insert(name.clone(), serde_json::from_value(encoded)?);
+    }
+    for (name, secret) in &call.options.credentials {
+        fields.insert(name.clone(), serde_json::from_str(secret.expose_secret())?);
     }
     let messages = serde_json::to_value(&call.messages)?;
     fields.insert(String::from("model"), Json::Text(call.model.clone()));

@@ -32,10 +32,8 @@ fn params(text: &str) -> Params {
 #[tokio::test]
 async fn top_level_kwarg_beats_extra_body(#[case] provider: &'static str, #[case] expected: &str) {
     let kwargs = r#"{"top_k":10,"extra_body":{"top_k":5,"guided_choice":["a","b"]}}"#;
-    assert_eq!(
-        params_of(&prepared(provider, kwargs)).await,
-        params(expected)
-    );
+    let actual = params_of(&prepared(provider, kwargs)).await;
+    assert_eq!(actual, params(expected));
 }
 
 #[tokio::test]
@@ -57,22 +55,20 @@ async fn caller_extra_body_is_kept() {
 const OWNED_KEYS: &str = r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}","aws_region_name":"r","aws_secret_access_key":"s","aws_bedrock_project_id":"b","model_info":{"base_model":"gpt-4o"}}"#;
 
 #[rstest]
-#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#)]
-#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#)]
-#[case::vertex_ai(
-    "vertex_ai",
-    r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}"}"#
-)]
-#[case::bedrock(
-    "bedrock",
-    r#"{"top_k":10,"aws_region_name":"r","aws_secret_access_key":"s"}"#
-)]
+#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#, &[])]
+#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#, &[])]
+#[case::vertex_ai("vertex_ai", r#"{"top_k":10,"vertex_project":"p"}"#, &["vertex_credentials"])]
+#[case::bedrock("bedrock", r#"{"top_k":10,"aws_region_name":"r"}"#, &["aws_secret_access_key"])]
 #[tokio::test]
-async fn provider_owned_keys_stay_out(#[case] provider: &'static str, #[case] expected: &str) {
-    assert_eq!(
-        params_of(&prepared(provider, OWNED_KEYS)).await,
-        params(expected)
-    );
+async fn provider_owned_keys_stay_out(
+    #[case] provider: &'static str,
+    #[case] expected: &str,
+    #[case] credentials: &[&str],
+) {
+    let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
+    assert_eq!(options.params, params(expected));
+    let names: Vec<_> = options.credentials.keys().map(String::as_str).collect();
+    assert_eq!(names, credentials);
 }
 
 #[rstest]
@@ -131,13 +127,13 @@ async fn prepared_options_debug_hides_credentials() {
     let headers = r#""headers":{"Authorization":"Bearer sentinel"}"#;
     fixture.args.tools = Some(vec![json(&format!(r#"{{"type":"mcp",{headers}}}"#))]);
     let call = call_of(run(&fixture).await.unwrap());
-    let expected = params(&format!(
-        r#"{{"aws_secret_access_key":"s3cr3t","tools":[{{{headers}}}]}}"#
-    ));
+    assert!(!format!("{:?}", call.options.params).contains("s3cr3t"));
+    let expected = params(&format!(r#"{{"tools":[{{{headers}}}]}}"#));
     assert_eq!(call.options.params, expected);
-    assert!(call.kwargs.contains_key("aws_secret_access_key"));
+    let key = "aws_secret_access_key";
+    assert!(call.kwargs.contains_key(key));
     let options = format!("{:?}", call.options);
-    assert!(options.contains("aws_secret_access_key"));
+    assert!(options.contains(key));
     assert!(options.contains("tools"));
     assert!(!options.contains("s3cr3t"));
     assert!(!options.contains("Bearer"));
@@ -149,6 +145,8 @@ async fn prepared_options_debug_hides_credentials() {
     assert!(!whole.contains("Bearer"));
     assert!(!whole.contains("sentinel"));
     assert!(!whole.contains("tools[0].type"));
+    let body: Params = serde_json::from_slice(&chat_body(&call).unwrap()).unwrap();
+    assert_eq!(body[key], params(kwargs)[key]);
 }
 
 #[rstest]
@@ -173,11 +171,7 @@ async fn provider_values_reach_chat_body(
     assert_eq!(call.options.params, params(expected));
     assert!(!format!("{:?}", call.options).contains("sample"));
     assert!(!format!("{call:?}").contains("sample"));
-    let body: Params = serde_json::from_slice(&chat_body(&call).unwrap()).unwrap();
-    assert!(
-        call.options
-            .params
-            .iter()
-            .all(|(name, value)| body.get(name) == Some(value))
-    );
+    let mut body: Params = serde_json::from_slice(&chat_body(&call).unwrap()).unwrap();
+    body.retain(|name, _| !matches!(name.as_str(), "model" | "messages" | "stream"));
+    assert_eq!(body, call.options.params);
 }

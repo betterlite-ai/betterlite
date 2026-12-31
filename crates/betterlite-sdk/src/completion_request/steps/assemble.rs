@@ -18,6 +18,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
 use betterlite_prompts::builtin::Field;
 use betterlite_prompts::factory::custom::function_call_prompt;
+use betterlite_redact::structured::SensitiveDataMasker;
+use secrecy::SecretString;
 use serde::Serialize;
 use std::mem::take;
 fn override_field<T>(params: &mut JsonObject, name: &str, value: Option<&T>) -> RequestResult<()>
@@ -207,9 +209,19 @@ fn provider_params(
             .passed_params;
     // get_optional_params pops base_model as a routing hint, so an Azure row's base model never reaches extra_body
     passed.remove("base_model");
-    let merged = add_chat_provider_params(take(&mut state.call.options.params), &passed, request)?;
+    let options = &mut state.call.options;
+    let merged = add_chat_provider_params(take(&mut options.params), &passed, request)?;
     let overridden = apply_openai_param_overrides(merged, special, &inputs.allowed);
-    state.call.options.params = apply_nested_drop_params(overridden, &inputs.additional_drop)?;
+    let mut params = apply_nested_drop_params(overridden, &inputs.additional_drop)?;
+    let masker = SensitiveDataMasker::default();
+    let standard: Vec<_> = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace().collect();
+    for (name, value) in params.extract_if(.., |name, _| {
+        !standard.contains(&name.as_str()) && masker.is_sensitive_key(name, &[])
+    }) {
+        let secret = SecretString::from(serde_json::to_string(&value)?);
+        options.credentials.insert(name, secret);
+    }
+    options.params = params;
     Ok(())
 }
 fn processed_non_default(request: &PreProcessRequest<'_>) -> RequestResult<JsonObject> {
