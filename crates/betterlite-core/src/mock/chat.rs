@@ -33,12 +33,12 @@ use serde_json::{from_value, to_value};
 use std::collections::BTreeMap;
 use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
-
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-fn mock_prices(store: Store) -> CatalogLookup {
+#[must_use]
+pub fn mock_prices(store: Store) -> CatalogLookup {
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -59,25 +59,35 @@ fn mock_prices(store: Store) -> CatalogLookup {
     CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<(rust_decimal::Decimal, PriceRecord), BilledTokenError>;
-pub type Rates<'tier> = (Option<&'tier str>, PriceRecord, Option<Vec<Tier>>);
+// the caller names the reported model it bills and passes that model's registration; request rates apply only as the pair LiteLLM registers
+#[derive(Debug, Default)]
+pub struct Rates<'tier> {
+    pub service_tier: Option<&'tier str>,
+    pub reported: Option<&'tier str>,
+    pub request: PriceRecord,
+    pub registered: PriceRecord,
+    pub tiers: Option<Vec<Tier>>,
+}
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<'_>) -> Cost {
-    let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
-    let provider = field("custom_llm_provider");
-    let reported = field("provider_response_model")
-        .filter(|_| rates.1.keys().all(|key| key == "litellm_provider"));
+    let origin = first.hidden_params.get("custom_llm_provider");
+    let provider = origin.and_then(JsonValue::as_str);
     let prices = mock_prices(Store::from(store.load()));
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
-    let resolved = reported.and_then(lookup).or_else(|| lookup(&first.model));
-    let mut pricing = resolved.unwrap_or_default();
-    let has = |key: &str| rates.1.contains_key(key);
+    let chosen = rates.reported.and_then(lookup);
+    let fallback = rates.reported.is_none() || rates.registered.is_empty();
+    let mut pricing = chosen
+        .or_else(|| lookup(&first.model).filter(|_| fallback))
+        .unwrap_or_default();
+    let has = |key: &str| rates.request.contains_key(key);
     let tokens = has("input_cost_per_token") && has("output_cost_per_token");
     let seconds = has("input_cost_per_second") || has("output_cost_per_second");
+    pricing.record.extend(rates.registered);
     if tokens || seconds || has("cost_per_second") {
-        pricing.record.extend(rates.1);
-        pricing.tiered_pricing = rates.2.unwrap_or(pricing.tiered_pricing);
+        pricing.record.extend(rates.request);
     }
+    pricing.tiered_pricing = rates.tiers.unwrap_or(pricing.tiered_pricing);
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
-    let billable = resolve_billable_service_tier(rates.0, served);
+    let billable = resolve_billable_service_tier(rates.service_tier, served);
     let request = GenericCostRequest {
         model: &first.model,
         custom_llm_provider: provider,
@@ -158,7 +168,6 @@ pub fn answer<'plan>(plan: &'plan MockPlan<'plan>) -> Result<ChatAnswer<'plan>, 
     }
     Ok(answer)
 }
-
 pub fn response(
     plan: &MockPlan<'_>,
     usage: UsageDefaults,
@@ -192,7 +201,6 @@ pub fn response(
         ChatAnswer::Object(object) => Ok(object_response(object, model, id, created)),
     }
 }
-
 fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatChoice>, MockError> {
     let mut choices = (0..plan.choice_count.unwrap_or(1))
         .map(|index| MockChatChoice {
@@ -214,17 +222,13 @@ fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatCho
     }
     Ok(choices)
 }
-
 // ChatCompletionMessageToolCall fills a uuid id and the function type, and a missing argument list is empty
 fn wire_tool_call(call: &MockToolCall) -> ToolCall {
     let id = call
         .id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let kind = call
-        .kind
-        .clone()
-        .unwrap_or_else(|| String::from("function"));
+    let kind = call.kind.clone().unwrap_or_else(|| "function".to_owned());
     ToolCall {
         id,
         kind,
@@ -262,7 +266,6 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
         extra: IndexMap::new(),
     }
 }
-
 fn object_choices(object: &MockChatObject) -> Vec<ChatChoice> {
     object
         .choices
@@ -294,5 +297,4 @@ fn object_choices(object: &MockChatObject) -> Vec<ChatChoice> {
         })
         .collect()
 }
-
 mod tests;

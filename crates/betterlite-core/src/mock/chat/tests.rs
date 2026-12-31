@@ -25,7 +25,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, Rates, assembled_usage, response, stream_cost};
 use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::usage::pricing::pricing_usage;
 
@@ -48,7 +48,13 @@ fn catalog_cost(
         first,
         &reported_usage(usage),
         catalog,
-        (tier, PriceRecord::new(), None),
+        Rates {
+            service_tier: tier,
+            reported: None,
+            request: PriceRecord::new(),
+            registered: PriceRecord::new(),
+            tiers: None,
+        },
     )
     .map(|(amount, _)| amount)
 }
@@ -257,7 +263,13 @@ fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
         &first,
         &reported_usage(&usage),
         &CatalogStore::bundled(),
-        (None, rates, None),
+        Rates {
+            service_tier: None,
+            reported: None,
+            request: rates,
+            registered: PriceRecord::new(),
+            tiers: None,
+        },
     )
     .unwrap();
     assert_eq!(price, Decimal::new(80_001, 5));
@@ -276,35 +288,100 @@ fn supplied_model_selects_the_provider_price_entry() {
         &first,
         &reported_usage(&usage),
         &CatalogStore::bundled(),
-        (None, PriceRecord::new(), None),
+        Rates {
+            service_tier: None,
+            reported: Some("claude-sonnet-4-6"),
+            request: PriceRecord::new(),
+            registered: PriceRecord::new(),
+            tiers: None,
+        },
     )
     .unwrap();
     assert_eq!(subtotal, Decimal::new(315, 6));
     assert!(matches!(prices.get("key"), Some(Scalar::Text(key)) if key == "claude-sonnet-4-6"));
 }
 
-#[rstest]
-#[case::no_rates("{}", Decimal::new(18, 7))]
-#[case::partial(r#"{"input_cost_per_token":0.1}"#, Decimal::new(3, 5))]
-#[case::complete(
-    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
-    Decimal::ONE
-)]
-fn request_rates_select_the_requested_model(#[case] rates: &str, #[case] expected: Decimal) {
+#[test]
+fn registered_tiers_price_the_reported_model() {
     let first = serde_json::from_str(
         r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"}}"#,
     )
     .unwrap();
     let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
-    let record = serde_json::from_str(rates).unwrap();
-    let (price, _) = stream_cost(
+    let tiers = r#"[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]"#;
+    let rates = Rates {
+        service_tier: None,
+        reported: Some("gpt-4o-mini"),
+        request: PriceRecord::new(),
+        registered: PriceRecord::new(),
+        tiers: Some(serde_json::from_str(tiers).unwrap()),
+    };
+    let catalog = CatalogStore::bundled();
+    let (price, _) = stream_cost(&first, &reported_usage(&usage), &catalog, rates).unwrap();
+    assert_eq!(price, Decimal::new(47, 1));
+}
+
+const PAIR: &str = r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#;
+#[rstest]
+#[case::no_rates("{}", "{}", Some("gpt-4o-mini"), Decimal::new(18, 7), "gpt-4o-mini")]
+#[case::partial(
+    r#"{"input_cost_per_token":0.1}"#,
+    "{}",
+    None,
+    Decimal::new(3, 5),
+    "gpt-4o"
+)]
+#[case::complete(PAIR, "{}", None, Decimal::ONE, "gpt-4o")]
+#[case::base_model("{}", "{}", Some("gpt-4.1"), Decimal::new(24, 6), "gpt-4.1")]
+#[case::registered(
+    r#"{"input_cost_per_token":0.3}"#,
+    r#"{"input_cost_per_token":0.1}"#,
+    None,
+    Decimal::new(80_001, 5),
+    "gpt-4o"
+)]
+#[case::registered_prices_reported(
+    "{}",
+    r#"{"input_cost_per_token":0.1}"#,
+    Some("gpt-4o-mini"),
+    Decimal::new(8_000_006, 7),
+    "gpt-4o-mini"
+)]
+#[case::registered_off_catalog(
+    "{}",
+    r#"{"key":"priced-base","input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
+    Some("priced-base"),
+    Decimal::ONE,
+    "priced-base"
+)]
+#[case::reported_off_catalog("{}", "{}", Some("not-a-catalog-model"), Decimal::new(3, 5), "gpt-4o")]
+fn request_rates_select_the_requested_model(
+    #[case] rates: &str,
+    #[case] registered: &str,
+    #[case] reported: Option<&str>,
+    #[case] expected: Decimal,
+    #[case] selected: &str,
+) {
+    let first = serde_json::from_str(
+        r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"}}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let (price, record) = stream_cost(
         &first,
         &reported_usage(&usage),
         &CatalogStore::bundled(),
-        (None, record, None),
+        Rates {
+            service_tier: None,
+            reported,
+            request: serde_json::from_str(rates).unwrap(),
+            registered: serde_json::from_str(registered).unwrap(),
+            tiers: None,
+        },
     )
     .unwrap();
     assert_eq!(price, expected);
+    assert!(matches!(record.get("key"), Some(Scalar::Text(key)) if key == selected));
 }
 
 #[test]
