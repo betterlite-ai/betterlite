@@ -1,6 +1,8 @@
 use crate::app::inference::failure_logging::FailureExit;
 use betterlite_logging::logging_state::LoggingState;
-use std::sync::{Arc, Mutex};
+use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -80,13 +82,22 @@ impl Drop for OpenStream {
     }
 }
 
+// The reader's metadata after the read polled under it, so a fallback adopted on a read that raised or ended still names the deployment
+#[derive(Default)]
+pub(crate) struct FirstRead(pub(crate) Mutex<Option<JsonObject>>);
+
 // Keep adopted fallback metadata separate from the body throughout the generator.
 pub(super) fn chunk_items(open: OpenStream, redactor: &Arc<Redactor>) -> ItemStream {
     stream::unfold(
         (open, Arc::clone(redactor)),
         |(mut current, redactor)| async move {
             let reader = current.reader.as_mut()?;
-            let failed = match reader.next_chunk().await {
+            let read = reader.next_chunk().await;
+            if let Some(first) = Context::current().get::<FirstRead>() {
+                let mut seen = first.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = Some(reader.hidden_params());
+            }
+            let failed = match read {
                 Ok(Some(Json::Object(mut body))) => {
                     let hidden = take_hidden_params(&mut body);
                     let chunk = StreamChunk {

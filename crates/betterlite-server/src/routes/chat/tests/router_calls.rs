@@ -609,6 +609,11 @@ async fn router_disconnect_after_headers_never_restarts_the_primary(
 
 fn assert_backup_stream(answer: &Answered) {
     assert!(answer.body.contains("streamed-hi"));
+    assert!(
+        answer.body.contains(r#""model":"backup""#),
+        "{}",
+        answer.body
+    );
     let headers = &answer.headers;
     for (name, value) in [
         ("x-litellm-model-id", "second"),
@@ -626,6 +631,82 @@ fn assert_backup_stream(answer: &Answered) {
             .contains("backup-model")
     );
     assert_eq!(header(headers, "llm_provider-x-primary"), None);
+}
+
+const BACKUP_FAILED: &str = "data: {\"error\":{\"message\":\"backup broke\",\"code\":500}}\n\n";
+
+// install_fallback adopts the backup before its first read, so the headers name it even when that read fails or ends
+#[rstest]
+#[case::error_first(BACKUP_FAILED)]
+#[case::empty("")]
+#[tokio::test]
+async fn router_adopted_backup_names_itself_when_its_first_read_fails_or_ends(
+    #[case] events: &str,
+) {
+    let primary = serve(DISCONNECT.to_vec(), Duration::ZERO).unwrap();
+    let backup = serve(
+        reply("200 OK", &[SSE_TYPE, ("x-backup", "yes")], events),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "model_list:\n{}{}router_settings: {{num_retries: 0, retry_after: 0, fallbacks: [{{primary: [backup]}}]}}\n",
+        deployment("primary", "first", &primary.address.to_string()),
+        deployment("backup", "second", &backup.address.to_string()),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = timeout(Duration::from_secs(3), ask(app, STREAMED))
+        .await
+        .unwrap();
+    let headers = &answer.headers;
+    assert_eq!(
+        header(headers, "x-litellm-model-id"),
+        Some("second"),
+        "{}",
+        answer.body
+    );
+    assert_eq!(header(headers, "llm_provider-x-backup"), Some("yes"));
+    assert_eq!(header(headers, "llm_provider-x-primary"), None);
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+}
+
+// each walk stamps the stream it returned, and the identity the stream adopted after that walk wins over the stamp
+#[tokio::test]
+async fn router_second_disconnect_names_the_third_deployment() {
+    let primary = serve(DISCONNECT.to_vec(), Duration::ZERO).unwrap();
+    let dropped = str::from_utf8(DISCONNECT)
+        .unwrap()
+        .replace("x-primary", "x-backup");
+    let backup = serve(dropped.into_bytes(), Duration::ZERO).unwrap();
+    let third = serve(
+        reply("200 OK", &[SSE_TYPE, ("x-third", "yes")], CHUNKS),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "model_list:\n{}{}{}router_settings: {{num_retries: 0, retry_after: 0, fallbacks: [{{primary: [backup]}}, {{backup: [third]}}]}}\n",
+        deployment("primary", "first", &primary.address.to_string()),
+        deployment("backup", "second", &backup.address.to_string()),
+        deployment("third", "last", &third.address.to_string()),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let answer = timeout(Duration::from_secs(3), ask(app, STREAMED))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(answer.body.contains("streamed-hi"), "{}", answer.body);
+    let headers = &answer.headers;
+    assert_eq!(header(headers, "x-litellm-model-id"), Some("last"));
+    assert_eq!(header(headers, "llm_provider-x-third"), Some("yes"));
+    assert_eq!(header(headers, "llm_provider-x-backup"), None);
+    assert_eq!(header(headers, "llm_provider-x-primary"), None);
+    assert!(
+        header(headers, "x-litellm-model-name")
+            .unwrap()
+            .contains("third-model")
+    );
+    third.finish().unwrap();
 }
 
 #[rstest]

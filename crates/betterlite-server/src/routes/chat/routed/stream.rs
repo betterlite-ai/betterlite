@@ -1,6 +1,6 @@
 use opentelemetry::{Context, context::FutureExt as _};
 use std::mem;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderValue};
@@ -19,6 +19,7 @@ use super::headers::routed_headers;
 use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::router_routing::completion::FirstRead;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::routes::chat::streaming::items::relay_failure;
 use crate::routes::chat::streaming::render::render_stream;
@@ -30,6 +31,8 @@ use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 const EVENT_STREAM: &str = "text/event-stream; charset=utf-8";
+const ADDITIONAL_HEADERS: &str = "additional_headers";
+const MODEL_GROUP: &str = "x-litellm-model-group";
 
 pub(super) async fn routed_answer(
     mut outcome: MessagesOutcome,
@@ -84,10 +87,14 @@ async fn refresh(outcome: &mut MessagesOutcome) -> Result<(), RoutedError> {
     };
     let rest = mem::replace(&mut source.items, stream::empty().boxed());
     let mut items = Box::pin(rest.peekable());
-    if let Some(Ok(StreamItem::Chunk(chunk))) = items.as_mut().peek().await
-        && !chunk.hidden.is_empty()
-    {
-        *hidden = transcode(&chunk.hidden)?;
+    let context = Context::current_with_value(FirstRead::default());
+    items.as_mut().peek().with_context(context.clone()).await;
+    let seen = context.get::<FirstRead>().and_then(|first| {
+        let mut slot = first.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.take()
+    });
+    if let Some(adopted) = seen {
+        *hidden = transcode(&adopted)?;
     }
     source.items = items;
     Ok(())
@@ -95,9 +102,8 @@ async fn refresh(outcome: &mut MessagesOutcome) -> Result<(), RoutedError> {
 
 fn routed_items(source: SharedSource, hidden: &JsonMap, group: Option<String>) -> RoutedItems {
     let mut metadata = decision_object(hidden);
-    if let (Some(name), Some(Json::Object(extra))) = (group, metadata.get_mut("additional_headers"))
-    {
-        extra.insert("x-litellm-model-group".to_owned(), Json::Text(name));
+    if let (Some(name), Some(Json::Object(extra))) = (group, metadata.get_mut(ADDITIONAL_HEADERS)) {
+        extra.insert(MODEL_GROUP.to_owned(), Json::Text(name));
     }
     RoutedItems(Mutex::new(Some(source.items)), metadata)
 }
@@ -142,7 +148,20 @@ pub(in crate::routes::chat) async fn event(
         Some(StreamItem::Bytes(bytes)) => Ok(bytes.to_vec()),
         Some(StreamItem::Text(text)) => Ok(text.into_bytes()),
         Some(StreamItem::Chunk(chunk)) => {
+            let group = match hidden.get(ADDITIONAL_HEADERS) {
+                Some(Json::Object(extra)) => extra.get(MODEL_GROUP).cloned(),
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+                ) => None,
+            };
             hidden.extend(chunk.hidden);
+            // an adopted chunk brings its own additional_headers, and the generator still reads the group the route stamped
+            if let (Some(name), Some(Json::Object(extra))) =
+                (group, hidden.get_mut(ADDITIONAL_HEADERS))
+            {
+                extra.entry(MODEL_GROUP.to_owned()).or_insert(name);
+            }
             serde_json::to_vec(&chunk.body).map_err(|error| relay_failure(&error))
         }
         None => Ok(b"[DONE]".to_vec()),

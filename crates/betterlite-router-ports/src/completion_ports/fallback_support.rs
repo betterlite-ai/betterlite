@@ -11,7 +11,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_plans::chains::ProviderNames;
-use betterlite_router::router_core::headers::Response;
+use betterlite_router::router_core::headers::{Response, ensure_additional_headers_dict};
 use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_sdk::call_setup::RequestMap;
@@ -22,6 +22,8 @@ use betterlite_sdk::router_completion::types::{
 use super::error_classes::{context, routing_error, timeout_error};
 use super::fallback_helpers::{Answer, AttemptKind};
 use super::retry_after::retry_after_seconds;
+
+const ADDITIONAL_HEADERS: &str = "additional_headers";
 
 pub(super) struct NameTables {
     catalog: Arc<ModelCatalog>,
@@ -133,9 +135,14 @@ impl RouterStream for Routed {
         self.0.close().await;
     }
 
+    // The walk's stamp under the stream's live identity: a mid-stream fallback the stream adopted since then names its own deployment
     fn hidden_params(&self) -> RequestMap {
-        let mut hidden = self.0.hidden_params();
-        hidden.extend(self.1.clone());
+        let live = self.0.hidden_params();
+        let mut headers = ensure_additional_headers_dict(&self.1);
+        headers.extend(ensure_additional_headers_dict(&live));
+        let mut hidden = self.1.clone();
+        hidden.extend(live);
+        hidden.insert(ADDITIONAL_HEADERS.to_owned(), Json::Object(headers));
         hidden
     }
 }
