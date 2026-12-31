@@ -68,6 +68,13 @@ impl BackendLauncher for NativeBackend {
         runner: Arc<dyn LifespanRunner>,
     ) -> BoxFuture<'_, Result<(), RunError>> {
         Box::pin(async move {
+            if let Some(threads) = plan.runtime_threads {
+                return Err(RunError::Failure {
+                    message: format!(
+                        "The native server does not support --granian_threads {threads}. Omit the flag and unset GRANIAN_RUNTIME_THREADS."
+                    ),
+                });
+            }
             let paint = supports_color(&inputs.lifecycle.environment);
             let output = &mut inputs.lifecycle.output;
             let starting = format!("LiteLLM Proxy: {}", plan.start_message);

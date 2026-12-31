@@ -9,4 +9,7 @@ deviations:
   - what: When --run_hypercorn has both TLS paths and --ciphers, the proxy warns once and uses the server's cipher suites.
     why: Hypercorn accepts OpenSSL cipher strings. The native rustls listener cannot apply them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L456-L463
+  - what: With --run_granian, an explicit --granian_threads or GRANIAN_RUNTIME_THREADS exits 1 before the lifespan starts.
+    why: The proxy starts its Tokio runtime before parsing the CLI. The native launcher cannot resize that runtime, so it reports the unsupported setting.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L505-L506
 kept_bugs: []

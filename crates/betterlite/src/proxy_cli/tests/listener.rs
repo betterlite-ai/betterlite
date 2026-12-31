@@ -169,16 +169,23 @@ fn hypercorn_needs_both_paths_and_ciphers_to_warn(#[case] args: &[&str]) {
 }
 
 #[rstest]
-#[case::jitter(&["--max_requests_before_restart", "2", "--max_requests_before_restart_jitter", "-1"], "--max_requests_before_restart_jitter")]
-#[case::gunicorn(&["--run_gunicorn", "--max_requests_before_restart", "-1"], "--max_requests_before_restart")]
-#[case::granian_partial_tls(&["--run_granian", "--ssl_keyfile_path", "key"], "Both --ssl_certfile_path and --ssl_keyfile_path")]
-fn invalid_listener_settings_stop_before_startup(#[case] args: &[&str], #[case] flag: &str) {
+#[case::jitter(&["--max_requests_before_restart", "2", "--max_requests_before_restart_jitter", "-1"], &[], "--max_requests_before_restart_jitter")]
+#[case::gunicorn(&["--run_gunicorn", "--max_requests_before_restart", "-1"], &[], "--max_requests_before_restart")]
+#[case::granian_partial_tls(&["--run_granian", "--ssl_keyfile_path", "key"], &[], "Both --ssl_certfile_path and --ssl_keyfile_path")]
+#[case::granian_threads(&["--run_granian", "--granian_threads", "2"], &[], "--granian_threads 2")]
+#[case::granian_threads_env(&["--run_granian"], &[("GRANIAN_RUNTIME_THREADS", "3")], "--granian_threads 3")]
+fn invalid_listener_settings_stop_before_startup(
+    #[case] args: &[&str],
+    #[case] env: &[(&str, &str)],
+    #[case] flag: &str,
+) {
     let recorder = Recorder::default();
     let mut parts = serving_parts(&recorder);
     parts.backends = Some(Arc::new(NativeBackend));
-    let outcome = run(args, &[], &parts);
+    let outcome = run(args, env, &parts);
     assert_eq!(outcome.code, ExitCode::FAILURE);
     assert!(outcome.stderr.contains(flag), "{}", outcome.stderr);
+    assert!(!outcome.output.contains("Starting server"));
     assert!(positions(&recorder.entries(), "lifespan ").is_none());
 }
 
