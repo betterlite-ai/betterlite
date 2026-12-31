@@ -235,9 +235,8 @@ async fn live_file_twin_id() {
     twin.litellm_params
         .insert("litellm_credential_name".to_owned(), name);
     let mut catalog = DeploymentCatalog::default();
-    for row in once(&twin).chain(&live.models).chain(once(&twin)) {
-        catalog.push(row.clone());
-    }
+    let rows = once(&twin).chain(&live.models).chain(once(&twin));
+    rows.for_each(|row| catalog.push(row.clone()));
     *router.catalog.write().unwrap() = Arc::new(catalog);
     let old = "gs://old-bucket/litellm-vertex-files/f?model=north";
     let (_, minted) = metadata(&routes, old).await;
