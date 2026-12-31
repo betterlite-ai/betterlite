@@ -23,7 +23,6 @@ use error::AzureProviderError;
 use futures_executor::block_on;
 use secrecy::SecretString;
 use serde::Deserialize;
-use std::sync::Arc;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
@@ -129,11 +128,10 @@ fn call_request(
     request: &OperationRequest,
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
-    let catalog = deployment.anthropic.as_ref().map(|runtime| Capabilities {
-        catalog: &runtime.catalog,
-        source: None,
-        index: Arc::default(),
-    });
+    let catalog = deployment
+        .anthropic
+        .as_ref()
+        .map(|runtime| Capabilities::live(&runtime.catalog_snapshot, &runtime.catalog_keys));
     match request.kind() {
         RequestKind::Chat(chat) => chat_call(chat, deployment, false, catalog),
         RequestKind::Stream(chat) => chat_call(chat, deployment, true, catalog),
