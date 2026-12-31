@@ -4,7 +4,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderValue, header};
+use axum::http::header::Entry;
+use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
@@ -150,8 +151,19 @@ pub(super) fn keyed_copy(
             headers.remove(name);
         }
     }
-    credential.set_sensitive(true);
-    headers.insert(header::AUTHORIZATION, credential);
+    let configured = custom.and_then(|name| HeaderName::from_bytes(name.as_bytes()).ok());
+    if let Some(name) = configured.as_ref()
+        && let Entry::Occupied(mut kept) = headers.entry(name)
+    {
+        for value in &mut kept {
+            value.set_sensitive(true);
+        }
+    }
+    // get_api_key_from_custom_header reads the caller's own header in place of the explicit key, so a configured Authorization stays as sent, absent included
+    if configured.as_ref() != Some(&header::AUTHORIZATION) {
+        credential.set_sensitive(true);
+        headers.insert(header::AUTHORIZATION, credential);
+    }
     let extensions = keyed.extensions_mut();
     extensions.remove::<AuthContext>();
     extensions.insert(Arc::clone(state));

@@ -143,7 +143,7 @@ async fn provider_files_and_batches_reach_the_native_routes(
     assert!(!text.contains(BAD_BASE_MESSAGE), "{text}");
 }
 
-// the provider relays read their endpoint as the one path parameter, so the methods the native routes lack on a files or batches path with an id of its own stay refused
+// these provider relays read their endpoint as the one path parameter, so the methods the native routes lack on a files or batches path with an id of its own stay refused
 #[rstest]
 #[case::file_patch(Method::PATCH, "/anthropic/v1/files/file-1")]
 #[case::file_post(Method::POST, "/cohere/v1/files/file-1")]
@@ -191,13 +191,19 @@ async fn openai_routes_sit_behind_the_key_auth() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+// a model group may be named like v1/files or v1/batches, so the methods the native routes refuse on those paths still reach the NIM route and its model group lookup
+#[rstest]
+#[case::infer(Method::POST, "/nvidia_nim/none/v1/infer")]
+#[case::file_group(Method::POST, "/nvidia_nim/v1/files/v1/infer")]
+#[case::batch_group(Method::POST, "/nvidia_nim/v1/batches/v1/infer")]
+#[case::batch_put(Method::PUT, "/nvidia_nim/v1/batches/v1/infer")]
+#[case::files_put(Method::PUT, "/nvidia_nim/v1/files")]
 #[tokio::test]
-async fn nvidia_route_rejects_a_path_with_no_model_group() {
-    let reply = send(
-        provider_app(),
-        keyed(Method::POST, "/nvidia_nim/none/v1/infer"),
-    )
-    .await;
+async fn nvidia_route_rejects_a_path_with_no_model_group(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let reply = send(provider_app(), keyed(method, path)).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let rejection: Rejection = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(rejection.detail.error, NIM_REJECTION);

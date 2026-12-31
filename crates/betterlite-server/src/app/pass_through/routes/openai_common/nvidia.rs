@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::extract::Request;
+use axum::Router;
+use axum::extract::{RawPathParams, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
+use axum::routing::any;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -12,11 +15,12 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject as ParamObject;
 use betterlite_server_passthrough::passthrough_nvidia_relay::{
-    ModelListPort, NvidiaDeployment, NvidiaRelayCall, NvidiaRelayPort, RequestBodyError,
-    RequestBodyPort,
+    ModelListPort, NvidiaDeployment, NvidiaRelayCall, NvidiaRelayPort, NvidiaRouteDeps,
+    RequestBodyError, RequestBodyPort, nvidia_nim_proxy_route,
 };
 use betterlite_server_passthrough::passthrough_vertex_live::LiveModelPort as _;
 
+use super::sockets::{decoded_endpoint, unauthenticated};
 use crate::app::pass_through::llm_pipeline::router_hop::RouterHop;
 use crate::app::pass_through::ports::live::LiveModelAdapter;
 use crate::first_byte_sse::{ProducedResponse, StreamedResponse};
@@ -32,6 +36,25 @@ use crate::request_form::{RequestFormBody, get_request_body};
 use crate::saml_entrypoints::error::internal_error;
 
 const UNREADABLE_BODY: &str = "the request body could not be read";
+
+// a model group may be named like v1/files, so a method the native files and batches routes refuse still reaches the NIM relay with the decoded endpoint
+pub fn nvidia_fallthrough(deps: Arc<NvidiaRouteDeps>) -> Router {
+    Router::new()
+        .route("/nvidia_nim/{*endpoint}", any(nvidia_endpoint))
+        .with_state(deps)
+}
+
+async fn nvidia_endpoint(
+    State(deps): State<Arc<NvidiaRouteDeps>>,
+    _params: RawPathParams,
+    request: Request,
+) -> Response {
+    let endpoint = decoded_endpoint(&request, &["/nvidia_nim/"]);
+    match request.extensions().get::<UserAPIKeyAuth>().cloned() {
+        Some(key) => nvidia_nim_proxy_route(&endpoint, request, &key, &deps).await,
+        None => unauthenticated(),
+    }
+}
 
 // llm_router.get_model_list(), read from the live router views on every call so a database sync's new deployments show
 pub struct NimModels {

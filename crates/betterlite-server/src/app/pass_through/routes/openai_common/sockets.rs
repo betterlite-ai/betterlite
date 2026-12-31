@@ -40,14 +40,9 @@ const BUT_READS: MethodFilter = MethodFilter::POST
     .or(MethodFilter::PATCH);
 // GET and DELETE on these names reach LiteLLM's /v1/responses/{response_id} routes, and here the native static path answers them
 const WRITES: MethodFilter = MethodFilter::PUT.or(MethodFilter::PATCH);
-const BUT_READ_OR_WRITE: MethodFilter = MethodFilter::PUT
-    .or(MethodFilter::DELETE)
-    .or(MethodFilter::PATCH);
 
-// FastAPI tries the native /openai routes before /openai/{endpoint:path} and falls through on a method mismatch, while axum picks the path first, so each native path takes the methods its handler lacks; the files and batches templates match native::native_paths
-const NATIVE_PATHS: [(&str, MethodFilter); 16] = [
-    ("/openai/v1/files/{*openai_file}", BUT_READS),
-    ("/openai/v1/batches/{*openai_batch}", BUT_READ_OR_WRITE),
+// FastAPI tries the native /openai routes before /openai/{endpoint:path} and falls through on a method mismatch, while axum picks the path first, so each native path takes the methods its handler lacks
+const NATIVE_PATHS: [(&str, MethodFilter); 14] = [
     ("/openai/v1/responses", BUT_POST),
     ("/openai/v1/responses/{response_id}", BUT_READS),
     ("/openai/v1/responses/{response_id}/input_items", BUT_GET),
@@ -82,7 +77,17 @@ pub fn socket_router(deps: Arc<SocketRoutes>) -> Router {
     router.with_state(deps)
 }
 
-// an upgrade or a batch POST the native routes refuse on an /openai files or batches path, which carries a parameter of its own
+// the tail after the route's prefix, decoded the way FastAPI's {endpoint:path} gives it
+pub(super) fn decoded_endpoint(request: &Request, prefixes: &[&str]) -> String {
+    let path = request.uri().path();
+    let tail = prefixes
+        .iter()
+        .find_map(|prefix| path.strip_prefix(prefix))
+        .unwrap_or_default();
+    percent_decode_str(tail).decode_utf8_lossy().into_owned()
+}
+
+// an upgrade or a method the native routes refuse on an /openai files or batches path, which carries a parameter of its own
 pub fn openai_fallthrough(deps: Arc<SocketRoutes>) -> Router {
     Router::new()
         .route("/openai/{*endpoint}", any(openai_endpoint))
@@ -95,12 +100,7 @@ async fn openai_endpoint(
     _params: RawPathParams,
     request: Request,
 ) -> Response {
-    let path = request.uri().path();
-    let tail = path
-        .strip_prefix("/openai_passthrough/")
-        .or_else(|| path.strip_prefix("/openai/"))
-        .unwrap_or_default();
-    let endpoint = percent_decode_str(tail).decode_utf8_lossy().into_owned();
+    let endpoint = decoded_endpoint(&request, &["/openai_passthrough/", "/openai/"]);
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return unauthenticated();
     };
@@ -166,7 +166,7 @@ impl ModelSocketAuth for ServedKey {
     }
 }
 
-fn unauthenticated() -> Response {
+pub(super) fn unauthenticated() -> Response {
     json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         MISSING_AUTHENTICATION,

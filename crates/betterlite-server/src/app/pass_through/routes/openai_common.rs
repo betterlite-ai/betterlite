@@ -19,7 +19,8 @@ use betterlite_server_passthrough::passthrough_openai_routes::router::openai_rou
 
 use self::deps::{common_deps, nvidia_deps, openai_deps, socket_routes};
 use self::guards::{bounded_intake, end_intake, public_identity, refuse_head};
-use self::native::{GEMINI, NativeRoutes, PREFIXES, native_methods, other_methods};
+use self::native::{Fallthroughs, gemini_others, native_methods, other_methods};
+use self::nvidia::nvidia_fallthrough;
 use self::sockets::{openai_fallthrough, socket_router};
 use super::deps::PassThroughState;
 use crate::routes::key_auth::with_key_auth;
@@ -27,11 +28,11 @@ use crate::routes::key_auth::with_key_auth;
 // the native files and batches routes sit in the key auth stack mount feeds, so only the methods they serve are mounted here
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
     let common = Arc::new(common_deps(ps));
-    let routes = NativeRoutes {
-        native: Arc::new(router.clone()),
+    let fallthroughs = Fallthroughs {
         openai: Arc::new(openai_fallthrough(Arc::new(socket_routes(ps, common)))),
+        nvidia: Arc::new(nvidia_fallthrough(Arc::new(nvidia_deps(ps)))),
     };
-    let native = native_methods(routes)
+    let native = native_methods(&Arc::new(router.clone()), &fallthroughs)
         .route_layer(from_fn_with_state(
             Arc::clone(&ps.routes.server),
             public_identity,
@@ -44,12 +45,16 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
 pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
     let common = Arc::new(common_deps(ps));
     let sockets = Arc::new(socket_routes(ps, Arc::clone(&common)));
+    let nvidia = Arc::new(nvidia_deps(ps));
+    let fallthroughs = Fallthroughs {
+        openai: Arc::new(openai_fallthrough(Arc::clone(&sockets))),
+        nvidia: Arc::new(nvidia_fallthrough(Arc::clone(&nvidia))),
+    };
     let relays = common_routes_router(Arc::clone(&common))
         .merge(openai_router(openai_deps(ps, &common)))
-        .merge(nvidia_nim_router(Arc::new(nvidia_deps(ps))));
-    let keyed = relays
-        .clone()
-        .merge(other_methods(&PREFIXES, Arc::new(relays)))
+        .merge(nvidia_nim_router(nvidia));
+    let keyed = other_methods(&Arc::new(relays.clone()), &fallthroughs)
+        .merge(relays)
         .merge(socket_router(sockets))
         .route_layer(from_fn(end_intake))
         .route_layer(from_fn_with_state(
@@ -62,7 +67,7 @@ pub fn mount_public(router: Router, ps: &PassThroughState) -> Router {
     let relay = gemini_router(common);
     let gemini = relay
         .clone()
-        .merge(other_methods(&GEMINI, Arc::new(relay)))
+        .merge(gemini_others(Arc::new(relay)))
         .route_layer(from_fn(bounded_intake))
         .route_layer(from_fn(refuse_head));
     router.merge(bounded).merge(gemini)

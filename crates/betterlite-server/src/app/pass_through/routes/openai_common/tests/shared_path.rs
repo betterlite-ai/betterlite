@@ -26,7 +26,7 @@ use rstest::rstest;
 
 use super::super::deps::{common_deps, openai_deps};
 use super::super::factory::FactoryRoutes;
-use super::super::native::{NativeRoutes, PREFIXES, native_methods, other_methods};
+use super::super::native::{Fallthroughs, native_methods, other_methods};
 use super::super::sockets::{ServedKey, SocketRoutes, openai_fallthrough, socket_router};
 use super::{RecordingRoutes, built, error_message, master_state, send};
 use crate::app::pass_through::routes::deps::PassThroughState;
@@ -279,13 +279,14 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
     let sockets = shared_routes(serve, recorded);
     let openai = openai_fallthrough(Arc::clone(&sockets));
     let relays = common_routes_router(Arc::clone(&sockets.common)).merge(openai.clone());
-    native_methods(NativeRoutes {
-        native: Arc::new(echo_router()),
+    let fallthroughs = Fallthroughs {
         openai: Arc::new(openai),
-    })
-    .merge(relays.clone())
-    .merge(other_methods(&PREFIXES, Arc::new(relays)))
-    .merge(socket_router(sockets))
+        nvidia: Arc::new(Router::new()),
+    };
+    native_methods(&Arc::new(echo_router()), &fallthroughs)
+        .merge(other_methods(&Arc::new(relays.clone()), &fallthroughs))
+        .merge(relays)
+        .merge(socket_router(sockets))
 }
 
 #[rstest]
@@ -319,6 +320,8 @@ fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> R
 )]
 #[case::batch_read(Method::GET, "/openai/v1/batches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "openai_batch": "batch-1", "provider": "openai"}"#)]
 #[case::batch_cancel(Method::POST, "/anthropic/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"anthropic_batch": "batch-1/cancel", "batch_id": "batch-1/cancel", "provider": "anthropic"}"#)]
+#[case::encoded_cancel(Method::POST, "/openai/v1/batches/batch-1/cance%6C", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "openai_batch": "batch-1/cancel", "provider": "openai"}"#)]
+#[case::encoded_file(Method::DELETE, "/openai/v1/files/file%2D1", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1", "provider": "openai", "rest": "file-1"}"#)]
 #[case::openai_cancel(Method::POST, "/openai/v1/batches/batch-1/cancel", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1/cancel", "openai_batch": "batch-1/cancel", "provider": "openai"}"#)]
 #[case::openai_batch_create(
     Method::POST,

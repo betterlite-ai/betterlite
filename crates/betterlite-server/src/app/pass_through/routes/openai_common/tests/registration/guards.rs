@@ -38,6 +38,7 @@ const PUBLIC_MODELS: &str = "  public_routes:\n    - /openai_passthrough/v1/mode
 const PUBLIC_FILES: &str = "  public_routes:\n    - /openai/v1/files\n";
 const ALLOWED_IPS: &str = "  allowed_ips: [10.0.0.1]\n  use_x_forwarded_for: true\n";
 const CUSTOM_HEADER: &str = "  litellm_key_header_name: x-litellm-api-key\n";
+const AUTHORIZATION_HEADER: &str = "  litellm_key_header_name: Authorization\n";
 const UPGRADE: [(&str, &str); 2] = [("connection", "upgrade"), ("upgrade", "websocket")];
 
 #[derive(Deserialize)]
@@ -361,12 +362,18 @@ async fn the_gemini_key_check_refuses_a_key_that_is_no_header_value() {
     assert_eq!(checked.unwrap_err().status(), StatusCode::UNAUTHORIZED);
 }
 
-// user_api_key_auth reads litellm_key_header_name from the request before the explicit key, so a Gemini caller may send the proxy key there
+// user_api_key_auth reads litellm_key_header_name from the request before the explicit key, so a Gemini caller may send the proxy key there and needs no query key
+#[rstest]
+#[case::litellm_header(CUSTOM_HEADER, "x-litellm-api-key")]
+#[case::authorization(AUTHORIZATION_HEADER, "authorization")]
 #[tokio::test]
-async fn gemini_authenticates_the_configured_key_header() {
-    let state = master_state(CUSTOM_HEADER, &[("GEMINI_API_BASE", BAD_BASE)]);
+async fn gemini_authenticates_the_configured_key_header(
+    #[case] settings: &str,
+    #[case] name: &str,
+) {
+    let state = master_state(settings, &[("GEMINI_API_BASE", BAD_BASE)]);
     let value = format!("Bearer {MASTER_KEY}");
-    let headers = [("x-litellm-api-key", value.as_str())];
+    let headers = [(name, value.as_str())];
     let request = built(Method::GET, "/gemini/v1beta/models", &headers);
     let reply = send(router(state, Router::new(), Router::new()), request).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -398,4 +405,22 @@ fn the_key_check_copy_keeps_only_the_configured_key_header(
     assert!(headers[AUTHORIZATION].is_sensitive());
     let printed = format!("{headers:?}");
     assert!(!printed.contains("sk-gemini-secret"), "{printed}");
+    assert!(!printed.contains("sk-custom"), "{printed}");
+}
+
+// with Authorization as the configured key header the caller's own Authorization is the key user_api_key_auth reads, so the copy keeps it as sent or absent
+#[rstest]
+#[case::sent(&[("authorization", "Bearer sk-caller")], Some("Bearer sk-caller"))]
+#[case::absent(&[], None)]
+fn a_configured_authorization_header_stays_as_sent(
+    #[case] sent: &[(&str, &str)],
+    #[case] kept: Option<&str>,
+) {
+    let state = master_state(AUTHORIZATION_HEADER, &[]);
+    let original = built(Method::GET, "/gemini/v1beta/models", sent);
+    let credential = HeaderValue::from_static("Bearer sk-gemini-secret");
+    let keyed = keyed_copy(&state, original, credential);
+    let found = keyed.headers().get(AUTHORIZATION);
+    assert_eq!(found.map(|value| value.to_str().unwrap()), kept);
+    assert!(found.is_none_or(HeaderValue::is_sensitive));
 }
