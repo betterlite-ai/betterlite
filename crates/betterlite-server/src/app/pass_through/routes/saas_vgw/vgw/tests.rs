@@ -359,6 +359,7 @@ async fn registration_native_file_content_keeps_the_whole_id() {
 #[case::encoded_collection_update("PUT", "%62atches")]
 #[case::empty_file_update("PUT", "files/")]
 #[case::empty_batch_delete("DELETE", "batches/")]
+#[case::encoded_collection_create("POST", "%62atches")]
 #[tokio::test]
 async fn registration_other_operations_still_pass_through(
     #[case] method: &str,
