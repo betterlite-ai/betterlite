@@ -1,5 +1,6 @@
 mod list;
 mod stream;
+mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 

@@ -7,6 +7,7 @@ use betterlite_error::openai::{OpenaiSdkBody, sdk_body};
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::router_core::no_deployment::NoDeploymentType;
 use betterlite_sdk::router_completion::types::RouterError;
 use serde::Serialize;
 
@@ -58,7 +59,25 @@ enum ClassFields<'error> {
     },
 }
 
+// RouterRateLimitError is a ValueError, so vars() holds only what its __init__ sets
+#[derive(Serialize)]
+struct CooledItem<'error> {
+    cooldown_time: f64,
+    all_deployments_in_cooldown: bool,
+    #[serde(rename = "type")]
+    kind: &'error str,
+}
+
 pub(super) fn failed_item(error: &RouterError) -> Result<JsonMap, serde_json::Error> {
+    if let Some(facts) = &error.no_deployment {
+        let item = CooledItem {
+            cooldown_time: facts.cooldown_time,
+            all_deployments_in_cooldown: facts.error_type
+                == NoDeploymentType::AllInCooldown.wire_name(),
+            kind: &facts.error_type,
+        };
+        return serde_json::from_value(serde_json::to_value(item)?);
+    }
     let class = &error.class;
     let metadata = class.metadata();
     let message = class_message(class);

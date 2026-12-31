@@ -73,7 +73,7 @@ pub async fn with_retries(
 // LiteLLM's wrapper sets every exception's timeout to the call's kwargs timeout, which a router attempt reaches without the SDK wrapper
 pub(super) async fn stamped<F>(timeout: Option<Json>, attempt: F) -> Result<CallOutcome, CallError>
 where
-    F: Future<Output = Result<CallOutcome, CallError>>,
+    F: Future<Output = Result<CallOutcome, CallError>> + Send,
 {
     let attempted = timeout.filter(|value| !matches!(value, Json::Null));
     attempt.await.map_err(|mut error| {

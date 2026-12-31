@@ -183,7 +183,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         let timeout = request.get("timeout").cloned();
-        retry::stamped(timeout, self.answer(request, logging)).await
+        retry::stamped(timeout, Box::pin(self.answer(request, logging))).await
     }
     async fn retry(
         &self,
@@ -192,7 +192,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
     ) -> Result<CallOutcome, CallError> {
         let timeout = request.get("timeout").cloned();
         let retried = retry::with_retries(&self.inner, request, logging, self.inner.sleeper);
-        retry::stamped(timeout, retried).await
+        retry::stamped(timeout, Box::pin(retried)).await
     }
 }
 fn is_text_completion_body(json: &Json) -> bool {

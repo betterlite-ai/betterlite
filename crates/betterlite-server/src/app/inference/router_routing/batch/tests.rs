@@ -32,6 +32,7 @@ use super::failed::failed_item;
 use super::{RouterBatch, stamp_group};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::cooldown_selection::cool;
 use crate::messages_call::batch::{BatchAnswer, BatchAnswers, BatchRouting as _};
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -51,7 +52,7 @@ fn two_groups(upstream: SocketAddr) -> Arc<ServerState> {
     ))
 }
 
-fn unreachable_groups() -> Arc<ServerState> {
+pub(crate) fn unreachable_groups() -> Arc<ServerState> {
     two_groups(SocketAddr::from(([127, 0, 0, 1], 9)))
 }
 
@@ -205,6 +206,49 @@ async fn a_list_call_answers_in_model_order_with_a_failed_object_for_an_unknown_
         "{}",
         sent.body
     );
+}
+
+// RouterRateLimitError is a ValueError, so a cooling group's slot holds only the attributes its __init__ set
+#[tokio::test]
+async fn a_list_call_answers_the_cooldown_attributes_for_a_group_whose_deployments_all_cool() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, ANSWER), Duration::ZERO).unwrap();
+    let state = two_groups(upstream.address);
+    cool(&state, "alpha-one", 9.0_f64).await;
+    let models = vec!["alpha".to_owned(), "beta".to_owned()];
+    let answers = batch_over(&state)
+        .batch_completion(models, data(None, HELLO))
+        .await
+        .unwrap();
+    let BatchAnswers::Single(items) = answers else {
+        panic!("one message list answers one item per model");
+    };
+    let [cooled, answered] = items.as_slice() else {
+        panic!("two models answer two items, got {}", items.len());
+    };
+    let BatchAnswer::Failed(fields) = cooled else {
+        panic!("the cooling group keeps its failure in its slot");
+    };
+    assert_eq!(
+        fields.get("type"),
+        Some(&JsonValue::from("all_deployments_in_cooldown"))
+    );
+    assert_eq!(
+        fields.get("all_deployments_in_cooldown"),
+        Some(&JsonValue::Bool(true))
+    );
+    let cooldown = fields.get("cooldown_time").and_then(JsonValue::as_f64);
+    assert!(
+        cooldown.is_some_and(|seconds| seconds > 0.0_f64 && seconds <= 9.0_f64),
+        "{fields:?}"
+    );
+    // a ValueError has no status_code, message or body
+    assert!(fields.get("status_code").is_none(), "{fields:?}");
+    assert!(fields.get("message").is_none(), "{fields:?}");
+    assert_eq!(
+        answered_message(answered).get("id"),
+        Some(&JsonValue::from("chatcmpl-oracle"))
+    );
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]

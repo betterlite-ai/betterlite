@@ -5,6 +5,7 @@ config: |
       litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}
   router_settings:
     num_retries: 0
+    timeout: 7.5
 env: {}
 request:
   method: POST
