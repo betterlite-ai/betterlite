@@ -152,25 +152,34 @@ fn text_chunks(fields: &RequestMap) -> Vec<StreamChunk> {
 }
 
 #[rstest]
-#[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false)]
-#[case::large_error(invalid_text(0x0010_0001), true)]
+#[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false, None)]
+#[case::large_error(invalid_text(0x0010_0001), false, Some(400))]
+#[case::async_error(invalid_text(0), true, Some(400))]
+#[case::async_limit(invalid_text(0x0010_0000), true, Some(400))]
+#[case::async_large(invalid_text(0x0010_0001), true, Some(500))]
 #[tokio::test]
-async fn endpoint_direct_text_stream(#[case] server: Serving, #[case] invalid: bool) {
+async fn endpoint_direct_text_stream(
+    #[case] server: Serving,
+    #[case] asynchronous: bool,
+    #[case] failed: Option<u16>,
+) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let args = format!(
-        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
+        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true,"acompletion":{asynchronous}}},"settings":{{"openai_key":"sk-test"}}}}"#,
         server.address
     );
     let request = serde_json::from_str(&args).unwrap();
-    let answer = direct_text(&session, request).await;
+    let answer = direct_text(&session, request).await.unwrap();
+    let (chunks, error) = collect_direct(&session, answer).await;
     let upstream = server.finish().unwrap();
-    if invalid {
-        assert!(matches!(answer, Err(error) if error.0.metadata().status_code == 400));
+    if failed.is_some() {
+        assert!(chunks.is_empty());
+        let failure = error.unwrap();
+        assert_eq!(failure.status_code, failed);
+        let sdk = asynchronous && failed == Some(400);
+        assert_eq!(failure.sdk_body.is_some(), sdk);
         return;
     }
-    let TextAnswer::Chunks { chunks } = answer.unwrap() else {
-        panic!("direct stream returned a buffered answer");
-    };
     let last = arguments(chunks.last().unwrap());
     assert!(!last.contains_key("usage"));
     assert!(upstream.head.contains("Bearer sk-test"));
@@ -775,7 +784,7 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
         assert_eq!(runtime.block_on(stream.next_chunk()).unwrap(), None);
         failed
     } else {
-        failure(name, args)
+        return blocking_open_error(args);
     };
     super::NativeErrorPayload::from_generic_error(&error)
 }
