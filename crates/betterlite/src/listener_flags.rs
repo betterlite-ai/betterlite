@@ -1,5 +1,5 @@
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use betterlite_server::server::listener::{ListenerOptions, RequestLimit, TlsFiles};
 use betterlite_server_ops::worker_options::Backend;
@@ -41,8 +41,8 @@ pub fn listener_options(flags: &ListenerFlags) -> Result<ListenerOptions, Listen
         .as_ref()
         .zip(flags.ssl_keyfile_path.as_ref())
         .map(|(certfile, keyfile)| TlsFiles {
-            certfile: certfile.clone(),
-            keyfile: keyfile.clone(),
+            certfile: tls_path(certfile, flags.launcher),
+            keyfile: tls_path(keyfile, flags.launcher),
         });
     Ok(ListenerOptions {
         keep_alive_seconds,
@@ -76,4 +76,46 @@ fn request_limit(flags: &ListenerFlags) -> Result<Option<RequestLimit>, Listener
     })?;
     // Gunicorn validates jitter even when an explicit zero disables recycling.
     Ok((!gunicorn || limit != 0).then_some(RequestLimit { limit, jitter }))
+}
+
+fn tls_path(path: &Path, launcher: Option<Backend>) -> PathBuf {
+    match launcher {
+        None | Some(Backend::Hypercorn) => path.to_path_buf(),
+        Some(Backend::Gunicorn) => {
+            let Some(name) = path.to_str() else {
+                return path.to_path_buf();
+            };
+            // Gunicorn's str.strip also treats Python's four ASCII separators as whitespace.
+            PathBuf::from(
+                name.trim_matches(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}')
+                }),
+            )
+        }
+        Some(Backend::Granian) => granian_path(path),
+    }
+}
+
+fn granian_path(path: &Path) -> PathBuf {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            // pathlib preserves exactly two leading slashes on POSIX.
+            Component::RootDir if bytes.starts_with(b"//") && !bytes.starts_with(b"///") => {
+                normalized.push("//");
+            }
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::ParentDir
+            | Component::Normal(_) => {
+                normalized.push(part.as_os_str());
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        normalized.push(".");
+    }
+    normalized
 }

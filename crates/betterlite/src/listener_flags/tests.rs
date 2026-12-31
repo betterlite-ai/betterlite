@@ -123,6 +123,31 @@ fn granian(#[case] args: &[&str], #[case] tls: Option<TlsFiles>) {
 }
 
 #[rstest]
+#[case::uvicorn(&[], [" cert.pem ", "./key.pem/"], [" cert.pem ", "./key.pem/"])]
+#[case::hypercorn(&["--run_hypercorn"], [" cert.pem ", "./key.pem/"], [" cert.pem ", "./key.pem/"])]
+#[case::gunicorn(&["--run_gunicorn"], [" cert.pem ", "\tkey file.pem\u{a0}"], ["cert.pem", "key file.pem"])]
+#[case::gunicorn_separators(&["--run_gunicorn"], ["\u{1c}cert.pem\u{1f}", " ./key.pem/ "], ["cert.pem", "./key.pem/"])]
+#[case::granian(&["--run_granian"], ["./cert.pem/", "dir//./key.pem///"], ["cert.pem", "dir/key.pem"])]
+#[case::granian_parent(&["--run_granian"], ["link/../cert.pem", " key.pem "], ["link/../cert.pem", " key.pem "])]
+#[case::granian_roots(&["--run_granian"], ["//host//cert.pem/", "///key.pem/"], ["//host/cert.pem", "/key.pem"])]
+#[case::granian_dot(&["--run_granian"], ["./.", "/key.pem"], [".", "/key.pem"])]
+fn tls_paths_match_the_launcher(
+    #[case] args: &[&str],
+    #[case] paths: [&str; 2],
+    #[case] expected_paths: [&str; 2],
+) {
+    let [cert, key] = paths;
+    let options = ["--ssl_certfile_path", cert, "--ssl_keyfile_path", key];
+    let parsed = flags(&[args, &options].concat());
+    let tls = listener_options(&parsed).unwrap().tls.unwrap();
+    // Path equality hides trailing separators that change how the server opens a file.
+    assert_eq!(
+        [tls.certfile.to_str(), tls.keyfile.to_str()],
+        expected_paths.map(Some)
+    );
+}
+
+#[rstest]
 #[case::uvicorn(&["--max_requests_before_restart", "0", "--max_requests_before_restart_jitter", "-1"],
     ListenerFlagsError::NegativeJitter { value: -1 }, "--max_requests_before_restart_jitter")]
 #[case::gunicorn_limit(&["--run_gunicorn", "--max_requests_before_restart", "-1"],
