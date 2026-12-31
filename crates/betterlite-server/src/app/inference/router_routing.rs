@@ -1,5 +1,6 @@
 pub mod failure;
 pub(crate) mod realtime;
+mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -14,19 +15,17 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
-use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use tokio::task::JoinError;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
+use self::target::RouterTarget;
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::error::RouterCallsError;
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -34,46 +33,42 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
-use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 8] = [
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+    ("arealtime_calls", "arealtime_calls"),
+    (
+        "acreate_realtime_client_secret",
+        "acreate_realtime_client_secret",
+    ),
+    (
+        "acreate_realtime_transcription_session",
+        "acreate_realtime_transcription_session",
+    ),
+];
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
+}
+
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
-    backend: Backend,
-}
-
-enum Backend {
-    Generic(Arc<RouterGeneric>),
-    Realtime(Arc<RouterCallTypes>),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RequestCallsError {
-    #[error(transparent)]
-    Build(#[from] RouterCallsError),
-    #[error("router initialization failed: {0}")]
-    Worker(#[from] JoinError),
-}
-
-// Standalone routes may lack the startup bundle, whose TLS clients read certificate files.
-pub(crate) async fn request_calls(
-    state: &Arc<ServerState>,
-) -> Result<RouterCalls, RequestCallsError> {
-    if let Some(calls) = state.shared.router_calls.get() {
-        return Ok(calls.clone());
-    }
-    let server = Arc::clone(state);
-    let worker = state
-        .shared
-        .http
-        .tracker
-        .spawn_blocking(move || router_calls(&server));
-    worker.await?.map_err(RequestCallsError::Build)
+    target: RouterTarget,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -86,7 +81,30 @@ pub fn router_routing(
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        backend: Backend::Generic(generic),
+        target: RouterTarget::Generic(generic),
+    })
+}
+
+// router_routing over all of a router's calls: a route type the call type table owns goes there, any other to the generic call
+#[must_use]
+pub fn calls_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
     })
 }
 
@@ -181,24 +199,8 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = match &self.backend {
-            Backend::Realtime(table) => {
-                let call = GenericRequest {
-                    call_type: self.route_type.to_owned(),
-                    args: request,
-                    logging: scope.logging,
-                    caller: scope.caller,
-                };
-                Box::pin(table.call_with(call)).await
-            }
-            Backend::Generic(generic) => {
-                generic
-                    .dispatch_generic_call_type(self.route_type, request, &scope)
-                    .await
-            }
-        }
-        .map_err(generic_failure)?;
-        routed(outcome)
+        let outcome = self.dispatch(request, &scope).await;
+        routed(outcome.map_err(generic_failure)?)
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
@@ -213,7 +215,7 @@ impl MessagesRouting for RouterRouting {
 }
 
 // What the router's callable returned, in the shape the messages steps answer
-fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
             let hidden = take_hidden_params(&mut fields);

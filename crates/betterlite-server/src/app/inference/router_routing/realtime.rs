@@ -15,9 +15,10 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
+use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
-use super::{Backend, RouterRouting, request_calls, routed};
+use super::{calls_routing, routed};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
@@ -25,12 +26,37 @@ use crate::api::llm_api_exception::{
 use crate::api::realtime_routes::{RealtimeFailure, UpstreamAnswer};
 use crate::api::realtime_secret_routes::call::logging_state;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::realtime_executors::Reply;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::route_read_through::route_with_read_through;
-use crate::router_views::RouterViews;
 use crate::state::ServerState;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RequestCallsError {
+    #[error(transparent)]
+    Build(#[from] RouterCallsError),
+    #[error("router initialization failed: {0}")]
+    Worker(#[from] JoinError),
+}
+
+// Standalone routes may lack the startup bundle, whose TLS clients read certificate files.
+pub(crate) async fn request_calls(
+    state: &Arc<ServerState>,
+) -> Result<RouterCalls, RequestCallsError> {
+    if let Some(calls) = state.shared.router_calls.get() {
+        return Ok(calls.clone());
+    }
+    let server = Arc::clone(state);
+    let worker = state
+        .shared
+        .http
+        .tracker
+        .spawn_blocking(move || router_calls(&server));
+    worker.await?.map_err(RequestCallsError::Build)
+}
 
 struct Direct {
     route_type: &'static str,
@@ -66,8 +92,8 @@ async fn steps(
     let calls = request_calls(state)
         .await
         .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-    let table = calls.call_types;
-    let executor = table
+    let executor = calls
+        .call_types
         .executors
         .executor(route_type)
         .map_err(generic_failure)?;
@@ -75,15 +101,7 @@ async fn steps(
         .shared
         .router_views
         .current()
-        .map(|_| -> Arc<dyn MessagesRouting> {
-            Arc::new(RouterRouting {
-                route_type,
-                views: RouterViews {
-                    handle: Arc::clone(&state.shared.router),
-                },
-                backend: Backend::Realtime(table),
-            })
-        });
+        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), &calls));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             route_type,
