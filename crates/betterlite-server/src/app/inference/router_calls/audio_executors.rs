@@ -100,7 +100,7 @@ impl GenericCallExecutor for AudioExecutor {
             .ok_or_else(|| plain_error("the audio server stopped"))?;
         let (deployment, shared_base) = self.resolve(&mut request)?;
         let provider = ProviderCall {
-            index: startup_index(&state, &deployment, &request),
+            index: startup_index(&state, &deployment.model_id, &request.args),
             shared_base,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
@@ -148,9 +148,13 @@ impl AudioExecutor {
             }
         }
         // ChatTarget already qualifies custom providers once, even on a bare deployment model.
-        if let Backend::Unsupported { model } = &deployment.provider {
+        let vertex = matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta");
+        if request.call_type == SPEECH
+            && (vertex || Provider::slug(&deployment) == "mistral")
+            && let Backend::Unsupported { model } = &deployment.provider
+        {
             deployment.litellm_model.clone_from(model);
-            if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
+            if vertex {
                 let mut pins = VertexPins::default();
                 pins.deployments.push(PinParams(args.clone()));
                 apply_pins(slice::from_mut(&mut deployment), &pins);
@@ -167,7 +171,10 @@ impl AudioExecutor {
     ) -> Result<Answer, GenericError> {
         let lookup =
             |field: &str| text_field(&request.args, field).and_then(|id| self.handoff.get(id));
-        let failed = |error| failure(error, provider.headers.get(), &deployment.provider);
+        let openai = text_field(&request.args, "custom_llm_provider")
+            .is_none_or(|name| matches!(name, "" | "openai"));
+        let source = openai.then_some(&deployment.provider);
+        let failed = |error| failure(error, provider.headers.get(), source);
         match request.call_type.as_str() {
             SPEECH => {
                 let media = lookup(MEDIA_KEY).filter(|slot| slot.upload.is_none());
@@ -181,9 +188,8 @@ impl AudioExecutor {
                 if input.api_key.is_some() {
                     deployment.api_key.clone_from(&input.api_key);
                 }
-                let served = Box::pin(provider.speech(&deployment, input))
-                    .await
-                    .map_err(failed)?;
+                let speech = provider.speech(&deployment, input);
+                let served = Box::pin(speech).await.map_err(failed)?;
                 let headers = provider.headers.get().cloned();
                 Ok(Answer::Speech(served, headers, media))
             }
@@ -197,9 +203,8 @@ impl AudioExecutor {
                     data: &data,
                     upload,
                 };
-                let served = Box::pin(provider.transcription(&deployment, call))
-                    .await
-                    .map_err(failed)?;
+                let transcribe = provider.transcription(&deployment, call);
+                let served = Box::pin(transcribe).await.map_err(failed)?;
                 Ok(Answer::Transcript(Box::new(served), slot))
             }
             other => Err(GenericError::UnknownCallType(other.to_owned())),
@@ -208,20 +213,14 @@ impl AudioExecutor {
 }
 
 // ChatTarget honors the router's startup slot even when several rows share a model id.
-fn startup_index(
-    state: &ServerState,
-    deployment: &ChatDeployment,
-    request: &GenericRequest,
-) -> Option<usize> {
+fn startup_index(state: &ServerState, id: &str, args: &RequestMap) -> Option<usize> {
     let rows = &state.executor.deployments;
-    let Some(marker) = request.args.get("_betterlite_startup_index") else {
-        return rows
-            .iter()
-            .position(|row| row.model_id == deployment.model_id);
+    let Some(marker) = args.get("_betterlite_startup_index") else {
+        return rows.iter().position(|row| row.model_id == id);
     };
     let Json::Number(slot) = marker else {
         return None;
     };
     let index = usize::try_from(slot.as_u64()?).ok()?;
-    (rows.get(index)?.model_id == deployment.model_id).then_some(index)
+    (rows.get(index)?.model_id == id).then_some(index)
 }

@@ -182,13 +182,10 @@ impl<Context: AudioContext> ProductionCalls<Context> {
         model: &str,
     ) -> Result<(ProviderCall<'_, Context>, &ChatDeployment), AudioFailure> {
         let Some((index, row)) = self.executor.bound(model) else {
-            return Err(AudioFailure::Other(generic_failure(
-                format!("no model_list entry is named {model}"),
-                None,
-                Some(String::from("model")),
-                Some(400),
-                None,
-            )));
+            let message = format!("no model_list entry is named {model}");
+            let field = Some("model".to_owned());
+            let error = generic_failure(message, None, field, Some(400), None);
+            return Err(AudioFailure::Other(error));
         };
         let provider = ProviderCall {
             shared_base: false,

@@ -89,7 +89,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         let route = call.route(state, deployment, index, self.shared_base)?;
         if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return speech::speech(server, call, deployment, index, &route).await;
+            return speech::speech(server, call, deployment, self, &route).await;
         }
         let qualified = deployment.litellm_model.as_str();
         if let Some(("vertex_ai" | "vertex_ai_beta", model)) = qualified.split_once('/') {
@@ -121,7 +121,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             });
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment, index, &route).await
+        speech::speech(server, call, deployment, self, &route).await
     }
     pub(crate) async fn transcription(
         &self,

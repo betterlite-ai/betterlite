@@ -97,10 +97,8 @@ impl UploadHandoff {
 // Drop also runs if the HTTP request is cancelled while waiting on the provider.
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.handoff
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.id);
+        let entries = &self.handoff.entries;
+        let mut locked = entries.lock().unwrap_or_else(PoisonError::into_inner);
+        locked.remove(&self.id);
     }
 }

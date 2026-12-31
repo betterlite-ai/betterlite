@@ -26,6 +26,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::AudioExecutor;
@@ -81,22 +82,14 @@ impl Answer {
                 }
                 let extra = headers
                     .as_ref()
-                    .map(|values| process_response_headers(HeaderSource::Upstream(&values.0)));
-                (
-                    JsonObject::new(),
-                    &served.model_id,
-                    &served.api_base,
-                    extra.unwrap_or_default(),
-                )
+                    .map(|values| process_response_headers(HeaderSource::Upstream(&values.0)))
+                    .unwrap_or_default();
+                (JsonObject::new(), &served.model_id, &served.api_base, extra)
             }
             Self::Transcript(served, media) => {
                 let transcript = transcript_fields(served, media, &mut hidden)?;
-                (
-                    transcript,
-                    &served.model_id,
-                    &served.api_base,
-                    served.additional_headers.clone(),
-                )
+                let extra = served.additional_headers.clone();
+                (transcript, &served.model_id, &served.api_base, extra)
             }
         };
         hidden.insert("model_id".to_owned(), Json::Text(id.clone()));
@@ -129,10 +122,7 @@ fn transcript_fields(
     }
     if let Some(key) = &served.cache_key {
         hidden.insert("cache_key".to_owned(), Json::Text(key.clone()));
-        hidden.insert(
-            "response_cost".to_owned(),
-            Json::Number(Number::from(0_u32)),
-        );
+        hidden.insert("response_cost".to_owned(), decimal_json(Decimal::ZERO));
     } else if let Some(cost @ Json::Number(_)) = served.additional_headers.get(RESPONSE_COST_HEADER)
     {
         hidden.insert("response_cost".to_owned(), cost.clone());
@@ -159,7 +149,7 @@ async fn binary(served: ServedSpeech, limit: usize) -> Result<GenericOutcome, Ge
 pub(super) fn failure(
     error: AudioFailure,
     headers: Option<&ResponseHeaders>,
-    provider: &Provider,
+    provider: Option<&Provider>,
 ) -> GenericError {
     let (exception, received) = match error {
         AudioFailure::Other(held) | AudioFailure::Proxy(held) => {
@@ -173,7 +163,7 @@ pub(super) fn failure(
             Some(ResponseHeaders::from(&http.headers)),
         ),
     };
-    let class = if let Provider::OpenAi { model } = provider
+    let class = if let Some(Provider::OpenAi { model }) = provider
         && headers.is_some()
     {
         map_openai_exception(&OpenaiExceptionInput {

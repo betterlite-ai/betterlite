@@ -76,9 +76,8 @@ impl AudioCall<'_> {
     ) -> Result<Routed, Box<Failed>> {
         let calls =
             router_calls(server).map_err(|error| self.fail(internal(&error.to_string())))?;
-        let held = calls
-            .audio
-            .handoff
+        let handoff = &calls.audio.handoff;
+        let held = handoff
             .register(upload, request, api_key)
             .map_err(|error| self.fail(internal(&error.to_string())))?;
         let (route, data) = self
@@ -92,12 +91,8 @@ impl AudioCall<'_> {
         let MessagesOutcome::Message { body, hidden } = answer else {
             return Err(self.fail(internal("audio returned an unexpected stream")));
         };
-        let speech = held
-            .media
-            .speech
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let slot = &held.media.speech;
+        let speech = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         Ok(Routed {
             speech,
             body,
@@ -157,11 +152,8 @@ impl AudioCall<'_> {
         route: &'static str,
         data: &JsonMap,
     ) -> MessagesCallSteps {
-        let caller = self
-            .caller
-            .auth
-            .as_ref()
-            .map(|_| Arc::new(self.key.clone()));
+        let authenticated = self.caller.auth.is_some();
+        let caller = authenticated.then(|| Arc::new(self.key.clone()));
         let read_through = server.model_read_through.read_through.clone();
         let handle = &server.shared.router;
         let explicit =
@@ -192,12 +184,7 @@ impl Routed {
             .transpose()
             .map_err(|class| failure(class_failure(&class)))?
             .unwrap_or_default();
-        let text = |name: &str| {
-            self.hidden
-                .get(name)
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned)
-        };
+        let text = |name: &str| self.hidden.get(name)?.as_str().map(str::to_owned);
         let served = ServedTranscription {
             response: converted(self.body).map_err(|class| failure(class_failure(&class)))?,
             additional_headers,
@@ -211,13 +198,8 @@ impl Routed {
 
 fn failure(error: MessagesCallError) -> AudioFailure {
     if let MessagesCallError::Call(call) = error {
-        let mut exception = generic_failure(
-            call.message,
-            Some(call.error_type.unwrap_or_default()),
-            None,
-            call.status,
-            None,
-        );
+        let kind = Some(call.error_type.unwrap_or_default());
+        let mut exception = generic_failure(call.message, kind, None, call.status, None);
         exception.param = call.param;
         if let Some(headers) = call.provider_headers {
             let received = (*headers).into_iter().collect();

@@ -1,9 +1,12 @@
 use super::ProviderCall;
+use betterlite_core::api::runway::tasks::poll::TaskTransport;
+use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::service::OpenAiSpeech;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
 use betterlite_core::api::transcription_call::plan::openai_credentials;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::error::PrePostError;
@@ -29,9 +32,11 @@ use betterlite_openai::transcription::logging::{
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::OnceLock;
+use url::Url;
 use uuid::Uuid;
 
 use super::support::AudioContext;
@@ -130,11 +135,12 @@ pub(super) async fn run_speech<Context>(
 where
     Context: AudioContext,
 {
-    let (_, state) = provider.executor.resources();
+    let (executor, state) = provider.executor.resources();
     let key = call.api_key.as_ref();
     let scopes = [call.organization.as_deref(), call.project.as_deref()];
     let base = connection(deployment, state, index, Endpoint::Speech(scopes), key).await?;
     let mut logger = SilentSpeechLogger;
+    let observed = Observed(&executor.client, &provider.headers, true);
     let future = audio_speech(
         SpeechCall {
             request,
@@ -153,7 +159,7 @@ where
             aspeech: true,
         },
         &mut logger,
-        provider,
+        &observed,
     )
     .map_err(speech_failure)?;
     future.await.map_err(speech_failure)
@@ -245,12 +251,45 @@ impl TranscriptionLogger for SilentTranscriptionLogger {
 }
 
 // The SDK's status error drops the upstream headers, so retain them before it decodes the body.
-impl<Context: AudioContext> SpeechTransport for ProviderCall<'_, Context> {
+pub(super) struct Observed<'call, T>(
+    pub(super) &'call T,
+    pub(super) &'call OnceLock<ResponseHeaders>,
+    // Include successes only for OpenAI. A Runway submission must leave room for a later poll failure.
+    pub(super) bool,
+);
+
+impl<T> Observed<'_, T> {
+    fn record(&self, status: u16, headers: &HeaderMap) {
+        if self.2 || !(200..300).contains(&status) {
+            self.1.get_or_init(|| ResponseHeaders::from(headers));
+        }
+    }
+}
+
+impl<T: SpeechTransport> SpeechTransport for Observed<'_, T> {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
-        let (executor, _) = self.executor.resources();
-        let reply = SpeechTransport::send(&executor.client, request).await?;
-        self.headers
-            .get_or_init(|| ResponseHeaders::from(&reply.headers));
+        let reply = self.0.send(request).await?;
+        self.record(reply.status, &reply.headers);
+        Ok(reply)
+    }
+}
+
+impl<T: TaskTransport + Sync> TaskTransport for Observed<'_, T> {
+    async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
+        let reply = self.0.get(url, headers).await?;
+        self.record(reply.status, &reply.headers);
+        Ok(reply)
+    }
+}
+
+impl<T: ArtifactTransport> ArtifactTransport for Observed<'_, T> {
+    async fn fetch(
+        &self,
+        request: OutboundRequest,
+        limit: usize,
+    ) -> Result<UpstreamResponse, TransportError> {
+        let reply = self.0.fetch(request, limit).await?;
+        self.record(reply.status, &reply.headers);
         Ok(reply)
     }
 }

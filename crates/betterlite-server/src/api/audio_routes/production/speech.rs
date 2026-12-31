@@ -35,17 +35,17 @@ use tokio::sync::Mutex;
 use super::super::calls::{
     AudioFailure, ServedSpeech, SpeechCallInput, SpeechRoute, generic_failure,
 };
-use super::build_client;
 use super::provider_error::{client_failure, provider_failure};
 use super::support::{Routing, call_logging};
+use super::{ProviderCall, build_client, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
 
-pub(super) async fn speech(
+pub(super) async fn speech<Context>(
     state: &ServerState,
     mut call: SpeechCallInput<'_>,
     deployment: &ChatDeployment,
-    index: Option<usize>,
+    provider: &ProviderCall<'_, Context>,
     route: &SpeechRoute<'_>,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
@@ -55,8 +55,8 @@ pub(super) async fn speech(
     context.custom_providers = &names;
     let env = context.environment;
     let target = route.submission;
-    let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
-    let submission = Submission::resolve(state, index, env, timeout)?;
+    let (timeout, versions) = call.prepare_submission(state, deployment, provider.index, target)?;
+    let submission = Submission::resolve(state, provider.index, env, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment.model_id.as_str());
     let tls = &submission.tls;
@@ -83,7 +83,8 @@ pub(super) async fn speech(
     };
     let override_slug = request.custom_llm_provider.as_deref();
     let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
-    let audio = invoke(state, target, request, &context, &clients).await?;
+    let wire = openai::Observed(&clients, &provider.headers, false);
+    let audio = invoke(state, target, request, &context, &wire).await?;
     Ok(served(audio, deployment, eden))
 }
 
