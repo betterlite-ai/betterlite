@@ -15,6 +15,9 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_success::handler::{SuccessHandler, success_handler};
 use betterlite_logging::logging_success::types::SuccessRequest;
+use betterlite_logging::passthrough_stream_lifecycle::ports::{
+    DeferredStreamLogging as _, StreamJobKind, StreamLoggingJob,
+};
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
@@ -22,6 +25,13 @@ use indexmap::IndexMap;
 use crate::api::responses_routes::answer::RequestLog;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
+
+use crate::proxy_logging::deferred_stream::RequestParking;
+
+pub(super) struct StreamLog {
+    pub(super) request: RequestLog,
+    pub(super) parking: Option<Arc<RequestParking>>,
+}
 
 // the iterator's logging_obj: the request's own state and the handlers B10346's exit carries
 struct StreamSuccess {
@@ -76,19 +86,19 @@ impl ResponsesStreamSuccessTarget for StreamSuccess {
 
 // _log_completed_response at the billed terminal event; over chat the inner acompletion logs its assembled answer instead
 pub(super) async fn log_terminal(
-    log: &RequestLog,
+    log: &StreamLog,
     state: &mut ResponsesStreamBaseState,
     completed: ResponsesAPIStreamingResponse,
     rewritten: &BTreeMap<String, String>,
     redactor: &Redactor,
 ) {
     // The chat bridge emits response.completed for the caller. Only its inner chat call owns a cache write.
-    if log.log_bridged() {
+    if log.request.log_bridged() {
         state.completed_response_logged = true;
         return;
     }
     state.completed_response = Some(completed);
-    let hooks = terminal_hooks(log, redactor);
+    let hooks = terminal_hooks(&log.request, redactor);
     state.persist_before_logging = false;
     if let Err(error) = persist_cache(&hooks, state, Dispatch::Spawned) {
         tracing::warn!(%error, "the completed response was not cached");
@@ -108,6 +118,16 @@ pub(super) async fn log_terminal(
         log_completed_response(&hooks, state, &mut callback, &details, Dispatch::Spawned).await;
     if let Err(failure) = logged {
         tracing::warn!(%failure, "the stream's success log failed");
+    }
+    if let (Some(request), Some(parking), Some(success)) = (
+        callback.deferred_stream_complete_args.take(),
+        &log.parking,
+        hooks.success,
+    ) {
+        parking.park(StreamLoggingJob {
+            kind: StreamJobKind::Success,
+            work: Box::pin(async move { success.dispatch_success_handlers(request).await }),
+        });
     }
 }
 
