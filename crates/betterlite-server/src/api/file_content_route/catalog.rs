@@ -14,7 +14,9 @@ use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
-use betterlite_core::api::model_credentials::{CredentialSource, ROW_SLOT, trusted_snapshot};
+use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::model_credentials::ROW_SLOT;
+use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::python_json::dumps_object;
@@ -23,9 +25,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::{held_deployment, selected_credentials};
-use betterlite_router::deployment_credentials::selection::{
-    SelectedDeployment, credential_deployment, is_deployment_blocked,
-};
+use betterlite_router::deployment_credentials::selection::SelectedDeployment;
+use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
