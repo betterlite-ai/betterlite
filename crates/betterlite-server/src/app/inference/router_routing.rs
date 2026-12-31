@@ -14,14 +14,18 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::vector_files::calls::FileRoute;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -38,20 +42,47 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
+    calls: RoutingCalls,
+}
+
+// Existing generic routes only hold their dispatcher. Routes on the call table pass the router's full bundle.
+pub struct RoutingCalls {
     generic: Arc<RouterGeneric>,
+    table: Option<Arc<RouterCallTypes>>,
+}
+
+impl From<Arc<RouterGeneric>> for RoutingCalls {
+    fn from(generic: Arc<RouterGeneric>) -> Self {
+        Self {
+            generic,
+            table: None,
+        }
+    }
+}
+
+impl From<Arc<RouterCalls>> for RoutingCalls {
+    fn from(calls: Arc<RouterCalls>) -> Self {
+        Self {
+            generic: Arc::clone(&calls.generic),
+            table: Some(Arc::clone(&calls.call_types)),
+        }
+    }
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
 #[must_use]
-pub fn router_routing(
+pub fn router_routing<Calls>(
     route_type: &'static str,
     router: Arc<RouterHandle>,
-    generic: Arc<RouterGeneric>,
-) -> Arc<dyn MessagesRouting> {
+    calls: Calls,
+) -> Arc<dyn MessagesRouting>
+where
+    RoutingCalls: From<Calls>,
+{
     Arc::new(RouterRouting {
         route_type,
         views: RouterViews { handle: router },
-        generic,
+        calls: RoutingCalls::from(calls),
     })
 }
 
@@ -146,11 +177,18 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: None,
         };
-        let outcome = self
-            .generic
-            .dispatch_generic_call_type(self.route_type, request, &scope)
-            .await
-            .map_err(generic_failure)?;
+        let call_type = self.route_type.parse::<FileRoute>().ok().map(<&str>::from);
+        let outcome = if let Some((table, name)) = self.calls.table.as_ref().zip(call_type) {
+            // RouterCallTypes::call binds only keyword arguments. Scope the handle to this future and its retries.
+            let context = Context::current_with_value(scope);
+            Box::pin(table.call(name, request).with_context(context)).await
+        } else {
+            self.calls
+                .generic
+                .dispatch_generic_call_type(self.route_type, request, &scope)
+                .await
+        }
+        .map_err(generic_failure)?;
         routed(outcome)
     }
 
