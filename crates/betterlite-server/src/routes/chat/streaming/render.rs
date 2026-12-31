@@ -1,5 +1,5 @@
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_error::dispatch::RawExceptionBody;
+use betterlite_core::operation::chat::provider_refusal;
 use betterlite_error::envelope::WireField;
 use betterlite_foundry::model_router::is_model_router_call;
 use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
@@ -209,10 +209,11 @@ pub(super) async fn next_batch(
         Some(Err(StreamReadError::Transport(error))) => Err(timed_out(error)),
         Some(Err(StreamReadError::Connection(error))) => return Err(io::Error::other(error)),
         Some(Err(
-            local @ (StreamReadError::Encode(_)
+            cause @ (StreamReadError::Timeout(_)
+            | StreamReadError::Encode(_)
             | StreamReadError::Local(_)
             | StreamReadError::Unsupported(_)),
-        )) => return Err(io::Error::other(local)),
+        )) => return Err(io::Error::other(cause)),
         Some(Ok(bytes)) => Ok(Some(bytes)),
         None => Ok(None),
     };
@@ -265,11 +266,13 @@ pub(super) fn stream_chunk(
 // a Vertex refusal or rejection reaches the error mapper with its status and text, and a broken read keeps its typed cause; nothing is logged, since the text can echo a credential
 pub(super) fn vertex_failure(failure: VertexChatFailure) -> StreamReadError {
     let (status, message) = match failure {
-        VertexChatFailure::Provider { status, body, .. } => {
-            // the dispatch wrote LiteLLM's error envelope, and VertexAIError carries only its message
-            let reported: RawExceptionBody = serde_json::from_slice(&body).unwrap_or_default();
-            let text = reported.error.and_then(|detail| detail.message);
-            (status, text.unwrap_or_default())
+        VertexChatFailure::Provider {
+            status,
+            body,
+            headers,
+        } => {
+            // VertexAIError carries only the message. Dispatch supplies a synthetic type.
+            (status, provider_refusal(status, &headers, &body).message)
         }
         VertexChatFailure::Rejected {
             status, message, ..

@@ -371,7 +371,7 @@ async fn native_text_transport_failure(#[case] late: bool) {
     let chat_error = result.body.next().await.unwrap().unwrap_err();
     assert!(matches!(
         (chat_error, late),
-        (StreamReadError::Transport(HttpError::Timeout), true)
+        (StreamReadError::Timeout(_), true)
             | (
                 StreamReadError::Transport(HttpError::TooLarge { limit: 47 }),
                 false
@@ -388,14 +388,22 @@ async fn native_text_transport_failure(#[case] late: bool) {
         drop(socket);
     }
     let failure = native.body.next().await.unwrap().unwrap_err();
-    let TextStreamFailure::Read(StreamReadError::Transport(cause)) = failure else {
+    assert_native_transport(failure, late);
+    assert!(native.body.next().await.is_none());
+}
+
+fn assert_native_transport(failure: TextStreamFailure, late: bool) {
+    let TextStreamFailure::Read(read) = failure else {
         panic!("the native read lost its cause");
     };
-    assert!(matches!(
-        (timed_out(cause), late),
-        (HttpError::Request(_), false) | (HttpError::Timeout, true)
-    ));
-    assert!(native.body.next().await.is_none());
+    if let StreamReadError::Transport(cause) = read {
+        assert!(matches!(
+            (timed_out(cause), late),
+            (HttpError::Request(_), false) | (HttpError::Timeout, true)
+        ));
+    } else {
+        assert!(late && matches!(read, StreamReadError::Timeout(_)));
+    }
 }
 
 // Advertise both chunks but send only the first. The test can close the socket or leave the read pending.

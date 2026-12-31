@@ -4,11 +4,14 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseParser;
 use futures_util::stream::{self, StreamExt as _};
 use rstest::rstest;
@@ -145,6 +148,34 @@ async fn chat_provider_failure(
     let expected_frame = terminal(&fields);
     assert_terminal(streamed(&state, typed).await, &expected_frame);
     assert_terminal(streamed(&state, in_band).await, &expected_frame);
+}
+
+#[rstest]
+#[case::string_error(r#"{"error":"No healthy deployment available"}"#)]
+#[case::plain("No healthy deployment available sk-private-provider-text")]
+#[case::quoted(r#""No healthy deployment available""#)]
+#[case::flat(r#"{"message":"No healthy deployment available","code":503}"#)]
+#[tokio::test]
+async fn follow_up_unavailable(#[case] body: &str) {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let response = UpstreamResponse {
+        status: 400,
+        headers: HeaderMap::new(),
+        body: body.as_bytes().to_vec(),
+    };
+    let refused = ChatMcpError::Completion(ChatError::Provider {
+        response: Box::new(response),
+    });
+    let read = StreamReadError::from(refused);
+    assert_eq!(read.status(), Some(400));
+    assert!(!format!("{read:?} {read}").contains("No healthy"));
+    let upstream = vec![
+        Ok(FIRST.as_bytes().to_vec()),
+        Err(read),
+        Ok(LAST.as_bytes().to_vec()),
+    ];
+    let expected = terminal(r#""type":null,"param":null,"code":"429""#);
+    assert_terminal(streamed(&state, upstream).await, &expected);
 }
 
 // after the first delta a symbolic or absent code still forwards the event's body, ProxyException's phrases set the code, and a credential in type or param is redacted

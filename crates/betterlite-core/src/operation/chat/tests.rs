@@ -1,20 +1,29 @@
 #![cfg(test)]
 
+use std::error::Error as _;
+use std::fs;
 use std::future::pending;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::stream::SseError;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
 };
 use betterlite_openai::text_completion_transport::sdk::SdkError;
+use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use rstest::rstest;
+use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
 use super::text_failure;
+use crate::api::chat_mcp_loop::error::ChatMcpError;
+use crate::api::responses_mcp_execute::error::ExecuteError;
 
 fn text_error(status: ErrorStatus, source: ErrorSource) -> TextCompletionError {
     TextCompletionError {
@@ -71,13 +80,79 @@ async fn text_failure_keeps_a_broken_read_as_transport() {
         "{body:?}"
     );
     let late = text_failure(read_error(SseError::Timeout(elapsed)));
-    assert!(
-        matches!(late, StreamReadError::Transport(HttpError::Timeout)),
-        "{late:?}"
-    );
+    assert!(matches!(late, StreamReadError::Timeout(_)), "{late:?}");
+    assert!(late.source().unwrap().is::<Elapsed>());
     let oversized = text_failure(read_error(SseError::TooLarge));
     assert!(
         matches!(&oversized, StreamReadError::Provider(got) if got.status.is_none()),
         "{oversized:?}"
+    );
+}
+
+#[rstest]
+#[case::completion(ChatMcpError::Timeout)]
+#[case::execution(|source| ChatMcpError::Execute(ExecuteError::Timeout { source }))]
+#[tokio::test]
+async fn mcp_timeout_source(#[case] failure: fn(Elapsed) -> ChatMcpError) {
+    let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let read = StreamReadError::from(failure(elapsed));
+    assert!(matches!(read, StreamReadError::Timeout(_)));
+    assert!(read.source().unwrap().is::<Elapsed>());
+    assert_eq!(read.status(), None);
+}
+
+fn refused(headers: HeaderMap, body: Vec<u8>) -> StreamReadError {
+    let response = UpstreamResponse {
+        status: 400,
+        headers,
+        body,
+    };
+    StreamReadError::from(ChatMcpError::Completion(ChatError::Provider {
+        response: Box::new(response),
+    }))
+}
+
+#[rstest]
+fn replays_the_mcp_refusal_corpus(#[files("fuzz/corpus/mcp_refusal/*")] path: PathBuf) {
+    let read = refused(HeaderMap::new(), fs::read(path).unwrap());
+    assert_eq!(read.status(), Some(400));
+}
+
+#[rstest]
+#[case::plain(b"private refusal", "private refusal")]
+#[case::nested(
+    br#"{"error":"private\u0020refusal","message":"ignored"}"#,
+    "private refusal"
+)]
+#[case::quoted(br#""private\u0020refusal""#, "private refusal")]
+#[case::object(br#"{"message":"private refusal","code":429}"#, "private refusal")]
+#[case::empty(br#"{"error":{}}"#, "")]
+#[case::invalid_utf8(b"private\xff", "private\u{fffd}")]
+fn mcp_refusal_messages(#[case] body: &[u8], #[case] expected: &str) {
+    let read = refused(HeaderMap::new(), body.to_vec());
+    assert!(!format!("{read:?} {read}").contains("private"));
+    let StreamReadError::Provider(cause) = read else {
+        panic!("expected provider refusal");
+    };
+    assert_eq!(cause.message, expected);
+    assert_eq!(cause.status, Some(400));
+    assert_eq!(cause.error_type, WireField::Null);
+    assert_eq!(cause.param, WireField::Null);
+}
+
+#[test]
+fn refusal_respects_charset() {
+    let content_type = HeaderValue::from_static("text/plain; charset=iso-8859-1");
+    let headers = HeaderMap::from_iter([(CONTENT_TYPE, content_type)]);
+    let read = refused(
+        headers,
+        b"priv\xe9: No healthy deployment available".to_vec(),
+    );
+    let StreamReadError::Provider(detail) = read else {
+        panic!("expected provider refusal");
+    };
+    assert_eq!(
+        detail.message,
+        "priv\u{e9}: No healthy deployment available"
     );
 }

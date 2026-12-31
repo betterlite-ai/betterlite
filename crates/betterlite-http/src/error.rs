@@ -3,6 +3,7 @@ use std::{fmt, io};
 use crate::proxy::transport_error::TransportError;
 use betterlite_error::envelope::WireField;
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 
 #[derive(Debug, Error)]
 pub enum HttpError {
@@ -31,6 +32,8 @@ pub enum StreamReadError {
     Provider(Box<ProviderFailure>),
     #[error("{0}")]
     Transport(#[from] HttpError),
+    #[error("the stream read timed out")]
+    Timeout(#[source] Elapsed),
     #[error("{0}")]
     Connection(#[from] TransportError),
     #[error("the stream chunk could not be encoded")]
@@ -45,13 +48,10 @@ impl StreamReadError {
     // only the provider's own answer carries a status; a broken read has none
     #[must_use]
     pub fn status(&self) -> Option<u16> {
-        match self {
-            Self::Provider(failure) => failure.status,
-            Self::Transport(_)
-            | Self::Connection(_)
-            | Self::Encode(_)
-            | Self::Local(_)
-            | Self::Unsupported(_) => None,
+        if let Self::Provider(failure) = self {
+            failure.status
+        } else {
+            None
         }
     }
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
+use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::{ControlOptions, InvalidControlOption};
 use betterlite_openai::chat::ChatRequest as ClientChatRequest;
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::api::chat_mcp_loop::error::ChatMcpError;
+use crate::api::responses_mcp_execute::error::ExecuteError;
 
 pub mod first_message;
 
@@ -130,7 +132,7 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
     {
         match read {
             SseError::Body(source) => return StreamReadError::Transport(source),
-            SseError::Timeout(_) => return StreamReadError::Transport(HttpError::Timeout),
+            SseError::Timeout(source) => return StreamReadError::Timeout(source),
             SseError::TooLarge => {}
         }
     }
@@ -144,33 +146,57 @@ pub fn text_failure(error: TextCompletionError) -> StreamReadError {
     StreamReadError::Provider(Box::new(failure))
 }
 
-// Only the HTTP status identifies a refused follow-up. The body code can be symbolic or disagree.
-#[derive(Default, Deserialize)]
-struct Refusal {
-    error: Option<Box<Self>>,
+#[derive(Deserialize)]
+struct RefusalFields {
     #[serde(rename = "type")]
     kind: Option<String>,
     param: Option<String>,
     message: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Refusal {
+    Nested { error: RefusalFields },
+    Message { error: String },
+    Flat(RefusalFields),
+    Text(String),
+}
+
+// The HTTP status wins even when the provider includes a different or symbolic code.
+#[must_use]
+pub fn provider_refusal(status: u16, headers: &HeaderMap, body: &[u8]) -> ProviderFailure {
+    let (kind, param, message) = match serde_json::from_slice(body) {
+        Ok(Refusal::Nested { error: fields } | Refusal::Flat(fields)) => {
+            (fields.kind, fields.param, fields.message)
+        }
+        Ok(Refusal::Message { error: text } | Refusal::Text(text)) => (None, None, Some(text)),
+        Err(_) => (None, None, body_text(headers, body).ok()),
+    };
+    ProviderFailure {
+        status: Some(status),
+        error_type: kind.map_or(WireField::Null, WireField::Text),
+        param: param.map_or(WireField::Null, WireField::Text),
+        message: message.unwrap_or_default(),
+        mapping: FailureMapping::Raw,
+    }
+}
+
 impl From<ChatMcpError> for StreamReadError {
     fn from(error: ChatMcpError) -> Self {
         if let ChatMcpError::Completion(ChatError::Provider { response }) = error {
-            let mut body: Refusal = serde_json::from_slice(&response.body).unwrap_or_default();
-            let detail = body.error.take().map_or(body, |nested| *nested);
-            return Self::Provider(Box::new(ProviderFailure {
-                status: Some(response.status),
-                error_type: detail.kind.map_or(WireField::Null, WireField::Text),
-                param: detail.param.map_or(WireField::Null, WireField::Text),
-                message: detail.message.unwrap_or_default(),
-                mapping: FailureMapping::Raw,
-            }));
+            let failure = provider_refusal(response.status, &response.headers, &response.body);
+            return Self::Provider(Box::new(failure));
         }
         if let ChatMcpError::Completion(ChatError::Http { source }) = error {
             return Self::Connection(source);
         }
-        if let ChatMcpError::Completion(ChatError::Timeout) | ChatMcpError::Timeout(_) = error {
+        if let ChatMcpError::Timeout(source)
+        | ChatMcpError::Execute(ExecuteError::Timeout { source }) = error
+        {
+            return Self::Timeout(source);
+        }
+        if let ChatMcpError::Completion(ChatError::Timeout) = error {
             return Self::Transport(HttpError::Timeout);
         }
         if let ChatMcpError::Completion(ChatError::Encode { source })

@@ -597,6 +597,7 @@ fn vertexed(failure: VertexChatFailure) -> Result<Vec<u8>, StreamReadError> {
 #[case::typed_bad_request(REASONING, vertexed(VertexChatFailure::Provider { status: 400, headers: Box::default(), body: QUOTA.to_vec() }), r#""type":null,"param":null,"code":"400""#)]
 #[case::first_event("", Ok(SANITIZED.as_bytes().to_vec()), r#""type":null,"param":null,"code":"500""#)]
 #[case::rejected_credential(REASONING, vertexed(VertexChatFailure::Rejected { status: 429, kind: VertexRejection::Body, message: String::from("RESOURCE_EXHAUSTED sk-private") }), THROTTLED)]
+#[case::vertex_string(REASONING, vertexed(VertexChatFailure::Provider { status: 400, headers: Box::default(), body: br#"{"error":"No healthy deployment available sk-private"}"#.to_vec() }), r#""type":null,"param":null,"code":"429""#)]
 #[tokio::test]
 async fn relay_bytes_ends_on_a_provider_failure(
     #[case] leading: &str,
