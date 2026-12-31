@@ -714,6 +714,7 @@ pub(crate) fn harness_with(
     };
     let (server, recorder) = recording_server();
     let parts = MessagesRouteParts {
+        agent_client: server.shared.client.clone(),
         agents: Arc::new(AgentServices::new(&server.config, &server.shared)),
         success: SuccessExit::for_server(&server).unwrap(),
         pre_call: pre_call_port,

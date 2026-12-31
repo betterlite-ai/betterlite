@@ -134,7 +134,7 @@ impl MessagesCallSteps {
                 call_router(routing, data, input, specific_deployment, logging).await
             }
             MessagesRoute::Direct => direct::dispatch(&self.dispatch, data, logging.cloned()).await,
-            MessagesRoute::A2aAgent => self.call_a2a(data, input, logging).await,
+            MessagesRoute::A2aAgent => self.call_a2a(data, input).await,
             MessagesRoute::UserConfig => Err(MessagesCallError::UserConfig),
             MessagesRoute::Blocked => Err(MessagesCallError::Blocked),
             MessagesRoute::MissingModel => Err(MessagesCallError::MissingModel),
@@ -152,17 +152,12 @@ impl MessagesCallSteps {
         &self,
         data: JsonMap,
         input: &MessagesRouteInput,
-        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let Some(routing) = self.routing.as_deref() else {
             return Err(routing_missing());
         };
-        let bridge = agents::AgentBridge {
-            dispatch: self.dispatch.as_ref(),
-            logging: logging.cloned(),
-        };
         let Some(result) = routing
-            .route_agent(data, self.agents.as_ref(), input.is_proxy_admin, bridge)
+            .route_agent(data, self.agents.as_ref(), input.is_proxy_admin)
             .await
         else {
             return Err(MessagesCallError::NotFound(ProxyModelNotFoundError::new(

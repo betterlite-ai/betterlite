@@ -1,3 +1,4 @@
+use betterlite_http::proxy::ProxiedClient;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -93,6 +94,7 @@ pub(crate) struct MessagesRouteParts {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) agent_client: ProxiedClient,
     pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     // LiteLLM's llm_router is None until the config or the database sync installs one, so each request asks this slot; None keeps the routing for every request
@@ -108,6 +110,7 @@ impl MessagesRouteServices {
             success: parts.success,
             pre_call: parts.pre_call,
             streams: parts.streams,
+            agent_client: parts.agent_client,
             agents: parts.agents,
             calls: parts.calls,
             router_slot: parts.router_slot,

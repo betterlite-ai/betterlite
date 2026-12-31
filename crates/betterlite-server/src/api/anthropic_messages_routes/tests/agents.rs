@@ -1,4 +1,12 @@
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
+use axum::body::to_bytes;
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_http_fixture::server::Serving;
+use betterlite_http_fixture::{reply::reply, server::serve};
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt as _;
 
 use axum::http::{Method, StatusCode};
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
@@ -33,9 +41,8 @@ async fn messages_agent_access(
         Some(Arc::new(FakeRouting { recognized: false })),
         None,
     );
-    let row = serde_json::from_str(
-        r#"{"agent_id":"agent-1","agent_name":"support","agent_card_params":{"url":"https://agent.example/send"}}"#,
-    ).unwrap();
+    let upstream = agent_server();
+    let row = agent_row(upstream.address);
     harness.server.shared.agents.registry.register_agent(row);
     let mut data = messages_body(None);
     data.insert(
@@ -49,13 +56,52 @@ async fn messages_agent_access(
     asked.extensions_mut().insert(caller);
     let answer = send(&harness.router(), asked).await;
     assert_eq!(answer.status, status, "{}", answer.text());
-    let calls = harness.dispatch.calls();
+    assert!(harness.dispatch.calls().is_empty());
+    let result = upstream.finish();
     if status == StatusCode::OK {
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["api_base"], "https://agent.example/send");
-        assert_eq!(calls[0]["model"], format!("a2a/{agent}"));
-        assert_eq!(harness.dispatch.states(), [Some("call_fixed".to_owned())]);
+        assert!(answer.text().contains("agent answer"));
+        let sent = result.unwrap();
+        assert!(sent.head.contains("Bearer sk-registry"));
+        assert!(sent.body.contains("message/send"));
     } else {
-        assert!(calls.is_empty());
+        assert!(result.is_err());
     }
+}
+
+fn agent_row(address: SocketAddr) -> AgentResponse {
+    let source = format!(
+        r#"{{"agent_id":"agent-1","agent_name":"support","agent_card_params":{{"url":"http://{address}/agent"}},"litellm_params":{{"api_key":"sk-registry","headers":{{"x-agent":"support"}}}}}}"#
+    );
+    serde_json::from_str(&source).unwrap()
+}
+
+fn agent_server() -> Serving {
+    let answer = r#"{"jsonrpc":"2.0","id":"rpc1","result":{"kind":"message","parts":[{"kind":"text","text":"agent answer"}]}}"#;
+    let response = reply("200 OK", &[("content-type", "application/json")], answer);
+    serve(response, Duration::ZERO).unwrap()
+}
+
+#[tokio::test]
+async fn messages_registry_only_agent() {
+    let upstream = agent_server();
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent_row(upstream.address));
+    let body =
+        r#"{"model":"a2a/support","messages":[{"role":"user","content":"hello"}],"max_tokens":12}"#;
+    let answer = app.oneshot(posted("/v1/messages", body)).await.unwrap();
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), 1_000_000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("agent answer"), "{text}");
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.starts_with("POST /agent "));
+    assert!(sent.head.contains("Bearer sk-registry"));
+    assert!(sent.head.contains("x-agent: support"));
+    assert!(sent.body.contains("user: hello"));
+    drain_tasks(&state).await;
 }

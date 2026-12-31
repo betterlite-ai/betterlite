@@ -1,3 +1,4 @@
+use betterlite_http::proxy::ProxiedClient;
 use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
@@ -42,6 +43,7 @@ pub(crate) struct MessagesPipeline {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) agent_client: ProxiedClient,
     pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
@@ -84,6 +86,7 @@ impl MessagesPipeline {
         let request_value = JsonValue::Object(data.clone());
         let (routing, mut steps) = self.call_steps();
         steps.agents = Some(AgentRoute {
+            client: self.agent_client.clone(),
             services: Arc::clone(&self.agents),
             caller: Arc::new(key.auth.clone()),
         });

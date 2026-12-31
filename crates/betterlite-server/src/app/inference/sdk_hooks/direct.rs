@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use betterlite_core::api::messages_fake_stream::MessagesFakeStream;
 use betterlite_core::api::responses_agentic_execution::AgenticResult;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -101,17 +102,18 @@ pub(super) async fn continued(
             body: converted(raw).map_err(|class| class_failure(&class))?,
             hidden,
         }),
-        AgenticResult::Stream(events) => {
-            let items =
-                stream::iter(events.map(|frame| Ok(StreamItem::Bytes(Bytes::from(frame))))).boxed();
-            Ok(MessagesOutcome::Stream {
-                source: SharedSource {
-                    items,
-                    snapshot: None,
-                    buffered: None,
-                },
-                hidden,
-            })
-        }
+        AgenticResult::Stream(events) => Ok(streamed(events, hidden)),
+    }
+}
+
+pub(crate) fn streamed(events: MessagesFakeStream, hidden: Object) -> MessagesOutcome {
+    let items = stream::iter(events.map(|frame| Ok(StreamItem::Bytes(Bytes::from(frame))))).boxed();
+    MessagesOutcome::Stream {
+        source: SharedSource {
+            items,
+            snapshot: None,
+            buffered: None,
+        },
+        hidden,
     }
 }

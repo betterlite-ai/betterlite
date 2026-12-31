@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
@@ -7,7 +7,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_routing::error::RoutingError;
 use betterlite_proxy::agent_endpoints::a2a_routing::ports::{
@@ -21,13 +21,16 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::MessagesCallError;
-use super::outcome::{MessagesDispatch, MessagesOutcome};
+use super::outcome::MessagesOutcome;
 use crate::app::agents::services::AgentServices;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::messages::status_class;
 use crate::registry_read_through::lookup::get_agent_with_read_through;
 
+mod completion;
+
 pub struct AgentRoute {
+    pub(crate) client: ProxiedClient,
     pub(crate) services: Arc<AgentServices>,
     pub(crate) caller: Arc<UserAPIKeyAuth>,
 }
@@ -41,14 +44,21 @@ struct Destination {
     agent_card_params: BTreeMap<String, Box<RawValue>>,
 }
 
-impl AgentLookup for AgentRoute {
+struct AgentBridge<'a> {
+    route: &'a AgentRoute,
+    params: OnceLock<BTreeMap<String, Box<RawValue>>>,
+}
+
+impl AgentLookup for AgentBridge<'_> {
     type Failure = ResponseRewriteError;
 
     async fn get(&self, id_or_name: &str) -> Result<Option<AgentResponse>, Self::Failure> {
-        let reads = &self.services.access_groups;
+        let reads = &self.route.services.access_groups;
         let found = get_agent_with_read_through(reads, &reads.read_through, id_or_name).await;
         found
             .map(|mut agent| {
+                self.params
+                    .get_or_init(|| agent.litellm_params.unwrap_or_default());
                 agent.agent_card_params.retain(|name, _| name == "url");
                 transcode(&Destination {
                     agent_id: agent.agent_id,
@@ -73,17 +83,17 @@ impl InvocationGate for AgentRoute {
     }
 }
 
-pub struct AgentBridge<'call> {
-    pub(crate) dispatch: &'call dyn MessagesDispatch,
-    pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
-}
-
 impl CompletionBridge for AgentBridge<'_> {
     type Output = Result<MessagesOutcome, MessagesCallError>;
 
     async fn call(&self, _route_type: &str, data: JsonObject) -> Self::Output {
-        let fields = JsonMap::from_iter(data);
-        self.dispatch.dispatch(fields, self.logging.clone()).await
+        let reply = completion::complete(&self.route.client, self.params.get(), data).await;
+        reply.map_err(|error| {
+            let message = error.to_string();
+            let class =
+                status_class(error.status(), &message).unwrap_or_else(|| plain_error(&message));
+            class_failure(&class)
+        })
     }
 }
 
@@ -92,7 +102,6 @@ impl AgentRoute {
         &self,
         data: JsonMap,
         is_proxy_admin: bool,
-        bridge: AgentBridge<'_>,
     ) -> Option<Result<MessagesOutcome, MessagesCallError>> {
         let request = A2aModelRequest {
             model: data.get("model").cloned().unwrap_or(AgentJson::Null),
@@ -103,7 +112,11 @@ impl AgentRoute {
                 key: Arc::clone(&self.caller),
             }),
         };
-        let error = match route_a2a_model(self, self, &bridge, request).await {
+        let bridge = AgentBridge {
+            route: self,
+            params: OnceLock::new(),
+        };
+        let error = match route_a2a_model(&bridge, self, &bridge, request).await {
             Ok(answer) => return answer,
             Err(RoutingError::ModelNotFound(missing)) => MessagesCallError::NotFound(missing),
             Err(refused @ RoutingError::Forbidden { .. }) => {
