@@ -9,7 +9,7 @@ mod tests;
 // the SDK span pushes every set_attribute, so a repeated key would be exported twice; LiteLLM's span keeps the last value
 pub(super) struct LastWins<'span, S> {
     span: &'span mut S,
-    attributes: Vec<KeyValue>,
+    pub(super) attributes: Vec<KeyValue>,
 }
 
 impl<'span, S> LastWins<'span, S>
