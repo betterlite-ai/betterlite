@@ -129,22 +129,25 @@ fn call_request(
     deployment: &Deployment,
 ) -> Result<call::Request, OperationError> {
     match request.kind() {
-        RequestKind::Chat(chat) | RequestKind::Stream(chat) => {
-            let live = deployment
-                .anthropic
-                .as_ref()
-                .map(|runtime| (runtime.catalog_store.load(), &runtime.catalog_keys));
-            let catalog = live
-                .as_ref()
-                .map(|(snapshot, keys)| Capabilities::live(snapshot, keys));
-            let stream = matches!(request.kind(), RequestKind::Stream(_));
-            chat_call(chat, deployment, stream, catalog)
-        }
+        RequestKind::Chat(chat) => live_chat_call(chat, deployment, false),
+        RequestKind::Stream(chat) => live_chat_call(chat, deployment, true),
         RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
             embedding_call(embedding, deployment)?,
         ))),
         RequestKind::Other => Err(reply::unsupported()),
     }
+}
+fn live_chat_call(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+    stream: bool,
+) -> Result<call::Request, OperationError> {
+    let Some(runtime) = deployment.anthropic.as_deref() else {
+        return chat_call(chat, deployment, stream, None);
+    };
+    let snapshot = runtime.catalog_store.load();
+    let catalog = Capabilities::live(&snapshot, &runtime.catalog_keys);
+    chat_call(chat, deployment, stream, Some(catalog))
 }
 fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
     let mut flags = &config.flags;
