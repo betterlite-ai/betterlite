@@ -55,7 +55,7 @@ use super::grants::ServerGrantSources;
 use super::targets::{StoreTargets, identity_store};
 use super::{AgentServices, SharedAccessGroups};
 use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
@@ -804,7 +804,7 @@ async fn human_reloads_keep_the_database_error_and_recognize_the_master_hash() {
 #[tokio::test]
 async fn key_reload_only_uses_the_cached_key_when_allowed() {
     let fixture = key_tests::database().await;
-    let state = state_for(&key_tests::config(Some(&fixture.options.url)));
+    let state = auth_state(&key_tests::config(Some(&fixture.options.url)));
     let shared = &state.shared;
     let services = AgentServices::new(&state.config, shared);
     let humans = &services.access.humans;

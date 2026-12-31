@@ -4,7 +4,7 @@ use super::{Bridge, JsonValue, Keys, Users};
 use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::tokens::McpTokens;
-use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::routes::tests::{auth_state, empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::{AgentDatabase, dead_store};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::database;
@@ -155,7 +155,7 @@ async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
     let mut config = empty_config();
     config.sections.database_urls.config_url = Some(fixture.options.url.clone());
     config.general_settings.master_key = Some(SecretString::from("master"));
-    let live = state_for(&config);
+    let live = auth_state(&config);
     let client = live.shared.db.as_ref().unwrap().session().await.unwrap();
     let hash = safe_hash_api_key("sk-session");
     client.batch_execute(&format!(r#"INSERT INTO "LiteLLM_UserTable" (user_id) VALUES ('amy');
@@ -179,7 +179,7 @@ async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
     drop(client);
     drop(before);
     drop(live);
-    let revoked = state_for(&config);
+    let revoked = auth_state(&config);
     let after = McpState::shared(&revoked);
     assert_eq!(
         after.oauth.flows.0.auth.users.session_user_id(&req).await,

@@ -7,6 +7,7 @@ use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
 use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -16,7 +17,7 @@ use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
 use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
-use betterlite_db::database_refresh::native::NativePoolProvider;
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -64,6 +65,12 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
     state_over(config, None)
 }
 
+#[must_use]
+pub(crate) fn auth_state(config: &Config) -> Arc<ServerState> {
+    ServingDatabase::configured(config, None)
+        .map_or_else(|| state_for(config), |database| database.state(config))
+}
+
 // routes::router over the RouterCalls application() builds from the same state once at startup
 pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
     let calls = router_calls(&state).unwrap();
@@ -73,21 +80,23 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    assembled(config, routed_db, BTreeMap::new())
+    assembled(config, routed_db, BTreeMap::new(), None)
 }
 
 // a server whose process environment holds these variables, which the callback builders read at startup
 #[must_use]
 pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
-    assembled(config, None, environment)
+    assembled(config, None, environment, None)
 }
 
 fn assembled(
     config: &Config,
     routed_db: Option<RoutedStores>,
     environment: BTreeMap<String, String>,
+    reconnect: Option<Arc<ServingReconnect>>,
 ) -> Arc<ServerState> {
-    let (executor, shared) = executor_and_shared(config, environment, routed_db);
+    let (executor, mut shared) = executor_and_shared(config, environment, routed_db);
+    shared.db_reconnect = reconnect;
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
@@ -103,43 +112,103 @@ pub(crate) fn executor_and_shared(
     routed_db: Option<RoutedStores>,
 ) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let (stores, reconnect) = match routed_db {
-        Some(given) => (Some(given), None),
-        None => auth_database(config, None).unzip(),
-    };
-    let mut values = shared_for(
+    let values = shared_for(
         config,
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
-        stores,
+        routed_db,
     )
     .unwrap();
-    values.db_reconnect = reconnect;
     (executor, values)
 }
 
-// Only fixtures with a master key and a usable writer URL opt into database key authentication.
-pub(crate) fn auth_database(
-    config: &Config,
-    transport: Option<&PoolTransport>,
-) -> Option<(RoutedStores, Arc<ServingReconnect>)> {
-    config.general_settings.master_key.as_ref()?;
-    let url = config.sections.database_urls.config_url.as_ref()?;
-    let pool = NativePoolProvider.build(url, transport).ok()?;
-    let stores = RoutedStores::writer_only(Arc::new(pool.store()));
-    let engine = ServingEngine {
-        pool: Arc::new(pool),
-        availability: Arc::clone(&stores.availability),
-        reader: None,
-    };
-    let reconnect = ServingReconnect::new(
-        engine,
-        config.sections.auth_reconnect,
-        Arc::new(SystemClock),
-        Some(url.clone()),
-    );
-    Some((stores, Arc::new(reconnect)))
+pub(crate) struct ServingDatabase {
+    pub(crate) stores: RoutedStores,
+    pub(crate) reconnect: Arc<ServingReconnect>,
+}
+
+impl ServingDatabase {
+    pub(crate) fn configured(config: &Config, transport: Option<&PoolTransport>) -> Option<Self> {
+        let url = config.sections.database_urls.config_url.as_ref()?;
+        let pool = NativePoolProvider.build(url, transport).ok()?;
+        Some(Self::new(config, Arc::new(pool), url))
+    }
+
+    // The test may have seeded a different writer from the URL advertised in its proxy settings.
+    pub(crate) fn new(config: &Config, pool: Arc<NativePool>, url: &SecretString) -> Self {
+        let stores = RoutedStores::writer_only(Arc::new(pool.store()));
+        let engine = ServingEngine {
+            pool,
+            availability: Arc::clone(&stores.availability),
+            reader: None,
+        };
+        let reconnect = ServingReconnect::new(
+            engine,
+            config.sections.auth_reconnect,
+            Arc::new(SystemClock),
+            Some(url.clone()),
+        );
+        Self {
+            stores,
+            reconnect: Arc::new(reconnect),
+        }
+    }
+
+    pub(crate) fn state(self, config: &Config) -> Arc<ServerState> {
+        assembled(
+            config,
+            Some(self.stores),
+            BTreeMap::new(),
+            Some(self.reconnect),
+        )
+    }
+}
+
+#[tokio::test]
+async fn serving_fixture_uses_the_injected_writer_without_a_master_key() {
+    let fixture = catalog_database().await;
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let url = &fixture.options.url;
+    let pool = Arc::new(NativePoolProvider.build(url, None).unwrap());
+    let client = pool.session().await.unwrap();
+    client
+        .batch_execute("CREATE TABLE seeded_writer (id INT); INSERT INTO seeded_writer VALUES (42)")
+        .await
+        .unwrap();
+    drop(client);
+    let database = ServingDatabase::new(&config, pool, url);
+    let writer = Arc::clone(&database.stores.writer);
+    let reconnect = Arc::clone(&database.reconnect);
+    let state = database.state(&config);
+    assert!(Arc::ptr_eq(state.shared.db.as_ref().unwrap(), &writer));
+    assert!(Arc::ptr_eq(
+        state.shared.db_reconnect.as_ref().unwrap(),
+        &reconnect
+    ));
+    assert!(Slot::install(&state).await.is_some());
+    let session = writer.session().await.unwrap();
+    let row = session
+        .query_one("SELECT id FROM seeded_writer", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 42);
+    drop(session);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_authentication_fixture_does_not_require_a_master_key() {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let state = auth_state(&config);
+    assert!(state.shared.db.is_some());
+    assert!(state.shared.db_reconnect.is_some());
+    assert!(Slot::install(&state).await.is_some());
 }
 
 #[tokio::test]

@@ -45,9 +45,7 @@ use crate::app::agents::services::AgentServices;
 use crate::app::mcp::state::McpState;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
-use crate::routes::tests::{
-    ReplicaPair, auth_database, executor_and_shared, state_for, state_over,
-};
+use crate::routes::tests::{ReplicaPair, ServingDatabase, auth_state, state_for, state_over};
 use crate::shared_ports::tests::support::dead_store;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
@@ -266,7 +264,7 @@ async fn admin_key_reaches_an_admin_route() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-admin-token").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "[]");
@@ -277,7 +275,7 @@ async fn admin_key_reaches_an_admin_route() {
 async fn member_key_lists_models() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("seeded-model"), "{body}");
@@ -288,7 +286,7 @@ async fn member_key_lists_models() {
 async fn member_key_is_refused_an_admin_route() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-member-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
@@ -301,7 +299,7 @@ async fn member_key_is_refused_an_admin_route() {
 async fn member_key_generates_a_key() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = post(
         &application(&state),
         "/key/generate",
@@ -340,7 +338,7 @@ async fn weights_fixture() -> (PostgresFixture, Router) {
     }
     .load(&text)
     .expect("the test config loads");
-    let state = state_for(&config);
+    let state = auth_state(&config);
     (fixture, application(&state))
 }
 
@@ -390,7 +388,7 @@ async fn viewer_key_is_refused_key_management() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = post(
         &application(&state),
         "/key/generate",
@@ -422,7 +420,7 @@ async fn member_key_is_refused_the_ui_route_with_litellms_message() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), UI_TEAM_ROUTE, "sk-ui-member-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(
@@ -442,7 +440,7 @@ async fn configured_admin_only_route_keeps_its_message() {
     let mut configuration = config(Some(&fixture.options.url));
     configuration.sections.auth_route_policy.admin_only_routes =
         Some(vec![MEMBER_ROUTE.to_owned()]);
-    let state = state_for(&configuration);
+    let state = auth_state(&configuration);
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(
@@ -456,7 +454,7 @@ async fn configured_admin_only_route_keeps_its_message() {
 async fn unknown_key_is_not_found() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-not-seeded-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("Invalid proxy server token passed"), "{body}");
@@ -485,7 +483,7 @@ async fn expired_key_is_refused() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-expired-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"expired_key\""), "{body}");
@@ -508,7 +506,7 @@ async fn blocked_key_is_refused() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-blocked-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("Key is blocked"), "{body}");
@@ -532,7 +530,7 @@ async fn no_database_installs_nothing() {
 async fn invalid_database_configuration_leaves_the_test_server_disconnected() {
     let mut settings = shared_config();
     settings.sections.database_urls.config_url = Some(SecretString::from("not a database url"));
-    let state = state_for(&settings);
+    let state = auth_state(&settings);
     assert!(state.shared.db.is_none());
     assert!(state.shared.db_reconnect.is_none());
     assert!(Slot::install(&state).await.is_none());
@@ -562,7 +560,7 @@ async fn agent_and_mcp_readers_use_the_serving_database_and_auth_timeouts() {
     let mut settings = config(Some(&fixture.options.url));
     settings.sections.auth_reconnect.auth_timeout = Duration::from_secs(7);
     settings.sections.auth_reconnect.auth_lock_timeout = Duration::from_millis(250);
-    let state = state_for(&settings);
+    let state = auth_state(&settings);
     let services = AgentServices::new(&settings, &state.shared);
     let key = member_key();
     let hash = SecretString::from(hash_token(key.token));
@@ -595,10 +593,13 @@ async fn concurrent_failures_on_one_reader_observe_the_serving_lock_timeout() {
     let mut settings = shared_config();
     settings.sections.auth_reconnect.auth_timeout = Duration::from_secs(30);
     settings.sections.database_failures.deadline_seconds = 60.0;
-    let state = state_for(&settings);
+    let state = auth_state(&settings);
     // The closed replica fails immediately. The writer has no permits, so its first probe stays pending.
     let transport = PoolTransport { max_size: Some(0) };
-    let (mut stores, reconnect) = auth_database(&settings, Some(&transport)).unwrap();
+    let ServingDatabase {
+        mut stores,
+        reconnect,
+    } = ServingDatabase::configured(&settings, Some(&transport)).unwrap();
     let writer = Arc::clone(&stores.writer);
     let pool = writer.pool.as_ref().unwrap();
     stores.reader = Arc::clone(state.shared.db.as_ref().unwrap());
@@ -648,7 +649,7 @@ CREATE VIEW "LiteLLM_VerificationToken" AS SELECT * FROM original_tokens WHERE r
 async fn composed_key_read_retries_a_transport_fault_through_the_shared_reconnect() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let client = state.shared.db.as_ref().unwrap().session().await.unwrap();
     let faults = TRANSPORT_FAILURES.replace("FAILED_READS", "1, 3, 4, 5");
     client.batch_execute(&faults).await.unwrap();
@@ -687,7 +688,7 @@ async fn deprecated_key_reconnects_after_the_active_read_exhausts_its_retries() 
     seed(&fixture, &[member_key()]).await;
     let mut settings = config(Some(&fixture.options.url));
     settings.sections.database_failures.deadline_seconds = 30.0;
-    let state = state_for(&settings);
+    let state = auth_state(&settings);
     let client = state.shared.db.as_ref().unwrap().session().await.unwrap();
     let old = "sk-deprecated";
     let grace = r#"INSERT INTO "LiteLLM_DeprecatedVerificationToken" (id, token, active_token_id, revoke_at)
@@ -714,7 +715,7 @@ async fn deprecated_key_reconnects_after_the_active_read_exhausts_its_retries() 
 #[tokio::test]
 async fn master_key_record_is_cached() {
     let fixture = database().await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), MEMBER_ROUTE, MASTER_KEY).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("seeded-model"), "{body}");
@@ -745,7 +746,7 @@ async fn master_key_record_is_cached() {
 async fn installs_once() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let application = application(&state);
     let (first_status, first_body) = get(&application, MEMBER_ROUTE, "sk-member-token").await;
     assert_eq!(first_status, StatusCode::OK, "{first_body}");
@@ -775,7 +776,7 @@ fn assert_composition_fields_share_slot(state: &Arc<ServerState>) {
 
 #[tokio::test]
 async fn accessors_share_the_one_installation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::composed(&state.auth_key_lookup).is_none());
     let (left_result, right_result) = tokio::join!(Slot::install(&state), Slot::install(&state));
     let built = left_result.expect("the first install builds the composition");
@@ -801,7 +802,7 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
     let fixture = database().await;
     seed_team(&fixture, "team-red", "{}").await;
     seed_membership(&fixture).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let ports = state
         .virtual_key_auth
@@ -838,7 +839,7 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
 async fn installed_keys_follow_the_database() {
     let fixture = database().await;
     seed(&fixture, &[member_key()]).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let keys = InstalledKeys {
         state: Arc::clone(&state),
     };
@@ -877,7 +878,7 @@ async fn admin_key_with_a_team_reaches_an_admin_route() {
         }],
     )
     .await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-team-admin-token").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "[]");
@@ -888,7 +889,7 @@ async fn admin_key_with_a_team_reaches_an_admin_route() {
 async fn team_source_reads_a_seeded_team_and_falls_back_when_it_is_absent() {
     let fixture = database().await;
     seed_team(&fixture, "team-red", r#"{"guardrails":["g1"]}"#).await;
-    let state = state_for(&config(Some(&fixture.options.url)));
+    let state = auth_state(&config(Some(&fixture.options.url)));
     let teams = DatabaseTeams {
         state: Arc::clone(&state),
         tasks: state.auth_key_lookup.tasks.clone(),
@@ -933,15 +934,10 @@ async fn team_source_reports_a_plain_failure_without_a_database() {
 
 fn replica_keys(pair: &ReplicaPair) -> InstalledKeys {
     let settings = config(Some(&pair.writer.options.url));
-    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
-    let stores = shared.routed_db.as_mut().unwrap();
-    stores.reader = Arc::clone(&pair.stores.reader);
+    let mut serving = ServingDatabase::configured(&settings, None).unwrap();
+    serving.stores.reader = Arc::clone(&pair.stores.reader);
     InstalledKeys {
-        state: Arc::new(ServerState::new(
-            &settings,
-            Arc::new(executor),
-            Arc::new(shared),
-        )),
+        state: serving.state(&settings),
     }
 }
 
