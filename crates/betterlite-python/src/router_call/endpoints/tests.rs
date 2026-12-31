@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as SentRequest;
 use betterlite_http_fixture::server::serve;
@@ -169,17 +169,9 @@ fn endpoint_batches() {
         batch_json(single).unwrap(),
         Json::List(vec![Json::Bool(true)])
     );
+    let context = serde_json::from_str(r#"{"message":"missing","body_type":"ValueError"}"#);
     let failure = Err(RouterError::from(ErrorClass::Unclassified(Box::new(
-        ErrorContext {
-            message: "missing".to_owned(),
-            model: None,
-            provider: None,
-            max_retries: None,
-            num_retries: None,
-            body_type: Some("ValueError".to_owned()),
-            body_param: None,
-            body_code: None,
-        },
+        context.unwrap(),
     ))));
     let grouped = BatchAnswers::Grouped(vec![vec![failure], vec![body()]]);
     let Json::List(groups) = batch_json(grouped).unwrap() else {

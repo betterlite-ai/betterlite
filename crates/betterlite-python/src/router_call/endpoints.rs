@@ -25,9 +25,8 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AttemptScope, RouterError, SyncAnswer,
-};
+use betterlite_sdk::router_completion::types::RouterError;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
@@ -243,12 +242,9 @@ impl Endpoints {
         let batch = &self.batch;
         let mut outcome = match call {
             Routed::Chat(models, messages) => {
-                let single = &self.single;
-                let scope = AttemptScope::default();
-                let answers = single
-                    .abatch_completion(&models, messages, &args, &scope)
-                    .await?;
-                GenericOutcome::Json(batch_json(answers)?)
+                let (single, scope) = (&self.single, AttemptScope::default());
+                let answers = single.abatch_completion(&models, messages, &args, &scope);
+                GenericOutcome::Json(batch_json(answers.await?)?)
             }
             Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
             Routed::Vector(model) => batch.avector_store_create(model.as_deref(), args).await?,
