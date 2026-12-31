@@ -251,38 +251,8 @@ fn default_key_lookup_discards_empty_and_boolean_secrets() {
     assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
 }
 
-#[rstest]
-#[case::prefix("azure_ai/gpt-4o", "gpt-4o", false)]
-#[case::declared("azure/gpt-4o, custom_llm_provider: azure_ai", "azure/gpt-4o", false)]
-#[case::added_with_malformed_fallback("openai/gpt-4o", "gpt-4o", true)]
-#[tokio::test]
-async fn default_key_managed_base_selects_azure_openai(
-    #[case] model: &str,
-    #[case] name: &str,
-    #[case] added: bool,
-) {
-    let mock = upstream();
-    let params = format!("model: {model}, api_key: own, api_version: '2024-06-01'");
-    let malformed = [("AZURE_AI_API_BASE", "https://[broken")];
-    let state = server(&params, if added { &malformed } else { &[] });
-    let base = format!("http://{}", mock.address);
-    let reader = install(&state, None, &[("AZURE_AI_API_BASE", &base)]);
-    if added {
-        let parts = router_completion(&state).unwrap().completion.parts;
-        let fields = r#""model_info":{"id":"added"},"api_key":"own","api_version":"2024-06-01","#;
-        let request = attempt("azure_ai/gpt-4o", fields);
-        parts.async_target.call(request, None).await.unwrap();
-    } else {
-        send(&state).await;
-    }
-    let sent = mock.finish().unwrap();
-    let path = format!("POST /openai/deployments/{name}/chat/completions");
-    assert!(sent.line.starts_with(&path), "{}", sent.line);
-    assert_header(&sent.head, "api-key: own");
-    assert_eq!(*reader.reads.lock().unwrap(), ["AZURE_AI_API_BASE"]);
-}
-
 const ROUTED: &str = r#""model_info":{"id":"startup"},"#;
+const ADDED: &str = r#""model_info":{"id":"added"},"#;
 const BASES: &[&str] = &["OPENAI_BASE_URL", "OPENAI_API_BASE"];
 
 fn attempt(model: &str, fields: &str) -> RequestMap {
@@ -331,50 +301,72 @@ async fn default_key_azure_bridge_uses_resolved_provider(
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
-const DIRECT: &str = r#""api_base":"BASE","#;
-
 #[rstest]
-#[case::flag(r#""azure":true"#)]
-#[case::deployment(r#""deployment_id":"production""#)]
-#[case::fixed(r#""model_info":{"id":"startup"}"#)]
+#[case::flag("nope-xyz", r#""azure":true,"#, &[])]
+#[case::deployment("nope-xyz", r#""deployment_id":"production","#, &[])]
+#[case::fixed("nope-xyz", ROUTED, &[])]
+#[case::malformed_managed_endpoint("datarobot/m", ROUTED, &["DATAROBOT_ENDPOINT"])]
+#[case::added_row("datarobot/m", ADDED, &["DATAROBOT_ENDPOINT"])]
 #[tokio::test]
-async fn default_key_async_lookup_precedes_provider_override(#[case] fields: &str) {
-    let state = server("model: openai/gpt-4o", &[]);
+async fn default_key_async_lookup_precedes_provider_override(
+    #[case] model: &str,
+    #[case] fields: &str,
+    #[case] reads: &[&str],
+) {
+    let name = "DATAROBOT_ENDPOINT";
+    let state = server("model: openai/gpt-4o", &[(name, "https://local.test")]);
+    let reader = install(&state, Some(&[name]), &[(name, "https://[?token=private")]);
     let parts = router_completion(&state).unwrap().completion.parts;
-    let request = attempt("nope-xyz", &format!(r#"{fields},"mock_response":"ok","#));
+    let request = attempt(model, &format!(r#"{fields}"mock_response":"ok","#));
     let error = parts.async_target.call(request, None).await.unwrap_err();
     assert_eq!(class_name(&error.class), "BadRequestError");
     assert_eq!(error.class.metadata().status_code, 400);
+    assert!(!error.to_string().contains("private"));
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
+const AZURE_BASE: &[&str] = &["AZURE_AI_API_BASE"];
+const DECLARED: &str = "azure/gpt-4o, custom_llm_provider: azure_ai";
+
 #[rstest]
-#[case::direct("gpt-4o", "mistral-large-latest", DIRECT, "azure", false)]
-#[case::fixed("gpt-4o", "gpt-4o", ROUTED, "azure", false)]
-#[case::direct_flag("gpt-4o", "mistral-large-latest", DIRECT, "azure_ai", true)]
-#[case::fixed_flag("azure/gpt-4o", "azure/gpt-4o", ROUTED, "openai", true)]
+#[case::prefix("azure_ai/gpt-4o", None, "", "gpt-4o", AZURE_BASE)]
+#[case::declared(DECLARED, None, "", "azure/gpt-4o", AZURE_BASE)]
+#[case::added_bad_fallback("openai/gpt-4o", Some("azure_ai/gpt-4o"), ADDED, "gpt-4o", AZURE_BASE)]
+#[case::direct("gpt-4o", Some("mistral-large-latest"), r#""api_base":"BASE","custom_llm_provider":"azure","#, "mistral-large-latest", &[])]
+#[case::fixed("gpt-4o", Some("gpt-4o"), r#""model_info":{"id":"startup"},"custom_llm_provider":"azure","#, "gpt-4o", &[])]
+#[case::direct_flag("gpt-4o", Some("mistral-large-latest"), r#""api_base":"BASE","azure":true,"custom_llm_provider":"azure_ai","#, "mistral-large-latest", &[])]
+#[case::fixed_flag("azure/gpt-4o", Some("azure/gpt-4o"), r#""model_info":{"id":"startup"},"azure":true,"custom_llm_provider":"openai","#, "gpt-4o", &[])]
 #[tokio::test]
-async fn default_key_explicit_azure_dispatch(
+async fn default_key_azure_dispatch(
     #[case] startup: &str,
-    #[case] model: &str,
+    #[case] model: Option<&str>,
     #[case] fields: &str,
-    #[case] provider: &str,
-    #[case] azure: bool,
+    #[case] name: &str,
+    #[case] reads: &[&str],
 ) {
     let mock = upstream();
     let base = format!("http://{}", mock.address);
-    let state = server(&format!("model: {startup}, api_base: '{base}'"), &[]);
-    let parts = router_completion(&state).unwrap().completion.parts;
-    let extra = fields.replace("BASE", &base);
-    let options = format!(
-        r#"{extra}"azure":{azure},"custom_llm_provider":"{provider}","api_key":"own","api_version":"2024-06-01","#
-    );
-    let request = attempt(model, &options);
-    parts.async_target.call(request, None).await.unwrap();
+    let malformed = [("AZURE_AI_API_BASE", "https://[broken")];
+    let params = match fields {
+        "" | ADDED => format!("model: {startup}, api_key: own, api_version: '2024-06-01'"),
+        _ => format!("model: {startup}, api_base: '{base}'"),
+    };
+    let state = server(&params, if fields == ADDED { &malformed } else { &[] });
+    let reader = install(&state, None, &[("AZURE_AI_API_BASE", &base)]);
+    if let Some(given) = model {
+        let parts = router_completion(&state).unwrap().completion.parts;
+        let extra = fields.replace("BASE", &base);
+        let options = format!(r#"{extra}"api_key":"own","api_version":"2024-06-01","#);
+        let request = attempt(given, &options);
+        parts.async_target.call(request, None).await.unwrap();
+    } else {
+        send(&state).await;
+    }
     let sent = mock.finish().unwrap();
-    let name = model.strip_prefix("azure/").unwrap_or(model);
     let path = format!("POST /openai/deployments/{name}/chat/completions");
     assert!(sent.line.starts_with(&path), "{}", sent.line);
     assert_header(&sent.head, "api-key: own");
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
 #[rstest]

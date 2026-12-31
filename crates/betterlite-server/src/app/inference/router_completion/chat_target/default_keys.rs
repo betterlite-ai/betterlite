@@ -17,7 +17,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
 use super::super::identity::r#override;
-use super::{ChatTarget, EntrySections, Leg, model_info_id, row_error};
+use super::{ChatTarget, CompletionError, EntrySections, Leg, model_info_id, row_error};
 use crate::app::inference::completion_target::targets::Attempt;
 
 mod tests;
@@ -82,16 +82,16 @@ impl ChatTarget {
                 && !picked.api_base.is_empty()
                 && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
             {
-                self.bridge_arguments(&mut request, picked, slug, &context);
+                self.bridge_arguments(&mut request, picked, slug, &context)?;
             }
             Arc::make_mut(&mut self.rows).prepared = Some(prepared);
-            (self, request)
+            Ok((self, request))
         });
         let Some(Ok(ready)) = jobs.join_next().await else {
             let error = plain_error("could not resolve chat deployment");
             return Err(CallError::from(error));
         };
-        Ok(ready)
+        ready
     }
 
     fn bridge_arguments(
@@ -100,7 +100,7 @@ impl ChatTarget {
         picked: &ChatDeployment,
         slug: &str,
         context: &ManagedContext<'_>,
-    ) {
+    ) -> Result<(), CallError> {
         let explicit = text(request, "custom_llm_provider").filter(|name| !name.is_empty());
         let azure_ai = explicit.map_or_else(
             || picked.litellm_model.starts_with("azure_ai/"),
@@ -117,8 +117,11 @@ impl ChatTarget {
             };
             // The same qualified Azure AI model already resolved its managed defaults in this context.
             let same = azure_ai && original.model == picked.litellm_model;
-            if (!same || original.api_base.is_some()) && resolve(&original, context).is_err() {
-                return;
+            if !same || original.api_base.is_some() {
+                resolve(&original, context).map_err(|error| {
+                    self.client
+                        .deployment_error(original.model, CompletionError::Resolve(error))
+                })?;
             }
         }
         if explicit != Some(slug) {
@@ -136,6 +139,7 @@ impl ChatTarget {
         if matches!(request.get("api_base"), None | Some(Json::Null)) {
             request.insert("api_base".to_owned(), Json::Text(picked.api_base.clone()));
         }
+        Ok(())
     }
 
     // Only the original row distinguishes configured credentials from the environment defaults filled at startup.

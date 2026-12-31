@@ -49,10 +49,7 @@ fn is_azure_openai_model(
     let Some(base) = api_base else {
         return Ok(false);
     };
-    let parts = url::parse(base).map_err(|url_error| ProviderDefaultsError::InvalidApiBase {
-        api_base: base.to_owned(),
-        source: url_error,
-    })?;
+    let parts = url::parse(base)?;
     if is_foundry_inference_base(&parts) {
         return Ok(false);
     }

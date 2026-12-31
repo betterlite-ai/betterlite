@@ -269,12 +269,8 @@ fn openai_chain_settings_stop_all_three_reads() {
     let mut settings = defaults();
     settings.api_keys.insert(0, SecretString::from(""));
     settings.api_keys.push(SecretString::from("later-key"));
-    let resolved = resolved_with(
-        "{model_name: g, litellm_params: {model: openai/m}}",
-        &settings,
-        None,
-        &vars,
-    );
+    let entry = "{model_name: g, litellm_params: {model: openai/m}}";
+    let resolved = resolved_with(entry, &settings, None, &vars);
     assert_eq!(resolved.api_base, "http://settings/v2/");
     assert_eq!(resolved.organization.as_deref(), Some("org-1"));
     assert_eq!(resolved.api_key.unwrap().expose_secret(), "settings-key");

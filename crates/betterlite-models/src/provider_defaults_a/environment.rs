@@ -19,12 +19,8 @@ pub trait EnvironmentLookup {
             .find(|key| !key.expose_secret().is_empty())
     }
 
-    fn endpoint_key(
-        &self,
-        explicit: Option<&SecretString>,
-        names: &[&str],
-    ) -> Option<SecretString> {
-        explicit.cloned().or_else(|| self.first_secret(names))
+    fn endpoint_key(&self, key: Option<&SecretString>, names: &[&str]) -> Option<SecretString> {
+        key.cloned().or_else(|| self.first_secret(names))
     }
 }
 
@@ -34,11 +30,7 @@ impl EnvironmentLookup for BTreeMap<String, String> {
     }
 
     // Plain get_llm_provider endpoint branches read the environment even for an explicit key.
-    fn endpoint_key(
-        &self,
-        _explicit: Option<&SecretString>,
-        names: &[&str],
-    ) -> Option<SecretString> {
+    fn endpoint_key(&self, _key: Option<&SecretString>, names: &[&str]) -> Option<SecretString> {
         self.first_secret(names)
     }
 }

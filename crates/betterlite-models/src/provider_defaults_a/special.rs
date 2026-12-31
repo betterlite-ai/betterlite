@@ -187,11 +187,7 @@ fn datarobot_base(
     source: &str,
     defaults: &DatarobotDefaults,
 ) -> Result<String, ProviderDefaultsError> {
-    let mut parts =
-        url::parse(source).map_err(|url_error| ProviderDefaultsError::InvalidApiBase {
-            api_base: source.to_owned(),
-            source: url_error,
-        })?;
+    let mut parts = url::parse(source)?;
     let path = &parts.path;
     let mut resolved = if path.is_empty() || path == "/" {
         format!("{path}{}", defaults.llmgw_suffix)
