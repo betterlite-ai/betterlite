@@ -69,7 +69,7 @@ pub(super) async fn load(
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
     let (config_state, read) =
         file_state(runner, &values, startup.path, &startup.resolved.references).await?;
-    let cache = caches(runner, first, shared, &values, startup.resolved)?;
+    let cache = caches(runner, first, shared, &values, startup.resolved).await?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     register_plugins(shared, config_state.as_ref())?;
@@ -116,7 +116,8 @@ async fn router(
         cache,
         handle: shared.router.as_ref(),
         plugins,
-    })?;
+    })
+    .await?;
     Ok(())
 }
 
@@ -196,10 +197,9 @@ async fn file_state(
         lookup: runner.secrets.as_ref().clone(),
         owned: Vec::new(),
     };
-    let (mut file, oidc_cache) =
-        resolve_reload(pending, reference_environment.clone(), &values.workers)
-            .await
-            .map_err(|error| StepError::new("proxy_config", error))?;
+    let (mut file, oidc_cache) = resolve_reload(pending, reference_environment.clone())
+        .await
+        .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
     normalize_storage(&state, &mut file)?;
     let mut routes = finish_reload(&mut state, file).values;
@@ -216,7 +216,7 @@ async fn file_state(
     Ok((Arc::new(state), read))
 }
 
-fn caches(
+async fn caches(
     runner: &Runner<'_>,
     first: &First,
     shared: &Shared,
@@ -250,6 +250,7 @@ fn caches(
         wiring: Arc::new(wiring),
         router: Arc::clone(&shared.router),
         clock: Arc::clone(&first.clock),
-    })?;
+    })
+    .await?;
     Ok(cache)
 }

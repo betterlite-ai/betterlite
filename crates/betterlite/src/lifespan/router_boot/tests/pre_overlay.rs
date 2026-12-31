@@ -15,14 +15,16 @@ use crate::config_boot::test_support::capture_logs;
 
 const UNATTRIBUTED_PTU: &str = "PTU cost attribution is disabled";
 
-#[test]
-fn pre_overlay_model_api_key_reads_the_process_environment() {
+#[tokio::test]
+async fn pre_overlay_model_api_key_reads_the_process_environment() {
     let source = "model_list:\n  - model_name: overlay-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/ORACLE_KEY\n";
     let process = [("ORACLE_KEY", "process-key")];
     let env = BootEnv::new(environment(&[("ORACLE_KEY", "yaml-key")]))
         .with_references(environment(&process));
     let mut config = config_with_lookup(source, &process);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let installed = &snapshot.models[0];
@@ -38,14 +40,16 @@ fn pre_overlay_model_api_key_reads_the_process_environment() {
     assert_eq!(installed.id(), Some(expected.as_str()));
 }
 
-#[test]
-fn pre_overlay_model_info_id_reads_the_process_environment() {
+#[tokio::test]
+async fn pre_overlay_model_info_id_reads_the_process_environment() {
     let source = "model_list:\n  - model_name: overlay-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: oracle-key\n    model_info:\n      id: os.environ/RES_ID\n";
     let process = [("RES_ID", "process-id")];
     let env =
         BootEnv::new(environment(&[("RES_ID", "yaml-id")])).with_references(environment(&process));
     let mut config = config_with_lookup(source, &process);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models[0].id(), Some("process-id"));
@@ -64,7 +68,7 @@ async fn pre_overlay_cache_params_host_reads_the_process_environment() {
     enable_cache(&mut config, params);
     let env = BootEnv::new(environment(&[("CACHE_HOST", "localhost")]))
         .with_references(environment(&[("CACHE_HOST", "127.0.0.1")]));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     let Backend::Redis(redis) = &slot.backend else {
         panic!("a redis response cache");
@@ -84,7 +88,7 @@ async fn pre_overlay_redis_host_default_reads_the_overlay() {
         ("REDIS_PORT", port_text.as_str()),
     ]))
     .with_references(environment(&[("REDIS_HOST", "localhost")]));
-    let boot = env.boot(&config).expect("the cache boots");
+    let boot = env.boot(&config).await.expect("the cache boots");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     let Backend::Redis(redis) = &slot.backend else {
         panic!("a redis response cache");
@@ -92,14 +96,16 @@ async fn pre_overlay_redis_host_default_reads_the_overlay() {
     assert_redis_settings(redis, port, None);
 }
 
-#[test]
-fn pre_overlay_search_tool_api_key_reads_the_process_environment() {
+#[tokio::test]
+async fn pre_overlay_search_tool_api_key_reads_the_process_environment() {
     let source = "search_tools:\n  - search_tool_id: tool-1\n    search_tool_name: web\n    litellm_params:\n      search_provider: tavily\n      api_key: os.environ/TAVILY_KEY\n";
     let process = [("TAVILY_KEY", "process-key")];
     let env = BootEnv::new(environment(&[("TAVILY_KEY", "yaml-key")]))
         .with_references(environment(&process));
     let mut config = config_with_lookup(source, &process);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let entries = router.search_tools.entries();
     assert_eq!(entries.len(), 1);
@@ -120,7 +126,8 @@ fn pre_overlay_search_tool_api_key_reads_the_process_environment() {
     &[(PTU_COST_ATTRIBUTION_ENV_VAR, "False")],
     true
 )]
-fn pre_overlay_ptu_flag_reads_the_overlay(
+#[tokio::test]
+async fn pre_overlay_ptu_flag_reads_the_overlay(
     #[case] process: &[(&str, &str)],
     #[case] overlay: &[(&str, &str)],
     #[case] warns: bool,
@@ -143,7 +150,9 @@ fn pre_overlay_ptu_flag_reads_the_overlay(
         &mut config,
         vec![model_with_info("ptu-model", params, info)],
     );
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     assert!(env.router().is_some());
     assert_eq!(captured.contents().contains(UNATTRIBUTED_PTU), warns);
 }

@@ -143,7 +143,7 @@ async fn stage_reload(
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
     let written = apply_db_rows(&mut state, staged, stored, &mut shared);
-    let pending = prepare_reload(&mut state, staged, &file_config, &parts.source, &shared);
+    let pending = prepare_reload(&mut state, staged, &file_config, &parts.source, &shared).await;
     drop(state);
     let preserved = startup.map(|before| (before, yaml_exports(staged, &written)));
     let merged = {
@@ -152,8 +152,7 @@ async fn stage_reload(
         current.clone()
     };
     follow_tracebacks(&parts.tracebacks, &merged);
-    let (mut resolved_config, oidc_cache) =
-        resolve_reload(pending?, merged, &parts.workers).await?;
+    let (mut resolved_config, oidc_cache) = resolve_reload(pending?, merged).await?;
     let settled = parts.state.lock().await;
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
     drop(settled);

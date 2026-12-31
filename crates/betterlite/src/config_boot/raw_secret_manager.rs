@@ -66,7 +66,7 @@ impl RawSecretManager {
         }
     }
 
-    pub fn initialize(
+    pub async fn initialize(
         &mut self,
         projection: &BootstrapSettings,
         config_file_path: Option<&Path>,
@@ -83,7 +83,10 @@ impl RawSecretManager {
         let Some(raw_system) = projection.key_management_system.as_deref() else {
             return Ok(());
         };
-        let Some(system) = self.resolve_system(raw_system, env, initial.as_deref())? else {
+        let Some(system) = self
+            .resolve_system(raw_system, env, initial.as_deref())
+            .await?
+        else {
             return Ok(());
         };
         if let Some(settings) = projection
@@ -126,7 +129,7 @@ impl RawSecretManager {
         })
     }
 
-    fn resolve_system(
+    async fn resolve_system(
         &self,
         raw_system: &str,
         env: &BTreeMap<String, String>,
@@ -138,11 +141,14 @@ impl RawSecretManager {
         // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
         let installed =
             snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
-        let resolved = self.lookup.resolve(SecretRequest {
-            source: ManagerSource::Snapshot(installed),
-            env,
-            name: raw_system,
-        })?;
+        let resolved = self
+            .lookup
+            .resolve(SecretRequest {
+                source: ManagerSource::Snapshot(installed),
+                env,
+                name: raw_system,
+            })
+            .await?;
         Ok(match resolved {
             Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
             Some(SecretValue::Bool(_)) | None => None,

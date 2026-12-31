@@ -29,7 +29,7 @@ pub(crate) async fn load_search_tools(sync: &DbObjectSync, db: &dyn DbObjectStor
         (snapshot, lookup)
     };
     let environment = sync.environment.lock().await.clone();
-    let tools = match parse_search_tools(&config, &secrets, &environment) {
+    let tools = match parse_search_tools(&config, &secrets, &environment).await {
         Ok(tools) => tools.unwrap_or_default(),
         Err(error) => {
             tracing::error!(

@@ -11,7 +11,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
-use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime};
+use super::environ::{ResolvedConfig, Resolver};
 use super::error::OverlayError;
 use super::pass_through::endpoints_beside_db;
 use super::scrub::{DbOwnedValues, scrub_resolved_db_values};
@@ -57,7 +57,7 @@ fn reload_store(
 }
 
 // The rest of get_config's sync half: the sections resolve, and the manager starts before its references do
-pub fn prepare_reload(
+pub async fn prepare_reload(
     state: &mut OverlayState,
     staged: &ProxyConfigState,
     file_config: &ConfigMap,
@@ -66,7 +66,7 @@ pub fn prepare_reload(
 ) -> Result<PendingReload, OverlayError> {
     let config = resolved_config(staged, file_config);
     let owned = db_owned_values(staged);
-    initialize_secret_manager(state, &config, source, env)?;
+    initialize_secret_manager(state, &config, source, env).await?;
     let lookup = state.secrets.lookup.clone();
     Ok(PendingReload {
         config,
@@ -75,30 +75,25 @@ pub fn prepare_reload(
     })
 }
 
-// _check_for_os_environ_vars, off the runtime since a manager read blocks and the lookup is already owned
+// _check_for_os_environ_vars over the owned lookup, whose manager reads await on the runtime
 pub async fn resolve_reload(
     pending: PendingReload,
     environment: BTreeMap<String, String>,
-    workers: &Workers,
 ) -> Result<ResolvedConfig, OverlayError> {
     let PendingReload {
         config,
         lookup,
         owned,
     } = pending;
-    let resolved = off_runtime(workers, move || {
-        let mut values = config;
-        let outcome = Resolver {
-            lookup: &lookup,
-            env: &environment,
-        }
-        .resolve_entries(values.values_mut(), 0);
-        outcome.map(|()| (values, lookup.oidc_cache))
-    })
+    let mut values = config;
+    Resolver {
+        lookup: &lookup,
+        env: &environment,
+    }
+    .resolve_entries(values.values_mut(), 0)
     .await?;
-    let (mut values, oidc_cache) = resolved?;
     scrub_resolved_db_values(&mut values, &owned);
-    Ok((values, oidc_cache))
+    Ok((values, lookup.oidc_cache))
 }
 
 pub fn finish_reload(config: &mut ProxyConfigState, resolved: ConfigMap) -> ConfigWithBaseline {
@@ -180,7 +175,7 @@ fn db_owned_values(config: &ProxyConfigState) -> Vec<(Section, DbOwnedValues)> {
 }
 
 // _initialize_secret_manager_from_raw_config: the manager comes up before the references it may hold are resolved
-fn initialize_secret_manager(
+async fn initialize_secret_manager(
     state: &mut OverlayState,
     config: &ConfigMap,
     source: &ConfigSource,
@@ -197,6 +192,9 @@ fn initialize_secret_manager(
         .convert(env)
         .map_err(|error| OverlayError::SecretProjection { source: error })?;
     let path = source.config_file_path.as_deref();
-    state.secrets.initialize(&projection, path, env, None)?;
+    state
+        .secrets
+        .initialize(&projection, path, env, None)
+        .await?;
     Ok(())
 }

@@ -866,6 +866,7 @@ async fn startup_reuses_the_load_lookup() {
     let lookup = Arc::new(secret_lookup(Some(manager)));
     let redis_ssl = lookup
         .get_secret(&prepared.inputs.environment, "REDIS_SSL", None)
+        .await
         .unwrap();
     assert!(redis_ssl.is_none());
     let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))

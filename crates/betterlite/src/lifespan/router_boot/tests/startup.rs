@@ -109,12 +109,14 @@ fn assert_access_window_info(spec: &DeploymentSpec) {
     );
 }
 
-#[test]
-fn loader_metadata_survives_router_installation() {
+#[tokio::test]
+async fn loader_metadata_survives_router_installation() {
     let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      max_input_tokens: 200000\n      max_output_tokens: 64000\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
@@ -131,12 +133,13 @@ fn loader_metadata_survives_router_installation() {
     assert_access_window_info(spec);
 }
 
-#[test]
-fn environment_backed_classifier_types_count_toward_capability_limits() {
+#[tokio::test]
+async fn environment_backed_classifier_types_count_toward_capability_limits() {
     let source = "model_list:\n  - model_name: first\n    litellm_params:\n      model: auto_router/complexity_router\n      max_agentic_loops: 1\n      complexity_router_config:\n        classifier_type: os.environ/CLASSIFIER\n  - model_name: second\n    litellm_params:\n      model: auto_router/complexity_router\n      max_agentic_loops: 1\n      complexity_router_config:\n        classifier_type: os.environ/CLASSIFIER\n";
     let env = BootEnv::new(environment(&[("CLASSIFIER", "heuristic_v2")]));
     let mut config = config_with_lookup(source, &[("CLASSIFIER", "heuristic_v2")]);
     let error = run_without_cache(&env, &mut config)
+        .await
         .expect_err("two environment-backed heuristic routers stop startup");
     assert!(matches!(
         &error,
@@ -146,12 +149,13 @@ fn environment_backed_classifier_types_count_toward_capability_limits() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn environment_backed_access_window_validates_and_survives_installation() {
+#[tokio::test]
+async fn environment_backed_access_window_validates_and_survives_installation() {
     let source = "model_list:\n  - model_name: env-window\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: os.environ/START\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[("START", "09:00")]));
     let mut config = config_with_lookup(source, &[("START", "09:00")]);
     run_without_cache(&env, &mut config)
+        .await
         .expect("the resolved access window validates and installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
@@ -167,13 +171,14 @@ fn environment_backed_access_window_validates_and_survives_installation() {
     assert_eq!(window.get("timezone"), Some(&Json::Text("UTC".to_owned())));
 }
 
-#[test]
-fn invalid_environment_backed_access_window_stops_startup() {
+#[tokio::test]
+async fn invalid_environment_backed_access_window_stops_startup() {
     let source = "model_list:\n  - model_name: env-window\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: os.environ/START\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[("START", "nine")]));
     let mut config = config_with_lookup(source, &[("START", "nine")]);
-    let error =
-        run_without_cache(&env, &mut config).expect_err("an invalid resolved start stops startup");
+    let error = run_without_cache(&env, &mut config)
+        .await
+        .expect_err("an invalid resolved start stops startup");
     assert!(matches!(
         &error,
         RouterBootError::Deployment(DeploymentCheckError::AccessWindows { .. })
@@ -185,13 +190,15 @@ fn invalid_environment_backed_access_window_stops_startup() {
     assert!(env.router().is_none());
 }
 
-#[test]
-fn resolved_model_secret_reaches_the_installed_router() {
+#[tokio::test]
+async fn resolved_model_secret_reaches_the_installed_router() {
     let source = "model_list:\n  - model_name: managed\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/API_KEY\n";
     let env = BootEnv::new(environment(&[("API_KEY", "initial-key")]))
         .with_secrets(secret_lookup(Some(managed_state(Some("managed-key")))));
     let mut config = config_with_lookup(source, &[("API_KEY", "initial-key")]);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let spec = &snapshot.models[0];
@@ -210,12 +217,14 @@ fn resolved_model_secret_reaches_the_installed_router() {
     assert_eq!(spec.model_info.get("id"), Some(&Json::Text(expected_id)));
 }
 
-#[test]
-fn merged_deployment_id_follows_pyyaml_key_order() {
+#[tokio::test]
+async fn merged_deployment_id_follows_pyyaml_key_order() {
     let source = "model_list:\n  - model_name: base\n    litellm_params: &base\n      api_key: base-key\n      api_base: https://base.example\n      model: openai/gpt-4o\n  - model_name: merged\n    litellm_params:\n      <<: *base\n      api_version: \"2024-01-01\"\n      api_key: own-key\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("both deployments install");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("both deployments install");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 2);
@@ -237,12 +246,14 @@ fn merged_deployment_id_follows_pyyaml_key_order() {
     );
 }
 
-#[test]
-fn deployment_ids_follow_the_file_key_order() {
+#[tokio::test]
+async fn deployment_ids_follow_the_file_key_order() {
     let source = "model_list:\n  - model_name: ordered\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: literal-key\n  - model_name: ordered\n    litellm_params:\n      api_key: literal-key\n      model: openai/gpt-4o\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("both deployments install");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("both deployments install");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 2);
@@ -267,7 +278,7 @@ fn deployment_ids_follow_the_file_key_order() {
     );
 }
 
-fn resolved_secret_deployment() -> Deployment {
+async fn resolved_secret_deployment() -> Deployment {
     let vars = environment(&[("API_KEY", "env-secret-key")]);
     let secrets = SecretLookup::environment_only();
     let params = object(vec![
@@ -292,6 +303,7 @@ fn resolved_secret_deployment() -> Deployment {
     };
     let entry = resolver
         .resolve_object(&source_entry, Context::Root)
+        .await
         .expect("the model resolves");
     Deployment {
         identity_entry: entry.clone(),
@@ -301,9 +313,9 @@ fn resolved_secret_deployment() -> Deployment {
     }
 }
 
-#[test]
-fn deployment_debug_redacts_model_secrets_until_router_handoff() {
-    let deployment = resolved_secret_deployment();
+#[tokio::test]
+async fn deployment_debug_redacts_model_secrets_until_router_handoff() {
+    let deployment = resolved_secret_deployment().await;
     let shown = format!("{deployment:?}");
     assert!(shown.contains(REDACTED), "{shown}");
     assert!(shown.contains("team-a"), "{shown}");
@@ -333,12 +345,13 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     );
 }
 
-#[test]
-fn access_windows_use_the_supplied_time_zone_database() {
+#[tokio::test]
+async fn access_windows_use_the_supplied_time_zone_database() {
     let source = "model_list:\n  - model_name: windowed\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[])).with_timezones(TimeZoneDatabase::none());
     let mut config = config_from(source);
     let error = run_without_cache(&env, &mut config)
+        .await
         .expect_err("a missing time zone database stops startup");
     assert!(matches!(
         &error,
@@ -352,12 +365,13 @@ fn access_windows_use_the_supplied_time_zone_database() {
     let working_env = BootEnv::new(environment(&[]));
     let mut working_config = config_from(source);
     run_without_cache(&working_env, &mut working_config)
+        .await
         .expect("the supplied database validates the window");
     assert!(working_env.router().is_some());
 }
 
-#[test]
-fn router_build_uses_the_injected_zone_database() {
+#[tokio::test]
+async fn router_build_uses_the_injected_zone_database() {
     let root = tempfile::tempdir().unwrap();
     let zone_file = root.path().join("Test").join("Olympus");
     create_dir_all(zone_file.parent().unwrap()).unwrap();
@@ -367,15 +381,17 @@ fn router_build_uses_the_injected_zone_database() {
     let source = "model_list:\n  - model_name: injected\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: Test/Olympus\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[])).with_timezones(zones);
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "injected");
 }
 
-#[test]
-fn cache_options_convert_environment_backed_numbers_and_keep_text() {
+#[tokio::test]
+async fn cache_options_convert_environment_backed_numbers_and_keep_text() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[("TTL", "90"), ("FLUSH", "10"), ("PASSWORD", "cache-secret")]);
     let entries = config_object(vec![
@@ -388,6 +404,7 @@ fn cache_options_convert_environment_backed_numbers_and_keep_text() {
         ("password", text("os.environ/PASSWORD")),
     ]);
     let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
         .expect("the cache options resolve")
         .into_params();
     let expected_seconds = Json::Number(Number::from_f64(90.0_f64).expect("finite"));
@@ -406,13 +423,14 @@ fn cache_options_convert_environment_backed_numbers_and_keep_text() {
     assert_eq!(params.get("type"), Some(&Json::Text("redis".to_owned())));
 }
 
-#[test]
-fn invalid_environment_backed_cache_numbers_stop_startup() {
+#[tokio::test]
+async fn invalid_environment_backed_cache_numbers_stop_startup() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[("TTL", "slow")]);
     let entries = config_object(vec![("default_redis_ttl", text("os.environ/TTL"))]);
-    let error =
-        cache::resolve_cache_entries(&entries, &secrets, &vars).expect_err("an invalid ttl fails");
+    let error = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
+        .expect_err("an invalid ttl fails");
     assert!(matches!(
         &error,
         RouterBootError::Environment(EnvError::Number { name }) if name == "TTL"
@@ -424,6 +442,7 @@ fn invalid_environment_backed_cache_numbers_stop_startup() {
     let flush_vars = environment(&[("FLUSH", "many")]);
     let flush_entries = config_object(vec![("redis_flush_size", text("os.environ/FLUSH"))]);
     let flush_error = cache::resolve_cache_entries(&flush_entries, &secrets, &flush_vars)
+        .await
         .expect_err("an invalid flush size fails");
     assert!(matches!(
         &flush_error,
@@ -432,6 +451,7 @@ fn invalid_environment_backed_cache_numbers_stop_startup() {
     let infinite_vars = environment(&[("TTL", "1e999")]);
     let infinite_entries = config_object(vec![("default_redis_ttl", text("os.environ/TTL"))]);
     let infinite_error = cache::resolve_cache_entries(&infinite_entries, &secrets, &infinite_vars)
+        .await
         .expect_err("a non-finite ttl fails");
     assert!(matches!(
         &infinite_error,
@@ -439,6 +459,7 @@ fn invalid_environment_backed_cache_numbers_stop_startup() {
     ));
     let bool_vars = environment(&[("TTL", "true")]);
     let bool_error = cache::resolve_cache_entries(&infinite_entries, &secrets, &bool_vars)
+        .await
         .expect_err("a boolean ttl fails");
     assert!(matches!(
         &bool_error,
@@ -446,12 +467,14 @@ fn invalid_environment_backed_cache_numbers_stop_startup() {
     ));
 }
 
-#[test]
-fn scalar_list_members_stay_literal_in_the_installed_deployment() {
+#[tokio::test]
+async fn scalar_list_members_stay_literal_in_the_installed_deployment() {
     let source = "model_list:\n  - model_name: tagged\n    litellm_params:\n      model: openai/gpt-4o\n      tags:\n        - literal-tag\n        - os.environ/TEAM_TAG\n      tag_regex:\n        - os.environ/PATTERN\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("the deployment installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the deployment installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
@@ -516,8 +539,8 @@ fn numeric_conversion_reuses_non_numeric_parameter_storage() {
     assert!(matches!(&params[1].1, ResolvedValue::Number(rate) if rate.as_u64() == Some(60)));
 }
 
-#[test]
-fn environment_backed_numeric_deployment_params_reach_rate_limits() {
+#[tokio::test]
+async fn environment_backed_numeric_deployment_params_reach_rate_limits() {
     let source = "model_list:\n  - model_name: numeric\n    litellm_params:\n      model: openai/gpt-4o\n      timeout: os.environ/TIMEOUT\n      stream_timeout: os.environ/STREAM_TIMEOUT\n      max_retries: os.environ/RETRIES\n      rpm: os.environ/RPM\n      tpm: os.environ/TPM\n      weight: os.environ/WEIGHT\n";
     let pairs = [
         ("TIMEOUT", "30.5"),
@@ -529,7 +552,9 @@ fn environment_backed_numeric_deployment_params_reach_rate_limits() {
     ];
     let env = BootEnv::new(environment(&pairs));
     let mut config = config_with_lookup(source, &pairs);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
@@ -544,13 +569,15 @@ fn environment_backed_numeric_deployment_params_reach_rate_limits() {
     );
 }
 
-#[test]
-fn environment_backed_io_limits_reach_the_installed_deployment() {
+#[tokio::test]
+async fn environment_backed_io_limits_reach_the_installed_deployment() {
     let source = "model_list:\n  - model_name: io-limits\n    litellm_params:\n      model: openai/gpt-4o\n      itpm: os.environ/ITPM\n      otpm: os.environ/OTPM\n";
     let pairs = [("ITPM", "250"), ("OTPM", "500")];
     let env = BootEnv::new(environment(&pairs));
     let mut config = config_with_lookup(source, &pairs);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let deployment = snapshot.models.first().expect("the model is installed");
@@ -571,13 +598,15 @@ fn environment_backed_io_limits_reach_the_installed_deployment() {
     );
 }
 
-#[test]
-fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
+#[tokio::test]
+async fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
     let source = "model_list:\n  - model_name: timeout-model\n    litellm_params:\n      model: openai/gpt-4o\n      timeout: os.environ/TIMEOUT\n";
     let vars = [("TIMEOUT", "30")];
     let env = BootEnv::new(environment(&vars));
     let mut config = config_with_lookup(source, &vars);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let deployment = snapshot.models.first().expect("the model is installed");
@@ -595,12 +624,14 @@ fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
     );
 }
 
-#[test]
-fn complexity_deployment_id_uses_resolved_params_before_numeric_conversion() {
+#[tokio::test]
+async fn complexity_deployment_id_uses_resolved_params_before_numeric_conversion() {
     let source = "model_list:\n  - model_name: timeout-complexity\n    litellm_params:\n      model: auto_router/complexity_router\n      timeout: os.environ/TIMEOUT\n      complexity_router_config:\n        classifier_type: heuristic\n";
     let env = BootEnv::new(environment(&[("TIMEOUT", "30")]));
     let mut config = config_with_lookup(source, &[("TIMEOUT", "30")]);
-    run_without_cache(&env, &mut config).expect("the complexity router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the complexity router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let installed = &snapshot.models[0];
@@ -628,12 +659,14 @@ fn complexity_deployment_id_uses_resolved_params_before_numeric_conversion() {
     );
 }
 
-#[test]
-fn loader_preserves_numeric_model_info_id_as_decimal_text_in_router() {
+#[tokio::test]
+async fn loader_preserves_numeric_model_info_id_as_decimal_text_in_router() {
     let source = "model_list:\n  - model_name: numbered-id\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: 7\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(
@@ -646,13 +679,15 @@ fn loader_preserves_numeric_model_info_id_as_decimal_text_in_router() {
     );
 }
 
-#[test]
-fn ordinary_deployment_keeps_its_configured_id_reference() {
+#[tokio::test]
+async fn ordinary_deployment_keeps_its_configured_id_reference() {
     let source = "model_list:\n  - model_name: public\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: os.environ/DEPLOYMENT_ID\n";
     let vars = [("DEPLOYMENT_ID", "configured-id")];
     let env = BootEnv::new(environment(&vars));
     let mut config = config_with_lookup(source, &vars);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models[0].id(), Some("configured-id"));
@@ -662,12 +697,14 @@ fn ordinary_deployment_keeps_its_configured_id_reference() {
     );
 }
 
-#[test]
-fn loader_resolves_environment_backed_model_name_before_implicit_id() {
+#[tokio::test]
+async fn loader_resolves_environment_backed_model_name_before_implicit_id() {
     let source = "model_list:\n  - model_name: os.environ/GROUP\n    litellm_params:\n      model: openai/gpt-4o\n";
     let env = BootEnv::new(environment(&[("GROUP", "public")]));
     let mut config = config_with_lookup(source, &[("GROUP", "public")]);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let installed = &snapshot.models[0];
@@ -679,8 +716,8 @@ fn loader_resolves_environment_backed_model_name_before_implicit_id() {
     assert_eq!(raw_model_id(&config), None);
 }
 
-#[test]
-fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
+#[tokio::test]
+async fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
     let source = "model_list:\n  - model_name: managed\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/API_KEY\n";
     let reader = Arc::new(RotatingSecretReader {
         reads: AtomicUsize::new(0),
@@ -688,7 +725,9 @@ fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
     let env =
         BootEnv::new(environment(&[])).with_secrets(rotating_secret_lookup(Arc::clone(&reader)));
     let mut config = config_with_lookup(source, &[("API_KEY", "loader-credential")]);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let installed = &snapshot.models[0];
@@ -730,8 +769,8 @@ fn assert_cache_params_preserve_resolved_tokens(params: &JsonObject) {
     assert_eq!(params["type"], Json::Text("redis".to_owned()));
 }
 
-#[test]
-fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
+#[tokio::test]
+async fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[
         ("AZURE_TOKEN", "azure-cache-token"),
@@ -748,8 +787,9 @@ fn cache_entries_redact_tokens_until_the_cache_params_handoff() {
         ("s3_aws_session_token", text("os.environ/S3_TOKEN")),
         ("s3_aws_secret_access_key", text("literal-s3-secret")),
     ]);
-    let resolved =
-        cache::resolve_cache_entries(&entries, &secrets, &vars).expect("the cache options resolve");
+    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
+        .expect("the cache options resolve");
     let shown = format!("{resolved:?}");
     assert!(shown.contains("ResolvedCacheEntries"), "{shown}");
     assert!(shown.contains(REDACTED), "{shown}");
@@ -773,6 +813,7 @@ async fn startup_applies_environment_backed_redis_ttl() {
     let env = BootEnv::new(environment(&[("TTL", "90")]));
     let boot = env
         .boot(&config)
+        .await
         .expect("the cache boots with an environment-backed ttl");
     assert!(boot.usage_redis.is_some());
     assert_eq!(
@@ -802,6 +843,7 @@ async fn startup_logs_omit_environment_redis_password() {
     ]));
     let _boot = env
         .boot(&config)
+        .await
         .expect("the cache boots from the environment defaults");
     let logs = captured.contents();
     assert!(!logs.contains("env-cache-secret"), "{logs}");
@@ -821,7 +863,7 @@ async fn startup_logs_omit_configured_redis_password() {
         "REDIS_PASSWORD",
         "configured-cache-secret",
     )]));
-    let _boot = env.boot(&config).expect("the cache boots");
+    let _boot = env.boot(&config).await.expect("the cache boots");
     let logs = captured.contents();
     assert!(!logs.contains("configured-cache-secret"), "{logs}");
     assert!(logs.contains("Set Cache on LiteLLM Proxy"), "{logs}");
@@ -844,14 +886,15 @@ async fn boot_cache_reads_redis_names_through_live_secrets() {
         ]));
     let boot = env
         .boot(&config)
+        .await
         .expect("the cache boots over the live secrets");
     let slot = boot.runtime.slot.get().expect("the response cache is set");
     assert!(matches!(&slot.backend, Backend::Redis(_)));
     assert!(boot.usage_redis.is_some());
 }
 
-#[test]
-fn cache_semantic_environment_options() {
+#[tokio::test]
+async fn cache_semantic_environment_options() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[
         ("VECTOR", "13"),
@@ -873,6 +916,7 @@ fn cache_semantic_environment_options() {
         ("ssl", text("os.environ/TLS")),
     ]);
     let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
         .unwrap()
         .into_params();
     let score = Json::Number(Number::from_f64(0.8_f64).unwrap());
@@ -889,8 +933,8 @@ fn cache_semantic_environment_options() {
     assert_eq!(params["ssl"], Json::Bool(true));
 }
 
-#[test]
-fn semantic_credentials_are_redacted_before_handoff() {
+#[tokio::test]
+async fn semantic_credentials_are_redacted_before_handoff() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[("URL", "redis://user:hidden@cache:6379")]);
     let entries = config_object(vec![
@@ -898,7 +942,9 @@ fn semantic_credentials_are_redacted_before_handoff() {
         ("redis_url", text("os.environ/URL")),
         ("qdrant_api_key", text("private-qdrant-key")),
     ]);
-    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars).unwrap();
+    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .await
+        .unwrap();
     let debug = format!("{resolved:?}");
     assert!(!debug.contains("hidden"));
     assert!(!debug.contains("private-qdrant-key"));

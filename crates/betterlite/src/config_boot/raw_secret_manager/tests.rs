@@ -45,7 +45,7 @@ fn project_map(config: &ConfigMap) -> BootstrapSettings {
     raw.convert(&BTreeMap::<String, String>::new()).unwrap()
 }
 
-fn initialize_with(
+async fn initialize_with(
     state: &mut RawSecretManager,
     source: &str,
     environment: &BTreeMap<String, String>,
@@ -53,6 +53,7 @@ fn initialize_with(
     let projection = project(source, environment);
     state
         .initialize(&projection, None, environment, None)
+        .await
         .unwrap();
 }
 
@@ -110,7 +111,7 @@ fn custom_workspace(module: &str) -> (TempDir, PathBuf, PathBuf) {
     (directory, config_path, marker)
 }
 
-fn load_custom_state(
+async fn load_custom_state(
     source: &str,
     environment: &BTreeMap<String, String>,
 ) -> (TempDir, PathBuf, RawSecretManager) {
@@ -124,17 +125,19 @@ fn load_custom_state(
     };
     state
         .initialize(&projection, Some(&config_path), environment, None)
+        .await
         .unwrap();
     (directory, marker, state)
 }
 
-#[test]
-fn python_custom_reads_through_installed_manager() {
+#[tokio::test]
+async fn python_custom_reads_through_installed_manager() {
     let environment = env(&[("ORACLE_KEY", "from-environment")]);
-    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment).await;
     let value = state
         .lookup
         .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .await
         .unwrap();
     let Some(SecretValue::Text(secret)) = value else {
         panic!("expected the manager's text secret");
@@ -143,13 +146,14 @@ fn python_custom_reads_through_installed_manager() {
     assert_eq!(fs::read_to_string(&marker).unwrap(), "ORACLE_KEY\n");
 }
 
-#[test]
-fn python_custom_none_answer_reads_environment() {
+#[tokio::test]
+async fn python_custom_none_answer_reads_environment() {
     let environment = env(&[("ENV_ONLY", "env-value")]);
-    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment).await;
     let value = state
         .lookup
         .get_secret(&environment, "os.environ/ENV_ONLY", None)
+        .await
         .unwrap();
     let Some(SecretValue::Text(secret)) = value else {
         panic!("expected the environment text secret");
@@ -158,13 +162,15 @@ fn python_custom_none_answer_reads_environment() {
     assert_eq!(fs::read_to_string(&marker).unwrap(), "ENV_ONLY\n");
 }
 
-#[test]
-fn python_custom_write_only_access_reads_environment_without_manager() {
+#[tokio::test]
+async fn python_custom_write_only_access_reads_environment_without_manager() {
     let environment = env(&[("ORACLE_KEY", "from-environment")]);
-    let (_directory, marker, state) = load_custom_state(CUSTOM_WRITE_ONLY_SETTINGS, &environment);
+    let (_directory, marker, state) =
+        load_custom_state(CUSTOM_WRITE_ONLY_SETTINGS, &environment).await;
     let value = state
         .lookup
         .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .await
         .unwrap();
     let Some(SecretValue::Text(secret)) = value else {
         panic!("expected the environment text secret");
@@ -228,9 +234,10 @@ struct StagedLookup<'state> {
 }
 
 impl EnvironmentLookup for StagedLookup<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
+    async fn lookup(&self, name: &str) -> Option<String> {
         self.secrets
             .get_secret_str(self.environment, name, None)
+            .await
             .ok()
             .flatten()
             .map(|secret| secret.expose_secret().to_owned())
@@ -272,8 +279,8 @@ fn staged_load_with(
     (api_key, recorded)
 }
 
-#[test]
-fn absent_system_noop() {
+#[tokio::test]
+async fn absent_system_noop() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let projection = project(
         "general_settings:\n  key_management_settings:\n    hosted_keys: [token]\n",
@@ -281,6 +288,7 @@ fn absent_system_noop() {
     );
     state
         .initialize(&projection, None, &env(&[]), None)
+        .await
         .unwrap();
     let current = state
         .lookup
@@ -291,7 +299,10 @@ fn absent_system_noop() {
     assert!(current.is_none());
     assert!(state.settings.is_none());
     let numeric = project("general_settings:\n  key_management_system: 5\n", &env(&[]));
-    state.initialize(&numeric, None, &env(&[]), None).unwrap();
+    state
+        .initialize(&numeric, None, &env(&[]), None)
+        .await
+        .unwrap();
     let after_numeric = state
         .lookup
         .manager
@@ -301,8 +312,8 @@ fn absent_system_noop() {
     assert!(after_numeric.is_none());
 }
 
-#[test]
-fn system_from_environment() {
+#[tokio::test]
+async fn system_from_environment() {
     let environment = env(&[("KMS", "hashicorp_vault"), ("HCP_VAULT_TOKEN", "token")]);
     let projection = project(
         "general_settings:\n  key_management_system: os.environ/KMS\n",
@@ -315,6 +326,7 @@ fn system_from_environment() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
+        .await
         .unwrap();
     let current = state
         .lookup
@@ -332,6 +344,7 @@ fn system_from_environment() {
     let mut absent = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     absent
         .initialize(&missing, None, &environment, None)
+        .await
         .unwrap();
     let absent_current = absent
         .lookup
@@ -342,8 +355,8 @@ fn system_from_environment() {
     assert!(absent_current.is_none());
 }
 
-#[test]
-fn literal_system_errors_are_reported() {
+#[tokio::test]
+async fn literal_system_errors_are_reported() {
     let unsupported = project(
         "general_settings:\n  key_management_system: bogus\n",
         &env(&[]),
@@ -352,6 +365,7 @@ fn literal_system_errors_are_reported() {
         RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = unsupported_state
         .initialize(&unsupported, None, &env(&[]), None)
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
@@ -367,6 +381,7 @@ fn literal_system_errors_are_reported() {
         RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let rejected = empty_state
         .initialize(&empty, None, &env(&[]), None)
+        .await
         .unwrap_err();
     assert!(matches!(
         rejected,
@@ -383,8 +398,8 @@ fn literal_system_errors_are_reported() {
     assert!(empty_current.is_none());
 }
 
-#[test]
-fn existing_client_skips_new_settings() {
+#[tokio::test]
+async fn existing_client_skips_new_settings() {
     let client: Arc<dyn ManagerSecretReader> = Arc::new(RecordingReader {
         reads: Arc::new(Mutex::new(Vec::new())),
         value: "sk-manager",
@@ -404,6 +419,7 @@ fn existing_client_skips_new_settings() {
             &env(&[("AWS_REGION_NAME", "us-east-1")]),
             None,
         )
+        .await
         .unwrap();
     let current = state
         .lookup
@@ -417,8 +433,8 @@ fn existing_client_skips_new_settings() {
     assert!(state.settings.is_none());
 }
 
-#[test]
-fn raw_config_unchanged() {
+#[tokio::test]
+async fn raw_config_unchanged() {
     let config = config_from_yaml(
         "general_settings:\n  key_management_system: hashicorp_vault\n  key_management_settings:\n    kms_key_id: os.environ/KMS_ID\n    tags:\n      Environment: os.environ/TAG\nmodel_list:\n- model_name: gpt\n  litellm_params:\n    model: openai/gpt-4o-mini\n    api_key: os.environ/MODEL_KEY\n",
     );
@@ -432,6 +448,7 @@ fn raw_config_unchanged() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
+        .await
         .unwrap();
     assert_eq!(config, original);
     let settings = state.settings.as_ref().unwrap();
@@ -450,8 +467,8 @@ fn raw_config_unchanged() {
     assert_eq!(raw_settings["tags"]["Environment"], "os.environ/TAG");
 }
 
-#[test]
-fn settings_before_selection() {
+#[tokio::test]
+async fn settings_before_selection() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
     let projection = project(
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n    access_mode: read_and_write\n",
@@ -460,6 +477,7 @@ fn settings_before_selection() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
+        .await
         .unwrap();
     let current = state
         .lookup
@@ -481,8 +499,8 @@ fn settings_before_selection() {
     );
 }
 
-#[test]
-fn selection_error_keeps_settings() {
+#[tokio::test]
+async fn selection_error_keeps_settings() {
     let projection = project(
         "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: package.Manager\n    access_mode: write_only\n",
         &env(&[]),
@@ -490,6 +508,7 @@ fn selection_error_keeps_settings() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = state
         .initialize(&projection, None, &env(&[]), None)
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
@@ -512,27 +531,28 @@ fn selection_error_keeps_settings() {
     );
 }
 
-#[test]
-fn settings_without_a_mapping_are_retained() {
+#[tokio::test]
+async fn settings_without_a_mapping_are_retained() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     initialize_with(
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
         &environment,
-    );
+    ).await;
     assert_eq!(primary_secret_name(&state), Some("primary"));
     initialize_with(
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n",
         &environment,
-    );
+    )
+    .await;
     assert_eq!(primary_secret_name(&state), Some("primary"));
     initialize_with(
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings: bogus\n",
         &environment,
-    );
+    ).await;
     assert_eq!(primary_secret_name(&state), Some("primary"));
     let current = state
         .lookup
@@ -546,8 +566,8 @@ fn settings_without_a_mapping_are_retained() {
     );
 }
 
-#[test]
-fn missing_azure_uri_can_retry() {
+#[tokio::test]
+async fn missing_azure_uri_can_retry() {
     let (logs, _guard) = capture_logs();
     let projection = project(
         "general_settings:\n  key_management_system: azure_key_vault\n",
@@ -556,6 +576,7 @@ fn missing_azure_uri_can_retry() {
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &env(&[]), None)
+        .await
         .unwrap();
     let current = snapshot(&state);
     let missing = current.as_ref().unwrap();
@@ -570,6 +591,7 @@ fn missing_azure_uri_can_retry() {
     let environment = env(&[("AZURE_KEY_VAULT_URI", "https://vault.azure.net")]);
     state
         .initialize(&projection, None, &environment, None)
+        .await
         .unwrap();
     let retried = snapshot(&state);
     let manager = retried.as_ref().unwrap();
@@ -583,12 +605,12 @@ fn missing_azure_uri_can_retry() {
     );
 }
 
-#[test]
-fn manager_only_credential_resolves_on_first_load() {
+#[tokio::test]
+async fn manager_only_credential_resolves_on_first_load() {
     let source = "model_list:\n- model_name: gpt\n  litellm_params:\n    model: openai/gpt-4o-mini\n    api_key: os.environ/MODEL_KEY\ngeneral_settings:\n  key_management_system: hashicorp_vault\n";
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
-    initialize_with(&mut state, source, &environment);
+    initialize_with(&mut state, source, &environment).await;
     let current = state
         .lookup
         .manager
@@ -608,7 +630,8 @@ fn manager_only_credential_resolves_on_first_load() {
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n",
         &environment,
-    );
+    )
+    .await;
     let still_installed = state
         .lookup
         .manager
@@ -621,8 +644,8 @@ fn manager_only_credential_resolves_on_first_load() {
     );
 }
 
-#[test]
-fn initialize_reaches_a_lookup_cloned_before_it() {
+#[tokio::test]
+async fn initialize_reaches_a_lookup_cloned_before_it() {
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let lookup_clone = state.lookup.clone();
@@ -630,7 +653,8 @@ fn initialize_reaches_a_lookup_cloned_before_it() {
         &mut state,
         "general_settings:\n  key_management_system: hashicorp_vault\n",
         &environment,
-    );
+    )
+    .await;
     let current = lookup_clone
         .manager
         .read()
@@ -641,8 +665,8 @@ fn initialize_reaches_a_lookup_cloned_before_it() {
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
 }
 
-#[test]
-fn initialize_keeps_a_manager_another_holder_installed() {
+#[tokio::test]
+async fn initialize_keeps_a_manager_another_holder_installed() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let holder = state.lookup.clone();
@@ -658,7 +682,7 @@ fn initialize_keeps_a_manager_another_holder_installed() {
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
         &environment,
-    );
+    ).await;
     assert!(state.settings.is_none());
     let current = holder
         .manager
@@ -670,18 +694,18 @@ fn initialize_keeps_a_manager_another_holder_installed() {
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
 }
 
-#[test]
-fn initialize_selects_after_another_holder_cleared_it() {
+#[tokio::test]
+async fn initialize_selects_after_another_holder_cleared_it() {
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
     let source = "general_settings:\n  key_management_system: hashicorp_vault\n";
     let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let holder = state.lookup.clone();
-    initialize_with(&mut state, source, &environment);
+    initialize_with(&mut state, source, &environment).await;
     *holder
         .manager
         .write()
         .unwrap_or_else(PoisonError::into_inner) = None;
-    initialize_with(&mut state, source, &environment);
+    initialize_with(&mut state, source, &environment).await;
     let current = holder
         .manager
         .read()

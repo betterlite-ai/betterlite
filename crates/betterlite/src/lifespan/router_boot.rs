@@ -104,7 +104,7 @@ pub enum RouterBootError {
     Json(#[from] serde_json::Error),
 }
 
-pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
+pub async fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
     let settings = raw::litellm_settings(inputs.config)?;
     let enabled = cache::flag(settings, cache::CACHE_KEY);
     let env = CacheRuntimeEnv {
@@ -124,7 +124,8 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
             inputs.secrets,
             inputs.references,
             inputs.environment,
-        )?;
+        )
+        .await?;
         let initialized = runtime.init_cache(&params)?;
         debug!(
             redis = initialized.is_some(),
@@ -146,7 +147,7 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
     })
 }
 
-pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> {
+pub async fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> {
     let RouterBootInputs {
         config,
         secrets,
@@ -158,10 +159,10 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         handle,
         plugins: resolved,
     } = inputs;
-    let (entries, generated_ids) = models::run(config, secrets, references, timezones)?;
-    let search_tools = search::entries(config, secrets, references)?;
+    let (entries, generated_ids) = models::run(config, secrets, references, timezones).await?;
+    let search_tools = search::entries(config, secrets, references).await?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let construction = RouterConstruction::read(secrets, environment);
+    let construction = RouterConstruction::read(secrets, environment).await;
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     parts.entries = entries;
     parts.generated_ids = generated_ids;

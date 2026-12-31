@@ -625,7 +625,8 @@ fn nested(levels: usize, leaf: &JsonValue) -> JsonValue {
 #[rstest]
 #[case::at_the_limit(100, json!("deep"), false)]
 #[case::past_the_limit(101, json!("os.environ/DEEP"), true)]
-fn resolver_stops_past_the_depth_limit(
+#[tokio::test]
+async fn resolver_stops_past_the_depth_limit(
     #[case] levels: usize,
     #[case] leaf: JsonValue,
     #[case] warned: bool,
@@ -638,7 +639,7 @@ fn resolver_stops_past_the_depth_limit(
         env: &env,
     };
     let mut value = nested(levels, &json!("os.environ/DEEP"));
-    resolver.resolve_entries([&mut value], 0).unwrap();
+    resolver.resolve_entries([&mut value], 0).await.unwrap();
     assert_eq!(value, nested(levels, &leaf));
     assert_eq!(
         logs.contents()
@@ -814,8 +815,8 @@ async fn db_reference_remote_module_in_a_database_pass_through_target() {
     ));
 }
 
-#[test]
-fn resolver_leaves_values_without_a_reference_alone() {
+#[tokio::test]
+async fn resolver_leaves_values_without_a_reference_alone() {
     let lookup = secret_lookup(None);
     let env = BTreeMap::new();
     let resolver = Resolver {
@@ -824,6 +825,6 @@ fn resolver_leaves_values_without_a_reference_alone() {
     };
     let mut value = json!({"a": "environ/A", "b": 1, "c": null, "d": false, "e": "x os.environ/A"});
     let before = value.clone();
-    resolver.resolve_entries([&mut value], 0).unwrap();
+    resolver.resolve_entries([&mut value], 0).await.unwrap();
     assert_eq!(value, before);
 }

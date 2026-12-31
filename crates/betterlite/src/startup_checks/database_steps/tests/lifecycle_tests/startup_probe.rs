@@ -24,7 +24,7 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let mut disabled = lifecycle_inputs();
-    disabled.health_check_disabled = vault_disables_probe(&config);
+    disabled.health_check_disabled = vault_disables_probe(&config).await;
     let pool = unreachable_pool();
     let (disabled_lifecycle, skipped) = lifecycle::start(
         &config,
@@ -49,7 +49,7 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     enabled_lifecycle.stop().await;
 }
 
-fn vault_disables_probe(config: &Config) -> bool {
+async fn vault_disables_probe(config: &Config) -> bool {
     let lookup = SecretLookup::environment_only();
     *lookup
         .manager
@@ -68,6 +68,7 @@ fn vault_disables_probe(config: &Config) -> bool {
         &lookup,
         StartupMasterKey::Resolve,
     )
+    .await
     .unwrap()
     .health_check_disabled
 }

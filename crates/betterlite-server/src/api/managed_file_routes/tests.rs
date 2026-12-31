@@ -20,6 +20,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::task::yield_now;
@@ -82,7 +83,10 @@ fn load_gateway(source: &str, environment: BTreeMap<String, String>) -> Arc<Serv
 
 fn install_router(state: &ServerState, source: String) {
     let shared = &state.shared;
-    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    // the test gateway holds no manager, so the environment read answers at once
+    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment)
+        .now_or_never()
+        .expect("the environment read answers at once");
     let mut parts = RouterParts::from_config(&state.config, false, construction);
     // Startup supplies resolved model entries, including the provider-specific credential fields.
     let resolved = shared

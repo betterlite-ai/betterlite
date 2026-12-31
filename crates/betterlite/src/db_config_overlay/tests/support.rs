@@ -391,8 +391,8 @@ pub(super) async fn reload_config(
     let mut staged = live.settings_snapshot().await;
     reload_stores(&mut staged, &file_config)?;
     let _written = apply_db_rows(overlay, &mut staged, stored, env);
-    let pending = prepare_reload(overlay, &staged, &file_config, source, env)?;
-    let resolved = resolve_reload(pending, env.clone(), &workers).await?;
+    let pending = prepare_reload(overlay, &staged, &file_config, source, env).await?;
+    let resolved = resolve_reload(pending, env.clone()).await?;
     workers.shutdown().await?;
     let (resolved_config, oidc_cache) = resolved;
     restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::mem::take;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -97,10 +98,6 @@ where
 }
 
 pub(crate) enum ReferenceVisit<'state> {
-    Resolve {
-        lookup: &'state SecretLookup,
-        env: &'state BTreeMap<String, String>,
-    },
     Names(&'state mut Vec<String>),
     Substitute {
         answers: &'state BTreeMap<String, JsonValue>,
@@ -108,21 +105,8 @@ pub(crate) enum ReferenceVisit<'state> {
 }
 
 impl ReferenceVisit<'_> {
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
+    fn visit_reference(&mut self, value: &mut JsonValue) {
         match self {
-            Self::Resolve { lookup, env } => {
-                let Some(text) = value.as_str() else {
-                    return Ok(());
-                };
-                let secret = lookup.get_secret(env, text, None)?;
-                *value = match secret {
-                    Some(SecretValue::Text(resolved)) => {
-                        JsonValue::String(resolved.expose_secret().to_owned())
-                    }
-                    Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
-                    None => JsonValue::Null,
-                };
-            }
             Self::Names(names) => {
                 if let Some(stripped) = value
                     .as_str()
@@ -141,7 +125,6 @@ impl ReferenceVisit<'_> {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -150,37 +133,37 @@ pub(crate) fn walk_entries<'value, Values>(
     visit: &mut ReferenceVisit<'_>,
     values: Values,
     depth: usize,
-) -> Result<(), OverlayError>
-where
+) where
     Values: IntoIterator<Item = &'value mut JsonValue>,
 {
     if depth > DEFAULT_MAX_RECURSE_DEPTH {
         tracing::warn!(
             "Maximum recursion depth ({DEFAULT_MAX_RECURSE_DEPTH}) reached while processing config."
         );
-        return Ok(());
+        return;
     }
     for value in values {
         if value
             .as_str()
             .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
         {
-            visit.visit_reference(value)?;
+            visit.visit_reference(value);
             continue;
         }
         let nested = depth.saturating_add(1);
         match value {
-            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested)?,
+            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested),
             JsonValue::Array(items) => {
                 for entry in items.iter_mut().filter_map(JsonValue::as_object_mut) {
-                    walk_entries(visit, entry.values_mut(), nested)?;
+                    walk_entries(visit, entry.values_mut(), nested);
                 }
             }
             JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
         }
     }
-    Ok(())
 }
+
+type LevelFuture<'call> = Pin<Box<dyn Future<Output = Result<(), OverlayError>> + Send + 'call>>;
 
 pub struct Resolver<'resolve> {
     pub lookup: &'resolve SecretLookup,
@@ -188,7 +171,7 @@ pub struct Resolver<'resolve> {
 }
 
 impl Resolver<'_> {
-    pub fn resolve_entries<'value, Values>(
+    pub async fn resolve_entries<'value, Values>(
         &self,
         values: Values,
         depth: usize,
@@ -196,18 +179,65 @@ impl Resolver<'_> {
     where
         Values: IntoIterator<Item = &'value mut JsonValue>,
     {
-        let mut visit = ReferenceVisit::Resolve {
-            lookup: self.lookup,
-            env: self.env,
-        };
-        walk_entries(&mut visit, values, depth)
+        self.resolve_level(values.into_iter().collect(), depth)
+            .await
+    }
+
+    // walk_entries' order and depth limit over the async lookup; each level is boxed, since an async walk can't recurse unboxed
+    fn resolve_level<'call>(
+        &'call self,
+        values: Vec<&'call mut JsonValue>,
+        depth: usize,
+    ) -> LevelFuture<'call> {
+        Box::pin(async move {
+            if depth > DEFAULT_MAX_RECURSE_DEPTH {
+                tracing::warn!(
+                    "Maximum recursion depth ({DEFAULT_MAX_RECURSE_DEPTH}) reached while processing config."
+                );
+                return Ok(());
+            }
+            for value in values {
+                if let Some(text) = value
+                    .as_str()
+                    .filter(|text| text.starts_with(ENVIRONMENT_PREFIX))
+                {
+                    let secret = self.lookup.get_secret(self.env, text, None).await?;
+                    *value = match secret {
+                        Some(SecretValue::Text(resolved)) => {
+                            JsonValue::String(resolved.expose_secret().to_owned())
+                        }
+                        Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
+                        None => JsonValue::Null,
+                    };
+                    continue;
+                }
+                let nested = depth.saturating_add(1);
+                match value {
+                    JsonValue::Object(fields) => {
+                        self.resolve_level(fields.values_mut().collect(), nested)
+                            .await?;
+                    }
+                    JsonValue::Array(items) => {
+                        for entry in items.iter_mut().filter_map(JsonValue::as_object_mut) {
+                            self.resolve_level(entry.values_mut().collect(), nested)
+                                .await?;
+                        }
+                    }
+                    JsonValue::String(_)
+                    | JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_) => {}
+                }
+            }
+            Ok(())
+        })
     }
 }
 
 pub(crate) fn collect_references(config: &mut ConfigMap) -> Vec<String> {
     let mut names = Vec::new();
     let mut visit = ReferenceVisit::Names(&mut names);
-    walk_entries(&mut visit, config.values_mut(), 0).unwrap_or_default();
+    walk_entries(&mut visit, config.values_mut(), 0);
     names
 }
 

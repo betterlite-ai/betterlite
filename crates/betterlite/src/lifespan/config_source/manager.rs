@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 use std::iter::once;
-use std::panic;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
-use std::thread::Builder;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::includes::ConfigMap;
@@ -22,9 +20,6 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
-use tokio::sync::oneshot;
-use tracing::Span;
-use tracing::dispatcher::{get_default, set_default};
 
 use crate::config_boot::raw_secret_manager::{RawSecretManager, RawSecretManagerError};
 use crate::db_config_overlay::environ::{
@@ -45,7 +40,7 @@ pub(super) struct PreparedLoad {
     pub(super) environment: BTreeMap<String, String>,
 }
 
-// The manager transport blocks, so the whole raw-config initialization and walk runs off the async runtime.
+// The raw-config initialization and walk await the manager reads on the runtime, over a clone whose OIDC tokens come back into the shared lookup.
 pub(super) async fn prepare(
     config: ConfigMap,
     config_path: &Path,
@@ -53,34 +48,15 @@ pub(super) async fn prepare(
     secrets: &SecretLookup,
     python_hooks: &Arc<PythonHooks>,
 ) -> Result<PreparedLoad, ConfigLoadError> {
-    let path = config_path.to_path_buf();
-    let process = environment.clone();
     let lookup = SecretLookup::clone(secrets);
     let hooks = Arc::clone(python_hooks);
-    let dispatch = get_default(Clone::clone);
-    let span = Span::current();
-    let (sender, receiver) = oneshot::channel();
-    let worker = Builder::new()
-        .name("config-load-secrets".to_owned())
-        .spawn(move || {
-            let (outcome, cache) = {
-                let _dispatch = set_default(&dispatch);
-                span.in_scope(|| resolve_references(config, &path, &process, lookup, hooks))
-            };
-            let _sent = sender.send((outcome, cache));
-        })
-        .map_err(|source| ConfigLoadError::EnvironmentThread { source })?;
-    let answer = receiver.await;
-    match worker.join() {
-        Ok(()) => {}
-        Err(payload) => panic::resume_unwind(payload),
-    }
-    let (outcome, cache) = answer.map_err(|_canceled| ConfigLoadError::EnvironmentCanceled)?;
+    let (outcome, cache) =
+        resolve_references(config, config_path, environment, lookup, hooks).await;
     restore_oidc_tokens(secrets, cache);
     outcome
 }
 
-fn resolve_references(
+async fn resolve_references(
     config: ConfigMap,
     path: &Path,
     environment: &BTreeMap<String, String>,
@@ -92,18 +68,18 @@ fn resolve_references(
         settings: None,
         python_hooks,
     };
-    let outcome = initialize_and_resolve(&mut manager, config, path, environment);
+    let outcome = initialize_and_resolve(&mut manager, config, path, environment).await;
     let RawSecretManager { lookup: loaded, .. } = manager;
     (outcome, loaded.oidc_cache)
 }
 
-fn initialize_and_resolve(
+async fn initialize_and_resolve(
     manager: &mut RawSecretManager,
     mut config: ConfigMap,
     path: &Path,
     environment: &BTreeMap<String, String>,
 ) -> Result<PreparedLoad, ConfigLoadError> {
-    initialize_manager(manager, &config, path, environment)?;
+    initialize_manager(manager, &config, path, environment).await?;
     let names = collect_references(&mut config);
     let mut loader_environment = environment.clone();
     let mut answers = BTreeMap::new();
@@ -123,7 +99,8 @@ fn initialize_and_resolve(
             )
         });
         let hide_environment = consulted && hides_fallback && !name.starts_with(OIDC_PREFIX);
-        let lookup_answer = read_answer(manager, environment, &reference, &name, hide_environment)?;
+        let lookup_answer =
+            read_answer(manager, environment, &reference, &name, hide_environment).await?;
         if let Some(resolved) = lookup_answer {
             store_answer(&mut loader_environment, &mut answers, &name, resolved);
         } else {
@@ -136,7 +113,7 @@ fn initialize_and_resolve(
     Ok(prepared_load(config, &answers, loader_environment))
 }
 
-fn initialize_manager(
+async fn initialize_manager(
     manager: &mut RawSecretManager,
     config: &ConfigMap,
     path: &Path,
@@ -146,6 +123,7 @@ fn initialize_manager(
     let ssl_setting = litellm_ssl_verify(config);
     manager
         .initialize(&projection, Some(path), environment, ssl_setting.as_ref())
+        .await
         .map_err(|source| ConfigLoadError::SecretsManager(Box::new(source)))?;
     Ok(())
 }
@@ -193,7 +171,7 @@ fn prepared_load(
 }
 
 // Deviation (docs/deviations/B10441.yaml): LiteLLM's Vault and CyberArk dispatch raises on a missing secret and get_secret then reads os.environ; hiding the name keeps a missing manager-held reference fail-closed.
-fn read_answer(
+async fn read_answer(
     manager: &RawSecretManager,
     environment: &BTreeMap<String, String>,
     reference: &str,
@@ -209,6 +187,7 @@ fn read_answer(
     manager
         .lookup
         .get_secret(lookup_environment, reference, None)
+        .await
         .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))
 }
 
@@ -271,5 +250,5 @@ fn apply_document_answers(config: &mut ConfigMap, answers: &BTreeMap<String, Jso
         return;
     };
     let mut visit = ReferenceVisit::Substitute { answers };
-    walk_entries(&mut visit, once(model_list), 0).unwrap_or_default();
+    walk_entries(&mut visit, once(model_list), 0);
 }
