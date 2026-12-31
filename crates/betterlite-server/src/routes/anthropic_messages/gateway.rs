@@ -6,7 +6,6 @@ use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::messages::{pre_call, settle, status_class};
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::cached::routed::MessagesLog;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::server::ServerError;
@@ -37,9 +36,8 @@ use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
 use betterlite_sdk::call_wrapper::error::class_name;
-use betterlite_sdk::router_generic::ports::MessagesCallAnswer;
+use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesLog};
 use betterlite_tokenizer::count::error::CountError;
-use opentelemetry::Context;
 use thiserror::Error;
 
 mod bridge;
@@ -143,16 +141,17 @@ fn call_settings(config: &Config) -> CallSettings {
 }
 
 // The router's anthropic_messages executor: B1134's native dispatch over the route's own seams, without the route's entry pipeline
+#[derive(Clone)]
 pub(crate) struct GatewayRouterMessages {
     parts: Arc<GatewayParts>,
     host: Arc<host::GatewayHost>,
 }
 
-#[async_trait]
-impl MessagesDispatcher for GatewayRouterMessages {
-    async fn dispatch(
+impl GatewayRouterMessages {
+    async fn dispatch_native(
         &self,
         mut input: MessagesDispatchInput,
+        log: Option<&MessagesLog>,
     ) -> Result<RouterDispatch, MessagesFailure> {
         // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
         input.settings = self.parts.settings;
@@ -163,12 +162,10 @@ impl MessagesDispatcher for GatewayRouterMessages {
             provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
             redactor: self.redactor(),
         };
-        let binding = Context::map_current(|current| current.get::<MessagesLog>().cloned())
-            .unwrap_or_default();
         let native = port::NativeRequest {
             host: Arc::clone(&self.host),
-            logging: binding.state.upgrade(),
-            superseded: binding.superseded,
+            logging: log.map(|binding| Arc::clone(&binding.logging.state)),
+            superseded: log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
             shared: Weak::clone(&self.parts.shared),
         };
         let result = native
@@ -179,6 +176,49 @@ impl MessagesDispatcher for GatewayRouterMessages {
             result,
             source: Arc::new(StreamFacts { model }),
         })
+    }
+}
+
+struct LoggedMessages {
+    gateway: GatewayRouterMessages,
+    log: MessagesLog,
+}
+
+#[async_trait]
+impl MessagesDispatcher for LoggedMessages {
+    async fn dispatch(
+        &self,
+        input: MessagesDispatchInput,
+    ) -> Result<RouterDispatch, MessagesFailure> {
+        self.gateway.dispatch_native(input, Some(&self.log)).await
+    }
+
+    async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
+        self.gateway.chat(call).await
+    }
+
+    fn redactor(&self) -> &Redactor {
+        self.gateway.redactor()
+    }
+}
+
+#[async_trait]
+impl MessagesDispatcher for GatewayRouterMessages {
+    fn bind_logging(
+        &self,
+        log: MessagesLog,
+    ) -> Result<Arc<dyn MessagesDispatcher>, MessagesFailure> {
+        Ok(Arc::new(LoggedMessages {
+            gateway: self.clone(),
+            log,
+        }))
+    }
+
+    async fn dispatch(
+        &self,
+        input: MessagesDispatchInput,
+    ) -> Result<RouterDispatch, MessagesFailure> {
+        self.dispatch_native(input, None).await
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {

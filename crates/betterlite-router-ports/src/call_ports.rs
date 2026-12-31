@@ -24,7 +24,9 @@ use betterlite_core::api::messages_native_call::records::{
 };
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use betterlite_redact::secret::Redactor;
-use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesStreamSource};
+use betterlite_sdk::router_generic::ports::{
+    MessagesCallAnswer, MessagesLog, MessagesStreamSource,
+};
 use std::sync::Arc;
 
 pub struct MessagesDispatchResult {
@@ -34,6 +36,15 @@ pub struct MessagesDispatchResult {
 
 #[async_trait]
 pub trait MessagesDispatcher: Send + Sync {
+    fn bind_logging(
+        &self,
+        _log: MessagesLog,
+    ) -> Result<Arc<dyn MessagesDispatcher>, MessagesFailure> {
+        Err(MessagesFailure::plain(String::from(
+            "the messages dispatcher does not support request logging",
+        )))
+    }
+
     async fn dispatch(
         &self,
         input: MessagesDispatchInput,

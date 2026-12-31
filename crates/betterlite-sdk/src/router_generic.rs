@@ -11,7 +11,7 @@ mod support;
 
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_models::decisions::Json;
 
@@ -69,20 +69,17 @@ pub struct RouterGeneric {
 }
 
 impl RouterGeneric {
-    // factory_function's executor table for generic call types, with anthropic_messages registered here.
+    // Reserve the messages name because its executor owns one walk's active stream.
     pub fn new(
         parts: RouterGenericParts,
         executors: Vec<(String, Arc<dyn GenericCallExecutor>)>,
     ) -> Result<Self, DuplicateCallType> {
-        let executor: Arc<dyn GenericCallExecutor> = Arc::new(MessagesExecutor {
-            messages: Arc::clone(&parts.messages),
-        });
-        let mut registered = Vec::new();
-        registered.push((String::from(ANTHROPIC_MESSAGES), executor));
-        registered.extend(executors);
+        if executors.iter().any(|(name, _)| name == ANTHROPIC_MESSAGES) {
+            return Err(DuplicateCallType(String::from(ANTHROPIC_MESSAGES)));
+        }
         Ok(Self {
             parts,
-            executors: GenericExecutors::new(registered)?,
+            executors: GenericExecutors::new(executors)?,
         })
     }
 
@@ -109,7 +106,6 @@ impl RouterGeneric {
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
-        let executor = self.executors.executor(call_type)?;
         let call = GenericRequest {
             call_type: call_type.to_owned(),
             args: request,
@@ -119,11 +115,15 @@ impl RouterGeneric {
         if call_type == ANTHROPIC_MESSAGES {
             let entry = MessagesEntryCall {
                 router: self,
-                executor,
+                executor: Arc::new(MessagesExecutor {
+                    messages: Arc::clone(&self.parts.messages),
+                    active: Mutex::default(),
+                }),
                 request: call,
             };
             return self.parts.entry.with_streaming_fallbacks(entry).await;
         }
+        let executor = self.executors.executor(call_type)?;
         self.generic_call_with_fallbacks(executor, None, call).await
     }
 

@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::entry::{
@@ -11,7 +13,7 @@ use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::{HiddenParams, Json};
 
 use super::messages_input::messages_input;
-use super::ports::{MessagesCall, MessagesStreamSource};
+use super::ports::{MessagesCall, MessagesLog, MessagesStreamSource};
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{
@@ -21,13 +23,31 @@ use crate::router_call_contract::{
 // Router.anthropic_messages' executor: B982's handler behind B10154's call, with its stream kept as a GenericStream.
 pub(super) struct MessagesExecutor {
     pub(super) messages: Arc<dyn MessagesCall>,
+    // The fallback walk can keep its first stream alive after a new attempt takes over.
+    pub(super) active: Mutex<Weak<AtomicBool>>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for MessagesExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let messages = if let Some(logging) = request.logging {
+            let superseded = Arc::new(AtomicBool::new(false));
+            let previous = mem::replace(
+                &mut *self.active.lock().unwrap_or_else(PoisonError::into_inner),
+                Arc::downgrade(&superseded),
+            );
+            if let Some(old) = previous.upgrade() {
+                old.store(true, Ordering::Release);
+            }
+            self.messages.bind_logging(MessagesLog {
+                logging,
+                superseded,
+            })?
+        } else {
+            Arc::clone(&self.messages)
+        };
         let input = messages_input(request.args)?;
-        let answer = self.messages.call(input).await?;
+        let answer = messages.call(input).await?;
         Ok(match answer.answer {
             MessagesEntryResult::Response(body) => GenericOutcome::Json(body),
             MessagesEntryResult::Stream(stream) => {

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
@@ -8,6 +9,8 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::RouterGeneric;
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::error::plain_error;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
@@ -76,9 +79,22 @@ pub trait RefusalChecks: Send + Sync {
     ) -> bool;
 }
 
+// The handle belongs to the whole request. Each provider attempt has its own stream lifetime.
+pub struct MessagesLog {
+    pub logging: LoggingHandle,
+    pub superseded: Arc<AtomicBool>,
+}
+
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
+    // Ports used only for unlogged calls must reject a requested binding before sending.
+    fn bind_logging(&self, _log: MessagesLog) -> Result<Arc<dyn MessagesCall>, GenericError> {
+        Err(GenericError::from(plain_error(
+            "the messages call does not support request logging",
+        )))
+    }
+
     async fn call(
         &self,
         input: MessagesNativeCallInput,

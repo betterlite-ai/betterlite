@@ -1,6 +1,4 @@
-use std::mem;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
@@ -11,7 +9,6 @@ use betterlite_core::api::messages_stream_restamp::cache_stream::{
 };
 use betterlite_core::api::messages_stream_restamp::replay::CachedMessagesReplay;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -20,7 +17,6 @@ use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
 use betterlite_sdk::router_generic::ports::{MessagesEntry, MessagesEntryCall};
-use opentelemetry::{Context, context::FutureExt as _};
 use tokio::sync::{Mutex, OnceCell};
 
 use super::{CachedOutcome, answered};
@@ -77,7 +73,6 @@ impl MessagesEntry for CachedMessagesEntry {
             slot: Arc::clone(&self.slot),
             state: Weak::clone(&self.state),
             hooks: Arc::new(hooks),
-            active: SyncMutex::default(),
         });
         self.entry.with_streaming_fallbacks(call).await
     }
@@ -89,38 +84,15 @@ struct CachedMessagesCall {
     slot: CacheStepSlot,
     state: Weak<ServerState>,
     hooks: Arc<SdkHooks>,
-    // The fallback walk keeps the old stream alive even after switching providers.
-    active: SyncMutex<Weak<AtomicBool>>,
-}
-
-// Keep state out of the wire arguments. A copied trace context must not keep the request alive.
-#[derive(Clone, Default)]
-pub(crate) struct MessagesLog {
-    pub(crate) state: Weak<SyncMutex<LoggingState>>,
-    pub(crate) superseded: Arc<AtomicBool>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for CachedMessagesCall {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let superseded = Arc::new(AtomicBool::new(false));
-        let previous = mem::replace(
-            &mut *self.active.lock().unwrap_or_else(PoisonError::into_inner),
-            Arc::downgrade(&superseded),
-        );
-        if let Some(old) = previous.upgrade() {
-            old.store(true, Ordering::Release);
-        }
         // the pre-call hooks run before the lookup, so the key is built from the kwargs they leave
         let sent = pre_called(&self.hooks, request).await?;
         let attempt = self.begin(&sent).await;
-        let state = sent
-            .logging
-            .as_ref()
-            .map_or_else(Weak::new, |log| Arc::downgrade(&log.state));
-        let context = Context::current_with_value(MessagesLog { state, superseded });
-        let provider = settled(&self.hooks, self.executor.as_ref(), sent).with_context(context);
-        answered(attempt, provider).await
+        answered(attempt, settled(&self.hooks, self.executor.as_ref(), sent)).await
     }
 }
 

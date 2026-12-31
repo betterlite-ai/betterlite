@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +9,13 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream as _;
+use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_call::records::{
+    MessagesNativeCallInput, MessagesNativeCallResult,
+};
+use betterlite_core::api::messages_native_execute::entry::{
+    MessagesEntryResult, MessagesExecuteStream as _,
+};
 use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
@@ -26,23 +33,29 @@ use betterlite_logging::passthrough_stream_logging::types::{
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::call_ports::MessagesDispatcher as _;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesCallAnswer, MessagesLog};
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use url::Url;
 
-use super::super::GatewayMessagesDispatch;
 use super::super::port::NativeRequest;
 use super::super::port::stream::HostSseStream;
+use super::super::{GatewayMessagesDispatch, GatewayRouterMessages};
 use super::StreamLog;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, Harness, config, harness, hidden, logging_state, message_body,
     messages_body, request, send,
 };
+use crate::app::inference::router_completion::proxy_seam;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::passthrough_runtime::tests::base;
@@ -163,6 +176,13 @@ fn stream_reply(body: &str) -> Vec<u8> {
     reply("200 OK", &[("content-type", "text/event-stream")], body)
 }
 
+async fn last_request(provider: Serving<Vec<Request>>) -> Request {
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || provider.finish());
+    let mut requests = finishing.join_next().await.unwrap().unwrap().unwrap();
+    requests.pop().unwrap()
+}
+
 async fn assert_native_success(
     fixture: &Harness,
     server: &Arc<ServerState>,
@@ -175,10 +195,7 @@ async fn assert_native_success(
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
     assert!(answer.text().contains("hello world"), "{}", answer.text());
     let url = format!("http://{}/v1/messages", provider.address);
-    let mut finishing = JoinSet::new();
-    finishing.spawn_blocking(move || provider.finish());
-    let requests = finishing.join_next().await.unwrap().unwrap().unwrap();
-    let sent = requests.last().unwrap();
+    let sent = last_request(provider).await;
     assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
     runtime.stop_workers().await;
     assert_eq!(runtime.messages_worker.stats().accepted, 1);
@@ -243,6 +260,125 @@ async fn stream_logging_a_routed_stream_keeps_the_request_state() {
     let row = deployment("messages-test", &provider);
     let server = routed_server(&mut fixture, &format!("model_list:\n{row}"));
     assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
+}
+
+fn attempt_log() -> MessagesLog {
+    let mut state = logging_state();
+    state.stream = Some(true);
+    state
+        .model_call_details
+        .insert("stream".to_owned(), Json::Bool(true));
+    MessagesLog {
+        logging: LoggingHandle {
+            state: Arc::new(Mutex::new(state)),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        },
+        superseded: Arc::default(),
+    }
+}
+
+struct UnloggedCall;
+
+#[async_trait]
+impl MessagesCall for UnloggedCall {
+    async fn call(
+        &self,
+        _input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError> {
+        panic!("a port that cannot bind logging must reject the attempt before sending");
+    }
+}
+
+#[tokio::test]
+async fn stream_logging_rejects_an_unsupported_or_repeated_binding() {
+    let failure = UnloggedCall.bind_logging(attempt_log()).err().unwrap();
+    assert_eq!(
+        failure.to_string(),
+        "the messages call does not support request logging"
+    );
+    let server = fixture().server;
+    let seam = proxy_seam(&server).unwrap();
+    let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
+    let bound = gateway.bind_logging(attempt_log()).unwrap();
+    let repeated = bound.bind_logging(attempt_log()).err().unwrap();
+    assert_eq!(
+        repeated.message,
+        "the messages dispatcher does not support request logging"
+    );
+}
+
+#[tokio::test]
+async fn stream_logging_dispatcher_uses_its_bound_state_without_a_cache_wrapper() {
+    let wire = format!("{HEAD}{TAIL}");
+    let provider = serve_each(vec![stream_reply(&wire)]).unwrap();
+    let server = fixture().server;
+    let (runtime, recorder) = logged(&server);
+    let seam = proxy_seam(&server).unwrap();
+    let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
+    let dispatcher = gateway.bind_logging(attempt_log()).unwrap();
+    let mut input: MessagesDispatchInput = serde_json::from_str(&format!(
+        r#"{{"request":{{"model":"anthropic/{MODEL}","messages":[{{"role":"user","content":"hi"}}],"max_tokens":16,"stream":true,"api_base":"http://{}"}}}}"#,
+        provider.address
+    )).unwrap();
+    input.request.as_mut().unwrap().api_key = Some(SecretString::from("sk-provider"));
+    let outcome = dispatcher.dispatch(input).await.unwrap();
+    let MessagesNativeCallResult::Native(entry) = outcome.result else {
+        panic!("expected a native answer");
+    };
+    let MessagesEntryResult::Stream(mut body) = *entry else {
+        panic!("expected a provider stream");
+    };
+    let mut received = Vec::new();
+    while let Some(chunk) = body.next_chunk().await.unwrap() {
+        received.extend(chunk);
+    }
+    assert_eq!(received, wire.as_bytes());
+    runtime.stop_workers().await;
+    let (event, _) = recorder.only_call();
+    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
+    let sent = last_request(provider).await;
+    assert!(!sent.body.contains(CALL_ID));
+    assert!(!sent.body.contains("superseded"));
+}
+
+#[tokio::test]
+async fn stream_logging_binding_preserves_chat_dispatch_and_redaction() {
+    let chat = r#"{"id":"chatcmpl-live","object":"chat.completion","created":1730000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"bridge answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+    let response = reply("200 OK", &[("content-type", "application/json")], chat);
+    let provider = serve_each(vec![response]).unwrap();
+    let mut fixture = fixture();
+    let yaml = format!(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{}/v1\n      api_key: sk-provider\n",
+        provider.address
+    );
+    let server = routed_server(&mut fixture, &yaml);
+    let seam = proxy_seam(&server).unwrap();
+    let gateway = GatewayRouterMessages::new(&server, &seam).unwrap();
+    let dispatcher = gateway.bind_logging(attempt_log()).unwrap();
+    assert!(ptr::eq(dispatcher.redactor(), gateway.redactor()));
+    let input = serde_json::from_str(
+        r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":24,"messages":[{"role":"user","content":"question"}]}}"#,
+    ).unwrap();
+    let outcome = dispatcher.dispatch(input).await.unwrap();
+    let MessagesNativeCallResult::Chat(call) = outcome.result else {
+        panic!("expected a chat bridge call");
+    };
+    let answer = dispatcher.chat(*call).await.unwrap();
+    let MessagesEntryResult::Response(body) = answer.answer else {
+        panic!("expected a bridged message");
+    };
+    assert!(
+        serde_json::to_string(&body)
+            .unwrap()
+            .contains("bridge answer")
+    );
+    assert!(
+        last_request(provider)
+            .await
+            .line
+            .contains("/chat/completions")
+    );
 }
 
 #[tokio::test]
