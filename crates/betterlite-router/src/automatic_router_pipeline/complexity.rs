@@ -6,6 +6,7 @@ use rand::Rng;
 
 use crate::affinity_claims::AffinityClaims;
 use crate::cache_cost_routing::CacheCostRouting;
+use crate::classifier_context::images::VisionSettings;
 use crate::classifier_message_text::encrypted::encrypted_classifier_task;
 use crate::classifier_message_text::error::ClassifierTextError;
 use crate::complexity_pipeline::turn::Semantic;
@@ -102,18 +103,9 @@ where
             .plugins
             .as_ref()
             .map_or(&[][..], |tier| tier.plugins.as_slice()),
-        lexical: &LexicalRules::compile(
-            &strategy.resolved.tiers,
-            &strategy.turns.keyword_tier_rules,
-        )
-        .map_err(|error| E::from(PipelineError::from(error)))?,
+        lexical: &lexical(strategy).map_err(E::from)?,
         semantic: ports.semantic,
-        // only a classifier that calls a model reads image parts, under that model's own vision settings
-        vision: match &strategy.classifier {
-            Built::Llm(service) => Some(&service.settings.vision),
-            Built::Capability(service) => Some(&service.settings.llm.vision),
-            Built::Scorer(_) | Built::Predictor(_) => None,
-        },
+        vision: classifier_vision(strategy),
         adaptive: strategy.adaptive.as_ref(),
         cache_cost: ports.cache_cost,
         session: &strategy.sessions,
@@ -140,6 +132,22 @@ where
         let markers = gates.markers(request.request_kwargs);
         encrypted_classifier_task(input, messages, resolve, &markers)
     }
+}
+
+// only a classifier that calls a model reads image parts, under that model's own vision settings
+fn classifier_vision(strategy: &ComplexityStrategy) -> Option<&VisionSettings> {
+    match &strategy.classifier {
+        Built::Llm(service) => Some(&service.settings.vision),
+        Built::Capability(service) => Some(&service.settings.llm.vision),
+        Built::Scorer(_) | Built::Predictor(_) => None,
+    }
+}
+
+fn lexical(strategy: &ComplexityStrategy) -> Result<LexicalRules, PipelineError> {
+    Ok(LexicalRules::compile(
+        &strategy.resolved.tiers,
+        &strategy.turns.keyword_tier_rules,
+    )?)
 }
 
 // aclassify's dispatch over the classifier ComplexityRouter.__init__ built

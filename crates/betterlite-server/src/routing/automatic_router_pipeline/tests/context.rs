@@ -321,7 +321,24 @@ use betterlite_logging::logging_state::correlation::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 
-async fn routed_adaptive_event(state: &Arc<ServerState>) -> LoggingState {
+// One final call of a conversation: the routed model is restamped so a turn can follow another model's answer.
+struct Turn<'turn> {
+    session: &'turn str,
+    text: &'turn str,
+    answer: &'turn str,
+    model: &'turn str,
+}
+
+const BICYCLE: Turn<'static> = Turn {
+    session: "session-blue",
+    text: "How do I build a bicycle?",
+    answer: "Start with the wheels and the frame.",
+    model: "fast",
+};
+
+async fn routed_adaptive_event(state: &Arc<ServerState>, turn: &Turn<'_>) -> LoggingState {
+    use betterlite_router::adaptive_classification::constants::CHOSEN_MODEL_KEY;
+
     let router = state.shared.router.get().unwrap();
     let service = ServerHook {
         state,
@@ -338,10 +355,12 @@ async fn routed_adaptive_event(state: &Arc<ServerState>) -> LoggingState {
         serde_json::from_str(r#"[{"role":"user","content":"How do I build a bicycle?"}]"#).unwrap();
     let mut request = Request::default();
     request.tags.push("blue".to_owned());
-    let mut kwargs: JsonMap = serde_json::from_str(
-        r#"{"litellm_session_id":"session-blue","metadata":{"response_status":400}}"#,
-    )
-    .unwrap();
+    let mut kwargs: JsonMap =
+        serde_json::from_str(r#"{"metadata":{"response_status":400}}"#).unwrap();
+    kwargs.insert(
+        "litellm_session_id".to_owned(),
+        Json::Text(turn.session.to_owned()),
+    );
     let call = HookCall {
         model: "smart",
         messages: Some(&messages),
@@ -356,7 +375,18 @@ async fn routed_adaptive_event(state: &Arc<ServerState>) -> LoggingState {
         .unwrap()
         .unwrap();
     assert_eq!(selected.model, "fast");
-    final_log(&messages, kwargs)
+    let Some(Json::Object(metadata)) = kwargs.get_mut("metadata") else {
+        panic!("the hook stamps routing metadata")
+    };
+    let model = Json::Text(turn.model.to_owned());
+    metadata.insert(CHOSEN_MODEL_KEY.to_owned(), model.clone());
+    let Some(Json::Object(decision)) = metadata.get_mut("routing_decision") else {
+        panic!("the hook stamps the routing decision")
+    };
+    decision.insert("routed_model".to_owned(), model);
+    let spoken: Vec<Message> =
+        serde_json::from_str(&format!(r#"[{{"role":"user","content":"{}"}}]"#, turn.text)).unwrap();
+    final_log(&spoken, kwargs)
 }
 
 fn final_log(messages: &[Message], kwargs: JsonMap) -> LoggingState {
@@ -387,17 +417,19 @@ fn final_log(messages: &[Message], kwargs: JsonMap) -> LoggingState {
     log
 }
 
-async fn notify_success(state: &Arc<ServerState>) {
+async fn notify_success(state: &Arc<ServerState>, turn: &Turn<'_>) {
     use crate::state::logging_wiring::Slot;
     use betterlite_logging::logging_success::handler::{SuccessHandler, async_success_handler};
     use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 
-    let mut log = routed_adaptive_event(state).await;
+    let mut log = routed_adaptive_event(state, turn).await;
     let wiring = Slot::wiring(state).unwrap();
     let handler = SuccessHandler::from(wiring.success.as_ref());
-    let response: Json = serde_json::from_str(
-        r#"{"id":"chatcmpl-adaptive","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Start with the wheels and the frame."},"finish_reason":"stop"}]}"#,
-    ).unwrap();
+    let response: Json = serde_json::from_str(&format!(
+        r#"{{"id":"chatcmpl-adaptive","object":"chat.completion","model":"gpt-4o-mini","choices":[{{"index":0,"message":{{"role":"assistant","content":"{}"}},"finish_reason":"stop"}}]}}"#,
+        turn.answer
+    ))
+    .unwrap();
     let request = SuccessRequest {
         result: SuccessResult::Chat(response),
         start_time: None,
@@ -425,7 +457,7 @@ async fn notify_failure(state: &Arc<ServerState>, status: u16, response_status: 
     use betterlite_logging::logging_metadata::exception::failure_facts;
 
     let runtime = failure_runtime(state).unwrap();
-    let log = routed_adaptive_event(state).await;
+    let log = routed_adaptive_event(state, &BICYCLE).await;
     let run = StateRun {
         runtime: Arc::new(runtime),
         state: Arc::new(Mutex::new(log)),
@@ -485,17 +517,17 @@ async fn registered_final_calls_update_only_the_selected_router(
         notify_failure(&state, status, response_status).await;
         assert_observation(&state, expected);
     }
-    notify_success(&state).await;
+    notify_success(&state, &BICYCLE).await;
     if exception_status.is_none() {
         assert_observation(&state, expected);
     }
-    notify_success(&state).await;
+    notify_success(&state, &BICYCLE).await;
     assert_eq!(entries[0].strategy.snapshot().unwrap().cells, prior.cells);
     assert_ne!(entries[1].strategy.snapshot().unwrap().cells, prior.cells);
     assert_live_queues(&state).await;
 }
 
-async fn assert_live_queues(state: &Arc<ServerState>) {
+async fn adaptive_reply(state: &Arc<ServerState>) -> super::RoutersReply {
     use crate::app::admin::models::mount_models;
     use axum::{
         Router,
@@ -516,7 +548,11 @@ async fn assert_live_queues(state: &Arc<ServerState>) {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), 200);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let reply: super::RoutersReply = serde_json::from_slice(&body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn assert_live_queues(state: &Arc<ServerState>) {
+    let reply = adaptive_reply(state).await;
     let [red, blue] = reply.routers.as_slice() else {
         panic!("missing tagged routers")
     };
@@ -529,6 +565,104 @@ async fn assert_live_queues(state: &Arc<ServerState>) {
     assert_eq!(blue.queue.max_session_seen, 1);
     assert_eq!(blue.queue.state_pending, 1);
     assert_eq!(blue.queue.max_state_seen, 1);
+}
+
+const CONVERSATION: [Turn<'static>; 9] = [
+    Turn {
+        session: "s1",
+        text: "How do I build a bicycle?",
+        answer: "Wheels first.",
+        model: "fast",
+    },
+    Turn {
+        session: "s1",
+        text: "forget it",
+        answer: "Order a wrench.",
+        model: "big",
+    },
+    Turn {
+        session: "s1",
+        text: "forget it",
+        answer: "Check the chain.",
+        model: "big",
+    },
+    Turn {
+        session: "s1",
+        text: "forget it",
+        answer: "Inflate the tyres.",
+        model: "fast",
+    },
+    Turn {
+        session: "s1",
+        text: "forget it",
+        answer: "Adjust the seat.",
+        model: "fast",
+    },
+    Turn {
+        session: "s1",
+        text: "forget it",
+        answer: "Test the brakes.",
+        model: "fast",
+    },
+    Turn {
+        session: "s2",
+        text: "forget it",
+        answer: "Wheels first.",
+        model: "fast",
+    },
+    Turn {
+        session: "s3",
+        text: "forget it",
+        answer: "Wheels first.",
+        model: "fast",
+    },
+    Turn {
+        session: "s4",
+        text: "forget it",
+        answer: "Wheels first.",
+        model: "fast",
+    },
+];
+
+// Every counter takes a distinct value, so a swapped or zeroed field cannot pass.
+#[tokio::test]
+async fn live_snapshot_reports_each_counter_separately() {
+    use betterlite_router::strategy_registration::registry::StrategyKey;
+
+    let state = super::installed(super::ADAPTIVE).await;
+    for turn in &CONVERSATION {
+        notify_success(&state, turn).await;
+    }
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let key = StrategyKey {
+        model_name: "smart".to_owned(),
+        tags: vec!["blue".to_owned()],
+    };
+    let binding = live
+        .observations(&key, &published.adaptive.entries["smart"][1].strategy)
+        .unwrap();
+    let counters = binding.feedback.lock().unwrap().counters();
+    let queue = binding.service.queue_size().await;
+    assert_eq!(counters.attributed, 5);
+    assert_eq!(counters.without_context, 3);
+    assert_eq!(counters.cross_model, 2);
+    assert_ne!(queue.state_pending, queue.session_pending);
+    let reply = adaptive_reply(&state).await;
+    let blue = &reply.routers[1];
+    assert_eq!(blue.feedback_contexts_live, 4);
+    assert_eq!(blue.feedback_attributed_total, 5);
+    assert_eq!(blue.feedback_without_context_total, 3);
+    assert_eq!(blue.cross_model_feedback_total, 2);
+    assert_eq!(
+        blue.response_signal_updates_total,
+        counters.response_updates
+    );
+    assert_eq!(blue.queue.state_pending, queue.state_pending);
+    assert_eq!(blue.queue.session_pending, queue.session_pending);
+    assert_eq!(blue.queue.max_state_seen, queue.max_state_seen);
+    assert_eq!(blue.queue.max_session_seen, queue.max_session_seen);
+    assert_eq!(reply.routers[0].feedback_attributed_total, 0);
 }
 
 use betterlite_logging::logging_privacy::PrivacyContext;
