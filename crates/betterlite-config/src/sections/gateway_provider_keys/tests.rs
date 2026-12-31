@@ -15,19 +15,12 @@ enum Setting {
     ApiKey,
     Headers,
     OpenrouterKey,
-    EdenaiApiBase,
-    EdenaiApiKey,
 }
 
 const GLOBALS: &str = "litellm_settings:\n  api_base: http://global:4000\n  api_key: sk-global\n  openrouter_key: sk-openrouter-global\n  headers:\n    x-scope: tenant\n";
 
 const EMPTY_GLOBALS: &str =
     "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n  openrouter_key: \"\"\n  headers: {}\n";
-
-const ENVIRONMENT: [(&str, &str); 2] = [
-    ("EDENAI_API_BASE", "https://eden/v3"),
-    ("EDENAI_API_KEY", "sk-eden"),
-];
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = environment
@@ -56,8 +49,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
         Setting::ApiKey => secret(&settings.api_key),
         Setting::Headers => settings.headers.as_ref().map(header_text),
         Setting::OpenrouterKey => secret(&settings.openrouter_key),
-        Setting::EdenaiApiBase => settings.edenai_api_base.clone(),
-        Setting::EdenaiApiKey => secret(&settings.edenai_api_key),
     }
 }
 
@@ -66,8 +57,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
 #[case::litellm_settings_api_key(Setting::ApiKey)]
 #[case::litellm_settings_headers(Setting::Headers)]
 #[case::litellm_settings_openrouter_key(Setting::OpenrouterKey)]
-#[case::edenai_base(Setting::EdenaiApiBase)]
-#[case::edenai_key(Setting::EdenaiApiKey)]
 fn gateway_provider_keys_default_to_none(#[case] setting: Setting) {
     assert_eq!(read(&load("", &[]).unwrap(), setting), None);
 }
@@ -77,13 +66,11 @@ fn gateway_provider_keys_default_to_none(#[case] setting: Setting) {
 #[case::api_key(Setting::ApiKey, "sk-global")]
 #[case::headers(Setting::Headers, "x-scope=tenant")]
 #[case::openrouter_key(Setting::OpenrouterKey, "sk-openrouter-global")]
-#[case::edenai_base(Setting::EdenaiApiBase, "https://eden/v3")]
-#[case::edenai_key(Setting::EdenaiApiKey, "sk-eden")]
 fn gateway_provider_keys_reads_every_setting_at_once(
     #[case] setting: Setting,
     #[case] value: &str,
 ) {
-    let settings = load(GLOBALS, &ENVIRONMENT).unwrap();
+    let settings = load(GLOBALS, &[]).unwrap();
     assert_eq!(read(&settings, setting), Some(String::from(value)));
 }
 
@@ -92,11 +79,8 @@ fn gateway_provider_keys_reads_every_setting_at_once(
 #[case::api_key(Setting::ApiKey)]
 #[case::headers(Setting::Headers)]
 #[case::openrouter_key(Setting::OpenrouterKey)]
-#[case::edenai_base(Setting::EdenaiApiBase)]
-#[case::edenai_key(Setting::EdenaiApiKey)]
 fn gateway_provider_keys_count_an_empty_value_as_unset(#[case] setting: Setting) {
-    let empty: Vec<(&str, &str)> = ENVIRONMENT.iter().map(|(name, _)| (*name, "")).collect();
-    assert_eq!(read(&load(EMPTY_GLOBALS, &empty).unwrap(), setting), None);
+    assert_eq!(read(&load(EMPTY_GLOBALS, &[]).unwrap(), setting), None);
 }
 
 // the four litellm_settings values accept the os.environ/ form like every other section

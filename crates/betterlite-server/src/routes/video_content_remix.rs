@@ -17,16 +17,19 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
+use betterlite_core::api::video_router_calls::types::VideoUpload;
+use betterlite_core::api::videos_http_transport::video_config::Params;
 use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::Redactor;
+use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
-use self::creation::HostedVllm;
+use self::creation::{Creators, HostedVllm};
 use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::queue::Eden;
-use self::sdk::Calls;
 use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
@@ -105,26 +108,40 @@ fn caller(server: &ServerState) -> Option<Arc<Caller>> {
     }))
 }
 
+struct Calls {
+    state: Arc<ServerState>,
+    caller: Arc<Caller>,
+    logging: Mutex<Option<Box<LoggingState>>>,
+    now: DateTime<FixedOffset>,
+}
+
+impl Calls {
+    fn creators(&self, eden: Eden, params: &Params, upload: Option<VideoUpload>) -> Creators {
+        let policy = &self.state.config.sections.user_url_policy;
+        let mut openai = self.caller.providers.clone();
+        openai.upload = upload;
+        let hosted = HostedVllm {
+            openai,
+            eden,
+            environment: self.state.shared.environment.clone(),
+            allowed_hosts: policy.user_url_allowed_hosts.clone(),
+        };
+        Creators::for_call(hosted, self.now.timestamp(), params)
+    }
+}
+
 fn bind(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     caller: &Arc<Caller>,
     router: Option<Arc<ProxyRouter>>,
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
 ) -> VideoContentRequest {
-    let url_policy = &state.config.sections.user_url_policy;
     let direct = Arc::new(Calls {
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
-        model_cost: Arc::clone(&state.shared.model_cost),
-        drop_params: state.config.sections.drop_params.policy.global_drop_params,
-        hosted: HostedVllm {
-            openai: caller.providers.clone(),
-            eden: Eden::configured(&caller.providers, &state.config),
-            environment: state.shared.environment.clone(),
-            allowed_hosts: url_policy.user_url_allowed_hosts.clone(),
-        },
+        state: Arc::clone(state),
     });
     let sdk_calls = Arc::clone(&direct);
     let team = team_id(key).map(str::to_owned);

@@ -34,9 +34,6 @@ pub struct Settings {
     pub api_key: Option<SecretString>,
     pub headers: Option<Headers>,
     pub openrouter_key: Option<SecretString>,
-    // The synchronous video configuration still consumes these values.
-    pub edenai_api_key: Option<SecretString>,
-    pub edenai_api_base: Option<String>,
 }
 
 impl Section for Raw {
@@ -46,8 +43,6 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        // get_secret_str and get_secret read the provider variables; an empty one counts as unset
-        let read = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
         let mut headers = Headers::new();
         for (name, value) in self.litellm_settings.headers {
             headers.insert(name, resolve_string(value, HEADERS_PATH, lookup)?);
@@ -71,8 +66,6 @@ impl Section for Raw {
                 lookup,
             )?
             .filter(|value| !value.expose_secret().is_empty()),
-            edenai_api_key: read("EDENAI_API_KEY").map(SecretString::from),
-            edenai_api_base: read("EDENAI_API_BASE"),
         })
     }
 }

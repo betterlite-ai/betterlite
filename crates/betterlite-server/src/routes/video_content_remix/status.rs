@@ -34,10 +34,11 @@ use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::segment::path_url;
 use serde::Deserialize;
 
+use super::Calls;
 use super::creation::{Creator, Creators};
 use super::openai::{OpenAi, eden_error};
-use super::queue::Eden;
-use super::sdk::{Calls, NoBlockingClient, rejected};
+use super::queue::{Eden, eden_id};
+use super::sdk::{NoBlockingClient, rejected};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 use betterlite_core::api::videos_http_transport::video_config;
@@ -183,8 +184,17 @@ pub(super) async fn status(
     fields: VideoOptions,
 ) -> Result<JsonValue, VideoRouterError> {
     let (input, mut logging) = calls.prepare::<Status>(fields)?;
+    let selected = eden_id(input.custom_llm_provider.as_deref(), &input.video_id);
+    let eden = calls
+        .eden(
+            selected,
+            &input.kwargs,
+            None,
+            input.kwargs.get("mock_response"),
+        )
+        .await?;
     let env = calls.env();
-    let (caller, request) = status_call(calls, input, &env)?;
+    let (caller, request) = status_call(calls, input, eden, &env)?;
     match Box::pin(caller.avideo_status(request, None, &mut logging)).await {
         Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
         Err(VideoStatusCallError::Mapped { class, message }) => {
@@ -198,6 +208,7 @@ pub(super) async fn status(
 fn status_call<'call>(
     calls: &'call Calls,
     input: Status,
+    eden: Eden,
     env: &'call PrePostEnv<'call>,
 ) -> Result<(StatusCaller<'call>, VideoStatusRequest), VideoRouterError> {
     let request = VideoStatusRequest {
@@ -215,7 +226,7 @@ fn status_call<'call>(
     };
     let factories = &calls.caller.providers;
     let caller = VideoStatusCaller {
-        providers: Creators::for_call(calls.hosted.clone(), calls.now.timestamp(), &request.kwargs),
+        providers: calls.creators(eden, &request.kwargs, None),
         handler: VideoStatusHandler {
             factories,
             logging: env,

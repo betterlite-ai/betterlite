@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod live;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -60,6 +62,7 @@ use serde_json::Number;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
+use self::live::{eden_media_router, eden_video_router};
 use super::creation::{Creator, Creators, HostedVllm};
 use super::queue::Eden;
 use super::{
@@ -69,7 +72,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_router::router::ProxyRouter;
-use crate::routes::tests::{router, state_for, state_in};
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 fn configured(name: &str) -> Arc<ServerState> {
@@ -781,18 +784,6 @@ fn eden_video_json_preserves_openai_multipart() {
     assert!(!Creator::Eden(eden).use_multipart_form_data());
 }
 
-fn eden_video_router(base: &str) -> Router {
-    let source = format!(
-        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: eden-key}}\n"
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .unwrap();
-    router(state_for(&config), Router::new(), Router::new())
-}
-
 #[rstest]
 #[case::video(
     "/videos",
@@ -893,24 +884,6 @@ fn assert_eden_generation_wire(
     assert_eq!(sent.get("model").and_then(JsonValue::as_str), Some(model));
     let expected: JsonValue = serde_json::from_str(value).unwrap();
     assert_eq!(sent.get(option), Some(&expected));
-}
-
-fn eden_media_router(model: &str, base: &str) -> Router {
-    let source = format!(
-        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: sk-eden-test}}\nmodel_list:\n  - model_name: media\n    litellm_params: {{model: edenai/{model}, api_key: sk-eden-test}}\n",
-    );
-    let pairs = [
-        ("EDENAI_API_BASE", base),
-        ("EDENAI_API_KEY", "sk-other-key"),
-    ];
-    let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let config = ConfigLoader {
-        lookup: BTreeMap::from(environment.clone()),
-    }
-    .load(&source)
-    .unwrap();
-    let state = state_in(&config, BTreeMap::from(environment));
-    router(state, Router::new(), Router::new())
 }
 
 async fn assert_eden_generation(response: Response, video: bool) {

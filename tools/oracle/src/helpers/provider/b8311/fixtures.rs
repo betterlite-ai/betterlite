@@ -91,8 +91,6 @@ pub(super) fn inputs(
         api_key: nonempty(case.globals.api_key.as_ref()).map(SecretString::from),
         headers: None,
         openrouter_key: nonempty(case.globals.openrouter_key.as_ref()).map(SecretString::from),
-        edenai_api_base: None,
-        edenai_api_key: None,
     };
     Ok((runtime, secrets, settings))
 }
