@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_azure::credentials::source::CredentialSources;
 use betterlite_config::sections::foundry_credentials::{
     API_BASE_VAR as FOUNDRY_API_BASE_VARIABLE, API_KEY_VAR as FOUNDRY_API_KEY_VARIABLE,
 };
@@ -46,6 +47,7 @@ pub fn build(config: &Config) -> Composition {
 }
 
 pub struct Slot {
+    pub(crate) sources: Option<Arc<dyn CredentialSources + Send + Sync>>,
     pub composition: Arc<Composition>,
 }
 
@@ -57,6 +59,7 @@ impl Slot {
         composition.live_secrets = Some(shared.live_secrets.clone());
         Self {
             composition: Arc::new(composition),
+            sources: None,
         }
     }
 }

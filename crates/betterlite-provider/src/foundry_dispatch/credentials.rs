@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{CallableTokenProvider, CredentialSources};
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
-use betterlite_foundry::credentials::entra::{EntraTokenRequest, get_azure_ai_entra_token};
 use betterlite_foundry::credentials::error::CredentialsError;
 use betterlite_foundry::credentials::model_info::ModelInfoAccessors;
+use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -54,11 +55,22 @@ pub fn resolve_embedding_key(
     if let Some(key) = resolve_key(explicit, globals) {
         return Ok(Some(key));
     }
-    let token = get_azure_ai_entra_token(&EntraTokenRequest {
-        params: Some(params),
-        environment: globals.environment,
-        refresh_enabled: globals.refresh_enabled,
-        sources: globals.sources,
+    let settings =
+        EntraParams::from_mapping(Some(params))?.deployment_settings(globals.environment);
+    embedding_token(&settings, globals.refresh_enabled, globals.sources)
+}
+
+// A gateway deployment already has typed credentials, so its secrets need never enter the options map.
+pub fn embedding_token(
+    params: &DeploymentSettings,
+    refresh_enabled: bool,
+    sources: &dyn CredentialSources,
+) -> Result<Option<SecretString>, CredentialsError> {
+    let token = get_azure_ad_token(&AzureCredentialRequest {
+        params,
+        refresh_enabled,
+        provider: None,
+        sources,
     })?;
     Ok(token.filter(|key| !key.expose_secret().is_empty()))
 }

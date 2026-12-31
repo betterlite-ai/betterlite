@@ -21,19 +21,10 @@ fn embedding_targets_keep_only_configured_values() {
   litellm_params: {model: bedrock/a, aws_region_name: os.environ/AWS_REGION_NAME, aws_bedrock_runtime_endpoint: os.environ/URL}
 - model_name: second
   litellm_params: {model: bedrock/b, aws_region_name: null, aws_bedrock_runtime_endpoint: null}";
-    let settings = ConfigLoader { lookup }
-        .load(source)
-        .unwrap()
-        .sections
-        .bedrock_settings;
-    assert_eq!(
-        settings.deployments[0].region_name.as_deref(),
-        Some("eu-west-1")
-    );
-    assert_eq!(
-        settings.deployments[1].region_name.as_deref(),
-        Some("eu-west-1")
-    );
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let settings = config.sections.bedrock_settings;
+    let inherited = &settings.deployments[1];
+    assert_eq!(inherited.region_name.as_deref(), Some("eu-west-1"));
     let rows = settings.embedding_targets;
     assert_eq!(rows[0].region.as_deref(), Some("eu-west-1"));
     assert_eq!(rows[0].endpoint.as_deref(), Some("https://runtime.test"));

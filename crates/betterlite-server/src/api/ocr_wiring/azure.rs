@@ -72,9 +72,9 @@ impl AzureTokenSource for Azure {
     }
 }
 
-pub(super) struct Sources {
-    pub(super) server: Arc<ServerState>,
-    pub(super) environment: BTreeMap<String, String>,
+pub(crate) struct Sources {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) environment: BTreeMap<String, String>,
 }
 
 pub(super) struct Provider {
