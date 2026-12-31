@@ -4,7 +4,7 @@ deviations:
     why: 'The gateway embedding route renders every refused parameter through one EmbeddingError variant that names the parameter. The 400 status matches, since UnsupportedParamsError always sets status_code 400.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3843-L3846
   - what: 'An Azure embedding authenticates with the azure_ad_token the call or its model_list row gives, as a bearer header, and the token never reaches the JSON body.'
-    why: 'For Azure, get_optional_params_embeddings moves the token kwarg into extra_body, and main.py''s embedding branch pops only the top-level key, so LiteLLM sends the token in the request body and authenticates with AZURE_AD_TOKEN alone. That leaks a credential into the body and any body log; the chat branch already pops it from extra_body.'
+    why: 'For Azure, get_optional_params_embeddings moves the token kwarg into extra_body. The embedding branch removes only the top-level key, so the token can leak into the request body and body logs. The gateway extracts the token before preparing the body.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6462
   - what: 'An encoding_format other than float or base64 is omitted on the typed Azure embedding path. LiteLLM passes that text through.'
     why: 'The Azure embeddings API accepts float and base64. The OpenAI branch resolves arbitrary text and Cohere maps it to embedding_types, so those paths preserve it.'
