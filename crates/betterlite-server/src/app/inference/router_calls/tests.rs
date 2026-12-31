@@ -4,14 +4,9 @@ mod batch;
 mod call_types_vector;
 mod compaction;
 mod containers;
+#[path = "image_executors/tests.rs"]
+mod image_executors_cases;
 mod video;
-
-use std::collections::BTreeMap;
-use std::future::ready;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -50,6 +45,11 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
+use std::collections::BTreeMap;
+use std::future::ready;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;

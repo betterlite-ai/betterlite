@@ -7,15 +7,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Request};
 use axum::response::Response;
+use axum::{Extension, Router};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -27,6 +30,7 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -59,6 +63,7 @@ mod aliases;
 mod auth;
 mod edit;
 mod model;
+mod router_calls;
 mod wiring;
 
 const ANSWER: &str = r#"{"created":1,"data":[{"b64_json":"YQ=="}]}"#;
@@ -94,7 +99,8 @@ fn config_source(base: &str) -> String {
         base,
         &["image-model", "dall-e-2", "openai/dall-e-2", "gpt-image-1"],
     );
-    source.push_str("general_settings:\n  master_key: sk-test\n");
+    source
+        .push_str("general_settings:\n  master_key: sk-test\nrouter_settings:\n  num_retries: 0\n");
     source
 }
 
@@ -268,6 +274,7 @@ enum HookBehavior {
 }
 
 struct RecordingHooks {
+    states: Mutex<Vec<Option<Arc<Mutex<LoggingState>>>>>,
     events: Events,
     behavior: Mutex<HookBehavior>,
 }
@@ -284,7 +291,13 @@ impl ImageHooks for RecordingHooks {
         lock(&self.events).push(String::from("success_status"));
     }
 
-    async fn post_success(&self, _data: &JsonMap, body: Json) -> Result<Json, ImageRouteFailure> {
+    async fn post_success(
+        &self,
+        _data: &JsonMap,
+        body: Json,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
+    ) -> Result<Json, ImageRouteFailure> {
+        lock(&self.states).push(logging.cloned());
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
@@ -320,6 +333,7 @@ impl ImageHooks for RecordingHooks {
 }
 
 struct Fixture {
+    server: Arc<ServerState>,
     router: Router,
     state: Arc<ImageState>,
     generation: Arc<RecordingPreCall>,
@@ -333,6 +347,7 @@ impl Fixture {
         let generation = Arc::new(recorder(config, ModelDefaults::default(), &events));
         let edit = Arc::new(recorder(config, model_defaults(config), &events));
         let hooks = Arc::new(RecordingHooks {
+            states: Mutex::default(),
             events: Arc::clone(&events),
             behavior: Mutex::new(HookBehavior::Keep),
         });
@@ -362,8 +377,15 @@ impl Fixture {
             detailed_timing: config.sections.detailed_timing,
             limits: ApiLimits::default(),
         });
+        let server = state_for(config);
+        server
+            .shared
+            .router
+            .install_from_config(config, false, RouterConstruction::default())
+            .unwrap();
         Self {
-            router: mount(Arc::clone(&state)),
+            router: mount(Arc::clone(&state)).layer(Extension(Arc::clone(&server))),
+            server,
             state,
             generation,
             edit,
