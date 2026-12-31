@@ -1,4 +1,4 @@
-use super::super::rejection::Failures;
+use super::super::rejection::{Failures, Mode};
 use super::super::{auth, management_transport};
 use super::super::{auth::RequestState, published::Published};
 use super::super::{request::mount, start};
@@ -17,6 +17,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{LifecycleCall, LifecycleEvent};
+use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use betterlite_logging::otel::legacy_policy::capture::LoggingFlags;
 use betterlite_logging::otel::plumbing::context::context_slots::AnchoredSpan;
 use betterlite_logging::otel::proxy_runtime::slot::{
@@ -47,7 +48,7 @@ use betterlite_server_management::management_payload::otel_span::{
 };
 use chrono::Utc;
 use opentelemetry::trace::{Span as _, Status, TracerProvider as _};
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use rstest::rstest;
 
 use crate::routes::tests::state_in;
@@ -310,6 +311,7 @@ impl AuthFailureHook for Refusal {
 async fn failure_preserves_rejection() {
     let adapter = Failures {
         previous: Arc::new(Refusal),
+        mode: Mode::PostCall,
     };
     let sink = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
@@ -459,23 +461,28 @@ fn recording_legacy() -> (Arc<ServerState>, InMemorySpanExporter, SdkTracerProvi
     .unwrap()
     .unwrap();
     let transport = Arc::get_mut(&mut adapter).unwrap();
-    let lifecycle = Arc::get_mut(&mut transport.lifecycle).unwrap();
-    lifecycle.tracer = provider.tracer("test");
+    // Release the erased logger's lifecycle while substituting the recording tracer.
+    transport.logger = state.callback_loggers.existing("otel").unwrap();
+    Arc::get_mut(&mut transport.lifecycle).unwrap().tracer = provider.tracer("test");
+    transport.logger = Arc::new(LegacyOtelLogger::new(Arc::clone(&transport.lifecycle)));
     let gateway = Arc::get_mut(&mut state).unwrap();
     gateway.callback_loggers.management = Some(adapter);
     auth::install(&mut gateway.virtual_key_auth, &gateway.callback_loggers);
     (state, sink, provider)
 }
 
+#[rstest]
+#[case::ordinary(r#"{"model":"tracing-chat","messages":[]}"#, StatusCode::UNAUTHORIZED)]
+#[case::deferred("{", StatusCode::BAD_REQUEST)]
 #[tokio::test]
-async fn legacy_missing_key() {
+async fn legacy_missing_key(#[case] data: &'static str, #[case] status: StatusCode) {
     let (state, sink, _provider) = recording_legacy();
     auth_failure::install(&state);
     start(&state);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .extension(Arc::clone(&state))
-        .body(Body::from(r#"{"model":"tracing-chat","messages":[]}"#))
+        .body(Body::from(data))
         .unwrap();
     let response = mount(request, |incoming| async move {
         let master = Some(SecretString::from("sk-master".to_owned()));
@@ -485,7 +492,7 @@ async fn legacy_missing_key() {
         *denied.response
     })
     .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), status);
     // The failure lifecycle finishes the legacy root before the body is dropped.
     let spans = sink.get_finished_spans().unwrap();
     let [failed, server] = spans.as_slice() else {
@@ -493,6 +500,10 @@ async fn legacy_missing_key() {
     };
     assert_eq!(failed.name, FAILED_REQUEST_SPAN_NAME);
     assert_eq!(failed.parent_span_id, server.span_context.span_id());
+    assert_legacy_rejection(server);
+}
+
+fn assert_legacy_rejection(server: &SpanData) {
     assert_eq!(server.status, Status::error(""));
     let classes: Vec<_> = server
         .attributes
@@ -501,6 +512,20 @@ async fn legacy_missing_key() {
         .map(|attr| attr.value.to_string())
         .collect();
     assert_eq!(classes, ["Exception"]);
+    // A plain exception has no code, so the legacy hook writes 500 before auth converts the HTTP response.
+    assert!(
+        !server
+            .attributes
+            .iter()
+            .any(|attr| attr.key.as_str() == "error.code")
+    );
+    assert!(
+        server
+            .attributes
+            .iter()
+            .any(|attr| attr.key.as_str() == "http.response.status_code"
+                && attr.value.to_string() == "500")
+    );
     let [event] = server.events.events.as_slice() else {
         panic!("expected one exception")
     };

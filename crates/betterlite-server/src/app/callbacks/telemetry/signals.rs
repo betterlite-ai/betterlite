@@ -1,5 +1,7 @@
-use super::{Config, LegacyLifecycle, LegacyMetricsError, attributes::AttributeSettings};
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycleOptions;
+use super::{
+    Config, LegacyLifecycle, LegacyLifecycleOptions, LegacyMetricsError,
+    attributes::AttributeSettings,
+};
 use betterlite_logging::otel::legacy_metrics::{
     events::SemanticEventEmitter, filter::MetricFilterState, recorder::LegacyMetricRecorder,
 };

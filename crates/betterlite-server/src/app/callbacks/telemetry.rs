@@ -6,8 +6,10 @@ mod rejection;
 pub(crate) mod request;
 mod signals;
 use self::auth::RequestState;
-use self::rejection::Failures;
+use self::rejection::{Failures, Mode};
 use crate::state::ServerState;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use std::sync::PoisonError;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
@@ -31,7 +33,9 @@ use betterlite_logging::otel::config::{
 };
 use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
 use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycle;
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
+    LegacyLifecycle, LegacyLifecycleOptions,
+};
 use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
@@ -81,6 +85,7 @@ pub enum TelemetryError {
 
 // B3858's legacy management hooks behind B865's transport port
 pub struct ManagementTelemetry {
+    pub(crate) logger: Arc<dyn CallbackLogger>,
     pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
     _providers: GlobalProviders,
@@ -160,9 +165,10 @@ pub fn management_transport(
         log_client_error_tracebacks: false,
     };
     let providers = GlobalProviders::default();
-    let lifecycle = build_lifecycle(config, environment, policy, &providers)?;
+    let lifecycle = Arc::new(build_lifecycle(config, environment, policy, &providers)?);
     Ok(Some(Arc::new(ManagementTelemetry {
-        lifecycle: Arc::new(lifecycle),
+        logger: Arc::new(LegacyOtelLogger::new(Arc::clone(&lifecycle))),
+        lifecycle,
         error_info,
         _providers: providers,
     })))
@@ -203,7 +209,7 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    Ok(signals::lifecycle(otel, config, environment)?)
+    signals::lifecycle(otel, config, environment).map_err(TelemetryError::Metrics)
 }
 
 fn http_clients(
@@ -266,17 +272,15 @@ pub(crate) fn build(
 pub(crate) fn start(state: &ServerState) {
     let slot = &state.callback_loggers;
     let Ok(runtime) = &slot.runtime else { return };
-    if runtime.v2_enabled {
-        published::publish(state, runtime);
-    } else if slot.management.is_none() {
-        return;
-    }
-    let mut hook = state
-        .auth_errors
-        .hook
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mode = if runtime.v2_enabled {
+        published::publish(state, runtime)
+    } else {
+        slot.management.clone().map(Mode::Legacy)
+    };
+    let Some(mode) = mode else { return };
+    let hooks = &state.auth_errors.hook;
+    let mut hook = hooks.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(previous) = hook.take() {
-        *hook = Some(Arc::new(Failures { previous }));
+        *hook = Some(Arc::new(Failures { previous, mode }));
     }
 }

@@ -1,3 +1,4 @@
+use super::LangfuseStreamAssembler;
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -19,11 +20,8 @@ use betterlite_tokenizer::count::request::Message;
 use futures_util::FutureExt as _;
 use tokio::sync::OnceCell;
 
-use super::LangfuseStreamAssembler;
-
 // ResponseRecord omits fields Langfuse reads from the complete chat object.
 struct Anthropic(OnceCell<OtelModelValue>);
-
 impl SseAssembler for Anthropic {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
         let events = parsed_sse_events(sse_stream);
@@ -41,7 +39,6 @@ impl SseAssembler for Anthropic {
         Some(record)
     }
 }
-
 impl StreamOutputAssembler for LangfuseStreamAssembler {
     fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
         let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
@@ -50,7 +47,6 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
         assemble_anthropic_sse_stream(&items, &assembler, false).now_or_never()??;
         assembler.0.into_inner()
     }
-
     fn assemble_chat(
         &self,
         chunks: &[OtelModelValue],

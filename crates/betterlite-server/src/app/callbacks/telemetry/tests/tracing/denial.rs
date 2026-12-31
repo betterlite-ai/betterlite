@@ -22,6 +22,9 @@ const ORIGINAL: &str = "ModelAccessDeniedHTTPException";
 enum Denial {
     Typed,
     Backend,
+    OtherDetail,
+    OtherType,
+    OtherStatus,
     Transformed,
 }
 
@@ -37,19 +40,27 @@ impl MasterKeyResolver for Denial {
         let denied =
             check_scope_based_access(Some(&[mapping]), &scopes, Some("tracing-chat")).unwrap_err();
         // The JWT backend hands auth the public projection of the scope failure.
-        if matches!(self, Self::Backend) {
-            return Err(AuthFailure::Proxy {
-                exception: as_proxy_exception(&denied).exception().clone(),
-                invalid_virtual_key: false,
-            });
+        let mut exception = as_proxy_exception(&denied).exception().clone();
+        match self {
+            Self::Typed | Self::Transformed => return Err(*denied),
+            Self::Backend => {}
+            Self::OtherDetail => "unrelated".clone_into(&mut exception.message),
+            Self::OtherType => "bad_request_error".clone_into(&mut exception.error_type),
+            Self::OtherStatus => "400".clone_into(&mut exception.code),
         }
-        Err(*denied)
+        Err(AuthFailure::Proxy {
+            exception,
+            invalid_virtual_key: false,
+        })
     }
 }
 
 #[rstest]
 #[case::typed(Denial::Typed, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
 #[case::jwt_backend(Denial::Backend, CHAT, StatusCode::FORBIDDEN, DENIED, "otel")]
+#[case::different_message(Denial::OtherDetail, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
+#[case::different_type(Denial::OtherType, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
+#[case::different_code(Denial::OtherStatus, CHAT, StatusCode::BAD_REQUEST, PROXY, "otel")]
 #[case::fallback(Denial::Typed, CHAT, StatusCode::FORBIDDEN, DENIED, "")]
 #[case::replaced(Denial::Transformed, CHAT, StatusCode::FORBIDDEN, PROXY, "otel")]
 #[case::deferred(Denial::Typed, "{", StatusCode::BAD_REQUEST, PROXY, "otel")]
@@ -87,10 +98,10 @@ async fn model_scope_denial(
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let spans = boot.spans(ENDPOINT);
     assert!(!format!("{spans:?}").contains("private-model"));
-    let event = if callback.is_empty() {
-        final_class
-    } else {
-        ORIGINAL
+    let event = match denial {
+        Denial::OtherDetail | Denial::OtherType | Denial::OtherStatus => PROXY,
+        Denial::Typed if callback.is_empty() => final_class,
+        Denial::Typed | Denial::Transformed | Denial::Backend => ORIGINAL,
     };
     assert_rejection(root(&spans), final_class, event, status);
     let phase = spans

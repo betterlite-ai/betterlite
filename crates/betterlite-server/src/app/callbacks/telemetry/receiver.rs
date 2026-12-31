@@ -1,7 +1,3 @@
-use std::error::Error;
-use std::sync::Arc;
-use std::time::Duration;
-
 use betterlite_config::sections::agent_tracing::Settings;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
 use betterlite_logging::clickhouse::clickhouse_logging::settings::{
@@ -12,6 +8,9 @@ use betterlite_server_ops::trace_lifecycle::error::{ReceiverFailure, StartupFail
 use betterlite_server_ops::trace_lifecycle::ports::{ReceiverFactory, ReceiverHandle};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
@@ -24,7 +23,6 @@ pub enum BackendError<E> {
     #[error("the trace store failed to start")]
     Storage(#[source] E),
 }
-
 impl<E: Error + Send + Sync + 'static> ReceiverFailure for BackendError<E> {
     fn startup_failure(&self) -> StartupFailure {
         match self {
@@ -39,7 +37,6 @@ pub struct Receiver<S> {
     pub storage: Arc<S>,
     pub runtime: Arc<dyn TraceRuntime>,
 }
-
 impl<S: ClickHouseStorage> ReceiverHandle for Receiver<S> {
     type Storage = S;
     type Error = BackendError<S::Error>;
@@ -58,7 +55,6 @@ pub struct Factory<'config, F> {
     pub settings: &'config Settings,
     pub connect: F,
 }
-
 impl<S, F> ReceiverFactory for Factory<'_, F>
 where
     S: ClickHouseStorage,

@@ -1,11 +1,5 @@
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::future::{Future, poll_fn, ready};
-use std::pin::{Pin, pin};
-use std::str;
-use std::sync::{Arc, Weak};
-use std::task::{Context as TaskContext, Poll};
-
+use super::auth::RequestState;
+use crate::state::ServerState;
 use crate::virtual_key_auth::request_route;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -26,10 +20,14 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use opentelemetry::trace::{Status, TraceContextExt as _};
 use opentelemetry::{Context, ContextGuard};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::future::{Future, poll_fn, ready};
+use std::pin::{Pin, pin};
+use std::str;
+use std::sync::{Arc, Weak};
+use std::task::{Context as TaskContext, Poll};
 use tokio::sync::OnceCell;
-
-use super::auth::RequestState;
-use crate::state::ServerState;
 
 // B8680 takes ownership of the SERVER span after dispatch returns headers.
 struct Pending(Option<Context>);
@@ -46,14 +44,12 @@ where
     F: FnOnce(Request) -> Serving,
     Serving: Future<Output = Response>,
 {
-    let Some(server) = request
-        .extensions()
-        .get::<Arc<ServerState>>()
-        .filter(|state| state.virtual_key_auth.telemetry.is_some())
+    let server = request.extensions().get::<Arc<ServerState>>();
+    let Some(server_state) = server.filter(|state| state.virtual_key_auth.telemetry.is_some())
     else {
         return dispatch(request).await;
     };
-    let v2 = server.callback_loggers.otel_v2_enabled;
+    let v2 = server_state.callback_loggers.otel_v2_enabled;
     let mut pending = Pending(v2.then(Context::current));
     let (parts, body) = request.into_parts();
     let active = Arc::new(RequestState {
@@ -83,14 +79,14 @@ where
 }
 
 fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
-    [
+    let keys = [
         "langfuse_trace_name",
         "langfuse_trace_user_id",
         "langfuse_session_id",
-    ]
-    .into_iter()
-    .filter_map(|key| Some((key, headers.get(key)?.to_str().ok()?.to_owned())))
-    .collect()
+    ];
+    keys.into_iter()
+        .filter_map(|key| Some((key, headers.get(key)?.to_str().ok()?.to_owned())))
+        .collect()
 }
 
 fn observe(response: Response, state: &RequestState, live: Context) -> Response {
@@ -102,11 +98,8 @@ fn observe(response: Response, state: &RequestState, live: Context) -> Response 
         live.span()
             .set_status(Status::error(response.status().to_string()));
     }
-    let streaming = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|kind| kind.starts_with("text/event-stream"));
+    let kind = response.headers().get("content-type");
+    let streaming = kind.is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
     let observation = state.observation.get().map(Arc::clone);
     let capture = response.status().is_success() && observation.is_some();
     response.map(|body| {
@@ -130,7 +123,6 @@ impl Drop for PollScope {
         ATTACHED.set(self.0.take());
     }
 }
-
 pub(super) struct Phase(pub(super) Arc<PhaseSpan>);
 impl Drop for Phase {
     fn drop(&mut self) {
@@ -139,13 +131,11 @@ impl Drop for Phase {
         }
     }
 }
-
 pub(super) struct Observation {
     logger: Arc<LangfuseContentOtel>,
     input: MetadataMap,
     messages: bool,
 }
-
 impl Observation {
     pub(super) fn new(data: &JsonMap, logger: Arc<LangfuseContentOtel>, messages: bool) -> Self {
         let fields: BTreeMap<_, _> = ["system", "messages", "input"]
@@ -163,16 +153,14 @@ impl Observation {
             messages,
         }
     }
-
     fn complete(&self, bytes: Vec<u8>, streaming: bool) {
         let empty = MetadataMap::new();
         if streaming {
             let chunks = relay(bytes, self.messages);
-            let stamped = self.logger.async_post_call_streaming_iterator_hook(
-                &empty,
-                stream::iter(chunks),
-                &self.input,
-            );
+            let frames = stream::iter(chunks);
+            let logger = &self.logger;
+            let stamped =
+                logger.async_post_call_streaming_iterator_hook(&empty, frames, &self.input);
             let _finished = stamped.for_each(|_chunk| ready(())).now_or_never();
         } else if let Ok(value) = serde_json::from_slice::<OtelModelValue>(&bytes) {
             let output = if self.messages {
@@ -198,7 +186,6 @@ fn relay(bytes: Vec<u8>, messages: bool) -> Vec<RelayedChunk> {
         .filter_map(|event| transcode(event).ok().map(RelayedChunk::Chat))
         .collect()
 }
-
 pub(super) struct Capture(pub(super) Option<Vec<u8>>);
 impl Capture {
     pub(super) fn append(&mut self, data: &[u8]) {
@@ -220,7 +207,6 @@ struct Observed {
     streaming: bool,
     capture: Capture,
 }
-
 type RelayFrame = Poll<Option<Result<Frame<Bytes>, axum::Error>>>;
 impl HttpBody for Observed {
     type Data = Bytes;

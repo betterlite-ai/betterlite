@@ -1,5 +1,6 @@
-use std::sync::{Arc, RwLock};
-use std::{collections::BTreeMap, future};
+use std::future;
+use std::sync::RwLock;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};

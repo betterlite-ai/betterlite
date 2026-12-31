@@ -17,16 +17,13 @@ use opentelemetry::{Context, trace::TraceContextExt as _};
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
-
 pub(super) struct Source(pub(super) Arc<dyn ProxyCallback>);
 impl ProxyCallbackSource for Source {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
         Box::pin(ready(vec![Arc::clone(&self.0)]))
     }
 }
-
 pub(super) struct Boundary(pub(super) CallbackHooks);
-
 #[async_trait]
 impl ProxyCallback for Boundary {
     fn overrides(&self) -> HookOverrides {
@@ -50,7 +47,6 @@ impl ProxyCallback for Boundary {
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
     }
-
     // Chat cache hits bypass during_call but use the same response hook for JSON and SSE.
     async fn response_headers(
         &self,
@@ -70,7 +66,6 @@ impl ProxyCallback for Boundary {
         }
         Ok(BTreeMap::new())
     }
-
     // ProxyLogging runs this hook during dispatch, after the entire pre-call chain has rewritten the request.
     async fn moderation(
         &self,

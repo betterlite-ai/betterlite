@@ -1,40 +1,34 @@
-use super::published::SharedSpan;
-use super::rejection::Rejection;
-use betterlite_logging::otel::plumbing::context::context_slots::{
-    AnchoredSpan, RequestTraceContext,
-};
-use betterlite_logging::otel::plumbing::context::w3c_propagation::inject_trace_context;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
-
 use super::request::{ATTACHED, Observation, Phase};
+use super::{LegacyLifecycle, LiveSpan, LoggerRuntime};
+use super::{published::SharedSpan, rejection::Rejection};
+use crate::state::{callback_loggers, virtual_key_auth};
+use crate::virtual_key_auth::ports::{AuthScopes, IdentitySeal};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_errors::request_state::RequestTelemetry;
 use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_auth::source_auth::source_identity;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycle;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
-use betterlite_logging::otel::logger_runtime::{
-    LoggerRuntime, hooks, legacy, publish::fan_out_provider,
-};
+use betterlite_logging::otel::logger_runtime::{hooks, legacy, publish::fan_out_provider};
 use betterlite_logging::otel::model::baggage::promoted_baggage;
 use betterlite_logging::otel::model::metadata::request_identity::from_auth::from_user_api_key_auth;
 use betterlite_logging::otel::model::metadata::wire::payload::Auth;
 use betterlite_logging::otel::plumbing::context::baggage_context::set_request_baggage;
+use betterlite_logging::otel::plumbing::context::context_slots::{
+    AnchoredSpan, RequestTraceContext,
+};
+use betterlite_logging::otel::plumbing::context::w3c_propagation::inject_trace_context;
 use betterlite_logging::otel::proxy_runtime::slot::{anchor_request_root, seal_logging_context};
-use betterlite_logging::otel::v2_callback::identity::IdentitySeed;
-use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
-use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
+use betterlite_logging::otel::v2_callback::{identity::IdentitySeed, phase::PhaseSpan};
 use betterlite_models::key_digest::{hashing::hash_token, is_valid_sha256_hash};
 use chrono::{DateTime, Utc};
 use opentelemetry::trace::{TraceContextExt as _, Tracer as _, TracerProvider as _};
 use opentelemetry::{Context, KeyValue};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 use tokio::sync::OnceCell;
-
-use crate::state::{callback_loggers, virtual_key_auth};
-use crate::virtual_key_auth::ports::{AuthScopes, IdentitySeal};
 
 #[derive(Default)]
 pub(super) struct RequestState {
@@ -46,7 +40,6 @@ pub(super) struct RequestState {
     pub(super) sealed: OnceCell<Context>,
     pub(super) rejection: OnceCell<Rejection>,
 }
-
 impl RequestState {
     pub(super) fn current() -> Option<Arc<Self>> {
         Context::current()
@@ -78,7 +71,6 @@ pub(crate) fn install(slot: &mut virtual_key_auth::Slot, loggers: &callback_logg
     };
     slot.telemetry = Some(Arc::new(parent));
 }
-
 impl RequestTelemetry for RequestParent {
     fn start_request_span(
         &self,
@@ -88,10 +80,8 @@ impl RequestTelemetry for RequestParent {
         let trace = match self {
             Self::V2(runtime) => runtime.trace.trace_context(),
             Self::Legacy(lifecycle) => {
-                let safe = headers
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Some(value.clone())))
-                    .collect();
+                let pairs = headers.iter().map(|(k, v)| (k.clone(), Some(v.clone())));
+                let safe = pairs.collect();
                 let at = SpanTime::DateTime(start);
                 let live = legacy::start_proxy_request_span(&lifecycle.tracer, at, 0, Some(&safe));
                 let root = AnchoredSpan {
@@ -112,11 +102,9 @@ impl RequestTelemetry for RequestParent {
             }
         };
         // ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
-        let fields = inject_trace_context(&trace, &BTreeMap::new(), None)
-            .into_iter()
-            .map(|(key, value)| (key, JsonData::String(value)))
-            .collect();
-        ParentOtelSpan::Json(JsonData::Object(fields))
+        let fields = inject_trace_context(&trace, &BTreeMap::new(), None);
+        let pairs = fields.into_iter().map(|(k, v)| (k, JsonData::String(v)));
+        ParentOtelSpan::Json(JsonData::Object(pairs.collect()))
     }
     fn has_route_setter(&self) -> bool {
         matches!(self, Self::Legacy(_))
@@ -127,9 +115,9 @@ impl RequestTelemetry for RequestParent {
         url_path: &str,
         http_route: Option<&str>,
     ) {
-        let state = RequestState::current();
-        let live = state.as_ref().and_then(|active| active.legacy.get());
-        legacy::set_proxy_request_route(live, Some(url_path), http_route);
+        if let Some(state) = RequestState::current() {
+            legacy::set_proxy_request_route(state.legacy.get(), Some(url_path), http_route);
+        }
     }
 }
 
@@ -137,7 +125,6 @@ struct V2 {
     runtime: Arc<LoggerRuntime>,
     spend: Arc<dyn AuthScopes>,
 }
-
 impl AuthScopes for V2 {
     fn enter(&self) -> Box<dyn Send + '_> {
         let trace = self.runtime.trace.trace_context();
@@ -146,27 +133,22 @@ impl AuthScopes for V2 {
         };
         let name = format!("auth {}", state.route);
         let hooks = self.runtime.hooks.as_ref();
-        let opened = hooks
-            .and_then(|hook| hook.phase_span(&name, &trace))
-            .unwrap_or_else(|| {
-                // Langfuse wraps the logger, so only its published tracer is exposed to the auth phase.
-                let tracer = fan_out_provider(&self.runtime).provider.tracer("litellm");
-                let span = tracer.start_with_context(name, &trace.resolve_request_span_context());
-                PhaseSpan {
-                    span: LiveSpan::from(span),
-                }
-            });
-        let phase = Arc::new(opened);
+        let opened = hooks.and_then(|hook| hook.phase_span(&name, &trace));
+        let phase = Arc::new(opened.unwrap_or_else(|| {
+            // Langfuse exposes its published tracer without the generic phase hook.
+            let tracer = fan_out_provider(&self.runtime).provider.tracer("litellm");
+            let parent = trace.resolve_request_span_context();
+            let span = LiveSpan::from(tracer.start_with_context(name, &parent));
+            PhaseSpan { span }
+        }));
         let _live = state.phase.set(Arc::downgrade(&phase));
         ATTACHED.set(Some(phase.attach()));
         Box::new((self.spend.enter(), Phase(phase)))
     }
 }
-
 impl IdentitySeal for V2 {
     fn seal(&self, auth: &UserAPIKeyAuth, model: Option<&str>) {
-        let Ok(mut projected) = serde_json::to_value(auth).and_then(serde_json::from_value::<Auth>)
-        else {
+        let Ok(mut projected) = transcode::<_, Auth>(auth) else {
             return;
         };
         // A constructed identity can retain the bearer credential even if it looks like a digest.
@@ -195,7 +177,6 @@ impl IdentitySeal for V2 {
         }
     }
 }
-
 impl V2 {
     fn wrapper_identity(&self, seed: &IdentitySeed<'_>) -> Context {
         let config = &self.runtime.base;
@@ -208,10 +189,10 @@ impl V2 {
             &config.baggage_team_metadata_keys,
         );
         let context = Context::current();
-        let attributes = bag
-            .iter()
-            .map(|(key, value)| KeyValue::new(key.clone(), value.clone()));
-        context.span().set_attributes(attributes);
+        let span = context.span();
+        for (key, value) in &bag {
+            span.set_attribute(KeyValue::new(key.clone(), value.clone()));
+        }
         set_request_baggage(&bag, Some(&context))
     }
 }
