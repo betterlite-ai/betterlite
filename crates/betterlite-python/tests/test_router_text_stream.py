@@ -7,6 +7,7 @@ from typing import Final
 
 import pytest
 import test_text_completion as text
+from httpx2 import Headers
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from typing_extensions import override
 
@@ -146,18 +147,10 @@ def test_chat_stream_extensions() -> None:
         asyncio.run(read_chat_extensions(router))
         (sent,) = server.calls
     assert sent["path"] == text.CHAT_PATH
-    assert header_of(sent, "X-Test") == "works"
+    assert Headers(sent["headers"]).get("X-Test") == "works"
     assert sent["body"]["extension"] == "test"
     assert "extra_headers" not in sent["body"]
     assert "extra_body" not in sent["body"]
-
-
-def header_of(call: text.RecordedCall, name: str) -> str | None:
-    lowered = name.lower()
-    for header, value in call["headers"].items():
-        if header.lower() == lowered:
-            return value
-    return None
 
 
 async def read_chat_extensions(router: RouterEndpoints) -> None:
