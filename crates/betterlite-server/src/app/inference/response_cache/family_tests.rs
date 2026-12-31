@@ -50,10 +50,11 @@ const NO_CACHE: &str = r#","cache":{"no-cache":true}"#;
 const NO_STORE: &str = r#","cache":{"no-store":true}"#;
 const CALLER_KEY: &str = r#","cache_key":"caller-key""#;
 const NOT_CACHING: &str = r#","caching":false"#;
+const KEY_NO_CACHE: &str = r#","cache_key":"caller-key","cache":{"no-cache":true}"#;
+const KEY_NOT_CACHING: &str = r#","cache_key":"caller-key","caching":false"#;
 const GROUP: Option<&str> = Some("reranker");
 const OTHER_GROUP: Option<&str> = Some("other-reranker");
 
-// a provider that answers every request with one reply, numbered by its call, and keeps each request body
 #[derive(Clone)]
 struct Provider {
     content_type: &'static str,
@@ -68,7 +69,6 @@ async fn recorded(State(provider): State<Provider>, body: Bytes) -> Response {
     ([(CONTENT_TYPE, provider.content_type)], reply).into_response()
 }
 
-// a booted gateway with an in-memory response cache, a router that caches responses, and its recording provider
 struct Gateway {
     app: Router,
     state: Arc<ServerState>,
@@ -100,7 +100,6 @@ async fn boot(model: &str, content_type: &'static str, reply: &'static str) -> G
     }
 }
 
-// litellm.cache set to a local cache, then the router boot that turns cache_responses on once it is set
 fn cache_on(state: &ServerState) {
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     state.shared.cache_reinit.init_cache(&params).unwrap();
@@ -168,15 +167,35 @@ impl Gateway {
         bodies.map(Result::unwrap).collect()
     }
 
-    fn rerank(&self, group: Option<&str>, extra: &str) -> Request<Body> {
-        let base = format!("http://{}/v1/rerank", self.address);
-        let direct = format!(r#""hosted_vllm/rerank-model","api_base":"{base}""#);
+    async fn rerank(&self, group: Option<&str>, extra: &str, call: usize) {
+        let base = format!("http://{}", self.address);
+        let direct = format!(r#""hosted_vllm/rerank-model","api_base":"{base}/v1/rerank""#);
         let target = group.map_or(direct, |name| format!(r#""{name}""#));
         let body = format!(r#"{{"model":{target},"query":"q","documents":["a","b"]{extra}}}"#);
         let mut request = posted("/v1/rerank", &body);
         let host = HeaderValue::from_static("proxy.local");
         request.headers_mut().insert(HOST, host);
-        request
+        let previous = self.sent.lock().unwrap().len();
+        let (headers, answer) = self.send(request).await;
+        let score = format!(r#""relevance_score":0.{call}"#);
+        assert!(answer.contains(&score), "{answer}");
+        let hit = call <= previous;
+        assert_eq!(headers.contains_key(CACHE_KEY), hit, "{headers:?}");
+        if hit && extra == CALLER_KEY {
+            assert_eq!(headers[CACHE_KEY], "caller-key");
+        }
+        if hit && group.is_some() {
+            assert_eq!(headers["x-litellm-model-api-base"], base.as_str());
+            assert_eq!(headers["x-litellm-response-cost"], "0.0");
+            assert!(headers.contains_key("x-litellm-overhead-duration-ms"));
+            assert!(headers.contains_key("x-litellm-callback-duration-ms"));
+        }
+        let sent = self.sent.lock().unwrap();
+        assert_eq!(sent.len(), previous.max(call));
+        let provider: JsonValue = serde_json::from_slice(sent.last().unwrap()).unwrap();
+        for field in ["cache", "caching", "cache_key"] {
+            assert!(provider.get(field).is_none(), "leaked {field}");
+        }
     }
 }
 
@@ -238,7 +257,7 @@ async fn text_stream_replays_as_sse() {
     assert!(replayed.ends_with("data: [DONE]\n\n"), "{replayed}");
 }
 
-// each step returns the answer of the provider call it names, from the cache when that call came first; the key reads metadata.model_group
+// Each expected call number identifies the provider answer, including the one replayed after a bypass.
 #[rstest]
 #[case::repeat(None, None, ["", "", ""], [1, 1, 1])]
 #[case::no_cache(None, None, ["", NO_CACHE, ""], [1, 2, 2])]
@@ -249,38 +268,20 @@ async fn text_stream_replays_as_sse() {
 #[case::routed_no_store(GROUP, GROUP, [NO_STORE, "", NO_STORE], [1, 2, 2])]
 #[case::routed_not_caching(GROUP, GROUP, ["", NOT_CACHING, ""], [1, 2, 2])]
 #[case::routed_caller_key(GROUP, OTHER_GROUP, [CALLER_KEY, CALLER_KEY, ""], [1, 1, 2])]
+#[case::keyed_no_cache(GROUP, GROUP, [CALLER_KEY, KEY_NO_CACHE, CALLER_KEY], [1, 2, 2])]
+#[case::keyed_not_caching(GROUP, GROUP, [CALLER_KEY, KEY_NOT_CACHING, CALLER_KEY], [1, 2, 2])]
 #[case::other_group(GROUP, OTHER_GROUP, ["", "", ""], [1, 2, 1])]
 #[tokio::test(flavor = "multi_thread")]
-async fn rerank_calls_follow_the_cache(
+async fn rerank_second_call(
     #[case] group: Option<&str>,
     #[case] second_group: Option<&str>,
     #[case] extras: [&str; 3],
     #[case] calls: [usize; 3],
 ) {
     let gateway = rerank_gateway(group.is_some()).await;
-    let mut answered = 0;
-    let steps = [group, second_group, group].into_iter().zip(extras);
-    for ((step_group, extra), call) in steps.zip(calls) {
-        let (headers, body) = gateway.send(gateway.rerank(step_group, extra)).await;
-        let score = format!(r#""relevance_score":0.{call}"#);
-        assert!(body.contains(&score), "{body}");
-        let hit = call <= answered;
-        answered = answered.max(call);
-        assert_eq!(headers.contains_key(CACHE_KEY), hit, "{headers:?}");
-        assert!(!hit || extra != CALLER_KEY || headers[CACHE_KEY] == "caller-key");
-        if hit && group.is_some() {
-            // a routed hit runs update_response_metadata: the deployment's base, no cost and the timings
-            let base = format!("http://{}", gateway.address);
-            assert_eq!(headers["x-litellm-model-api-base"], base.as_str());
-            assert_eq!(headers["x-litellm-response-cost"], "0.0");
-            assert!(headers.contains_key("x-litellm-overhead-duration-ms"));
-            assert!(headers.contains_key("x-litellm-callback-duration-ms"));
-        }
-    }
-    let sent = gateway.sent_bodies();
-    assert_eq!(sent.len(), answered);
-    // cache, cache_key and caching stay at the gateway
-    assert!(!sent.concat().contains(r#""cach"#), "{sent:?}");
+    gateway.rerank(group, extras[0], calls[0]).await;
+    gateway.rerank(second_group, extras[1], calls[1]).await;
+    gateway.rerank(group, extras[2], calls[2]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
