@@ -61,13 +61,13 @@ impl RecordingClient {
         error::provider_failure(status, message)
     }
 
-    fn received(&self, response: &UpstreamResponse) {
+    pub(super) fn received(&self, response: &UpstreamResponse) {
         let headers = ResponseHeaders::from(&response.headers);
         let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         recorded.headers = Some(headers);
     }
 
-    pub(super) fn openai(&self, response: &UpstreamResponse) {
+    fn openai_generation(&self, response: &UpstreamResponse) {
         self.received(response);
         if (200..=299).contains(&response.status) {
             return;
@@ -92,7 +92,7 @@ impl RecordingClient {
 impl ImageGenerationTransport for RecordingClient {
     async fn generate(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
         let response = self.inner.generate(request).await?;
-        self.openai(&response);
+        self.openai_generation(&response);
         Ok(response)
     }
 }

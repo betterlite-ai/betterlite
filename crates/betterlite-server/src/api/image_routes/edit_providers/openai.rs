@@ -17,6 +17,7 @@ use betterlite_openai::api::image_contracts::records::{
     ImageFile, ImageFiles, ImageParams, ImageResponse,
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::credentials::OpenAiCredentials;
 use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
 use betterlite_openai::image_edits::family::{
@@ -80,7 +81,7 @@ impl OpenAiEdits<'_> {
             .buffered(client.limits.body_bytes)
             .await
             .map_err(|source| upstream(500, source.to_string()))?;
-        self.client.openai(&response);
+        self.client.received(&response);
         if !(200..=299).contains(&response.status) {
             return Err(upstream(
                 response.status,
@@ -150,9 +151,11 @@ fn edit_request(
         api_key: deployment.api_key.clone(),
         organization: deployment.organization.clone(),
     };
-    let extra = Headers::new();
-    let headers = validate_environment(request.extra_headers.unwrap_or(&extra), &credentials)
+    let mut headers = validate_environment(&Headers::default(), &credentials)
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
+    if let Some(extra) = request.extra_headers {
+        headers.extend(header_map(extra).map_err(|source| upstream(500, source.to_string()))?);
+    }
     let mut parts = Vec::new();
     for (name, value) in &form.data {
         push_field(&mut parts, name, value)?;
