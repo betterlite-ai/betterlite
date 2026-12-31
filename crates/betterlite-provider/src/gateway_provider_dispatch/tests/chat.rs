@@ -544,3 +544,47 @@ fn the_arm_forces_its_own_provider_string() {
     );
     assert_eq!(vercel(&fixture).custom_llm_provider, VERCEL_PROVIDER);
 }
+
+#[test]
+fn edenai_chat_resolves_the_key_and_logs_the_handler_response() {
+    let mut fixture = Fixture::new();
+    fixture.settings.api_base = Some("https://unused".to_owned());
+    fixture.settings.api_key = Some(secret("global"));
+    fixture.settings.environment.edenai_api_base = Some("https://eden/v3".to_owned());
+    fixture.settings.environment.edenai_api_key = Some(secret("env"));
+    fixture.settings.headers = Some(BTreeMap::from([(
+        "x-global".to_owned(),
+        "value".to_owned(),
+    )]));
+    fixture.class_config = object(r#"{"temperature":0}"#);
+    let handler = Recorder::succeeding();
+    let (outcome, state) = run(ChatConfigTag::EdenAiChat, &fixture, &handler);
+    assert_eq!(succeeded(outcome), "reply");
+    let resolved = only_call(&handler);
+    assert_eq!(resolved.api_base.as_deref(), Some("https://eden/v3"));
+    assert_eq!(resolved.custom_llm_provider, "edenai");
+    assert_eq!(
+        secret_text(resolved.api_key.as_ref()).as_deref(),
+        Some("global")
+    );
+    assert_eq!(resolved.headers, fixture.settings.headers);
+    assert_eq!(resolved.optional_params, fixture.optional_params);
+    assert_eq!(
+        state.model_call_details.get("original_response"),
+        Some(&LogJson::Text("reply".to_owned()))
+    );
+    fixture.api_key = Some(secret("passed"));
+    fixture.api_base = Some("https://passed".to_owned());
+    fixture.headers = Some(BTreeMap::from([("x-extra".to_owned(), "own".to_owned())]));
+    let passed = arm_call(ChatConfigTag::EdenAiChat, &fixture);
+    assert_eq!(passed.headers, fixture.headers);
+    assert_eq!(passed.api_base, fixture.api_base);
+    assert_eq!(
+        secret_text(passed.api_key.as_ref()).as_deref(),
+        Some("passed")
+    );
+    fixture.api_key = None;
+    fixture.settings.api_key = None;
+    let env = arm_call(ChatConfigTag::EdenAiChat, &fixture);
+    assert_eq!(secret_text(env.api_key.as_ref()).as_deref(), Some("env"));
+}

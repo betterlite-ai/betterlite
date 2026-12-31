@@ -1,0 +1,2 @@
+application/json
+{"error": "boom", "x-edenai-cost": "free"}
