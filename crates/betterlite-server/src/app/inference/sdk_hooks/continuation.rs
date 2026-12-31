@@ -1,15 +1,11 @@
-use super::entry::EntryResult;
 use async_trait::async_trait;
-use betterlite_context::agentic_loop_plan::FollowupMessage;
 use betterlite_core::api::messages_fake_stream::MessagesFakeStream;
 use betterlite_core::api::messages_options::requested_optional_params;
-use betterlite_core::api::responses_agentic_execution::{
-    AgenticResult, LoggingView,
-    dispatch::call_agentic_completion_hooks,
-    executor::{
-        AnthropicContinuation, CompletionCall, ContinuationExecutor, ResponsesContinuation,
-    },
+use betterlite_core::api::responses_agentic_execution::dispatch::call_agentic_completion_hooks;
+use betterlite_core::api::responses_agentic_execution::executor::{
+    AnthropicContinuation, CompletionCall, ContinuationExecutor, ResponsesContinuation,
 };
+use betterlite_core::api::responses_agentic_execution::{AgenticResult, LoggingView};
 use betterlite_core::api::responses_hook_policy::safety::ApiSurface;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
@@ -26,7 +22,8 @@ use futures_util::stream::{self, StreamExt as _};
 use serde_json::value::RawValue;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{SdkHooks, entry, messages, routed};
+use super::entry::{self, EntryResult};
+use super::{SdkHooks, messages, routed};
 use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
 use crate::messages_call::MessagesCallError;
@@ -36,6 +33,7 @@ use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 pub(crate) type DirectResult = Result<MessagesOutcome, MessagesCallError>;
+type Reply = Result<Box<RawValue>, GenericError>;
 type LoopResult = Result<Option<MessagesOutcome>, GenericError>;
 enum Follow<'a> {
     Routed(&'a ServerState, &'a dyn Executor, &'a GenericRequest),
@@ -100,24 +98,20 @@ impl Loop<'_> {
             return Ok(None);
         }
         let model = text(args, "model").unwrap_or_default();
-        let provider = text(args, "custom_llm_provider")
-            .or_else(|| model.split_once('/').map(|pair| pair.0))
-            .unwrap_or("anthropic");
-        let response: Box<RawValue> = converted(body)?;
-        let messages: Vec<FollowupMessage> = converted(args.get("messages"))?;
+        let fallback = model.split_once('/').map_or("anthropic", |pair| pair.0);
         let mut kwargs = args.clone();
         let named = ["model", "messages", "stream", "max_tokens"];
         kwargs.retain(|key, _| !named.contains(&key.as_str()));
         let options = requested_optional_params(args, None)
             .map_err(|error| plain_error(&error.to_string()))?;
         let call = CompletionCall {
-            response: &response,
+            response: &converted::<_, Box<RawValue>>(body)?,
             model,
-            messages: &messages,
+            messages: &converted::<_, Vec<_>>(args.get("messages"))?,
             optional_params: &converted(options)?,
             logging: Some(log),
             stream: matches!(args.get("stream"), Some(Json::Bool(true))),
-            custom_llm_provider: provider,
+            custom_llm_provider: text(args, "custom_llm_provider").unwrap_or(fallback),
             kwargs: &kwargs,
             api_surface: ApiSurface::AnthropicMessages,
         };
@@ -140,18 +134,10 @@ impl Loop<'_> {
 #[async_trait]
 impl ContinuationExecutor for Loop<'_> {
     type Error = GenericError;
-    async fn responses(
-        &self,
-        _call: &ResponsesContinuation,
-    ) -> Result<Box<RawValue>, GenericError> {
-        Err(GenericError::from(plain_error(
-            "expected anthropic_messages",
-        )))
+    async fn responses(&self, _call: &ResponsesContinuation) -> Reply {
+        Err(GenericError::from(plain_error("expected a Messages call")))
     }
-    async fn anthropic_messages(
-        &self,
-        call: &AnthropicContinuation,
-    ) -> Result<Box<RawValue>, GenericError> {
+    async fn anthropic_messages(&self, call: &AnthropicContinuation) -> Reply {
         let mut args = call.params.clone();
         args.insert("messages".to_owned(), converted(&call.messages)?);
         args.insert("model".to_owned(), Json::Text(call.model.clone()));
@@ -159,10 +145,8 @@ impl ContinuationExecutor for Loop<'_> {
         args.insert("stream".to_owned(), Json::Bool(call.stream));
         match &self.port {
             Follow::Direct(port) => {
-                let sent = port
-                    .attempt(self.hooks, converted(args)?)
-                    .await
-                    .map_err(|error| plain_error(&error.to_string()))?;
+                let next = port.attempt(self.hooks, converted(args)?);
+                let sent = next.await.map_err(|e| plain_error(&e.to_string()))?;
                 if let MessagesOutcome::Message { body, .. } = sent {
                     return Ok(converted(body)?);
                 }
@@ -213,15 +197,13 @@ impl Direct<'_> {
         };
         let response = converted(&body).map_err(|class| class_failure(&class))?;
         let port = Follow::Direct(self);
-        let answer = Loop { port, hooks }
-            .run(&args, &response)
-            .await
-            .map_err(generic_failure)?;
-        let Some(mut reply) = answer else {
-            return Ok(MessagesOutcome::Message { body, hidden });
-        };
-        *reply.hidden_mut() = hidden;
-        Ok(reply)
+        let follow = Loop { port, hooks };
+        let result = follow.run(&args, &response).await;
+        if let Some(mut reply) = result.map_err(generic_failure)? {
+            *reply.hidden_mut() = hidden;
+            return Ok(reply);
+        }
+        Ok(MessagesOutcome::Message { body, hidden })
     }
 }
 pub(crate) fn streamed(events: MessagesFakeStream) -> MessagesOutcome {
@@ -233,8 +215,6 @@ pub(crate) fn streamed(events: MessagesFakeStream) -> MessagesOutcome {
         snapshot: None,
         buffered: None,
     };
-    MessagesOutcome::Stream {
-        source,
-        hidden: Object::new(),
-    }
+    let hidden = Object::new();
+    MessagesOutcome::Stream { source, hidden }
 }

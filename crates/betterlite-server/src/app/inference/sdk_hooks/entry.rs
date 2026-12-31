@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::cell::Cell;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::{
@@ -11,30 +12,18 @@ use betterlite_core::api::messages_native_execute::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
-use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::Number;
 
 use super::{SdkHooks, continuation::Direct};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_routing::failure::class_failure;
-use crate::messages_call::{
-    MessagesCallError,
-    outcome::{MessagesDispatch, MessagesOutcome},
-};
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
 use crate::state::ServerState;
 
 // Only the next gateway entry inherits this list. An advisor subcall takes its own snapshot.
-struct Entry(Mutex<Option<SdkHooks>>);
-pub(super) fn inherited() -> Option<SdkHooks> {
-    let context = Context::current();
-    let pending = &context.get::<Entry>()?.0;
-    pending
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-}
-
+tokio::task_local! { pub(super) static ENTRY: Cell<Option<SdkHooks>>; }
 // Record the last hook map, then the named arguments B1118 settled. A search hit never reaches the second port.
 struct Observed {
     native: bool,
@@ -70,14 +59,9 @@ impl SearchShortCircuit for Observed {
             fields.shift_remove("litellm_params");
             fields.extend(request.kwargs.clone());
             fields.insert("messages".to_owned(), Json::List(request.messages.to_vec()));
-            if let Some(tools) = request.tools {
-                fields.insert("tools".to_owned(), Json::List(tools.to_vec()));
-            }
             if let Some(name) = request.provider {
-                fields.insert(
-                    "custom_llm_provider".to_owned(),
-                    Json::Text(name.to_owned()),
-                );
+                let provider = Json::Text(name.to_owned());
+                fields.insert("custom_llm_provider".to_owned(), provider);
             }
             self.sent.get_or_init(|| fields);
         }
@@ -93,11 +77,8 @@ impl MessagesInterceptor for Project {
         true
     }
     async fn handle(&self, request: &InterceptorRequest<'_>) -> Result<Answer, Error> {
-        let mut fields = RequestMap::new();
-        fields.insert(
-            "max_tokens".to_owned(),
-            Json::Number(Number::from(request.max_tokens)),
-        );
+        let tokens = Json::Number(Number::from(request.max_tokens));
+        let mut fields = RequestMap::from([("max_tokens".to_owned(), tokens)]);
         if let Some(system) = request.system {
             fields.insert("system".to_owned(), system.clone());
         }
@@ -121,24 +102,22 @@ pub(super) async fn run(
         map: OnceLock::new(),
         sent: OnceLock::new(),
     });
-    let context = entry_context(hooks, &observed);
+    let mut inner = hooks.clone();
+    inner.deployment.clear();
+    inner.pre_request.push(Arc::<Observed>::clone(&observed));
+    inner.search.push(Arc::<Observed>::clone(&observed));
     let data = converted(&*args).map_err(|class| class_failure(&class))?;
     let projection;
     let (dispatch, logging): (&dyn MessagesDispatch, _) = if let Some(port) = native {
         (port.dispatch, port.logging.clone())
     } else {
         let project: Arc<dyn MessagesInterceptor> = Arc::new(Project);
-        projection = GatewayMessagesDispatch::new(
-            state,
-            Arc::from([project]),
-            Arc::new(|| chrono::Utc::now().fixed_offset()),
-        );
+        let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
+        projection = GatewayMessagesDispatch::new(state, Arc::from([project]), clock);
         (&projection, None)
     };
-    let answer = dispatch
-        .dispatch(data, logging)
-        .with_context(context)
-        .await?;
+    let call = dispatch.dispatch(data, logging);
+    let answer = ENTRY.scope(Cell::new(Some(inner)), call).await?;
     let Some(fields) = observed.sent.get() else {
         return Ok(EntryResult::Returned(answer));
     };
@@ -150,12 +129,4 @@ pub(super) async fn run(
         return Ok(EntryResult::Prepared);
     }
     Ok(EntryResult::Native(answer))
-}
-
-fn entry_context(hooks: &SdkHooks, observed: &Arc<Observed>) -> Context {
-    let mut inner = hooks.clone();
-    inner.deployment.clear();
-    inner.pre_request.push(Arc::<Observed>::clone(observed));
-    inner.search.push(Arc::<Observed>::clone(observed));
-    Context::current_with_value(Entry(Mutex::new(Some(inner))))
 }

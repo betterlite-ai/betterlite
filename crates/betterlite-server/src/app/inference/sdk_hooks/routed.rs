@@ -24,11 +24,8 @@ pub async fn pre_called(
         .await
         .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
     if let (Some(handle), Some(Json::Bool(stream))) = (&request.logging, args.get("stream")) {
-        handle
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stream = Some(*stream);
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.stream = Some(*stream);
     }
     Ok(GenericRequest { args, ..request })
 }

@@ -32,7 +32,7 @@ pub struct SdkHooks {
 
 impl SdkHooks {
     pub fn snapshot(callbacks: &Slot, logging: &ProxyLogging) -> Result<Self, SdkCallbackError> {
-        if let Some(hooks) = entry::inherited() {
+        if let Ok(Some(hooks)) = entry::ENTRY.try_with(|slot| slot.take()) {
             return Ok(hooks);
         }
         let list = callbacks.snapshot()?;

@@ -1,37 +1,30 @@
-use async_trait::async_trait;
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_provider::a2a_chat::registry::RegisteredA2aAgent;
-use std::sync::{Arc, Mutex, OnceLock};
-
 use self::completion::AgentError;
+use super::{Arc, JsonMap, LoggingState, MessagesCallError, MessagesDispatch, Mutex};
+use crate::app::agents::services::AgentServices;
+use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::continuation::{Direct, DirectResult};
+use crate::app::inference::sdk_hooks::messages::status_class;
+use crate::registry_read_through::lookup::get_agent_with_read_through;
+use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
+use async_trait::async_trait;
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_proxy::agent_endpoints::a2a_routing::error::RoutingError;
-use betterlite_proxy::agent_endpoints::a2a_routing::ports::{
-    AgentLookup, CompletionBridge, InvocationGate,
-};
+use betterlite_provider::a2a_chat::registry::RegisteredA2aAgent;
 use betterlite_proxy::agent_endpoints::a2a_routing::{
-    A2aModelRequest, RoutingAuth, route_a2a_model,
+    A2aModelRequest, RoutingAuth,
+    error::RoutingError,
+    ports::{AgentLookup, CompletionBridge, InvocationGate},
+    route_a2a_model,
 };
 use betterlite_sdk::call_wrapper::error::plain_error;
-
-use super::MessagesCallError;
-use super::outcome::MessagesDispatch;
-use crate::app::agents::services::AgentServices;
-use crate::app::inference::router_routing::failure::class_failure;
-use crate::app::inference::sdk_hooks::messages::status_class;
-use crate::registry_read_through::lookup::get_agent_with_read_through;
-use crate::spend::estimates::counter::TokenizerCounter;
+use std::sync::OnceLock;
 
 mod completion;
-
 pub struct AgentRoute {
     pub(crate) server: Arc<ServerState>,
     pub(crate) counter: Option<TokenizerCounter>,
@@ -44,7 +37,6 @@ struct AgentBridge<'a> {
 }
 impl AgentLookup for AgentBridge<'_> {
     type Failure = ResponseRewriteError;
-
     async fn get(&self, id_or_name: &str) -> Result<Option<AgentResponse>, Self::Failure> {
         let reads = &self.route.services.access_groups;
         let lookup = get_agent_with_read_through(reads, &reads.read_through, id_or_name);
@@ -62,7 +54,6 @@ impl AgentLookup for AgentBridge<'_> {
 }
 impl InvocationGate for AgentRoute {
     type Key = Arc<UserAPIKeyAuth>;
-
     async fn is_allowed(&self, agent_id: &str, auth: Option<&RoutingAuth<Self::Key>>) -> bool {
         let key = auth.map(|caller| caller.key.as_ref());
         Box::pin(is_agent_allowed(&self.services.access, agent_id, key))
@@ -73,15 +64,14 @@ impl InvocationGate for AgentRoute {
 }
 impl CompletionBridge for AgentBridge<'_> {
     type Output = DirectResult;
-
     async fn call(&self, _route_type: &str, data: JsonObject) -> Self::Output {
-        Direct {
-            state: &self.route.server,
+        let state = &self.route.server;
+        let port = Direct {
+            state,
             dispatch: self,
             logging: None,
-        }
-        .call(JsonMap::from_iter(data))
-        .await
+        };
+        port.call(JsonMap::from_iter(data)).await
     }
 }
 #[async_trait]
@@ -91,16 +81,12 @@ impl MessagesDispatch for AgentBridge<'_> {
         data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> DirectResult {
-        completion::complete(self.route, self.params.get(), data)
-            .await
-            .map_err(|error| {
-                let code = if let AgentError::Refused(status) = &error {
-                    *status
-                } else {
-                    502
-                };
-                refused(code, &error.to_string())
-            })
+        let reply = completion::complete(self.route, self.params.get(), data).await;
+        match reply {
+            Ok(answer) => Ok(answer),
+            Err(error @ AgentError::Refused(code)) => Err(refused(code, &error.to_string())),
+            Err(error) => Err(refused(502, &error.to_string())),
+        }
     }
 }
 fn refused(status: u16, message: &str) -> MessagesCallError {
@@ -111,26 +97,27 @@ fn refused(status: u16, message: &str) -> MessagesCallError {
 }
 impl AgentRoute {
     pub(super) async fn invoke(&self, data: JsonMap, is_proxy_admin: bool) -> Option<DirectResult> {
+        let key = Arc::clone(&self.caller);
+        let auth = Some(RoutingAuth {
+            is_proxy_admin,
+            key,
+        });
         let request = A2aModelRequest {
             model: data.get("model").cloned().unwrap_or(AgentJson::Null),
             route_type: "anthropic_messages".to_owned(),
             data: JsonObject::from_iter(data),
-            auth: Some(RoutingAuth {
-                is_proxy_admin,
-                key: Arc::clone(&self.caller),
-            }),
+            auth,
         };
+        let params = OnceLock::new();
         let bridge = AgentBridge {
             route: self,
-            params: OnceLock::new(),
+            params,
         };
         let error = match route_a2a_model(&bridge, self, &bridge, request).await {
             Ok(answer) => return answer,
             Err(RoutingError::ModelNotFound(missing)) => MessagesCallError::NotFound(missing),
             Err(error @ RoutingError::Forbidden { .. }) => refused(403, &error.to_string()),
-            Err(error @ RoutingError::Lookup { .. }) => {
-                class_failure(&plain_error(&error.to_string()))
-            }
+            Err(error @ RoutingError::Lookup { .. }) => refused(500, &error.to_string()),
         };
         Some(Err(error))
     }

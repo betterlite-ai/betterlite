@@ -126,13 +126,14 @@ impl MessagesCallSteps {
             let Some(route) = &self.agents else {
                 return self.dispatch.dispatch(payload, logging.cloned()).await;
             };
-            Direct {
-                state: &route.server,
-                dispatch: self.dispatch.as_ref(),
+            let state = &route.server;
+            let dispatch = self.dispatch.as_ref();
+            let port = Direct {
+                state,
+                dispatch,
                 logging: logging.cloned(),
-            }
-            .call(payload)
-            .await
+            };
+            port.call(payload).await
         };
         match plan {
             MessagesRoute::Router {

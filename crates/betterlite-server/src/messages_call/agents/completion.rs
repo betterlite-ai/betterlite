@@ -1,10 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc};
-
+use super::{
+    AgentRoute, Arc, JsonMap, RegisteredA2aAgent, ResponseRewriteError, ServerState, async_trait,
+    transcode,
+};
 use crate::app::inference::sdk_hooks::continuation::streamed;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::shared_ports::secrets::azure::EntraTokens;
-use crate::state::ServerState;
-use async_trait::async_trait;
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_core::api::messages_chat_content::{
     ChatTarget, error::ChatContentError, translate_messages,
@@ -13,7 +13,6 @@ use betterlite_core::api::messages_chat_options::system::insert_system_message;
 use betterlite_core::api::messages_chat_output::error::ChatOutputError;
 use betterlite_core::api::messages_chat_output::response::response_message;
 use betterlite_core::api::messages_fake_stream::{MessagesFakeStream, MessagesFakeStreamError};
-use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::shadow_requests::surfaces::environment::NoCapabilities;
 use betterlite_foundry::credentials::agent::{
     AgentSecrets, AgentTokenRequest, get_azure_ai_agent_entra_token,
@@ -22,14 +21,13 @@ use betterlite_foundry::credentials::error::CredentialsError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::arguments::json::{Json, Object as Options};
 use betterlite_prompts::message_content::Message;
 use betterlite_provider::a2a_chat::records::A2aReply;
 use betterlite_provider::a2a_chat::{
     auth::EntraResolver,
     error::{A2aError, A2aFailure},
-    registry::{A2aAgentLookup, RegisteredA2aAgent, RegistryInput, resolve_agent_config},
+    registry::{A2aAgentLookup, RegistryInput, resolve_agent_config},
     reply::{ReplyInput, TokenCounter, transform_response},
     request::{get_complete_url, transform_request, validate_environment},
 };
@@ -38,15 +36,12 @@ use betterlite_tokenizer::count::error::CountError;
 use http::{HeaderMap, Method};
 use secrecy::SecretString;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use tokio::{runtime::Handle, task::JoinError};
-
 use url::Url;
-
-use super::AgentRoute;
 
 mod azure;
 mod tests;
-
 #[derive(Debug, thiserror::Error)]
 pub(super) enum AgentError {
     #[error("agent credentials unavailable")]
@@ -130,7 +125,7 @@ impl TokenCounter for AgentRoute {
 pub(super) async fn complete(
     route: &AgentRoute,
     params: Option<&RegisteredA2aAgent>,
-    data: Object,
+    data: JsonMap,
 ) -> Result<MessagesOutcome, AgentError> {
     let request: Request = transcode(&data)?;
     let target = ChatTarget {
@@ -147,10 +142,9 @@ pub(super) async fn complete(
     if request.stream {
         return Ok(streamed(MessagesFakeStream::new(&transcode(&answer)?)?));
     }
-    Ok(MessagesOutcome::Message {
-        body: transcode(&answer)?,
-        hidden: Object::new(),
-    })
+    let body = transcode(&answer)?;
+    let hidden = JsonMap::new();
+    Ok(MessagesOutcome::Message { body, hidden })
 }
 async fn environment(
     route: &AgentRoute,
