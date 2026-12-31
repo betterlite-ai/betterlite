@@ -38,9 +38,7 @@ use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
-use crate::routes::anthropic_messages::gateway::bridge::clients::{
-    install_stream_client, uses_httpx,
-};
+use crate::routes::anthropic_messages::gateway::bridge::clients;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 use crate::state::shared::Shared;
@@ -287,8 +285,8 @@ fn outbound_client(
             last.deployments = Arc::new(rows);
         }
     }
-    if uses_httpx(&default_tls, config, environment)? {
-        install_stream_client(&client, &default_tls, &mut by_deployment)
+    if clients::uses_httpx(&default_tls, config, environment)? {
+        clients::install_stream_client(&client, &default_tls, &mut by_deployment)
             .map_err(PoolError::from)?;
     }
     client.deployments = Arc::new(by_deployment);
