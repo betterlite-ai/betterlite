@@ -74,6 +74,19 @@ async fn a_request_without_auth_is_refused() {
     assert!(harness.relay.calls().is_empty());
 }
 
+#[rstest]
+#[case::endpoint("/azure_speech/speech/%ff")]
+#[case::operation("/transcribe/%ff")]
+#[tokio::test]
+async fn invalid_utf8_is_refused_before_the_route_runs(#[case] uri: &str) {
+    let harness = harness(AZURE_ENV);
+    let answer = send(&harness, request("POST", uri, "", master_caller())).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.detail, None);
+    assert!(harness.bodies.reads().is_empty());
+    assert!(harness.relay.calls().is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_secret_timeout_keeps_the_generic_error_response() {
     let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
