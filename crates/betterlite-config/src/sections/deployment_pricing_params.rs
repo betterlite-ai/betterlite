@@ -27,14 +27,69 @@ struct RawDeployment<V> {
     // the input struct itself, not an Option: a "?" path would hide unknown keys from the unsupported report
     #[serde(default = "DeploymentPricingInput::default")]
     litellm_params: DeploymentPricingInput<V>,
-    #[serde(default)]
-    model_info: RawInfo,
+    #[serde(default = "RawInfo::default")]
+    model_info: RawInfo<V>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct RawInfo {
-    // Rates stay as text until environment references are resolved.
-    off_peak_pricing: Option<Schedule<String>>,
+// Explicit model_info keys keep unrelated fields visible to the loader's unsupported-key check.
+macro_rules! image_rates {
+    ($($field:ident: $wire:literal,)+) => {
+        #[derive(Debug, Deserialize)]
+        struct RawInfo<V> {
+            off_peak_pricing: Option<Schedule<String>>,
+            $(#[serde(rename = $wire)] $field: Option<V>,)+
+        }
+
+        impl<V> Default for RawInfo<V> {
+            fn default() -> Self {
+                Self { off_peak_pricing: None, $($field: None,)+ }
+            }
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ImageRates {
+            $($field: Option<Decimal>,)+
+        }
+
+        impl RawInfo<Json> {
+            fn invalid_price(&self) -> Option<&'static str> {
+                $(if matches!(self.$field, Some(Json::List(_) | Json::Object(_))) {
+                    return Some($wire);
+                })+
+                None
+            }
+        }
+
+        impl RawInfo<String> {
+            fn resolve_images(&mut self, index: usize, lookup: &dyn EnvironmentLookup)
+                -> Result<ImageRates, ConfigError>
+            {
+                let price = |wire: &str, value: Option<String>| {
+                    let path = format!("model_list.{index}.model_info.{wire}");
+                    resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
+                };
+                Ok(ImageRates { $($field: price($wire, self.$field.take())?,)+ })
+            }
+        }
+
+        impl ImageRates {
+            fn apply(&self, params: &mut DeploymentPricing) {
+                $(params.$field = params.$field.or(self.$field);)+
+            }
+        }
+    };
+}
+
+image_rates! {
+    input_image: "input_cost_per_image",
+    output_image: "output_cost_per_image",
+    input_pixel: "input_cost_per_pixel",
+    output_pixel: "output_cost_per_pixel",
+    input_image_token: "input_cost_per_image_token",
+    output_image_token: "output_cost_per_image_token",
+    output_image_512: "output_cost_per_image_512",
+    output_image_1024: "output_cost_per_image_1024",
+    output_image_1536: "output_cost_per_image_1536",
 }
 
 #[serde_as]
@@ -130,6 +185,7 @@ pub struct Settings {
     pub deployments: Vec<DeploymentPricing>,
     // Keep model_info rates separate so routing strategies still see only the declared parameter prices.
     pub off_peak: Vec<Option<Schedule<Decimal>>>,
+    pub images: Vec<ImageRates>,
 }
 
 #[derive(Serialize)]
@@ -161,6 +217,7 @@ impl Settings {
     ) -> Option<ConfiguredPrices<'_>> {
         let mut params = self.deployments.get(index)?.clone();
         params.input_token = params.input_token.or(info_input);
+        self.images.get(index)?.apply(&mut params);
         Some(ConfiguredPrices {
             params,
             off_peak_pricing: self.off_peak.get(index)?.as_ref(),
@@ -193,13 +250,16 @@ impl Section for ModelList<String> {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         let mut off_peak = Vec::with_capacity(self.model_list.len());
+        let mut images = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let pricing = deployment.litellm_params.into_pricing(|wire, value| {
                 let path = format!("model_list.{index}.litellm_params.{wire}");
                 resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
             })?;
             deployments.push(pricing);
-            let block = deployment.model_info.off_peak_pricing;
+            let mut info = deployment.model_info;
+            images.push(info.resolve_images(index, lookup)?);
+            let block = info.off_peak_pricing;
             off_peak.push(
                 block
                     .map(|value| value.resolve(index, lookup))
@@ -209,6 +269,7 @@ impl Section for ModelList<String> {
         Ok(Settings {
             deployments,
             off_peak,
+            images,
         })
     }
 }
@@ -219,6 +280,9 @@ fn first_container_path(loose: &ModelList<Json>) -> Option<String> {
             if matches!(value, Some(Json::List(_) | Json::Object(_))) {
                 return Some(format!("model_list.{index}.litellm_params.{wire}"));
             }
+        }
+        if let Some(wire) = deployment.model_info.invalid_price() {
+            return Some(format!("model_list.{index}.model_info.{wire}"));
         }
     }
     None
