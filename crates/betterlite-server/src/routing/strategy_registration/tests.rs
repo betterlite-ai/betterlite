@@ -171,14 +171,23 @@ async fn catalog_start_keeps_strict_deserialization() {
     assert!(state.shared.strategies.get().is_none());
 }
 
+#[rstest]
+#[case::malformed_row(r#","unknown_catalog_key":true"#, "", 1)]
+#[case::subsequent_row("", r#","unknown_catalog_key":true"#, 2)]
 #[tokio::test]
-async fn catalog_start_rechecks_unsupported_paths_after_deserialization() {
-    let state = with_catalog(
-        r#"[{"model_name":"good","model_info":{"id":"a","db_model":true,"unknown_catalog_key":true},
-          "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
-          {"model_name":"broken","model_info":{"id":"b","db_model":true},
-           "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"capability_classifier_config":{}}}}]"#,
-    );
+async fn catalog_start_rechecks_unsupported_paths_after_deserialization(
+    #[case] malformed_info: &str,
+    #[case] subsequent_info: &str,
+    #[case] index: usize,
+) {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
+          "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
+          {{"model_name":"broken","model_info":{{"id":"b","db_model":true{malformed_info}}},
+           "litellm_params":{{"model":"auto_router/complexity_router","complexity_router_config":{{"capability_classifier_config":{{}}}}}}}},
+          {{"model_name":"later","model_info":{{"id":"c","db_model":true{subsequent_info}}},
+           "litellm_params":{{"model":"openai/gpt-4o"}}}}]"#
+    ));
     let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
         start(&state).await.unwrap_err()
     else {
@@ -187,7 +196,41 @@ async fn catalog_start_rechecks_unsupported_paths_after_deserialization() {
     let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
         panic!("expected an unsupported configuration key");
     };
-    assert_eq!(paths, ["model_list.0.model_info.unknown_catalog_key"]);
+    assert_eq!(
+        paths,
+        [format!("model_list.{index}.model_info.unknown_catalog_key")]
+    );
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 3);
+    assert_eq!(catalog.id_index.get("b"), Some(&1));
+    assert_eq!(catalog.id_index.get("c"), Some(&2));
+    assert!(state.shared.strategies.get().is_none());
+}
+
+#[rstest]
+#[case::custom_dimension(
+    r#"{"custom_dimensions":[{"name":"domain","weight":0.0,"keywords":["domain"]}]}"#
+)]
+#[case::missing_base_threshold(r#"{"capability_classifier_config":{}}"#)]
+#[tokio::test]
+async fn catalog_start_ignores_unused_complexity_config(#[case] unused: &str) {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
+          "litellm_params":{{"model":"auto_router/adaptive_router",
+            "adaptive_router_config":{{"available_models":["small"]}},
+            "complexity_router_config":{unused}}}}}]"#
+    ));
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert!(
+        catalog.models[0]
+            .litellm_params
+            .contains_key("complexity_router_config")
+    );
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held[0][0].router_name, "good");
 }
 
 #[tokio::test]

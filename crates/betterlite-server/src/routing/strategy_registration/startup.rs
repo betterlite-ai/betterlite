@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use betterlite_config::loader::ConfigError;
-use betterlite_config::sections::custom_dimensions::LoadError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -14,7 +13,7 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
-use super::adaptive::{malformed_strategy_row, prepare};
+use super::adaptive::{indexed_config_path, malformed_complexity_row, prepare};
 use super::catalog::{CatalogError, strategy_model};
 use super::pending_classifier::pending_classifier;
 
@@ -50,30 +49,18 @@ where
                 .collect(),
         ),
         Err(error) => {
-            let row = failed_config_row(models, &error);
+            let row = if matches!(error, CatalogError::Config(ConfigError::Yaml { .. })) {
+                malformed_complexity_row(models)?
+            } else {
+                failed_config_row(models, &error)
+            };
             Ok(Rejected::from([rejected_row(row, error)?]))
         }
     }
 }
 
 fn failed_config_row<'row>(models: &'row [DeploymentSpec], error: &CatalogError) -> Row<'row> {
-    let path = match error {
-        CatalogError::Config(
-            ConfigError::InvalidScalar { path, .. }
-            | ConfigError::InvalidFloat { path, .. }
-            | ConfigError::InvalidInteger { path, .. }
-            | ConfigError::MissingEnvironment { path, .. }
-            | ConfigError::CustomDimensions(LoadError::Dimension { path, .. }),
-        ) => path,
-        CatalogError::Config(ConfigError::Yaml { .. }) => return malformed_strategy_row(models),
-        CatalogError::Worker(_)
-        | CatalogError::Registration(_)
-        | CatalogError::Config(
-            ConfigError::Environment { .. }
-            | ConfigError::LoadThread { .. }
-            | ConfigError::Unsupported { .. },
-        ) => return None,
-    };
+    let path = indexed_config_path(error)?;
     let (row, _) = path.strip_prefix("model_list.")?.split_once('.')?;
     let index = row.parse::<usize>().ok()?;
     models.get(index).map(|spec| (index, spec))

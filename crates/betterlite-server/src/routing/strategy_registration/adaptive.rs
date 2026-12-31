@@ -4,6 +4,7 @@ use std::slice;
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::adaptive_classification::{Deployment, Settings};
+use betterlite_config::sections::custom_dimensions::LoadError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::adaptive_classification::config::{
@@ -16,8 +17,11 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
+use betterlite_router::strategy_router_kind::StrategyRouterKind;
 
-use super::catalog::{CatalogError, adaptive_error, catalog_config, strategy_model};
+use super::catalog::{
+    COMPLEXITY_CONFIG, CatalogError, adaptive_error, catalog_config, strategy_model,
+};
 
 pub(super) struct Prepared {
     pub declared: Declarations,
@@ -77,16 +81,55 @@ where
     Ok(Prepared { declared, failures })
 }
 
-// A row probe uses the same adaptive deferral so it can distinguish YAML errors that block startup.
-pub(super) fn malformed_strategy_row(specs: &[DeploymentSpec]) -> Option<(usize, &DeploymentSpec)> {
-    specs.iter().enumerate().find(|(_, spec)| {
-        spec.model_info.get("db_model") == Some(&Json::Bool(true))
-            && strategy_model(spec).is_some()
+pub(super) fn malformed_complexity_row(
+    specs: &[DeploymentSpec],
+) -> Result<Option<(usize, &DeploymentSpec)>, CatalogError> {
+    let mut probe = specs.to_vec();
+    let mut first = None;
+    for (index, (spec, edited)) in specs.iter().zip(&mut probe).enumerate() {
+        if spec.model_info.get("db_model") == Some(&Json::Bool(true))
             && matches!(
-                Deferred::default().load(&[*spec]),
+                strategy_model(spec),
+                Some((_, StrategyRouterKind::Complexity))
+            )
+            && matches!(
+                Deferred::default().load(&[spec]),
                 Err(CatalogError::Config(ConfigError::Yaml { .. }))
             )
-    })
+        {
+            first.get_or_insert((index, spec));
+            edited.litellm_params.shift_remove(COMPLEXITY_CONFIG);
+        }
+    }
+    // Keep the row positions and metadata while the loader checks the rest of the catalog.
+    if first.is_some()
+        && let Err(error) = Deferred::default().load(&probe.iter().collect::<Vec<_>>())
+        && indexed_config_path(&error).is_none()
+    {
+        return Err(error);
+    }
+    Ok(first)
+}
+
+// These conversions run after the loader checks the document's unsupported paths.
+pub(super) fn indexed_config_path(error: &CatalogError) -> Option<&str> {
+    match error {
+        CatalogError::Config(
+            ConfigError::InvalidScalar { path, .. }
+            | ConfigError::InvalidFloat { path, .. }
+            | ConfigError::InvalidInteger { path, .. }
+            | ConfigError::MissingEnvironment { path, .. }
+            | ConfigError::CustomDimensions(LoadError::Dimension { path, .. }),
+        ) => Some(path),
+        CatalogError::Worker(_)
+        | CatalogError::Registration(_)
+        | CatalogError::Config(
+            ConfigError::Environment { .. }
+            | ConfigError::LoadThread { .. }
+            | ConfigError::Unsupported { .. }
+            | ConfigError::Yaml { .. },
+        ) => None,
+    }
 }
 
 impl Deferred {

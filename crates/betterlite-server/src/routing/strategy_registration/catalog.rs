@@ -26,6 +26,8 @@ use super::adaptive::prepare;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
+pub(super) const COMPLEXITY_CONFIG: &str = "complexity_router_config";
+
 #[derive(Debug, Error)]
 pub enum CatalogError {
     #[error("the strategy registration worker failed: {0}")]
@@ -82,18 +84,26 @@ fn parameters<'spec>(
     lookup: &mut BTreeMap<String, String>,
 ) -> Cow<'spec, JsonObject> {
     let params = &spec.litellm_params;
-    if spec.model_info.get("db_model") != Some(&Json::Bool(true)) || strategy_model(spec).is_none()
+    let kind = strategy_model(spec).map(|(_, kind)| kind);
+    if spec.model_info.get("db_model") != Some(&Json::Bool(true))
+        || (kind.is_none() && !params.contains_key(COMPLEXITY_CONFIG))
     {
         return Cow::Borrowed(params);
     }
-    // The database resolves top-level strings only. Tag arrays are already literal in the loader.
     let mut stored = params.clone();
+    if kind != Some(StrategyRouterKind::Complexity) {
+        stored.shift_remove(COMPLEXITY_CONFIG);
+    }
+    if kind.is_none() {
+        return Cow::Owned(stored);
+    }
+    // The database resolves top-level strings only. Tag arrays are already literal in the loader.
     for (name, value) in &mut stored {
         let Json::Object(fields) = value else {
             continue;
         };
         for (field, child) in fields {
-            let bare = name == "complexity_router_config" && literal_lists(field);
+            let bare = name == COMPLEXITY_CONFIG && literal_lists(field);
             protect_strings(child, bare, lookup);
         }
     }
