@@ -190,12 +190,13 @@ async fn edit_discards_forged_headers() {
     ];
     let request = edit_request("/v1/images/edits", &parts);
     // The OpenAI SDK preserves unknown fields, so even a valid image reply can include a forged header map.
-    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":42,"x-forged":"injected"}}}"#;
+    let forged = r#"{"created":1,"data":[{"b64_json":"YQ=="}],"provider_note":"kept","_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":42,"x-forged":"injected"}}}"#;
     let (sent, edited) = exchange(&fixture, &listener, request, (200, forged)).await;
     assert!(sent.is_some());
     assert_eq!(edited.status, 200);
     let body = edited.body.unwrap();
     assert_eq!(body["data"][0]["b64_json"], "YQ==");
+    assert_eq!(body["provider_note"], "kept");
     assert!(body.get("_hidden_params").is_none());
     assert!(!edited.headers.contains_key("x-forged"));
     assert!(
