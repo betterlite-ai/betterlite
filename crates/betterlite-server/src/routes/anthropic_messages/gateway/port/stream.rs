@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
@@ -17,18 +18,17 @@ use betterlite_core::api::messages_native_stream::{
 use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::stream::BodyStream;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
 use h2::{Error as H2Error, Reason};
-use http::header::CONTENT_LENGTH;
 use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::super::stream_logging::{GatewayStreamSeams, StreamLog};
-use super::{NativeRequest, PortError};
+use super::{NativeRequest, PortError, transport};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::anthropic_messages::raised;
 
@@ -37,15 +37,15 @@ pub(in super::super) struct StreamServices {
     pub(in super::super) registry: Arc<StreamRegistry>,
     pub(in super::super) limits: Result<RelayLimits, RelayConfigError>,
     pub(in super::super) httpx: bool,
+    pub(in super::super) tls: TlsPolicy,
+    pub(in super::super) encoded: OnceCell<ProxiedClient>,
     pub(in super::super) next_id: fn() -> Uuid,
 }
 
-type Reads = BoxStream<'static, Result<Vec<u8>, HttpError>>;
-
 struct Upstream {
-    inner: Reads,
+    inner: BodyStream,
     httpx: bool,
-    has_content_length: bool,
+    incomplete: Option<Arc<AtomicBool>>,
     status: Arc<OnceCell<u16>>,
     first: Option<Arc<GatewayStreamSeams>>,
 }
@@ -84,8 +84,12 @@ impl Upstream {
                 if source.is_timeout() {
                     "ReadTimeout"
                 } else if self.httpx {
+                    let incomplete = self
+                        .incomplete
+                        .as_ref()
+                        .is_some_and(|remaining| remaining.load(Ordering::Relaxed));
                     successors(source.source(), |&cause| cause.source())
-                        .find_map(|cause| httpx_class(cause, self.has_content_length))
+                        .find_map(|cause| httpx_class(cause, incomplete))
                         .unwrap_or("ReadError")
                 } else {
                     "ReadError"
@@ -105,7 +109,7 @@ impl Upstream {
     }
 }
 
-fn httpx_class(cause: &(dyn StdError + 'static), has_content_length: bool) -> Option<&'static str> {
+fn httpx_class(cause: &(dyn StdError + 'static), incomplete: bool) -> Option<&'static str> {
     let Some(frame) = cause.downcast_ref::<H2Error>() else {
         return protocol_failure(cause).then_some("RemoteProtocolError");
     };
@@ -115,17 +119,21 @@ fn httpx_class(cause: &(dyn StdError + 'static), has_content_length: bool) -> Op
             matches!(
                 read.kind(),
                 ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
-            )
+            ) || (read.kind() == ErrorKind::Other
+                && read.to_string() == "bytes remaining on stream")
         })
     {
         return Some("RemoteProtocolError");
     }
     // h2 checks the declared length before exposing DATA, so the offending frame never reaches us.
-    (has_content_length
-        && frame.is_library()
-        && frame.is_reset()
-        && frame.reason() == Some(Reason::PROTOCOL_ERROR))
-    .then_some("InvalidBodyLengthError")
+    if frame.is_library() && frame.is_reset() && frame.reason() == Some(Reason::PROTOCOL_ERROR) {
+        return Some(if incomplete {
+            "InvalidBodyLengthError"
+        } else {
+            "ProtocolError"
+        });
+    }
+    None
 }
 
 fn protocol_failure(cause: &(dyn StdError + 'static)) -> bool {
@@ -193,13 +201,13 @@ impl<S> Drop for HostSseStream<S> {
 }
 
 pub(in super::super) fn host_stream(
-    inner: Reads,
+    inner: BodyStream,
     log: Option<StreamLog>,
-    has_content_length: bool,
+    incomplete: Option<Arc<AtomicBool>>,
 ) -> Box<dyn MessagesExecuteStream> {
     let source = Upstream {
         inner,
-        has_content_length,
+        incomplete,
         httpx: log.as_ref().is_some_and(|logging| logging.services.httpx),
         status: log.as_ref().map_or_else(Arc::default, |logging| {
             Arc::clone(&logging.seams.failure_status)
@@ -250,9 +258,10 @@ where
     F: FnOnce(u16, &str) -> NativeMessagesFailure + Send,
 {
     let limits = &request.host.anthropic.client.limits;
-    let status = response.response.status().as_u16();
+    let (decoded, progress) = transport::decode(response).await;
+    let status = decoded.response.status().as_u16();
     if status >= 400_u16 {
-        let upstream = response
+        let upstream = decoded
             .buffered(limits.body_bytes)
             .await
             .map_err(|error| context.transport(&error).into_native())?;
@@ -264,7 +273,7 @@ where
     if let Some(state) = &request.logging {
         let head = UpstreamResponse {
             status,
-            headers: response.response.headers().clone(),
+            headers: decoded.response.headers().clone(),
             body: Vec::new(),
         };
         state
@@ -272,10 +281,10 @@ where
             .unwrap_or_else(PoisonError::into_inner)
             .httpx_response = Some(head);
     }
-    let has_content_length = response.response.headers().contains_key(CONTENT_LENGTH);
+    let (reads, incomplete) = progress.watch(decoded.body_stream());
     Ok(MessagesEntryResult::Stream(host_stream(
-        response.body_stream(),
+        reads,
         StreamLog::start(request),
-        has_content_length,
+        incomplete,
     )))
 }

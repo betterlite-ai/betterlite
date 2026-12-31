@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,17 +21,25 @@ use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, join, select};
 use futures_util::stream;
 use h2::Reason;
 use h2::server::handshake;
+use http::response::Builder;
+use rcgen::generate_simple_self_signed;
 use rstest::rstest;
+use rustls::ServerConfig;
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::SecretString;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
@@ -288,6 +297,13 @@ enum Http2End {
     TcpReset,
     ShortBody,
     LongBody,
+    PartialData,
+    ExtraFrame,
+    UnfinishedTrailers,
+    UndeclaredTrailers,
+    ShortGzip,
+    ShortDeflate,
+    GzipTrailers,
 }
 
 const HTTPX: Option<(&str, &str)> = Some(("LITELLM_HTTP2", "true"));
@@ -300,6 +316,14 @@ const HTTPX: Option<(&str, &str)> = Some(("LITELLM_HTTP2", "true"));
 #[case::http2_tcp_reset(Some(Http2End::TcpReset), HTTPX, "ReadError")]
 #[case::short_final_data(Some(Http2End::ShortBody), HTTPX, "InvalidBodyLengthError")]
 #[case::long_final_data(Some(Http2End::LongBody), HTTPX, "InvalidBodyLengthError")]
+#[case::partial_data_frame(Some(Http2End::PartialData), HTTPX, "RemoteProtocolError")]
+#[case::trailers_without_end_stream(Some(Http2End::UnfinishedTrailers), HTTPX, "ProtocolError")]
+#[case::trailers_without_length(Some(Http2End::UndeclaredTrailers), HTTPX, "ProtocolError")]
+#[case::extra_frame_after_complete_body(Some(Http2End::ExtraFrame), HTTPX, "ProtocolError")]
+#[case::gzip_short_final_data(Some(Http2End::ShortGzip), HTTPX, "InvalidBodyLengthError")]
+#[case::deflate_short_final_data(Some(Http2End::ShortDeflate), HTTPX, "InvalidBodyLengthError")]
+#[case::complete_gzip_bad_trailers(Some(Http2End::GzipTrailers), HTTPX, "ProtocolError")]
+#[case::aiohttp_partial_data(Some(Http2End::PartialData), None, "ReadError")]
 #[case::aiohttp_eof(Some(Http2End::ConnectionEof), None, "ReadError")]
 #[case::aiohttp_short_body(Some(Http2End::ShortBody), None, "ReadError")]
 #[tokio::test]
@@ -309,9 +333,15 @@ async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
     #[case] class: &str,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let mut server = stream_server(&base, "", variable);
-    if http2.is_some() {
+    let tls = http2.is_some() && variable == HTTPX;
+    let (scheme, settings) = if tls {
+        ("https", "litellm_settings: {ssl_verify: false}")
+    } else {
+        ("http", "")
+    };
+    let base = format!("{scheme}://{}", listener.local_addr().unwrap());
+    let mut server = stream_server(&base, settings, variable);
+    if http2.is_some() && !tls {
         // Force h2c on the fixture connection independently of LiteLLM's transport selection.
         let state = Arc::get_mut(&mut server).unwrap();
         let client = base_builder()
@@ -324,34 +354,110 @@ async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
     let first = Notify::new();
     let request = assert_stream_failure(&server, &base, class, &first);
     let upstream = async {
-        let (mut socket, _peer) = listener.accept().await.unwrap();
-        if let Some(ending) = http2 {
-            end_after_chunk(socket, &first, ending).await;
-        } else {
-            socket.readable().await.unwrap();
-            let response = format!("{CUT_HEADERS}{CUT_STREAM}");
-            socket.write_all(response.as_bytes()).await.unwrap();
-            first.notified().await;
-            socket.set_zero_linger().unwrap();
-        }
+        let (socket, _peer) = listener.accept().await.unwrap();
+        serve_cut(socket, &first, http2, tls).await;
     };
     timeout(Duration::from_secs(10), join(request, upstream))
         .await
         .unwrap();
 }
 
-async fn end_after_chunk(mut socket: TcpStream, first: &Notify, ending: Http2End) {
+async fn serve_cut(mut socket: TcpStream, first: &Notify, http2: Option<Http2End>, tls: bool) {
+    let Some(ending) = http2 else {
+        socket.readable().await.unwrap();
+        let response = format!("{CUT_HEADERS}{CUT_STREAM}");
+        socket.write_all(response.as_bytes()).await.unwrap();
+        first.notified().await;
+        socket.set_zero_linger().unwrap();
+        return;
+    };
+    if matches!(ending, Http2End::TcpReset) {
+        socket.set_zero_linger().unwrap();
+    }
+    if tls {
+        let pair = generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let keys = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(keys))
+            .unwrap();
+        config.alpn_protocols.push(b"h2".to_vec());
+        let session = TlsAcceptor::from(Arc::new(config))
+            .accept(socket)
+            .await
+            .unwrap();
+        end_after_chunk(session, first, &ending).await;
+    } else {
+        end_after_chunk(socket, first, &ending).await;
+    }
+}
+
+fn encoded_data(ending: &Http2End) -> (Builder, Bytes) {
+    let mut head = Response::builder().header("content-type", "text/event-stream");
+    let input = CUT_STREAM.as_bytes();
+    let data = if matches!(ending, Http2End::ShortGzip | Http2End::GzipTrailers) {
+        head = head.header("content-encoding", "gzip");
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(input).unwrap();
+        Bytes::from(gzip.finish().unwrap())
+    } else if matches!(ending, Http2End::ShortDeflate) {
+        head = head.header("content-encoding", "deflate");
+        let mut deflate = ZlibEncoder::new(Vec::new(), Compression::fast());
+        deflate.write_all(input).unwrap();
+        Bytes::from(deflate.finish().unwrap())
+    } else {
+        Bytes::from_static(input)
+    };
+    (head, data)
+}
+
+fn first_data(ending: &Http2End) -> (Response<()>, Bytes, Bytes) {
+    let (head, mut data) = encoded_data(ending);
+    let tail = match ending {
+        Http2End::ShortGzip | Http2End::ShortDeflate => {
+            data.split_off(data.len().saturating_sub(1))
+        }
+        Http2End::ShortBody | Http2End::ExtraFrame => Bytes::from_static(b"x"),
+        Http2End::LongBody => Bytes::from_static(b"xyz"),
+        Http2End::UnfinishedTrailers
+        | Http2End::UndeclaredTrailers
+        | Http2End::GzipTrailers
+        | Http2End::PartialData
+        | Http2End::StreamReset
+        | Http2End::ConnectionEof
+        | Http2End::TcpReset => Bytes::new(),
+    };
+    if matches!(ending, Http2End::UndeclaredTrailers) {
+        return (head.body(()).unwrap(), data, tail);
+    }
+    let length = if matches!(
+        ending,
+        Http2End::UnfinishedTrailers | Http2End::GzipTrailers | Http2End::ExtraFrame
+    ) {
+        data.len()
+    } else {
+        data.len().saturating_add(2)
+    };
+    (
+        head.header("content-length", length).body(()).unwrap(),
+        data,
+        tail,
+    )
+}
+
+async fn end_after_chunk<S>(mut socket: S, first: &Notify, ending: &Http2End)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut connection = handshake(&mut socket).await.unwrap();
     let (request, mut respond) = connection.accept().await.unwrap().unwrap();
     assert_eq!(request.method(), Method::POST);
-    let head = Response::builder()
-        .header("content-type", "text/event-stream")
-        .header("content-length", CUT_STREAM.len().saturating_add(2))
-        .body(())
-        .unwrap();
+    let (head, data, tail) = first_data(ending);
     let mut body = respond.send_response(head, false).unwrap();
-    body.send_data(Bytes::from_static(CUT_STREAM.as_bytes()), false)
-        .unwrap();
+    body.send_data(data, false).unwrap();
     // Fail only after the client reads DATA so the response has already started.
     assert!(matches!(
         select(Box::pin(first.notified()), Box::pin(connection.accept())).await,
@@ -359,21 +465,46 @@ async fn end_after_chunk(mut socket: TcpStream, first: &Notify, ending: Http2End
     ));
     match ending {
         Http2End::StreamReset => body.send_reset(Reason::PROTOCOL_ERROR),
-        Http2End::ConnectionEof => {
+        Http2End::TcpReset => return,
+        Http2End::ShortBody
+        | Http2End::LongBody
+        | Http2End::ExtraFrame
+        | Http2End::ShortGzip
+        | Http2End::ShortDeflate => {
+            body.send_data(tail, true).unwrap();
+        }
+        Http2End::ConnectionEof
+        | Http2End::PartialData
+        | Http2End::UnfinishedTrailers
+        | Http2End::UndeclaredTrailers
+        | Http2End::GzipTrailers => {
             drop(connection);
-            socket.shutdown().await.unwrap();
+            assert_eq!(body.stream_id().as_u32(), 1);
+            close_frame(socket, ending).await;
             return;
         }
-        Http2End::TcpReset => {
-            drop(connection);
-            socket.set_zero_linger().unwrap();
-            return;
-        }
-        Http2End::ShortBody => body.send_data(Bytes::from_static(b"x"), true).unwrap(),
-        Http2End::LongBody => body.send_data(Bytes::from_static(b"xyz"), true).unwrap(),
     }
     connection.graceful_shutdown();
     assert!(connection.accept().await.is_none());
+}
+
+async fn close_frame<S>(mut socket: S, ending: &Http2End)
+where
+    S: AsyncWrite + Unpin,
+{
+    // h2 won't generate incomplete DATA or trailer HEADERS with only END_HEADERS set.
+    if matches!(ending, Http2End::PartialData) {
+        socket
+            .write_all(&[0, 0, 2, 0, 1, 0, 0, 0, 1, b'x'])
+            .await
+            .unwrap();
+    } else if !matches!(ending, Http2End::ConnectionEof) {
+        socket
+            .write_all(&[0, 0, 1, 1, 4, 0, 0, 0, 1, 0x90])
+            .await
+            .unwrap();
+    }
+    socket.shutdown().await.unwrap();
 }
 
 async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &str, first: &Notify) {
@@ -416,7 +547,7 @@ async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &st
 #[tokio::test]
 async fn gateway_failure_log_a_stream_without_state_keeps_the_read_error() {
     let reads = stream::iter([Err(HttpError::Timeout)]).boxed();
-    let mut body = host_stream(reads, None, false);
+    let mut body = host_stream(reads, None, None);
     let MessagesExecuteError::Raised(error) = body.next_chunk().await.unwrap_err() else {
         panic!("expected the native stream's read exception");
     };

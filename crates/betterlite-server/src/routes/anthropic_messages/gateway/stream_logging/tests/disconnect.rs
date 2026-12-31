@@ -80,7 +80,7 @@ async fn stream_logging_a_read_failure_after_detach_uses_both_chunks_and_fires_o
             Ok(TAIL.as_bytes().to_vec())
         }))
         .chain(stream::iter([Err(HttpError::Timeout)]));
-    let mut body = host_stream(source.boxed(), StreamLog::start(&native), false);
+    let mut body = host_stream(source.boxed(), StreamLog::start(&native), None);
     assert_eq!(
         body.next_chunk().await.unwrap(),
         Some(HEAD.as_bytes().to_vec())
@@ -129,7 +129,7 @@ async fn stream_logging_at_the_cap_bills_the_retained_prefix_and_aborts() {
         polled.send(()).unwrap();
         Ok(TAIL.as_bytes().to_vec())
     }));
-    let body = host_stream(reads.boxed(), StreamLog::start(&native), false);
+    let body = host_stream(reads.boxed(), StreamLog::start(&native), None);
     drop(body);
     release.send(()).unwrap();
     drain_tasks(&server).await;
@@ -156,7 +156,7 @@ async fn stream_logging_a_replaced_stream_leaves_the_new_attempts_hook_armed() {
         wait.await.unwrap();
         Err(HttpError::Timeout)
     });
-    let body = host_stream(reads.boxed(), StreamLog::start(&native), false);
+    let body = host_stream(reads.boxed(), StreamLog::start(&native), None);
     native.superseded.store(true, Ordering::Release);
     drop(body);
     release.send(()).unwrap();
@@ -180,7 +180,7 @@ async fn stream_logging_disconnect_during_a_pending_failure_callback(#[case] leg
     let state = native.logging.as_ref().unwrap();
     state.lock().unwrap().parked.on_detached_failure = Some(Arc::<Hook>::clone(&hook));
     let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]);
-    let mut body = host_stream(reads.boxed(), StreamLog::start(&native), false);
+    let mut body = host_stream(reads.boxed(), StreamLog::start(&native), None);
     assert!(body.next_chunk().await.unwrap().is_some());
     logger.entered.notified().await;
     assert_eq!(state.try_lock().unwrap().litellm_call_id, CALL_ID);
@@ -209,7 +209,7 @@ async fn stream_logging_a_stuck_callback_cannot_block_the_hook_or_shutdown() {
     let state = native.logging.as_ref().unwrap();
     state.lock().unwrap().parked.on_detached_failure = Some(Arc::<Hook>::clone(&hook));
     let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]);
-    let body = host_stream(reads.boxed(), StreamLog::start(&native), false);
+    let body = host_stream(reads.boxed(), StreamLog::start(&native), None);
     logger.entered.notified().await;
     drop(body);
     timeout(Duration::from_secs(2), hook.fired.notified())
@@ -251,7 +251,7 @@ async fn stream_logging_a_stalled_reader_cannot_hold_the_pump_past_its_deadline(
     let registry = Arc::clone(&log.services.registry);
     let slots = Arc::clone(&log.seams.slots);
     let reads = stream::iter([Ok(HEAD.as_bytes().to_vec()), Ok(TAIL.as_bytes().to_vec())]);
-    let body = host_stream(reads.boxed(), Some(log), false);
+    let body = host_stream(reads.boxed(), Some(log), None);
     tokio::task::yield_now().await;
     native.superseded.store(superseded, Ordering::Release);
     advance(Duration::from_secs(29)).await;

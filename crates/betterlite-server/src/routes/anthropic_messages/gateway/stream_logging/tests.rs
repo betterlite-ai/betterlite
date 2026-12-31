@@ -616,7 +616,7 @@ async fn stream_logging_a_superseded_stream_cannot_bill_on_late_eof() {
     let mut body = host_stream(
         stream::iter([Ok(OVERLOADED.as_bytes().to_vec())]).boxed(),
         StreamLog::start(&primary),
-        false,
+        None,
     );
     assert_eq!(
         body.next_chunk().await.unwrap(),
@@ -647,7 +647,7 @@ async fn stream_logging_a_client_drop_after_two_chunks_bills_the_drained_stream_
             wait.await.unwrap();
             Ok(TAIL.as_bytes().to_vec())
         }));
-    let mut body = host_stream(reads.boxed(), StreamLog::start(&native), false);
+    let mut body = host_stream(reads.boxed(), StreamLog::start(&native), None);
     assert_eq!(body.next_chunk().await.unwrap(), Some(start.to_vec()));
     assert_eq!(body.next_chunk().await.unwrap(), Some(delta.to_vec()));
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
@@ -677,7 +677,7 @@ async fn stream_logging_a_finished_stream_is_not_billed_again_when_dropped() {
     let mut body = host_stream(
         stream::iter([Ok(whole.as_bytes().to_vec())]).boxed(),
         StreamLog::start(&native),
-        false,
+        None,
     );
     assert_eq!(body.next_chunk().await.unwrap(), Some(whole.into_bytes()));
     assert_eq!(body.next_chunk().await.unwrap(), None);
@@ -697,7 +697,7 @@ async fn stream_logging_an_upstream_error_mid_stream_logs_no_success() {
     let mut body = host_stream(
         stream::iter([Ok(HEAD.as_bytes().to_vec()), Err(HttpError::Timeout)]).boxed(),
         StreamLog::start(&native),
-        false,
+        None,
     );
     assert_eq!(
         body.next_chunk().await.unwrap(),
@@ -932,7 +932,7 @@ async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
     let fixture = fixture();
     let (probe, _clock, runtime) = probed(&fixture.server);
     let native = native_request(&fixture.server, MODEL);
-    let mut body = host_stream(stream::empty().boxed(), StreamLog::start(&native), false);
+    let mut body = host_stream(stream::empty().boxed(), StreamLog::start(&native), None);
     assert_eq!(body.next_chunk().await.unwrap(), None);
     drop(body);
     runtime.stop_workers().await;
@@ -968,7 +968,7 @@ async fn stream_logging_limits_the_log_copy_and_keeps_forwarding(
     let head = HEAD.as_bytes().to_vec();
     let tail = TAIL.as_bytes().to_vec();
     let reads = [Ok(head.clone()), Ok(tail.clone()), Ok(Vec::new())];
-    let mut body = host_stream(stream::iter(reads).boxed(), Some(log), false);
+    let mut body = host_stream(stream::iter(reads).boxed(), Some(log), None);
     assert_eq!(body.next_chunk().await.unwrap(), Some(head));
     assert_eq!(body.next_chunk().await.unwrap(), Some(tail));
     assert_eq!(body.next_chunk().await.unwrap(), Some(Vec::new()));

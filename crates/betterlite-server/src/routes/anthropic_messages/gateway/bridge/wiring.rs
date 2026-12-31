@@ -16,6 +16,7 @@ use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
 };
 use chrono::Utc;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::super::host::GatewayHost;
@@ -69,16 +70,17 @@ fn summary_target(
 }
 
 // LiteLLM chooses HTTPX before negotiating a protocol with the provider.
-fn uses_httpx(state: &ServerState) -> Result<bool, TlsPolicyError> {
+fn transport(state: &ServerState) -> Result<(bool, TlsPolicy), TlsPolicyError> {
     let variables = environment(state);
     let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
     let toggle = "DISABLE_AIOHTTP_TRANSPORT";
     // This projection keeps the global YAML switch separate from the environment that YAML can override.
     let disabled = state.config.sections.speech_call.disable_aiohttp_transport;
-    Ok(tls.http2
+    let httpx = tls.http2
         || disabled
         || betterlite_env::flag(toggle, variables.get(toggle).map_or("", String::as_str))?
-            .unwrap_or(false))
+            .unwrap_or(false);
+    Ok((httpx, tls))
 }
 
 impl GatewayParts {
@@ -98,13 +100,16 @@ impl GatewayParts {
                 let failure = Arc::new(exit);
                 let limits =
                     RelayLimits::from_settings(&state.config.sections.messages_native_stream);
+                let (httpx, tls) = transport(state)?;
                 polyfill.logging = Some(BridgeLogging {
                     clock,
                     streams: Arc::new(StreamServices {
                         failure: Arc::clone(&failure),
                         registry: Arc::default(),
                         limits,
-                        httpx: uses_httpx(state)?,
+                        httpx,
+                        tls,
+                        encoded: OnceCell::new(),
                         next_id: Uuid::new_v4,
                     }),
                     success,
