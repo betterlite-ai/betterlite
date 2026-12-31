@@ -5,7 +5,6 @@ mod tests;
 use std::sync::{Arc, PoisonError};
 use std::time::SystemTime;
 
-use async_stream::stream;
 use async_trait::async_trait;
 use axum::http::request::Parts;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -17,7 +16,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
+use futures_util::stream::{BoxStream, once};
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 use tokio::sync::OnceCell;
@@ -42,7 +41,6 @@ use crate::sse_data_generator::types::{
 };
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
-use crate::stream_cleanup::cleanup::DisconnectCleanup;
 
 const CALL_ID_KEY: &str = "litellm_call_id";
 
@@ -83,12 +81,8 @@ pub(crate) fn route_stream_generator(
         counter: Arc::clone(counter),
         injection: OnceCell::new(),
     });
-    let cost = state
-        .config
-        .sections
-        .stream_usage_cost
-        .enabled
-        .then(|| -> Arc<dyn CostInjection> { Arc::<PerStreamHooks>::clone(&hooks) });
+    let enabled = state.config.sections.stream_usage_cost.enabled;
+    let cost = enabled.then(|| -> Arc<dyn CostInjection> { Arc::<PerStreamHooks>::clone(&hooks) });
     SharedStreamGenerator {
         hooks: Arc::clone(&hooks),
         cleanup: Arc::<PerStreamHooks>::clone(&hooks),
@@ -108,14 +102,9 @@ pub(crate) struct PerStreamHooks {
 }
 
 pub(crate) async fn stream_ptu(state: &ServerState) -> bool {
-    matches!(
-        state
-            .shared
-            .live_secrets
-            .secret_bool(PTU_COST_ATTRIBUTION_ENV_VAR)
-            .await,
-        Ok(Some(true))
-    )
+    let secrets = &state.shared.live_secrets;
+    let flag = secrets.secret_bool(PTU_COST_ATTRIBUTION_ENV_VAR).await;
+    matches!(flag, Ok(Some(true)))
 }
 
 impl PerStreamHooks {
@@ -134,10 +123,8 @@ impl PerStreamHooks {
 
     fn capabilities(&self) -> Arc<CallbackCapabilities> {
         let logging = &self.state.shared.proxy_logging;
-        logging
-            .core
-            .capability_cache
-            .capabilities(&listed_callbacks(logging))
+        let cache = &logging.core.capability_cache;
+        cache.capabilities(&listed_callbacks(logging))
     }
 }
 
@@ -174,13 +161,11 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
         let state = Arc::clone(&self.state);
         let caller = key.clone();
         let data = request_data.clone();
-        stream! {
+        once(async move {
             let hooks = proxy_stream_hooks(&state, None).await;
-            let mut wrapped = hooks.wrap_iterator(items, &caller, &data);
-            while let Some(item) = wrapped.next().await {
-                yield item;
-            }
-        }
+            hooks.wrap_iterator(items, &caller, &data)
+        })
+        .flatten()
         .boxed()
     }
 
@@ -215,25 +200,16 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
 
 impl StreamCleanup<UserAPIKeyAuth> for PerStreamHooks {
     fn finalize(&self, outcome: CleanupOutcome<UserAPIKeyAuth>) {
-        call_cleanup(&self.state, &outcome.request_data).finalize(outcome);
+        let id = call_id(&outcome.request_data);
+        ProxyMessagesStreams::unarmed_cleanup(&self.state, id).finalize(outcome);
     }
 }
 
-// the route keeps no logging object for its stream, so every logging port answers as LiteLLM's None does
-fn call_cleanup(
-    state: &ServerState,
-    request_data: &JsonObject,
-) -> DisconnectCleanup<UserAPIKeyAuth> {
-    let logging = Arc::new(ChatRequestLogging {
-        logged: None,
-        tracker: state.shared.http.tracker.clone(),
-        now: SystemTime::now,
-    });
-    let call_id = match request_data.get(CALL_ID_KEY) {
-        Some(Json::Text(id)) => id.as_str(),
+fn call_id(data: &JsonObject) -> &str {
+    match data.get(CALL_ID_KEY) {
+        Some(Json::Text(id)) => id,
         _ => "",
-    };
-    disconnect_cleanup(state, logging, call_id)
+    }
 }
 
 // The /v1/messages streams on the production generator, with B8633's cleanup for the call the request data names
@@ -277,13 +253,26 @@ impl MessagesStreams for ProxyMessagesStreams {
                 (cleanup, Some(parking))
             }
             None => {
-                let fallback: Arc<dyn StreamCleanup<UserAPIKeyAuth>> =
-                    Arc::new(call_cleanup(&self.state, &call.request_data));
-                (fallback, None)
+                let id = call_id(&call.request_data);
+                (Self::unarmed_cleanup(&self.state, id), None)
             }
         };
         let generator = shared_stream_generator(self, cleanup, reservation, parking, cost).await;
         generator.messages_stream(call, client_model)
+    }
+}
+
+impl ProxyMessagesStreams {
+    fn unarmed_cleanup(
+        state: &ServerState,
+        call_id: &str,
+    ) -> Arc<dyn StreamCleanup<UserAPIKeyAuth>> {
+        let logging = Arc::new(ChatRequestLogging {
+            logged: None,
+            tracker: state.shared.http.tracker.clone(),
+            now: SystemTime::now,
+        });
+        Arc::new(disconnect_cleanup(state, logging, call_id))
     }
 }
 
