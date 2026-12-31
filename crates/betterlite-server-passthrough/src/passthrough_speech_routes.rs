@@ -71,9 +71,9 @@ pub fn router(deps: SpeechRouteDeps) -> Router {
 async fn speech_handler(
     State(deps): State<Arc<SpeechRouteDeps>>,
     segment: Option<Path<String>>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
-    let context = request.extensions().get::<AuthContext>().cloned();
+    let context = request.extensions_mut().remove::<AuthContext>();
     let Some(caller) = context.as_ref().and_then(authenticated) else {
         return internal_error(MISSING_AUTHENTICATION);
     };
