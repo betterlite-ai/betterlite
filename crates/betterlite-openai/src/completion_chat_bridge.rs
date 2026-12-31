@@ -268,8 +268,11 @@ fn passthrough_params(
         "extra_body",
     ]
     .map(|name| (name, params.get(name)));
-    // the text endpoint's list leaves these out: the chat call sends the two options, applies the two lists and checks the standard params
-    let standard = CHAT_STANDARD_PARAMETER_NAMES.iter().copied();
+    // The proxy adds identity and spend to metadata, and LiteLLM leaves retention out of the chat call.
+    let standard = CHAT_STANDARD_PARAMETER_NAMES
+        .iter()
+        .copied()
+        .filter(|&name| !matches!(name, "metadata" | "prompt_cache_retention"));
     let untyped = ["best_of", "echo"].into_iter().chain(LISTS).chain(standard);
     let named = untyped.map(|name| (name, request.passthrough.get(name)));
     for (name, found) in typed.into_iter().chain(named) {

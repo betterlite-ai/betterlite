@@ -14,6 +14,7 @@ use betterlite_http_fixture::{
     server::{Serving, serve as serve_http},
 };
 use betterlite_models::{decisions::Json, model_registration::JsonObject, source::CatalogStore};
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 
 const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -738,6 +739,48 @@ async fn chat_bridge_named_drops(
     let expected = echo.map(JsonValue::Bool);
     assert_eq!(payload.get("echo"), expected.as_ref(), "{payload}");
     assert!(payload.get("additional_drop_params").is_none(), "{payload}");
+}
+
+const AZURE_SETTINGS: &str = "litellm_settings:\n  api_version: '2024-06-01'\n";
+
+#[tokio::test]
+async fn azure_metadata_stays_with_the_proxy() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("azure/chat-up", served.address, AZURE_SETTINGS).await;
+    let caller = caller_through_key_stage(
+        r#"{"api_key":"sk-virtual","user_id":"private-owner","spend":3.25}"#,
+    );
+    let body = r#"{"model":"routed","prompt":"hello","metadata":{"trace":"private-trace"}}"#;
+    let mut request = posted("/v1/completions", body);
+    request.extensions_mut().insert(caller);
+    let sent = exchange(app, request, served).await.unwrap();
+    assert!(sent.line.contains("/chat/completions?api-version="));
+    let seen = test.hooks.pre_call_data();
+    let metadata = &seen.first().unwrap().as_ref().unwrap()["metadata"];
+    assert_eq!(metadata["trace"], "private-trace");
+    assert_eq!(metadata["user_api_key_user_id"], "private-owner");
+    assert_eq!(metadata["user_api_key_spend"].as_f64(), Some(3.25_f64));
+    assert!(!sent.body.contains("metadata"));
+    assert!(!sent.body.contains("private-trace"));
+    assert!(!sent.body.contains("private-owner"));
+    assert!(!sent.body.contains("user_api_key_spend"));
+}
+
+#[tokio::test]
+async fn chat_bridge_keeps_only_the_prompt_cache_key() {
+    let extra = "      allowed_openai_params: [prompt_cache_retention]\n";
+    let body = r#"{"model":"routed","prompt":"hello","prompt_cache_key":"cache-key","prompt_cache_retention":"24h"}"#;
+    let (result, _test) =
+        text_exchange("stepped", "openai/gpt-4o", extra, body, HOSTED_CHAT_REPLY).await;
+    let payload = sent_json(result);
+    assert_eq!(payload["prompt_cache_key"], "cache-key");
+    assert!(payload.get("prompt_cache_retention").is_none());
+    assert!(payload.get("allowed_openai_params").is_none());
 }
 
 // the deployment's allowlist lets a chat model take a param its config refuses, and a caller's [] restores the check

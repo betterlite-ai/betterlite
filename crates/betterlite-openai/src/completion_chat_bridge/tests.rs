@@ -326,6 +326,17 @@ fn the_guided_params_reach_the_chat_call_in_extra_body() {
 }
 
 #[test]
+fn logging_metadata_and_prompt_retention_stay_local() {
+    let request = completion(
+        r#"{"model":"m","prompt":"hi","metadata":{"trace":"local"},"prompt_cache_key":"cache-key","prompt_cache_retention":"24h","allowed_openai_params":["metadata","prompt_cache_retention"]}"#,
+    );
+    let chat = chat_request(&request).unwrap();
+    assert_eq!(chat.passthrough["prompt_cache_key"], "cache-key");
+    assert!(!chat.passthrough.contains_key("metadata"));
+    assert!(!chat.passthrough.contains_key("prompt_cache_retention"));
+}
+
+#[test]
 fn best_of_and_echo_reach_the_chat_call() {
     let request = completion(
         r#"{"model":"m","prompt":"hi","best_of":2,"echo":false,"additional_drop_params":["echo"],"allowed_openai_params":[]}"#,
