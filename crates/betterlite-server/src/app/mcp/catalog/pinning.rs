@@ -24,7 +24,6 @@ use betterlite_server_mcp::mcp::catalog_guard::{guard::GuardrailHook, types::MCP
 use betterlite_server_mcp::mcp::submission_review::CatalogFetchError;
 use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
 use betterlite_server_mcp::mcp::tool_listing::error::{Failure, map_failure};
-use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::SecretString;
 
@@ -44,7 +43,6 @@ pub(super) struct Pinning {
     inner: Arc<Ports>,
     auth: Option<AuthValue>,
     raw: Vec<(String, SecretString)>,
-    forwarded_names: Vec<String>,
 }
 
 pub(super) async fn pin_state<'call>(
@@ -60,15 +58,14 @@ pub(super) async fn pin_state<'call>(
             source: ListFailure::Failed("MCP discovery unavailable".to_owned()),
         })?;
     let mut scan = ports.scan().await;
-    // A reload between lookup and scanning can change which credentials the selected server forwards.
+    // A reload can remove credential names between server selection and scanning.
     scan.upstream_credential_names
         .extend(server.fields.extra_headers.iter().flatten().cloned());
     let base = list_state(Arc::clone(ports), Some(auth));
     let shared = &scan.client_side_auth_header_name;
-    let credential = credentials::resolve(catalog, server, auth, headers, shared).await?;
+    let credential = credentials::resolve(headers, server, shared)?;
     let pinning = Pinning {
         inner: base.ports,
-        forwarded_names: credentials::forwarded_names(server, &scan, credential.as_ref()),
         raw: credentials::raw(headers),
         auth: credential,
     };
@@ -146,21 +143,6 @@ impl UserTokenReads for Pinning {
     forward!(async valid_token(user_id: &str, server: &MCPServer, credential: Option<Payload>) -> Result<Option<Payload>, RestAccessError>);
 }
 
-impl Pinning {
-    fn forwarded(&self) -> Headers {
-        self.forwarded_names
-            .iter()
-            .filter_map(|name| {
-                let (_, secret) = self
-                    .raw
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
-                Some((name.clone(), secret.clone()))
-            })
-            .collect()
-    }
-}
-
 impl ToolListPorts for Pinning {
     async fn list_server_tools(
         &self,
@@ -168,10 +150,13 @@ impl ToolListPorts for Pinning {
     ) -> Result<Vec<MCPTool>, ToolFetchError> {
         let listing = &self.inner.upstream.listing;
         let server = request.server;
-        // B4727 supplies stored OAuth here. Merge only at the secret-typed listing boundary.
-        let oauth = request.extra_headers.into_iter().flatten();
-        let mut extra_headers = self.forwarded();
-        extra_headers.extend(oauth.map(|(key, value)| (key, SecretString::from(value))));
+        // Pin discovery uses only stored OAuth extras from B4727, even on a BYOK server.
+        let extra_headers = request
+            .extra_headers
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key, SecretString::from(value)))
+            .collect();
         let input = ListingRequest {
             mcp_auth_header: self.auth.as_ref(),
             extra_headers,

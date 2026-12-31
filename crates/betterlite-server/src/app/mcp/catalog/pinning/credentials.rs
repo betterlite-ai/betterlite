@@ -1,28 +1,20 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, header};
-use betterlite_auth::admitted_key::key_identity;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::client_auth_headers::lookup::lookup_server_auth;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::registry_reload::ports::ToolListError as ListFailure;
 use betterlite_mcp::request_headers::client_headers::server_auth_headers;
 use betterlite_mcp::request_headers::raw_headers::{DuplicateAuthorization, RawHeaders};
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
-use betterlite_server_mcp::mcp::ops_auth::byok::{ByokChecks, ByokError, DatabaseRead, Lookup};
 use betterlite_server_mcp::mcp::submission_review::CatalogFetchError;
 use secrecy::SecretString;
 use thiserror::Error;
 
-use super::super::Catalog;
 use crate::api::mcp_rest_tools::ScanSettings;
 
 #[derive(Debug, Error)]
 enum CredentialError {
-    #[error("MCP credential lookup failed")]
-    Byok(#[source] ByokError),
     #[error("{0}")]
     Duplicate(#[source] DuplicateAuthorization),
 }
@@ -64,79 +56,16 @@ fn supplied(
         .or_else(|| headers.get(shared).map(secret).map(AuthValue::Text)))
 }
 
-pub(super) async fn resolve(
-    catalog: &Catalog,
-    server: &MCPServer,
-    caller: &UserAPIKeyAuth,
+pub(super) fn resolve(
     headers: &HeaderMap,
+    server: &MCPServer,
     shared: &str,
 ) -> Result<Option<AuthValue>, CatalogFetchError> {
-    let provided =
-        supplied(headers, server, shared).map_err(|error| CatalogFetchError::Exception {
-            status: DuplicateAuthorization::STATUS,
-            message: error.to_string(),
-            source: ListFailure::Listing(Arc::new(CredentialError::Duplicate(error))),
-        })?;
-    if provided.is_some()
-        || !server.fields.is_byok
-        || server.fields.auth_type == Some(MCPAuth::Oauth2)
-    {
-        return Ok(provided);
-    }
-    stored(catalog, server, caller).await
-}
-
-async fn stored(
-    catalog: &Catalog,
-    server: &MCPServer,
-    caller: &UserAPIKeyAuth,
-) -> Result<Option<AuthValue>, CatalogFetchError> {
-    let core = &catalog.mcp.core;
-    let table = catalog.table().ok();
-    let database = table.as_ref().map(|rows| DatabaseRead {
-        rows,
-        cipher: &core.registry.parts.cipher,
-    });
-    let checks = ByokChecks {
-        database: database.as_ref(),
-        cache: &core.registry.byok_credentials,
-        proxy_base_url: core.settings.proxy_base_url.as_deref().unwrap_or_default(),
-        root_path: "",
-    };
-    let user = key_identity(caller).user_id;
-    let result = checks
-        .lookup(server, user)
-        .await
-        .map_err(|error| CatalogFetchError::Failed {
-            source: ListFailure::Listing(Arc::new(CredentialError::Byok(error))),
-        })?;
-    match result {
-        Lookup::Credential(token) => Ok(token.map(AuthValue::Text)),
-        Lookup::NotRequired | Lookup::IdentityMissing | Lookup::Unavailable => Ok(None),
-    }
-}
-
-pub(super) fn forwarded_names(
-    server: &MCPServer,
-    scan: &ScanSettings,
-    auth: Option<&AuthValue>,
-) -> Vec<String> {
-    let mut extra = Vec::new();
-    for name in server.fields.extra_headers.iter().flatten() {
-        let key = name.to_ascii_lowercase();
-        if reserved(&key, scan) || CREDENTIAL_HEADER_NAMES.contains(&key.as_str()) {
-            continue;
-        }
-        if let Some(AuthValue::Headers(selected)) = auth
-            && selected
-                .keys()
-                .any(|field| field.eq_ignore_ascii_case(name))
-        {
-            continue;
-        }
-        extra.push(name.clone());
-    }
-    extra
+    supplied(headers, server, shared).map_err(|error| CatalogFetchError::Exception {
+        status: DuplicateAuthorization::STATUS,
+        message: error.to_string(),
+        source: ListFailure::Listing(Arc::new(CredentialError::Duplicate(error))),
+    })
 }
 
 fn reserved(name: &str, scan: &ScanSettings) -> bool {

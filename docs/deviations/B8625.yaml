@@ -4,6 +4,6 @@ deviations:
     why: Authentication reads the request body even on GET. The deadline must start before authentication so an unfinished upload cannot hold an admission slot indefinitely.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L994-L1016
   - what: Pinning excludes credential headers from guardrail metadata using both the live registry and the server selected for discovery.
-    why: A registry update can remove a header name after the request selects its server. The selected server still forwards that credential, so consulting only the updated registry could expose it to hooks.
+    why: A registry update can remove a header name after the request selects its server. The original request can still contain that credential, so consulting only the updated registry could expose it to hooks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L958-L978
 kept_bugs: []

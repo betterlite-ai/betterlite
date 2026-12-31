@@ -13,7 +13,6 @@ use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MCPAuth};
-use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_mcp::mcp::catalog_guard::guard::{
@@ -33,7 +32,7 @@ use rmcp::{
     },
 };
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::{net::TcpListener, task::JoinSet};
 
 use super::{credentials, fetch, pin_state};
@@ -119,6 +118,7 @@ enum Scenario {
     MixedCase,
     Rotated,
     Stored,
+    Static,
 }
 
 fn pin_request(scenario: Scenario) -> Request {
@@ -132,7 +132,7 @@ fn pin_request(scenario: Scenario) -> Request {
         request = request.header("x-docs-auth", "shared");
     }
     let prepared = match scenario {
-        Scenario::Configured | Scenario::Stored => request,
+        Scenario::Configured | Scenario::Stored | Scenario::Static => request,
         Scenario::Repeated => request.header("X-Docs-Auth", "second"),
         Scenario::Specific => request.header("x-mcp-docs-authorization", "Bearer override"),
         Scenario::Collision | Scenario::MixedCase => request
@@ -148,11 +148,16 @@ async fn register_docs(
     mut row: McpServerTable,
     scenario: Scenario,
 ) -> MCPServer {
-    if scenario == Scenario::Collision {
+    if matches!(scenario, Scenario::Collision | Scenario::Static) {
         row.extra_headers = vec!["x-docs-token".to_owned()];
+    }
+    if scenario == Scenario::Static {
+        row.static_headers =
+            Some(serde_json::from_str(r#"{"X-Docs-Token":"configured-static"}"#).unwrap());
     }
     if matches!(scenario, Scenario::Stored | Scenario::Repeated) {
         row.is_byok.0 = true;
+        row.credentials = Some(serde_json::from_str(r#"{"auth_value":"configured"}"#).unwrap());
         catalog
             .mcp
             .core
@@ -170,18 +175,19 @@ async fn register_docs(
 }
 
 #[rstest]
-#[case::configured(Scenario::Configured, "Bearer shared", "forwarded")]
-#[case::specific(Scenario::Specific, "Bearer override", "forwarded")]
-#[case::repeated(Scenario::Repeated, "Bearer shared", "forwarded")]
-#[case::collision(Scenario::Collision, "Bearer override", "specific")]
-#[case::mixed_case(Scenario::MixedCase, "Bearer override", "specific")]
-#[case::rotated(Scenario::Rotated, "Bearer shared", "forwarded")]
-#[case::stored(Scenario::Stored, "Bearer cached", "forwarded")]
+#[case::configured(Scenario::Configured, "Bearer shared", None)]
+#[case::specific(Scenario::Specific, "Bearer override", None)]
+#[case::repeated(Scenario::Repeated, "Bearer shared", None)]
+#[case::collision(Scenario::Collision, "Bearer override", Some("specific"))]
+#[case::mixed_case(Scenario::MixedCase, "Bearer override", Some("specific"))]
+#[case::rotated(Scenario::Rotated, "Bearer shared", None)]
+#[case::configured_over_cached_byok(Scenario::Stored, "Bearer configured", None)]
+#[case::static_over_caller(Scenario::Static, "Bearer shared", Some("configured-static"))]
 #[tokio::test]
 async fn pin_forwards_credentials_only_to_upstream(
     #[case] scenario: Scenario,
     #[case] authorization: &str,
-    #[case] token: &str,
+    #[case] token: Option<&str>,
 ) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -215,12 +221,20 @@ async fn pin_forwards_credentials_only_to_upstream(
     check_headers(&seen, &listing.hook, authorization, token);
 }
 
-fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: &str) {
+fn check_headers(seen: &Upstream, hook: &Scan, authorization: &str, token: Option<&str>) {
     let requests = seen.lock().unwrap();
     let headers = requests.last().unwrap();
     assert_eq!(headers["authorization"], authorization);
-    assert_eq!(headers["x-docs-token"], token);
-    assert_eq!(headers.get_all("x-docs-token").iter().count(), 1);
+    assert_eq!(
+        headers
+            .get("x-docs-token")
+            .map(|value| value.to_str().unwrap()),
+        token
+    );
+    assert_eq!(
+        headers.get_all("x-docs-token").iter().count(),
+        usize::from(token.is_some())
+    );
     assert!(!headers.contains_key("x-mcp-docs-x-docs-token"));
     assert!(!headers.contains_key("x-live-token"));
     assert!(!headers.contains_key("x-proxy-key"));
@@ -266,28 +280,29 @@ fn pin_metadata_preserves_identity_and_network_inputs(#[case] field: &str, #[cas
 }
 
 #[test]
-fn forwarded_names_exclude_reserved_and_selected_credentials() {
+fn pin_auth_ignores_routing_headers_and_unprefixed_extras() {
     let server = serde_json::from_str(
-        r#"{"server_id":"docs","name":"docs","transport":"http",
+        r#"{"server_id":"access","name":"access","server_name":"access","transport":"http",
             "extra_headers":["Cookie","X-MCP-Key","X-Docs-Token","X-Trace"]}"#,
     )
     .unwrap();
-    let auth = AuthValue::Headers(BTreeMap::from([(
-        "x-docs-token".to_owned(),
-        SecretString::from("specific"),
-    )]));
-    let names = credentials::forwarded_names(&server, &ScanSettings::default(), Some(&auth));
-    assert_eq!(names, ["X-Trace"]);
+    let request = HttpRequest::post("/")
+        .header("x-mcp-access-groups", "docs")
+        .header("x-mcp-servers", "access")
+        .header("x-mcp-key", "unknown")
+        .header("x-mcp-other-authorization", "other")
+        .header("x-docs-token", "caller")
+        .body(Body::empty())
+        .unwrap();
+    let selected = credentials::resolve(request.headers(), &server, "x-mcp-auth").unwrap();
+    assert!(selected.is_none());
 }
 
 #[rstest]
-#[case::oauth(MCPAuth::Oauth2, None)]
-#[case::byok(MCPAuth::BearerToken, Some("cached"))]
+#[case::oauth(MCPAuth::Oauth2)]
+#[case::bearer(MCPAuth::BearerToken)]
 #[tokio::test]
-async fn pin_uses_cached_byok_only_outside_oauth(
-    #[case] auth_type: MCPAuth,
-    #[case] expected: Option<&str>,
-) {
+async fn pin_never_substitutes_cached_byok(#[case] auth_type: MCPAuth) {
     let state = state_for(&master_key_config());
     let catalog = services(&state, &McpState::shared(&state));
     let mut server: MCPServer = serde_json::from_str(
@@ -302,13 +317,7 @@ async fn pin_uses_cached_byok_only_outside_oauth(
         .cache_byok_credential("reviewer", "docs", Some(SecretString::from("cached")));
     let caller = caller_through_key_stage(r#"{"user_id":"reviewer"}"#);
     let key = caller.principal.source_key.0.unwrap();
-    let selected = credentials::resolve(&catalog, &server, &key, &HeaderMap::new(), "x-mcp-auth")
-        .await
-        .unwrap();
-    let token = match selected.as_ref() {
-        Some(AuthValue::Text(value)) => Some(value.expose_secret()),
-        Some(AuthValue::Headers(_)) => panic!("unexpected server headers"),
-        None => None,
-    };
-    assert_eq!(token, expected);
+    let headers = HeaderMap::new();
+    let active = pin_state(&catalog, &server, &key, &headers).await.unwrap();
+    assert!(active.ports.auth.is_none());
 }
