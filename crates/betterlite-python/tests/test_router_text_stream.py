@@ -10,6 +10,7 @@ import test_text_completion as text
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from typing_extensions import override
 
+import betterlite
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._router.endpoint_table import Answer
 from betterlite._router.endpoints import RouterEndpoints
@@ -28,6 +29,11 @@ from betterlite.router import Router
 from betterlite.types.utils import ModelResponseStream, TextCompletionResponse, Usage
 
 REASONING_TOKENS: Final = 4
+SERVER_ERROR: Final = "The server had an error processing your request."
+BAD_TOKENS: Final = "invalid_request_error: max_tokens too large"
+ADJUSTED_USAGE: Final[dict[str, JsonValue]] = {
+    "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
+}
 
 
 class StreamMetadata(BaseModel):
@@ -59,7 +65,7 @@ class ChatUsageHandler(UsageHandler):
         delta = text.chat_frame("hi", None)
         delta["service_tier"] = "priority"
         self.send_choices(delta, text.chat_frame(None, text.FINISH_REASON))
-        report = text.usage_frame()
+        report = dict(text.USAGE_FRAME)
         report.update(
             model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
             service_tier="default",
@@ -140,10 +146,18 @@ def test_chat_stream_extensions() -> None:
         asyncio.run(read_chat_extensions(router))
         (sent,) = server.calls
     assert sent["path"] == text.CHAT_PATH
-    assert text.header_of(sent, "X-Test") == "works"
+    assert header_of(sent, "X-Test") == "works"
     assert sent["body"]["extension"] == "test"
     assert "extra_headers" not in sent["body"]
     assert "extra_body" not in sent["body"]
+
+
+def header_of(call: text.RecordedCall, name: str) -> str | None:
+    lowered = name.lower()
+    for header, value in call["headers"].items():
+        if header.lower() == lowered:
+            return value
+    return None
 
 
 async def read_chat_extensions(router: RouterEndpoints) -> None:
@@ -329,7 +343,7 @@ class LateUsageHandler(UsageHandler):
                     return
             case text.TextServer():
                 raise AssertionError("LateUsageHandler requires a LateUsageServer")
-        report = text.usage_frame()
+        report = dict(text.USAGE_FRAME)
         report["usage"] = {
             "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
             "completion_tokens_details": {"reasoning_tokens": REASONING_TOKENS}, "cost": 0.25,
@@ -370,10 +384,10 @@ async def check_late_usage(server: LateUsageServer) -> None:
 
 class OpeningErrorHandler(text.TextHandler):
     @override
-    def reply(self, status: int, payload: dict[str, JsonValue]) -> None:
+    def reply(self, status: int, encoded: bytes) -> None:
         rejected = self.headers.get("Authorization")
         if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
-            super().reply(status, payload)
+            super().reply(status, encoded)
             return
         code = int(rejected.rsplit("-", 1)[1])
         body = b'{"error":{"message":"provider rejected request","code":"sse:400"}}'
@@ -404,8 +418,6 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
     assert error.status_code == status
-    if status == HTTPStatus.BAD_REQUEST:
-        assert error.code == "sse:400"
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
@@ -422,3 +434,106 @@ async def read_opening_error(
     with pytest.raises(error_type, match="provider rejected request") as raised:
         await anext(stream)
     return raised.value
+
+
+def test_text_literal_error_code() -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = OpeningErrorHandler
+        router = text_router(server, {"api_key": f"sk-rejected-{HTTPStatus.BAD_REQUEST.value}"})
+        error = asyncio.run(read_opening_error(router, BadRequestError))
+    assert error.status_code == HTTPStatus.BAD_REQUEST
+    assert json.dumps(error.code) == json.dumps("sse:400")
+
+
+def test_chat_server_error_code() -> None:
+    failure: dict[str, JsonValue] = {"error": {"message": SERVER_ERROR, "code": "server_error"}}
+    with closing(ChatFailureServer([failure])) as server:
+        error = asyncio.run(read_chat_failure(server, []))
+    assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert (error.generated_content, error.is_pre_first_chunk) == ("", True)
+    match error.original_exception:
+        case InternalServerError(status_code=status, code=code):
+            assert status == HTTPStatus.INTERNAL_SERVER_ERROR
+            assert code == "server_error"
+        case object():
+            pytest.fail("expected an InternalServerError cause")
+
+
+@pytest.mark.parametrize(("parts", "first"), [([], True), (["hi"], False)])
+def test_chat_rate_limit_cause(parts: list[str], *, first: bool) -> None:
+    frames = [text.chat_frame(part, None) for part in parts]
+    failure: dict[str, JsonValue] = {"error": {"message": "Rate limit reached"}}
+    with closing(ChatFailureServer([*frames, failure])) as server:
+        error = asyncio.run(read_chat_failure(server, parts))
+    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert (error.generated_content, error.is_pre_first_chunk) == ("".join(parts), first)
+    match error.original_exception:
+        case RateLimitError(status_code=status):
+            assert status == HTTPStatus.TOO_MANY_REQUESTS
+        case object():
+            pytest.fail("expected a RateLimitError cause")
+
+
+@pytest.mark.parametrize("code", [400, "400"])
+def test_chat_bad_request_fields(code: int | str) -> None:
+    failure: dict[str, JsonValue] = {"error": {
+        "message": BAD_TOKENS, "type": "invalid_request_error", "param": "max_tokens", "code": code,
+    }}
+    with closing(ChatFailureServer([failure])) as server:
+        error = asyncio.run(read_bad_request(server))
+        assert len(server.calls) == 1
+    assert error.status_code == HTTPStatus.BAD_REQUEST
+    assert (error.type, error.param) == ("invalid_request_error", "max_tokens")
+    assert json.dumps(error.code) == json.dumps(code)
+
+
+async def read_bad_request(server: ChatFailureServer) -> BadRequestError:
+    stream = await chat_failure_stream(server)
+    with pytest.raises(BadRequestError, match="max_tokens too large") as raised:
+        await anext(stream)
+    return raised.value
+
+
+class AdjustedUsageHandler(UsageHandler):
+    @override
+    def chat_stream(self) -> None:
+        self.send_choices(text.chat_frame("hi", None), text.chat_frame(None, text.FINISH_REASON))
+        report = dict(text.USAGE_FRAME)
+        report.update(
+            model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
+            service_tier="default", usage=ADJUSTED_USAGE,
+        )
+        self.finish_with_usage(report)
+
+
+@pytest.mark.parametrize(("rates", "expected"), [
+    ({"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}, 1.94),
+    ({}, 0.05008775),
+])
+def test_text_stream_adjustments(rates: dict[str, JsonValue], expected: float) -> None:
+    saved = (betterlite.cost_discount_config, betterlite.cost_margin_config)
+    betterlite.cost_discount_config = {"openai": 0.1}
+    betterlite.cost_margin_config = {"openai": {"fixed_amount": 0.05}}
+    try:
+        with closing(text.TextServer()) as server:
+            server.RequestHandlerClass = AdjustedUsageHandler
+            usage = asyncio.run(adjusted_usage(server, rates))
+    finally:
+        betterlite.cost_discount_config, betterlite.cost_margin_config = saved
+    assert (usage.prompt_tokens, usage.completion_tokens) == (3, 9)
+    assert usage.cost == pytest.approx(expected)
+
+
+async def adjusted_usage(server: text.TextServer, rates: dict[str, JsonValue]) -> Usage:
+    params: dict[str, JsonValue] = {
+        "model": f"openai/{text.CHAT_MODEL}", "api_base": server.url, "api_key": text.GOOD_KEY,
+        "stream_options": {"include_usage": True}, **rates,
+    }
+    deployment: dict[str, JsonValue] = {"model_name": "public", "litellm_params": params}
+    router = Router(model_list=[deployment], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True)
+    chunks = [chunk async for chunk in require_text_stream(answer)]
+    usage = chunks[-1].usage
+    assert usage is not None
+    return usage
