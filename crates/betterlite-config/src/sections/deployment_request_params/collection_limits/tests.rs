@@ -4,10 +4,9 @@ use std::fs::{read, read_dir};
 use std::io::Error;
 
 use rstest::rstest;
-use serde::de::Expected;
 
 use crate::sections::deployment_request_params::collection_limits::{
-    CollectionError, Layout, Place, Scan, Tally, check_collections, decoded_len,
+    Collection, CollectionError, Layout, Scan, Tally, check_collections,
 };
 
 // a body whose field holds count copies of item, each already JSON text
@@ -47,6 +46,11 @@ fn deep() -> String {
     format!("{}{}", "[".repeat(1_000), "]".repeat(1_000))
 }
 
+// one name past the byte limit once decoded, closed by an escape no decoder accepts
+fn bad_after_the_limit() -> String {
+    format!("\"{}\\q\"", "\\u00e9".repeat(0x8001))
+}
+
 const DROPS: &str = "additional_drop_params";
 const ALLOWED: &str = "allowed_openai_params";
 const SCOPES: &str = "provider_specific_header";
@@ -54,25 +58,25 @@ const SCOPES: &str = "provider_specific_header";
 #[rstest]
 #[case::drop_entries(listed(DROPS, "\"x\"", 256), None)]
 #[case::too_many_drops(listed(DROPS, "\"x\"", 257), Some(DROPS))]
-#[case::drop_bytes(listed(DROPS, &text(65_536), 1), None)]
-#[case::too_large_drops(listed(DROPS, &text(65_537), 1), Some(DROPS))]
+#[case::drop_bytes(listed(DROPS, &text(0x0001_0000), 1), None)]
+#[case::too_large_drops(listed(DROPS, &text(0x0001_0001), 1), Some(DROPS))]
 #[case::allowed_entries(listed(ALLOWED, "\"x\"", 256), None)]
 #[case::too_many_allowed(listed(ALLOWED, "\"x\"", 257), Some(ALLOWED))]
-#[case::allowed_bytes(listed(ALLOWED, &text(32_768), 2), None)]
-#[case::too_large_allowed(listed(ALLOWED, &text(32_769), 2), Some(ALLOWED))]
-#[case::decoded_bytes(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(32_768)), 1), None)]
-#[case::too_many_decoded(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(32_769)), 1), Some(DROPS))]
+#[case::allowed_bytes(listed(ALLOWED, &text(0x8000), 2), None)]
+#[case::too_large_allowed(listed(ALLOWED, &text(0x8001), 2), Some(ALLOWED))]
+#[case::decoded_bytes(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(0x8000)), 1), None)]
+#[case::too_many_decoded(listed(DROPS, &format!("\"{}\"", "\\u00e9".repeat(0x8001)), 1), Some(DROPS))]
 #[case::odd_items_counted(listed(DROPS, "[1,{\"a\":true},null,2.5]", 257), Some(DROPS))]
 #[case::scope_entries(listed(SCOPES, &scope(1), 256), None)]
 #[case::too_many_scopes(listed(SCOPES, &scope(1), 257), Some(SCOPES))]
-#[case::scope_bytes(listed(SCOPES, &scope(65_534), 1), None)]
-#[case::too_large_scope(listed(SCOPES, &scope(65_535), 1), Some(SCOPES))]
-#[case::repeated_names(listed(SCOPES, &scope(32_766), 2), None)]
-#[case::too_large_repeats(listed(SCOPES, &scope(32_767), 2), Some(SCOPES))]
-#[case::single_scope(format!(r#"{{"{SCOPES}":{}}}"#, scope(65_534)), None)]
-#[case::too_large_single(format!(r#"{{"{SCOPES}":{}}}"#, scope(65_535)), Some(SCOPES))]
+#[case::scope_bytes(listed(SCOPES, &scope(0xFFFE), 1), None)]
+#[case::too_large_scope(listed(SCOPES, &scope(0xFFFF), 1), Some(SCOPES))]
+#[case::repeated_names(listed(SCOPES, &scope(0x7FFE), 2), None)]
+#[case::too_large_repeats(listed(SCOPES, &scope(0x7FFF), 2), Some(SCOPES))]
+#[case::single_scope(format!(r#"{{"{SCOPES}":{}}}"#, scope(0xFFFE)), None)]
+#[case::too_large_single(format!(r#"{{"{SCOPES}":{}}}"#, scope(0xFFFF)), Some(SCOPES))]
 #[case::header_names(
-    format!(r#"{{"{SCOPES}":{{"extra_headers":{{{}:"",{}:""}}}}}}"#, text(32_768), text(32_769)),
+    format!(r#"{{"{SCOPES}":{{"extra_headers":{{{}:"",{}:""}}}}}}"#, text(0x8000), text(0x8001)),
     Some(SCOPES)
 )]
 #[case::other_scope_fields(
@@ -107,12 +111,29 @@ const SCOPES: &str = "provider_specific_header";
 #[case::deep_ignored_field(format!(r#"{{"metadata":{},"{DROPS}":[{}]}}"#, deep(), vec![text(1); 257].join(",")), Some(DROPS))]
 #[case::entry_before_its_item(format!(r#"{{"{DROPS}":[{},"unterminated"#, vec![text(1); 256].join(",")), Some(DROPS))]
 #[case::escaped_header(
-    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":"p","extra_headers":{{"n":"{}"}}}}}}"#, "\\u00e9".repeat(32_768)),
+    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":"p","extra_headers":{{"n":"{}"}}}}}}"#, "\\u00e9".repeat(0x8000)),
     Some(SCOPES)
 )]
 #[case::null_provider_is_no_text(
-    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":null,"extra_headers":{{"n":{}}}}}}}"#, text(65_535)),
+    format!(r#"{{"{SCOPES}":{{"custom_llm_provider":null,"extra_headers":{{"n":{}}}}}}}"#, text(0xFFFF)),
     None
+)]
+#[case::spaced(
+    format!("{{ \"{DROPS}\" :\n\t[ {} ]\r}}", vec!["\"x\""; 257].join(" , ")),
+    Some(DROPS)
+)]
+#[case::escaped_key(
+    format!(r#"{{"allowed\u005fopenai_params":[{}]}}"#, vec![text(1); 257].join(",")),
+    Some(ALLOWED)
+)]
+#[case::longer_key(
+    format!(r#"{{"{SCOPES}x":[{}]}}"#, vec![scope(1); 257].join(",")),
+    None
+)]
+#[case::bad_escape_after_the_limit(listed(ALLOWED, &bad_after_the_limit(), 1), Some(ALLOWED))]
+#[case::skipped_strings_hold_brackets(
+    format!(r#"{{"stop":"]}}[{{","metadata":{{"a":"}}]"}},"{DROPS}":[{}]}}"#, vec![text(1); 257].join(",")),
+    Some(DROPS)
 )]
 #[case::unknown_key(listed("stop", "\"x\"", 300), None)]
 #[case::null_list(format!(r#"{{"{DROPS}":null}}"#), None)]
@@ -144,7 +165,16 @@ fn body_collections(#[case] body: String, #[case] rejected: Option<&str>) {
     format!(r#"{{"arguments":{},"arguments":{}}}"#, listed(DROPS, "\"x\"", 200), listed(DROPS, "\"x\"", 57)),
     Some(DROPS)
 )]
-#[case::escaped_argument(envelope(&listed(ALLOWED, &format!("\"{}\"", "\\u00e9".repeat(32_769)), 1)), Some(ALLOWED))]
+#[case::escaped_argument(envelope(&listed(ALLOWED, &format!("\"{}\"", "\\u00e9".repeat(0x8001)), 1)), Some(ALLOWED))]
+#[case::bad_escape_after_the_limit(envelope(&listed(ALLOWED, &bad_after_the_limit(), 1)), Some(ALLOWED))]
+#[case::top_level_names_are_no_arguments(
+    format!(r#"{{"{DROPS}":[{}],"arguments":{{}}}}"#, vec![text(1); 257].join(",")),
+    None
+)]
+#[case::lone_surrogate_before_arguments(
+    format!(r#"{{"{ALLOWED}":"\udc00","arguments":{}}}"#, listed(DROPS, "\"x\"", 257)),
+    Some(DROPS)
+)]
 fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     let outcome = check_collections(call.as_bytes(), Layout::Envelope);
     let field = outcome
@@ -153,30 +183,29 @@ fn envelope_collections(#[case] call: String, #[case] rejected: Option<&str>) {
     assert_eq!(field, rejected);
 }
 
-#[test]
-fn scan_expects_any_value() {
-    let mut tally = Tally::default();
-    let scan = Scan(Place::Body, &mut tally);
-    let expected: &dyn Expected = &scan;
-    assert_eq!(expected.to_string(), "any JSON value");
-}
-
-// each escape counts the UTF-8 bytes it decodes to, and a value that is no string counts its raw bytes
+// each escape counts the UTF-8 bytes it decodes to; the text starts past its opening quote
 #[rstest]
-#[case::plain(r#""ab""#, 2)]
-#[case::raw_two_byte("\"\u{e9}\"", 2)]
-#[case::short_escape(r#""\n\"""#, 2)]
-#[case::ascii_unicode(r#""\u0041\u007f""#, 2)]
-#[case::two_byte_unicode(r#""\u0080\u07FF""#, 4)]
-#[case::three_byte_unicode(r#""\u0800\ud7ff""#, 6)]
-#[case::surrogate_pair(r#""\ud83d\ude00x""#, 5)]
-#[case::first_and_last_surrogates(r#""\ud800\udfff""#, 4)]
-#[case::past_the_surrogates(r#""\ue000""#, 3)]
-#[case::lone_low_surrogate(r#""\udc00""#, 2)]
-#[case::not_a_string("[1]", 3)]
-#[case::long_text(&text(70_000), 70_000)]
+#[case::plain(r#"ab""#, 2)]
+#[case::raw_two_byte("\u{e9}\"", 2)]
+#[case::short_escape(r#"\n\"""#, 2)]
+#[case::ascii_unicode(r#"\u0041\u007f""#, 2)]
+#[case::two_byte_unicode(r#"\u0080\u07FF""#, 4)]
+#[case::three_byte_unicode(r#"\u0800\ud7ff""#, 6)]
+#[case::surrogate_pair(r#"\ud83d\ude00x""#, 5)]
+#[case::first_and_last_surrogates(r#"\ud800\udfff""#, 4)]
+#[case::past_the_surrogates(r#"\ue000""#, 3)]
+#[case::lone_low_surrogate(r#"\udc00""#, 2)]
+#[case::unterminated("ab", 2)]
+#[case::escape_at_the_end("\\", 0)]
+#[case::stops_at_the_quote(r#"ab"cd""#, 2)]
+#[case::long_text(&format!("{}\"", "x".repeat(60_000)), 60_000)]
 fn decoded_lengths(#[case] raw: &str, #[case] length: usize) {
-    assert_eq!(decoded_len(raw), length);
+    let mut scan = Scan {
+        bytes: raw.as_bytes().iter(),
+        tally: Tally::default(),
+    };
+    scan.string(Some(Collection::Drops)).unwrap();
+    assert_eq!(scan.tally.drops, (0, length));
 }
 
 #[test]

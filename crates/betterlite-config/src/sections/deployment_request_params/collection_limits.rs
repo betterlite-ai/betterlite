@@ -1,20 +1,15 @@
-use std::fmt;
-use std::str::Bytes;
+use std::slice::Iter;
+use std::str::from_utf8;
 
-use serde::Deserialize;
-use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::Deserializer as JsonReader;
-use serde_json::value::RawValue;
 use thiserror::Error;
 
 mod tests;
 
 // B10649's text limits, charged here on the raw JSON before anything decodes a collection
 const MAX_ENTRIES: usize = 256;
-const MAX_BYTES: usize = 65_536;
-const DROPS: &str = "additional_drop_params";
-const ALLOWED: &str = "allowed_openai_params";
-const SCOPES: &str = "provider_specific_header";
+const MAX_BYTES: usize = 64 * 1024;
+// the longest protected key, so a key kept one byte past it matches none of them
+const KEY_BYTES: usize = 24;
 
 #[derive(Debug, Error)]
 pub enum CollectionError {
@@ -29,67 +24,54 @@ pub enum Layout {
     Envelope,
 }
 
-// Unrelated values are skipped without recursion, so a scan error is a syntax error the typed decoders stop at too.
-pub fn check_collections(json: &[u8], layout: Layout) -> Result<(), CollectionError> {
-    let place = match layout {
-        Layout::Body => Place::Body,
-        Layout::Envelope => Place::Envelope,
-    };
-    let mut tally = Tally::default();
-    let scanned = Scan(place, &mut tally).deserialize(&mut JsonReader::from_slice(json));
-    match (tally.overflow, scanned) {
-        (Some(field), _) => Err(CollectionError::Oversized { field }),
-        (None, Ok(()) | Err(_)) => Ok(()),
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Collection {
+    Drops,
+    Allowed,
+    Scopes,
 }
 
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "snake_case")]
-enum Key {
-    AdditionalDropParams,
-    AllowedOpenaiParams,
-    ProviderSpecificHeader,
-    Arguments,
-    CustomLlmProvider,
-    ExtraHeaders,
-    #[serde(other)]
-    Other,
+impl Collection {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Drops => "additional_drop_params",
+            Self::Allowed => "allowed_openai_params",
+            Self::Scopes => "provider_specific_header",
+        }
+    }
 }
 
 // the entries and bytes each collection has used over the whole request, repeated keys included
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Tally {
-    field: &'static str,
     drops: (usize, usize),
     allowed: (usize, usize),
     scopes: (usize, usize),
-    overflow: Option<&'static str>,
 }
 
 impl Tally {
-    fn charge<E: de::Error>(&mut self, entries: usize, bytes: usize) -> Result<(), E> {
-        let used = match self.field {
-            DROPS => &mut self.drops,
-            ALLOWED => &mut self.allowed,
-            _ => &mut self.scopes,
+    fn charge(&mut self, of: Collection, add: (usize, usize)) -> Result<(), CollectionError> {
+        let used = match of {
+            Collection::Drops => &mut self.drops,
+            Collection::Allowed => &mut self.allowed,
+            Collection::Scopes => &mut self.scopes,
         };
-        *used = (used.0.saturating_add(entries), used.1.saturating_add(bytes));
+        *used = (used.0.saturating_add(add.0), used.1.saturating_add(add.1));
         if used.0 <= MAX_ENTRIES && used.1 <= MAX_BYTES {
             return Ok(());
         }
-        self.overflow = Some(self.field);
-        Err(E::custom("a text collection passed its limit"))
+        Err(CollectionError::Oversized { field: of.name() })
     }
 }
 
-// a list item counts as an entry before it is read, and a name, provider or header counts its decoded bytes
-#[derive(Clone, Copy)]
+// a name or a scope is one entry, and a name, provider or header counts its decoded bytes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Body,
+    Request,
     Envelope,
-    Names,
+    Names(Collection),
+    Name(Collection),
     Scopes,
-    Name,
     Scope,
     Headers,
     Text,
@@ -97,135 +79,152 @@ enum Place {
 }
 
 impl Place {
-    const fn item(self) -> Self {
-        match self {
-            Self::Names => Self::Name,
-            Self::Scopes => Self::Scope,
-            Self::Body
-            | Self::Envelope
-            | Self::Name
-            | Self::Scope
-            | Self::Headers
-            | Self::Text
-            | Self::Skip => Self::Skip,
+    fn field(self, key: &[u8]) -> Self {
+        match (self, from_utf8(key).unwrap_or_default()) {
+            (Self::Request, "additional_drop_params") => Self::Names(Collection::Drops),
+            (Self::Request, "allowed_openai_params") => Self::Names(Collection::Allowed),
+            (Self::Request, "provider_specific_header") => Self::Scopes,
+            (Self::Envelope, "arguments") => Self::Request,
+            (Self::Scope, "custom_llm_provider") => Self::Text,
+            (Self::Scope, "extra_headers") => Self::Headers,
+            (Self::Headers, _) => Self::Text,
+            _ => Self::Skip,
         }
     }
 }
 
-struct Scan<'tally>(Place, &'tally mut Tally);
+// an open list or object: where its items or keys resolve, whether it is an object, and the value it awaits
+struct Frame(Place, bool, Option<Place>);
 
-// ast-grep-ignore: no-custom-serde
-impl<'de> DeserializeSeed<'de> for Scan<'_> {
-    type Value = ();
-
-    // ast-grep-ignore: no-custom-serde
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let Self(place, tally) = self;
-        if matches!(place, Place::Skip) {
-            return IgnoredAny::deserialize(deserializer).map(|IgnoredAny| ());
-        }
-        tally.charge::<D::Error>(usize::from(matches!(place, Place::Name | Place::Scope)), 0)?;
-        if matches!(place, Place::Name | Place::Text) {
-            // the borrowed raw text keeps serde_json from decoding an escaped string into its buffer
-            let raw = <&RawValue>::deserialize(deserializer)?;
-            return tally.charge(0, raw.get().strip_prefix('"').map_or(0, decoded_len));
-        }
-        deserializer.deserialize_any(Scan(place, tally))
-    }
+struct Scan<'json> {
+    bytes: Iter<'json, u8>,
+    tally: Tally,
 }
 
-// ast-grep-ignore: no-custom-serde
-impl<'de> Visitor<'de> for Scan<'_> {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any JSON value")
-    }
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let item = self.0.item();
-        while seq.next_element_seed(Scan(item, &mut *self.1))?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let Self(place, tally) = self;
-        if matches!(place, Place::Headers) {
-            while map.next_key_seed(Scan(Place::Text, &mut *tally))?.is_some() {
-                map.next_value_seed(Scan(Place::Text, &mut *tally))?;
+// Each string is charged while it is read, so a decoder that fails later has only read charged bytes.
+pub fn check_collections(json: &[u8], layout: Layout) -> Result<(), CollectionError> {
+    let root = match layout {
+        Layout::Body => Place::Request,
+        Layout::Envelope => Place::Envelope,
+    };
+    let mut scan = Scan {
+        bytes: json.iter(),
+        tally: Tally::default(),
+    };
+    let mut frames = vec![Frame(Place::Skip, false, Some(root))];
+    while let Some(&byte) = scan.bytes.next()
+        && let Some(frame) = frames.last_mut()
+    {
+        let opened = match (byte, frame.2) {
+            (b' ' | b'\t' | b'\n' | b'\r' | b':', _) => None,
+            (b',', _) => {
+                frame.2 = (!frame.1).then_some(frame.0);
+                None
             }
-            return Ok(());
-        }
-        // one scope given alone is still one entry
-        let alone = matches!(place, Place::Scopes);
-        tally.charge::<A::Error>(usize::from(alone), 0)?;
-        fields(map, if alone { Place::Scope } else { place }, tally)
-    }
-}
-
-// a request's or a scope's fields, each value read in the place its key gives it
-fn fields<'de, A: MapAccess<'de>>(mut map: A, at: Place, sum: &mut Tally) -> Result<(), A::Error> {
-    while let Some(key) = map.next_key::<Key>()? {
-        let (field, inner) = match (key, at) {
-            (Key::AdditionalDropParams, Place::Body | Place::Envelope) => (DROPS, Place::Names),
-            (Key::AllowedOpenaiParams, Place::Body | Place::Envelope) => (ALLOWED, Place::Names),
-            (Key::ProviderSpecificHeader, Place::Body | Place::Envelope) => (SCOPES, Place::Scopes),
-            (Key::Arguments, Place::Envelope) => (sum.field, Place::Body),
-            (Key::CustomLlmProvider, Place::Scope) => (sum.field, Place::Text),
-            (Key::ExtraHeaders, Place::Scope) => (sum.field, Place::Headers),
-            _ => (sum.field, Place::Skip),
+            (b'}' | b']', _) => {
+                frames.pop();
+                None
+            }
+            (_, Some(place)) => {
+                frame.2 = None;
+                scan.value(byte, place)?
+            }
+            (b'"', None) => {
+                let key = scan.string((frame.0 == Place::Headers).then_some(Collection::Scopes))?;
+                frame.2 = Some(frame.0.field(&key));
+                None
+            }
+            (_, None) => None,
         };
-        sum.field = field;
-        map.next_value_seed(Scan(inner, &mut *sum))?;
+        if let Some(inner) = opened {
+            frames.push(inner);
+        }
     }
     Ok(())
 }
 
-// the UTF-8 bytes serde_json decodes from a raw JSON string, its two quotes left out
-fn decoded_len(raw: &str) -> usize {
-    let mut bytes = raw.bytes();
-    let mut length = 0_usize;
-    while let Some(byte) = bytes.next() {
-        let width = match byte {
-            b'\\' => escaped(&mut bytes),
-            b'"' => 0,
-            _ => 1,
+impl Scan<'_> {
+    // a value starting with byte, and the frame it opens when a protected value sits inside it
+    fn value(&mut self, byte: u8, place: Place) -> Result<Option<Frame>, CollectionError> {
+        let entry = match (byte, place) {
+            (_, Place::Name(field)) => Some(field),
+            (_, Place::Scope) | (b'{', Place::Scopes) => Some(Collection::Scopes),
+            _ => None,
         };
-        length = length.saturating_add(width);
+        if let Some(field) = entry {
+            self.tally.charge(field, (1, 0))?;
+        }
+        let (inner, object) = match (byte, place) {
+            (b'{', Place::Request | Place::Envelope | Place::Scope | Place::Headers) => {
+                (place, true)
+            }
+            (b'{', Place::Scopes) => (Place::Scope, true),
+            (b'[', Place::Names(field)) => (Place::Name(field), false),
+            (b'[', Place::Scopes) => (Place::Scope, false),
+            (b'"', Place::Name(field)) => return self.string(Some(field)).map(|_key| None),
+            (b'"', Place::Text) => return self.string(Some(Collection::Scopes)).map(|_key| None),
+            (b'"', _) => return self.string(None).map(|_key| None),
+            (b'{' | b'[', _) => return self.skip().map(|()| None),
+            _ => return Ok(None),
+        };
+        Ok(Some(Frame(inner, object, (!object).then_some(inner))))
     }
-    length
-}
 
-fn escaped(bytes: &mut Bytes<'_>) -> usize {
-    if bytes.next() != Some(b'u') {
-        return 1;
+    // reads past the closing quote, charging each decoded byte, and keeps the start of the text for a key
+    fn string(&mut self, counted: Option<Collection>) -> Result<Vec<u8>, CollectionError> {
+        let mut key = Vec::new();
+        while let Some(&byte) = self.bytes.next() {
+            let (width, decoded) = match byte {
+                b'"' => return Ok(key),
+                b'\\' => self.escape(),
+                _ => (1, byte),
+            };
+            if let Some(field) = counted {
+                self.tally.charge(field, (0, width))?;
+            }
+            if key.len() <= KEY_BYTES {
+                key.push(decoded);
+            }
+        }
+        Ok(key)
     }
-    let code = bytes.by_ref().take(4).fold(0_u32, |sum, digit| {
-        let value = char::from(digit).to_digit(16).unwrap_or(0);
-        sum.saturating_mul(16).saturating_add(value)
-    });
-    // each half of a surrogate pair is two of the four bytes its character decodes to
-    match code {
-        0..=0x7f => 1,
-        0x80..=0x7ff | 0xd800..=0xdfff => 2,
-        _ => 3,
+
+    // the UTF-8 width an escape decodes to, a surrogate half being two of its pair's four, and its ASCII byte
+    fn escape(&mut self) -> (usize, u8) {
+        let Some(&kind) = self.bytes.next() else {
+            return (0, 0);
+        };
+        if kind != b'u' {
+            // only these decode to themselves, and no protected key holds a control character
+            let decoded = Some(kind).filter(|&short| matches!(short, b'"' | b'\\' | b'/'));
+            return (1, decoded.unwrap_or(0));
+        }
+        let code = self.bytes.by_ref().take(4).fold(0_u32, |sum, &digit| {
+            let value = char::from(digit).to_digit(16).unwrap_or(0);
+            sum.saturating_mul(16).saturating_add(value)
+        });
+        let width = match code {
+            0..=0x7f => 1,
+            0x80..=0x7ff | 0xd800..=0xdfff => 2,
+            _ => 3,
+        };
+        let ascii = u8::try_from(code).ok().filter(u8::is_ascii);
+        (width, ascii.unwrap_or(0))
+    }
+
+    // a container no protected value sits in, walked to its end by depth alone
+    fn skip(&mut self) -> Result<(), CollectionError> {
+        let mut depth = 1_usize;
+        while depth > 0
+            && let Some(&byte) = self.bytes.next()
+        {
+            match byte {
+                b'"' => drop(self.string(None)?),
+                b'{' | b'[' => depth = depth.saturating_add(1),
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
