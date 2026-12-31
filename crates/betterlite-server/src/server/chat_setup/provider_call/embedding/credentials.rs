@@ -63,8 +63,7 @@ impl Credentials {
             Adapter::Foundry if !has_key => {
                 let params = self.azure.clone().ok_or(Error::MissingApiKey)?;
                 let deadline = sleep(row.timeout).deadline();
-                let call = foundry(server, params, deadline);
-                row.api_key = match timeout_at(deadline, call).await {
+                row.api_key = match timeout_at(deadline, foundry(server, params, deadline)).await {
                     Ok(key) if Instant::now() < deadline => Some(key?),
                     Ok(_) | Err(_) => return Err(refused(Some(408))),
                 };
@@ -135,8 +134,7 @@ async fn foundry(server: &Arc<Server>, params: Row, end: Instant) -> Key {
     };
     let task = server.shared.http.tracker.spawn_blocking(move || {
         let _permit = permit;
-        let source = EmbeddingSources { live, grants, end };
-        acquire(&source, params)
+        acquire(&EmbeddingSources { live, grants, end }, params)
     });
     task.await.map_err(internal)?
 }
