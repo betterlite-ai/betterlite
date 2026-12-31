@@ -223,18 +223,21 @@ struct WrappedFallback {
     inner: ChatStreamFallback,
 }
 
+// A chunk from an adopted fallback carries that deployment's hidden params, so the first-chunk headers name it.
+fn adopt(inner: &ChatStreamFallback, mut item: StreamItem) -> StreamItem {
+    let identity = StreamIdentity::from(inner);
+    if identity.adopted && item.hidden.is_none() {
+        item.hidden = Some(identity.hidden_params.clone());
+    }
+    item
+}
+
 #[async_trait]
 impl RouterStream for WrappedFallback {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
         let context = Context::current_with_value(Resume(Mutex::new(None)));
         match self.inner.next().with_context(context).await {
-            Ok(Some(Streamed::Chunk(mut item))) => {
-                let identity = StreamIdentity::from(&self.inner);
-                if identity.adopted && item.hidden.is_none() {
-                    item.hidden = Some(identity.hidden_params.clone());
-                }
-                chunk_to_json(*item).map(Some)
-            }
+            Ok(Some(Streamed::Chunk(item))) => chunk_to_json(adopt(&self.inner, *item)).map(Some),
             Ok(Some(Streamed::Empty)) => Ok(Some(Json::Null)),
             Ok(None) => Ok(None),
             Err(ChatStreamFallbackError::Raised { class }) => Err(RouterError::from(class)),
