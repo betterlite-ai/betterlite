@@ -93,13 +93,7 @@ impl VectorStoreRouter for RouterVectorStores {
         input: Option<&MessagesRouteInput>,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, args) = match self.prepare(SEARCH, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
-        // The table installs the embedding executor even when the SDK handles a model-less search.
-        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
-        Some(result.and_then(json_answer))
+        Some(self.searched(data, input).await)
     }
 
     async fn create(
@@ -108,27 +102,41 @@ impl VectorStoreRouter for RouterVectorStores {
         input: Option<&MessagesRouteInput>,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, mut args) = match self.prepare(CREATE, data, input) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(Err(error)),
-        };
+        Some(self.created(data, input).await)
+    }
+}
+
+impl RouterVectorStores {
+    async fn searched(
+        &self,
+        data: Object,
+        input: Option<&MessagesRouteInput>,
+    ) -> Result<Json, GenericError> {
+        let (calls, args) = self.prepare(SEARCH, data, input)?;
+        // The table installs the embedding executor even when the SDK handles a model-less search.
+        json_answer(Box::pin(calls.call_types.call(SEARCH, args)).await?)
+    }
+
+    async fn created(
+        &self,
+        data: Object,
+        input: Option<&MessagesRouteInput>,
+    ) -> Result<Json, GenericError> {
+        let (calls, mut args) = self.prepare(CREATE, data, input)?;
         // Bind the group separately so it cannot overwrite the deployment model in the SDK kwargs.
         let model = match args.shift_remove(MODEL) {
             None | Some(Json::Null) => None,
             Some(Json::Text(name)) => Some(name),
             Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                return Some(Err(GenericError::from(FailureCause::Argument {
+                return Err(GenericError::from(FailureCause::Argument {
                     key: String::from(MODEL),
                     expected: "a string",
-                })));
+                }));
             }
         };
-        let result = Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await;
-        Some(result.and_then(json_answer))
+        json_answer(Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await?)
     }
-}
 
-impl RouterVectorStores {
     fn prepare(
         &self,
         route: &str,
