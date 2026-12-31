@@ -19,22 +19,31 @@ use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::fallback_attempts::cooldown::FallbackCooldown as _;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, AttemptScope, FallbackRun, RetryFailure, RouterError, SyncAnswer,
+    SyncAttempt,
 };
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use chrono::{DateTime, Utc};
 use rstest::rstest;
 use serde_json::Number;
 
 use super::{FallbackCooldowns, LoggedFallbacks};
+use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
+use crate::call_ports::pre_call::PreCallChecksAdapter;
 use crate::completion_ports::error_classes::context;
+use crate::completion_ports::errors::RETRY_SKIPPED;
+use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::applied::install_applied;
 use crate::completion_ports::tests::support::{
-    Absent, chat_request, entry, fallbacks_adapter, parts, server_error, text,
+    Absent, chat_request, completion, entry, fallbacks_adapter, parts, server_error, text,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_caches::RouterCaches;
@@ -419,4 +428,142 @@ fn forwards_live_timeouts_and_a_missing_router() {
     );
     walks.walk.source = Arc::new(Absent);
     assert!(walks.update("chat", &mut chat_request("chat")).is_err());
+}
+
+struct Embeddings {
+    seen: Mutex<Vec<String>>,
+    failed_id: Option<&'static str>,
+}
+
+#[async_trait]
+impl GenericCallExecutor for Embeddings {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let id = model_info_id(&request.args).unwrap();
+        self.seen.lock().unwrap().push(id.to_owned());
+        let logging = request.logging.unwrap();
+        if id == PRIMARY {
+            has_run_logging(
+                &mut logging.state.lock().unwrap(),
+                LoggingEvent::AsyncFailure,
+            );
+            return Err(GenericError::from(server_error()));
+        }
+        let details = ApiDetails {
+            context: context("invalid key".to_owned(), None, None),
+            status: 401,
+        };
+        let mut error = GenericError::from(ErrorClass::Api(Box::new(details)));
+        if let GenericError::Failed(failure) = &mut error {
+            failure.failed_deployment_id = self.failed_id.map(str::to_owned);
+        }
+        Err(error)
+    }
+}
+
+fn embedding_router(walks: &Arc<LoggedFallbacks>, executor: Arc<Embeddings>) -> RouterSingleCalls {
+    let source = &walks.walk.source;
+    let router = source.current().unwrap();
+    install_applied(&router, &[("fallbacks", CHAIN)]);
+    let gateway = completion(
+        router,
+        Arc::default(),
+        Arc::<LoggedFallbacks>::clone(walks),
+        Arc::new(UnmanagedPrompts),
+    );
+    let blocking = BlockingFallbacksAdapter {
+        source: Arc::clone(source),
+        config: Arc::clone(&walks.walk.config),
+    };
+    let checks = PreCallChecksAdapter {
+        source: Arc::clone(source),
+        config: Arc::default(),
+    };
+    RouterSingleCalls::new(
+        gateway,
+        Arc::new(blocking),
+        Arc::new(checks),
+        vec![("aembedding".to_owned(), executor)],
+    )
+    .unwrap()
+}
+
+#[rstest]
+#[case::retry_skip_only(None)]
+#[case::server_stamp(Some(BACKUP))]
+#[case::distinct_ids(Some(PRIMARY))]
+#[tokio::test]
+async fn logged_embedding_fallback_keeps_the_retry_skip_id_out_of_cooldown(
+    #[case] failed_id: Option<&'static str>,
+) {
+    let walks = Arc::new(logged_walks());
+    let executor = Arc::new(Embeddings {
+        seen: Mutex::default(),
+        failed_id,
+    });
+    let calls = embedding_router(&walks, Arc::clone(&executor));
+    let scope = AttemptScope {
+        logging: Some(handle(LoggingEvent::SyncFailure, false)),
+        caller: None,
+    };
+    let call = AsyncCall::Embedding(text("input"));
+    let error = calls
+        .async_call("chat", call, RequestMap::new(), &scope)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.class().metadata().status_code, 500);
+    let GenericError::Failed(failure) = error else {
+        panic!("the embedding executor returned a provider error");
+    };
+    assert_eq!(failure.failed_deployment_id, None);
+    assert_eq!(*executor.seen.lock().unwrap(), [PRIMARY, BACKUP]);
+    let ids = [PRIMARY.to_owned(), BACKUP.to_owned()];
+    let cooling = walks.service.local_cooling_ids(&ids).unwrap();
+    assert_eq!(cooling, failed_id.as_slice());
+    for id in ids {
+        let count = walks.service.counters.failures_for_minute(&id);
+        assert_eq!(count, i64::from(failed_id == Some(id.as_str())));
+    }
+}
+
+struct RetryOnly(Mutex<Vec<Option<Json>>>);
+
+#[async_trait]
+impl AsyncAttempt for RetryOnly {
+    async fn call(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        panic!("the retry walk needs both IDs")
+    }
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        let skipped = request.get(RETRY_SKIPPED).cloned();
+        self.0.lock().unwrap().push(skipped);
+        let details = ApiDetails {
+            context: context("invalid key".to_owned(), None, None),
+            status: 401,
+        };
+        Err(RetryFailure {
+            error: Box::new(RouterError::from(ErrorClass::Api(Box::new(details)))),
+            retry_skip_deployment_id: Some(PRIMARY.to_owned()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn retry_only_identity_still_excludes_the_deployment_on_the_next_attempt() {
+    let mut walks = logged_walks();
+    Arc::get_mut(&mut walks.walk.config).unwrap().num_retries = 1;
+    let attempt = Arc::new(RetryOnly(Mutex::default()));
+    let run = FallbackRun {
+        request: chat_request("chat"),
+        fallbacks: Json::Null,
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: false,
+        caller: None,
+    };
+    let port = Arc::clone(&attempt);
+    let error = walks.run(Box::new(run), port).await.err().unwrap();
+    assert_eq!(error.failed_deployment_id, None);
+    let excluded = Json::List(vec![text(PRIMARY)]);
+    assert_eq!(*attempt.0.lock().unwrap(), [None, Some(excluded)]);
 }

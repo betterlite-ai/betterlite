@@ -49,7 +49,6 @@ pub struct RouterError {
     pub routing_timeout: Option<Box<TimeoutError>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
-    // boxed like timeout, for result_large_err's 128-byte limit
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
@@ -145,6 +144,24 @@ pub trait SyncChunkStream: Send {
     fn provider(&self) -> Option<&str>;
 }
 
+// A retry may exclude a deployment even when the exception has no cooldown stamp.
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct RetryFailure {
+    #[source]
+    pub error: Box<RouterError>,
+    pub retry_skip_deployment_id: Option<String>,
+}
+
+impl From<RouterError> for RetryFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error: Box::new(error),
+            retry_skip_deployment_id: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
     // The attempt owns the request scope across retries and stream takeovers.
@@ -154,6 +171,10 @@ pub trait AsyncAttempt: Send + Sync {
 
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
 
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        self.call(request).await.map_err(RetryFailure::from)
+    }
+
     // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
     fn delegate_nested_fallbacks(&self) -> bool {
         false
@@ -162,7 +183,6 @@ pub trait AsyncAttempt: Send + Sync {
 
 #[async_trait]
 pub trait SyncAttempt: Send + Sync {
-    // The attempt owns the request scope across retries and stream takeovers.
     fn logging(&self) -> Option<&LoggingHandle> {
         None
     }

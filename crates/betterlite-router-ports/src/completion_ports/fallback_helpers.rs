@@ -20,7 +20,7 @@ use betterlite_router::routing_retries::attempt::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, RouterError, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, RetryFailure, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::Rng;
 
@@ -149,6 +149,25 @@ impl<Shared> Dispatch<'_, Shared>
 where
     Shared: Deref<Target = Source>,
 {
+    fn retry_failure(&self, failure: RetryFailure) -> AttemptFailure {
+        let error = *failure.error;
+        if self.retain_facts {
+            let mut pending = self
+                .source
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *pending = Some(error.clone());
+        }
+        // The retry engine has one identity slot. Successors restores the
+        // actual provider stamp from pending as soon as the retries finish.
+        let mut provider = provider_failure(error);
+        if let Some(skip) = failure.retry_skip_deployment_id {
+            provider.deployment_id = Some(skip);
+        }
+        AttemptFailure::Provider(Box::new(provider))
+    }
+
     fn finish(&self, mut answer: Answer) -> Response {
         let marker = match &mut answer {
             Answer::Async(AsyncAnswer::Response(body))
@@ -206,20 +225,16 @@ where
             attempts.insert(RETRY_SKIPPED.to_owned(), Json::List(skipped));
         }
         let answer = match &self.source.kind {
-            AttemptKind::Async(attempt) => attempt.call(attempts).await.map(Answer::Async),
-            AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
-        }
-        .map_err(|error| {
-            if self.retain_facts {
-                let mut pending = self
-                    .source
-                    .pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *pending = Some(error.clone());
+            AttemptKind::Async(attempt) => {
+                attempt.call_for_retry(attempts).await.map(Answer::Async)
             }
-            AttemptFailure::Provider(Box::new(provider_failure(error)))
-        })?;
+            AttemptKind::Sync(attempt) => attempt
+                .call(attempts)
+                .await
+                .map(Answer::Sync)
+                .map_err(RetryFailure::from),
+        }
+        .map_err(|failure| self.retry_failure(failure))?;
         Ok(self.finish(answer))
     }
 
