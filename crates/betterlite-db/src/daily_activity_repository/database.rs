@@ -177,11 +177,14 @@ async fn count_daily_query(
     row.try_get::<_, i64>(0).map_err(backend)
 }
 
-fn token_rows<'database>(
-    database: &'database impl ActivitySource,
+fn token_rows<'database, Source>(
+    database: &'database Source,
     tokens: &'database [String],
     sql: &'static str,
-) -> DatabaseFuture<'database, Vec<Row>> {
+) -> DatabaseFuture<'database, Vec<Row>>
+where
+    Source: ActivitySource,
+{
     Box::pin(async move {
         if tokens.is_empty() {
             return Ok(Vec::new());

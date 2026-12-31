@@ -24,11 +24,14 @@ pub(crate) struct RouteAccess<'state> {
 
 impl RouteAccess<'_> {
     // _get_models_from_access_groups: every listed group's models, an unreadable group skipped.
-    pub(super) async fn models_for_groups(
+    pub(super) async fn models_for_groups<Include>(
         &self,
         group_ids: &[String],
-        include: impl Fn(&AccessGroupRecord) -> bool,
-    ) -> Vec<String> {
+        include: Include,
+    ) -> Vec<String>
+    where
+        Include: Fn(&AccessGroupRecord) -> bool,
+    {
         let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
