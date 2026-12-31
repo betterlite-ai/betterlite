@@ -29,8 +29,9 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::app::inference::user_router::UserRouterSource;
 use crate::proxy_router::router::ProxyRouter;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{empty_config, router, state_for};
 
 fn content_app(yaml: &str) -> Router {
     let config = ConfigLoader {
@@ -368,6 +369,9 @@ async fn direct_content_rejection_keeps_headers() {
         user_model: Some("user".to_owned()),
         view: None,
         router: None,
+        users: Arc::new(UserRouterSource {
+            state: state_for(&empty_config()),
+        }),
         direct: Arc::new(FailingDirect {
             headers: BTreeMap::from([("x-request-id".to_owned(), "direct-id".to_owned())]),
         }),
