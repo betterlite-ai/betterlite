@@ -580,9 +580,9 @@ async fn credential_failure_reaches_the_caller() {
     assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
 }
 
-// The dispatch protocol is sync, so both dispatch entry points answer the async-path error without a request
-#[tokio::test]
-async fn sync_reads_need_the_async_path() {
+// The manager's own sync read stays the async-path error and sends nothing
+#[test]
+fn the_manager_sync_read_needs_the_async_path() {
     let transport =
         FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
@@ -594,14 +594,57 @@ async fn sync_reads_need_the_async_path() {
         .sync_read_secret("my/secret", SecretOptions::default())
         .unwrap_err();
     assert!(matches!(direct, AwsReadError::SyncRead));
-    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager);
-    let failure = dispatch
-        .sync_read_secret("my/secret", Some("gateway"))
-        .unwrap_err();
+    assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn the_dispatch_read_posts_get_secret_value() {
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
+    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager(
+        &transport,
+        FakeResolver::working(),
+        BTreeMap::new(),
+    ));
+    let value = dispatch.read_secret("my/secret", None).await.unwrap();
+    assert_eq!(value.unwrap().expose_secret(), "hunter2");
+    assert_eq!(
+        transport.sent(),
+        [(
+            "https://secretsmanager.us-east-1.amazonaws.com".to_owned(),
+            r#"{"SecretId":"my/secret"}"#.to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn the_dispatch_read_takes_the_key_from_the_primary_secret() {
+    let transport = FakeTransport::with_replies(vec![answer(200, PRIMARY_REPLY)]);
+    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager(
+        &transport,
+        FakeResolver::working(),
+        BTreeMap::new(),
+    ));
+    let value = dispatch.read_secret("db", Some("gateway")).await.unwrap();
+    assert_eq!(value.unwrap().expose_secret(), "pw-one");
+    assert_eq!(transport.sent()[0].1, r#"{"SecretId":"gateway"}"#);
+}
+
+// A credential failure is an error the lookup logs before it reads the environment value
+#[tokio::test]
+async fn a_dispatch_credential_failure_is_an_error() {
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
+    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager(
+        &transport,
+        FakeResolver::failing(),
+        BTreeMap::new(),
+    ));
+    let failure = dispatch.read_secret("my/secret", None).await.unwrap_err();
     assert_eq!(failure.to_string(), "AWS Secrets Manager request failed");
     assert_eq!(
         failure.source().unwrap().to_string(),
-        "AWS Secrets Manager reads need the async path, since its credential chain is async"
+        "credentials are unavailable"
     );
     assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
 }

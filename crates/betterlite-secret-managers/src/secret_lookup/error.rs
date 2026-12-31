@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::str::Utf8Error;
 
 use thiserror::Error;
-use tokio::task::JoinError;
 
 use super::ports::{AzureOidcError, OidcHttpError};
 use crate::oidc::error::OidcError;
@@ -59,10 +58,5 @@ pub enum SecretLookupError {
     GithubTokenDocument {
         #[source]
         source: serde_json::Error,
-    },
-    #[error("the secret lookup task failed")]
-    ReadTask {
-        #[source]
-        source: JoinError,
     },
 }

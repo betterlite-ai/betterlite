@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::cyberark::transport::{ConjurRequest, ConjurResponse, ConjurTransport, HttpMethod};
 use crate::cyberark::{Clock, CyberArkSecretManager};
-use crate::secret_read_dispatch::protocols::SyncSecretReader as _;
+use crate::secret_read_dispatch::protocols::ManagerSecretReader as _;
 
 struct ScriptedConjur {
     requests: Mutex<Vec<(HttpMethod, String)>>,
@@ -46,8 +46,8 @@ impl ConjurTransport for Arc<ScriptedConjur> {
     }
 }
 
-#[test]
-fn cyberark_reader_reads_through_the_manager() {
+#[tokio::test]
+async fn cyberark_reader_reads_through_the_manager() {
     let transport = Arc::new(ScriptedConjur {
         requests: Mutex::new(Vec::new()),
     });
@@ -55,7 +55,7 @@ fn cyberark_reader_reads_through_the_manager() {
     let clock: Clock = Arc::new(Instant::now);
     let manager =
         CyberArkSecretManager::new(&environment, Arc::clone(&transport), clock).expect("a manager");
-    let secret = manager.sync_read_secret("db/password").expect("a secret");
+    let secret = manager.read_secret("db/password").await.expect("a secret");
     assert_eq!(secret.expose_secret(), "cyberark-value");
     let requests = transport
         .requests

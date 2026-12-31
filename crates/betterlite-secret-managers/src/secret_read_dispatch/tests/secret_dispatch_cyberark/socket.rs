@@ -74,13 +74,12 @@ async fn conjur_transport_rejects_an_oversize_reply() {
 }
 
 #[test]
-fn conjur_transport_reads_blocking() {
+fn conjur_transport_refuses_a_blocking_read() {
     let (server, recorder) = serve_fixed(200, "blocking-body");
     let transport = transport();
-    let response = transport
+    let error = transport
         .send_blocking(request(server.url("/secrets/default/variable/db"), None))
-        .expect("a successful reply");
-    assert_eq!(response.status, 200);
-    assert_eq!(response.body.expose_secret(), "blocking-body");
-    assert_eq!(recorder.all().len(), 1);
+        .expect_err("the exchange keeps no blocking client");
+    assert!(matches!(error, HttpError::NoBlockingClient));
+    assert_eq!(recorder.all().len(), 0);
 }

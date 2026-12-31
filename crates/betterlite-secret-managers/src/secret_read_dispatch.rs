@@ -8,7 +8,7 @@ use crate::secret_types::KeyManagementSystem;
 use error::SecretDispatchError;
 use protocols::{
     AwsKmsClient, AwsSecretsManagerClient, AzureKeyVaultClient, GoogleKmsClient,
-    GoogleSecretManagerClient, InfisicalClient, SyncSecretReader,
+    GoogleSecretManagerClient, InfisicalClient, ManagerSecretReader,
 };
 use settings::SecretManagerSettings;
 
@@ -42,9 +42,9 @@ pub enum SecretManagerClient {
     AwsKms(Arc<dyn AwsKmsClient>),
     AwsSecretManager(Arc<dyn AwsSecretsManagerClient>),
     GoogleSecretManager(Arc<dyn GoogleSecretManagerClient>),
-    Vault(Arc<dyn SyncSecretReader>),
-    CyberArk(Arc<dyn SyncSecretReader>),
-    // B4419's trait already carries a sync read with the optional params, so it is the protocol
+    Vault(Arc<dyn ManagerSecretReader>),
+    CyberArk(Arc<dyn ManagerSecretReader>),
+    // B4419's trait carries the sync read LiteLLM's handler calls, so it is the protocol
     Custom(Arc<dyn CustomSecretManager>),
     Infisical(Arc<dyn InfisicalClient>),
     Uninitialized,
@@ -68,7 +68,7 @@ impl SecretManagerClient {
     }
 }
 
-pub fn get_secret_from_manager(
+pub async fn get_secret_from_manager(
     client: &SecretManagerClient,
     key_manager: Option<KeyManagementSystem>,
     secret_name: &str,
@@ -79,28 +79,32 @@ pub fn get_secret_from_manager(
     if key_manager == Some(KeyManagementSystem::AzureKeyVault)
         || matches!(client, SecretManagerClient::AzureKeyVault(_))
     {
-        return azure::read(client, secret_name);
+        return azure::read(client, secret_name).await;
     }
     // LiteLLM matches the Google KMS client's own class name as well as the configured system
     if key_manager == Some(KeyManagementSystem::GoogleKms)
         || matches!(client, SecretManagerClient::GoogleKms(_))
     {
-        return google_kms::read(client, secret_name, environment);
+        return google_kms::read(client, secret_name, environment).await;
     }
     match key_manager {
         // the two duck-typed managers above already returned, so only exhaustiveness reaches here
-        Some(KeyManagementSystem::AzureKeyVault) => azure::read(client, secret_name),
-        Some(KeyManagementSystem::GoogleKms) => google_kms::read(client, secret_name, environment),
-        Some(KeyManagementSystem::AwsKms) => aws_kms::read(client, secret_name, environment),
-        Some(KeyManagementSystem::AwsSecretManager) => {
-            aws_secrets::read(client, secret_name, settings)
+        Some(KeyManagementSystem::AzureKeyVault) => azure::read(client, secret_name).await,
+        Some(KeyManagementSystem::GoogleKms) => {
+            google_kms::read(client, secret_name, environment).await
         }
-        Some(KeyManagementSystem::GoogleSecretManager) => google_secrets::read(client, secret_name),
-        Some(KeyManagementSystem::HashicorpVault) => vault::read(client, secret_name),
-        Some(KeyManagementSystem::Cyberark) => cyberark::read(client, secret_name),
-        Some(KeyManagementSystem::Custom) => custom::read(client, secret_name, settings),
+        Some(KeyManagementSystem::AwsKms) => aws_kms::read(client, secret_name, environment).await,
+        Some(KeyManagementSystem::AwsSecretManager) => {
+            aws_secrets::read(client, secret_name, settings).await
+        }
+        Some(KeyManagementSystem::GoogleSecretManager) => {
+            google_secrets::read(client, secret_name).await
+        }
+        Some(KeyManagementSystem::HashicorpVault) => vault::read(client, secret_name).await,
+        Some(KeyManagementSystem::Cyberark) => cyberark::read(client, secret_name).await,
+        Some(KeyManagementSystem::Custom) => custom::read(client, secret_name, settings).await,
         Some(KeyManagementSystem::Local) => Ok(local::read(environment, secret_name)),
         // LiteLLM's else branch treats a key manager it does not know as the Infisical default
-        None => infisical::read(client, secret_name),
+        None => infisical::read(client, secret_name).await,
     }
 }

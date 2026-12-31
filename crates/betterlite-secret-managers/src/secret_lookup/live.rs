@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::error::SecretLookupError;
@@ -22,15 +21,10 @@ pub struct LiveSecrets {
 }
 
 impl LiveSecrets {
-    // get_secret over a copy of the live map, so the guard is gone before the lookup runs on the blocking pool
+    // get_secret over a copy of the live map, so the guard is gone before the manager read awaits
     pub async fn secret(&self, name: &str) -> Result<Option<SecretValue>, SecretLookupError> {
         let environment = self.environment.lock().await.clone();
-        let lookup = Arc::clone(&self.lookup);
-        let secret_name = name.to_owned();
-        let read = Handle::current()
-            .spawn_blocking(move || lookup.get_secret(&environment, &secret_name, None));
-        read.await
-            .map_err(|source| SecretLookupError::ReadTask { source })?
+        self.lookup.get_secret(&environment, name, None).await
     }
 
     // get_secret_str, with an empty text read as unset

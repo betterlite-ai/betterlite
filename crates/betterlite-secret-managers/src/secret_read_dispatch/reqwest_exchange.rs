@@ -1,18 +1,12 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Read as _;
 use std::str::FromStr as _;
 use std::sync::{Mutex, PoisonError};
 
-use reqwest::blocking::{
-    Client as BlockingClient, ClientBuilder as BlockingClientBuilder, Response as BlockingResponse,
-};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Certificate, Client, ClientBuilder, Identity, Method};
 use secrecy::ExposeSecret as _;
 use tokio::fs as async_fs;
-use tokio::runtime::Handle;
 
 use super::http_transport::{
     ExchangeFuture, HttpError, HttpExchange, HttpMethod, HttpRequest, HttpResponse, TlsVerification,
@@ -23,7 +17,6 @@ const MAX_REDIRECTS: usize = 20;
 #[derive(Default)]
 pub struct ReqwestExchange {
     async_clients: Clients<Client>,
-    blocking_clients: Clients<BlockingClient>,
 }
 
 impl ReqwestExchange {
@@ -52,34 +45,6 @@ impl ReqwestExchange {
             .await
             .map(|body| HttpResponse { status, body })
     }
-
-    fn execute_blocking(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let client = self.blocking_clients.handle(request)?;
-        let response = blocking_request(&client, request)?;
-        let status = response.status().as_u16();
-        let body = read_blocking_body(response, request.max_response_bytes)?;
-        Ok(HttpResponse { status, body })
-    }
-}
-
-fn blocking_request(
-    client: &BlockingClient,
-    request: &HttpRequest,
-) -> Result<BlockingResponse, HttpError> {
-    client
-        .request(method(request.method), &request.url)
-        .timeout(request.timeout)
-        .headers(headers(request)?)
-        .body(payload(request))
-        .send()
-        .map_err(request_error)
-}
-
-fn payload(request: &HttpRequest) -> String {
-    request
-        .body
-        .as_ref()
-        .map_or_else(String::new, |body| body.expose_secret().to_owned())
 }
 
 impl HttpExchange for ReqwestExchange {
@@ -87,11 +52,9 @@ impl HttpExchange for ReqwestExchange {
         Box::pin(self.execute(request))
     }
 
-    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        if Handle::try_current().is_ok() {
-            return Err(HttpError::BlockingInAsyncRuntime);
-        }
-        self.execute_blocking(&request)
+    // the exchange keeps no blocking client, so a Vault or CyberArk manager never owns a client thread
+    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::NoBlockingClient)
     }
 }
 
@@ -144,28 +107,6 @@ impl<T: Clone> Clients<T> {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.clone(), client);
     }
-
-    fn get<Build>(&self, key: &ClientKey, build: Build) -> Result<T, HttpError>
-    where
-        Build: FnOnce(&ClientKey) -> Result<T, HttpError>,
-    {
-        if let Some(cached) = self.cached(key) {
-            return Ok(cached);
-        }
-        let client = build(key)?;
-        self.store(key, client.clone());
-        Ok(client)
-    }
-}
-
-impl Clients<BlockingClient> {
-    fn handle(&self, request: &HttpRequest) -> Result<BlockingClient, HttpError> {
-        self.get(&ClientKey::of(request), |client_key| {
-            BlockingClientBuilder::from(blocking_builder(client_key)?)
-                .build()
-                .map_err(HttpError::Client)
-        })
-    }
 }
 
 fn base_builder(key: &ClientKey) -> ClientBuilder {
@@ -210,22 +151,6 @@ async fn async_builder(key: &ClientKey) -> Result<ClientBuilder, HttpError> {
         builder = client_identity(builder, &pem)?;
     }
     Ok(builder)
-}
-
-fn blocking_builder(key: &ClientKey) -> Result<ClientBuilder, HttpError> {
-    let mut builder = base_builder(key);
-    if let TlsVerification::CaFile(path) = &key.tls {
-        builder = root_certificates(
-            builder,
-            &fs::read(path).map_err(HttpError::CertificateRead)?,
-        )?;
-    }
-    let Some((certificate_path, key_path)) = &key.certificate else {
-        return Ok(builder);
-    };
-    let mut pem = fs::read(certificate_path).map_err(HttpError::CertificateRead)?;
-    pem.extend(fs::read(key_path).map_err(HttpError::CertificateRead)?);
-    client_identity(builder, &pem)
 }
 
 fn redirect_policy(follow_redirects: bool) -> Policy {
@@ -273,19 +198,6 @@ async fn read_streamed_body(
             return Err(HttpError::ResponseTooLarge { limit });
         }
         body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
-fn read_blocking_body(response: BlockingResponse, limit: usize) -> Result<Vec<u8>, HttpError> {
-    let take = u64::try_from(limit.saturating_add(1)).unwrap_or(u64::MAX);
-    let mut body = Vec::new();
-    response
-        .take(take)
-        .read_to_end(&mut body)
-        .map_err(HttpError::Body)?;
-    if body.len() > limit {
-        return Err(HttpError::ResponseTooLarge { limit });
     }
     Ok(body)
 }

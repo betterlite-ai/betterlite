@@ -45,6 +45,8 @@ pub enum HttpError {
     BodyNotUtf8(#[source] Utf8Error),
     #[error("a blocking HTTP request cannot run inside an async runtime")]
     BlockingInAsyncRuntime,
+    #[error("the secret manager HTTP exchange only sends asynchronously")]
+    NoBlockingClient,
 }
 
 #[derive(Clone)]

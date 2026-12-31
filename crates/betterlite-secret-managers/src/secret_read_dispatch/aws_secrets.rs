@@ -4,7 +4,7 @@ use super::SecretManagerClient;
 use super::error::SecretDispatchError;
 use super::settings::SecretManagerSettings;
 
-pub(super) fn read(
+pub(super) async fn read(
     client: &SecretManagerClient,
     secret_name: &str,
     settings: Option<&SecretManagerSettings>,
@@ -14,6 +14,7 @@ pub(super) fn read(
     };
     let primary_secret_name = settings.and_then(|provided| provided.primary_secret_name.as_deref());
     handle
-        .sync_read_secret(secret_name, primary_secret_name)
+        .read_secret(secret_name, primary_secret_name)
+        .await
         .map_err(SecretDispatchError::AwsSecretManager)
 }

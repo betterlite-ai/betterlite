@@ -6,6 +6,7 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
+use crate::secret_contracts::SecretFuture;
 
 pub type OidcTokenCache = Mutex<HashMap<String, (SecretString, Instant)>>;
 
@@ -30,7 +31,7 @@ pub enum OidcHttpError {
 }
 
 pub trait OidcHttp: Send + Sync {
-    fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError>;
+    fn get(&self, request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError>;
 }
 
 #[derive(Debug, Error)]
@@ -40,7 +41,10 @@ pub enum AzureOidcError {
 }
 
 pub trait AzureOidcTokens: Send + Sync {
-    fn token(&self, scope: &str) -> Result<Option<SecretString>, AzureOidcError>;
+    fn token<'borrowed>(
+        &'borrowed self,
+        scope: &'borrowed str,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError>;
 }
 
 pub trait OidcClock: Send + Sync {

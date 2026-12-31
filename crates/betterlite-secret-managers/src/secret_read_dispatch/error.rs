@@ -1,6 +1,7 @@
 use std::str::Utf8Error;
 
 use thiserror::Error;
+use tokio::task::JoinError;
 
 use super::protocols::{AwsSecretsManagerError, AzureKeyVaultError, InfisicalError};
 use crate::aws_kms::AwsKmsError;
@@ -38,6 +39,13 @@ pub enum SecretDispatchError {
     CyberArkMissing { secret_name: String },
     #[error("Custom Secret Manager read failed")]
     Custom(#[source] CustomSecretError),
+    #[error("the custom secret manager read task failed")]
+    CustomTask {
+        #[source]
+        source: JoinError,
+    },
+    #[error("the custom secret manager read task never ran")]
+    CustomTaskMissing,
     #[error("No secret found in Custom Secret Manager for {secret_name}")]
     CustomMissing { secret_name: String },
     #[error(
