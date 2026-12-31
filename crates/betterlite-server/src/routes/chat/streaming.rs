@@ -1,5 +1,4 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -202,8 +201,7 @@ impl ChatCall for ChatCalls {
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
-        #[rustfmt::skip]
-        let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { frame_bytes(stream) } else { relayed_stream(result)? };
+        let body = relayed_stream(result)?;
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
         Ok(answer)
@@ -294,6 +292,6 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
 pub(crate) mod items;
 mod mock;
 pub(crate) mod recovery;
-mod relay;
+pub(in crate::routes) mod relay;
 pub(super) mod render;
 mod tests;

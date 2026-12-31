@@ -5090,6 +5090,7 @@ dependencies = [
  "deadpool-postgres",
  "encoding_rs",
  "fancy-regex 0.19.2",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
