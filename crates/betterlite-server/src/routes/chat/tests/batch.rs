@@ -18,8 +18,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::state::ServerState;
+
+const REJECTED_TEXT: &str = "litellm.BadRequestError: litellm.RejectedRequestError: no";
 
 const ANSWER: &str = r#"{"id":"chatcmpl-oracle","object":"chat.completion","created":1700000000,"model":"oracle-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
@@ -41,7 +45,8 @@ struct Answered {
 
 // a gateway whose router holds alpha and beta, both on the upstream, with no retries
 async fn routed_app(upstream: SocketAddr, install: bool) -> (Router, Arc<ServerState>) {
-    Box::pin(limited_app(upstream, install, "")).await
+    let (app, state, _test) = Box::pin(limited_app(upstream, install, "")).await;
+    (app, state)
 }
 
 // the same gateway with the general_settings it is given
@@ -49,11 +54,11 @@ async fn limited_app(
     upstream: SocketAddr,
     install: bool,
     general: &str,
-) -> (Router, Arc<ServerState>) {
+) -> (Router, Arc<ServerState>, TestProxyLogging) {
     let extra = format!(
         "  - model_name: alpha\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n  - model_name: beta\n    litellm_params:\n      model: openai/oracle-model\n      api_key: sk-test\n      api_base: http://{upstream}/v1\nrouter_settings:\n  num_retries: 0\n{general}"
     );
-    let (app, state, _test) = hooked_app("openai/oracle-model", upstream, &extra).await;
+    let (app, state, test) = hooked_app("openai/oracle-model", upstream, &extra).await;
     if install {
         let installed = state
             .shared
@@ -62,7 +67,7 @@ async fn limited_app(
             .unwrap();
         assert!(installed);
     }
-    (app, state)
+    (app, state, test)
 }
 
 async fn answered(app: Router, body: &str) -> Answered {
@@ -221,6 +226,37 @@ async fn a_list_of_message_lists_answers_one_list_each_with_the_failed_model_in_
     assert_eq!(served, ["first", "second"]);
 }
 
+// a refusal during the calls answers with the hooked data's model and stream flag, since a list of message lists is no ChatRequest
+#[rstest]
+#[case::json(false, StatusCode::OK)]
+#[case::stream(true, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn a_during_hook_refusal_answers_a_list_of_message_lists(
+    #[case] stream: bool,
+    #[case] status: StatusCode,
+) {
+    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (app, _state, test) = limited_app(upstream.address, true, "").await;
+    test.hooks.set_during(Err(ProxyHookError::RejectedRequest {
+        message: String::from("no"),
+        model: String::from("blocked-model"),
+    }));
+    let lists = format!(
+        r#"{{"model":"alpha,beta","stream":{stream},"messages":[[{{"role":"user","content":"hi"}}],[{{"role":"user","content":"yo"}}]]}}"#
+    );
+    let got = answered(app, &lists).await;
+    assert_eq!(got.status, status, "{}", got.text);
+    assert!(got.text.contains(REJECTED_TEXT), "{}", got.text);
+    if stream {
+        // the RejectedRequestError stream names the model the request asked for
+        assert!(got.text.contains(r#""model":"alpha,beta""#), "{}", got.text);
+        assert!(got.text.ends_with("data: [DONE]\n\n"), "{}", got.text);
+    } else {
+        assert_eq!(got.body["object"], "chat.completion", "{}", got.text);
+    }
+}
+
 #[rstest]
 #[case::list(false)]
 #[case::grouped_lists(true)]
@@ -229,7 +265,7 @@ async fn a_list_over_max_response_size_mb_answers_the_size_400(#[case] grouped: 
     let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
     let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
     let general = "general_settings:\n  max_response_size_mb: 0.0001\n";
-    let (app, _state) = limited_app(upstream.address, true, general).await;
+    let (app, _state, _test) = limited_app(upstream.address, true, general).await;
     let body = if grouped {
         r#"{"model":"alpha,nope","messages":[[{"role":"user","content":"hi"}],[{"role":"user","content":"yo"}]]}"#.to_owned()
     } else {
