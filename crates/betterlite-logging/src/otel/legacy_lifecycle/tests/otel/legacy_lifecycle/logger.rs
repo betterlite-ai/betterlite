@@ -183,12 +183,57 @@ fn callback_logger_exposes_its_name_and_logging_flags() {
     assert!(logger.message_logging());
     assert!(!logger.turn_off_message_logging());
     assert!(!logger.redacts_messages_itself());
+    assert!(!logger.reads_call_details());
 
     let named = LegacyOtelLogger::new(
         Arc::new(rig.in_memory(Some("arize"))),
         Arc::new(Settings::default()),
     );
     assert_eq!(named.callback_name(), "arize");
+    assert!(named.reads_call_details());
+}
+
+#[rstest::rstest]
+#[case::embedding("embedding", LifecycleEvent::Success, true)]
+#[case::image("image_generation", LifecycleEvent::Success, false)]
+#[case::failure("embedding", LifecycleEvent::Failure, false)]
+fn marker_without_usage_details(
+    #[case] call_type: &str,
+    #[case] kind: LifecycleEvent,
+    #[case] has_usage: bool,
+) {
+    let rig = Rig::new();
+    let logger = LegacyOtelLogger::new(
+        Arc::new(rig.in_memory(Some("weave_otel"))),
+        Arc::new(EventPrivacy::default()),
+    );
+    let mut request = event("stored");
+    let payload = Arc::make_mut(&mut request.payload);
+    call_type.clone_into(&mut payload.call_type);
+    payload.response = Some(serde_json::from_str(r#"{"text":"redacted-by-litellm"}"#).unwrap());
+    match kind {
+        LifecycleEvent::Success => logger.log_success_event(&request).unwrap(),
+        LifecycleEvent::Failure => logger.log_failure_event(&request).unwrap(),
+    }
+    let span = rig.span("litellm_request");
+    if has_usage {
+        assert_eq!(text_attribute(&span, "llm.response.model"), "gpt-4o");
+        assert_eq!(
+            attribute(&span, "llm.token_count.prompt"),
+            Some(&opentelemetry::Value::I64(2))
+        );
+        assert_eq!(
+            attribute(&span, "llm.token_count.total"),
+            Some(&opentelemetry::Value::I64(5))
+        );
+        assert_eq!(
+            attribute(&span, "llm.token_count.completion"),
+            Some(&opentelemetry::Value::I64(3))
+        );
+    } else {
+        assert!(attribute(&span, "llm.response.model").is_none());
+        assert!(attribute(&span, "llm.token_count.total").is_none());
+    }
 }
 
 #[test]
