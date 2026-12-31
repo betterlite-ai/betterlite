@@ -36,7 +36,7 @@ where
 {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
         let (mut response, wire) =
-            follow(self.transport, request, self.transport.body_limit()).await?;
+            follow(self.transport, request, self.transport.body_limit(), None).await?;
         if !(200..300).contains(&response.status) {
             let _first = self
                 .failure

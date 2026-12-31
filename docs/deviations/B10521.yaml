@@ -12,4 +12,7 @@ deviations:
   - what: SDK fine-tuning errors use the same response redaction as Vertex. A failed HTTP hop keeps its typed cause without its request URL.
     why: A provider can echo credentials into the SDK error body or redirect a request to a signed URL. Neither value can safely appear in exception details.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/fine_tuning/handler.py#L95-L102
+  - what: An SDK redirect cookie is restricted to its issuing origin and the current call, even when the cookie domain would allow another port or subdomain.
+    why: A shared provider client must not replay a routing or session credential to another service or caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/fine_tuning/handler.py#L76-L93
 kept_bugs: []

@@ -35,11 +35,14 @@ use betterlite_vertex::token_cache::state::TokenState;
 use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use http::Method;
 use http::header::{HeaderMap, HeaderValue};
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
+use time::OffsetDateTime;
 use url::Url;
 
+use super::super::cookies::RedirectCookies;
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
 use super::super::provider_error::{masked_content, provider_error, response_headers};
 use super::super::requests::{WireCall, request_for};
@@ -540,8 +543,9 @@ async fn vertex_failure_reports_the_final_redirect_request(
     #[case] method: &str,
 ) {
     let path = "/errors/provider?signature=private-value&retry=1";
+    let fields = [("location", path), ("set-cookie", "route=job; Path=/")];
     let upstream = serve_each(vec![
-        reply(status, &[("location", path)], ""),
+        reply(status, &fields, ""),
         reply("403 Forbidden", &[], "denied"),
     ])
     .unwrap();
@@ -567,10 +571,9 @@ async fn vertex_failure_reports_the_final_redirect_request(
         panic!("expected the POST and one redirect");
     };
     assert_eq!(last.line, format!("{method} {path} HTTP/1.1"));
-    assert_eq!(
-        request_header(last, "authorization"),
-        Some("Bearer vertex-token")
-    );
+    assert_eq!(request_header(last, "cookie"), None);
+    let authorization = request_header(last, "authorization");
+    assert_eq!(authorization, Some("Bearer vertex-token"));
     if method == "GET" {
         assert!(last.body.is_empty());
     } else {
@@ -765,4 +768,142 @@ async fn vertex_shared_transport_follows_relative_sdk_redirects_with_basic_auth(
     assert_eq!(request_header(first, "authorization"), basic);
     assert_eq!(request_header(last, "authorization"), basic);
     assert_eq!(last.line, "GET /errors/provider HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vertex_shared_transport_limits_sdk_redirect_cookies_to_one_call() {
+    let path = "/errors/provider";
+    let fields = [("location", path), ("set-cookie", "route=job; Path=/")];
+    let upstream = serve_each(vec![
+        reply("303 See Other", &fields, ""),
+        reply("403 Forbidden", &[], "denied"),
+        reply("303 See Other", &[("location", path)], ""),
+        reply("403 Forbidden", &[], "denied"),
+    ])
+    .unwrap();
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let base = format!("http://{}/v1", upstream.address);
+    let first = sdk_rejection(&dispatch, base.clone()).await;
+    let second = sdk_rejection(&dispatch, base).await;
+    assert!(!format!("{first:?} {second:?}").contains("route=job"));
+    let requests = upstream.finish().unwrap();
+    let [post, get, retry, redirected] = requests.as_slice() else {
+        panic!("expected two POST and GET pairs");
+    };
+    assert_eq!(request_header(post, "cookie"), None);
+    assert_eq!(get.line, "GET /errors/provider HTTP/1.1");
+    assert_eq!(request_header(get, "cookie"), Some("route=job"));
+    assert_eq!(request_header(retry, "cookie"), None);
+    assert_eq!(request_header(redirected, "cookie"), None);
+}
+
+#[tokio::test]
+async fn vertex_shared_transport_never_sends_sdk_cookies_to_a_different_port() {
+    let second = serve(reply("403 Forbidden", &[], "denied"), Duration::ZERO).unwrap();
+    let next = format!("http://{}/errors", second.address);
+    let fields = [
+        ("location", next.as_str()),
+        ("set-cookie", "route=job; Path=/"),
+    ];
+    let first = serve(reply("303 See Other", &fields, ""), Duration::ZERO).unwrap();
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let base = format!("http://user:pass@{}/v1", first.address);
+    let error = sdk_rejection(&dispatch, base).await;
+    assert!(matches!(
+        error,
+        FineTuningDispatchError::Provider { status: 403, .. }
+    ));
+    let post = first.finish().unwrap();
+    assert_eq!(
+        request_header(&post, "authorization"),
+        Some("Basic dXNlcjpwYXNz")
+    );
+    let redirected = second.finish().unwrap();
+    assert_eq!(request_header(&redirected, "cookie"), None);
+    assert_eq!(request_header(&redirected, "authorization"), None);
+}
+
+#[tokio::test]
+async fn vertex_shared_transport_selects_sdk_cookies_by_scope_and_expiry() {
+    let first = [
+        ("location", "/errors/provider"),
+        ("set-cookie", "base=yes; Path=/"),
+        ("set-cookie", "secure=hidden; Path=/; Secure"),
+        ("set-cookie", "other=hidden; Path=/error"),
+        ("set-cookie", "route=job; Path=/errors"),
+        ("set-cookie", "wrong=hidden; Domain=example.com; Path=/"),
+        ("set-cookie", "port=hidden; Path=/; Port=1"),
+    ];
+    let second = [
+        ("location", "/errors/done"),
+        ("set-cookie", "base=no; Path=/; Max-Age=0"),
+        ("set-cookie", "route=done; Path=/errors"),
+    ];
+    let upstream = serve_each(vec![
+        reply("303 See Other", &first, ""),
+        reply("307 Temporary Redirect", &second, ""),
+        reply("403 Forbidden", &[], "denied"),
+    ])
+    .unwrap();
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let error = sdk_rejection(&dispatch, format!("http://{}/v1", upstream.address)).await;
+    assert!(!format!("{error:?}").contains("route="));
+    let requests = upstream.finish().unwrap();
+    let [_, get, next] = requests.as_slice() else {
+        panic!("expected two redirects");
+    };
+    assert_eq!(request_header(get, "cookie"), Some("route=job; base=yes"));
+    assert_eq!(request_header(next, "cookie"), Some("route=done"));
+}
+
+#[rstest]
+#[case::https(
+    "https://provider.test:8443",
+    "route=secret; Secure; Port=80,8443; Path=/",
+    true
+)]
+#[case::ipv6("https://[::1]:8443", "route=secret; Port=80; Path=/", true)]
+#[case::invalid_port("http://provider.test", "route=secret; Port=bad,80; Path=/", false)]
+#[case::default_path("https://provider.test", "route=secret", false)]
+#[case::expired("https://provider.test", "route=secret; Max-Age=0; Path=/", false)]
+fn vertex_shared_sdk_cookie_header_is_sensitive_and_respects_port_and_path(
+    #[case] origin: &str,
+    #[case] field: &'static str,
+    #[case] allowed: bool,
+) {
+    let source = Url::parse(&format!("{origin}/fine_tuning/jobs")).unwrap();
+    let mut next = OutboundRequest {
+        method: Method::GET,
+        url: source.join("/errors").unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::ZERO,
+    };
+    let mut cookies = RedirectCookies {
+        entries: IndexMap::new(),
+        now: || OffsetDateTime::UNIX_EPOCH,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("set-cookie", HeaderValue::from_static(field));
+    cookies.apply(&headers, &source, &mut next).unwrap();
+    let sent = next.headers.get("cookie");
+    assert_eq!(sent.is_some_and(HeaderValue::is_sensitive), allowed);
+    assert_eq!(
+        sent.map(HeaderValue::as_bytes),
+        allowed.then_some(b"route=secret".as_slice())
+    );
+    assert!(!format!("{next:?}").contains("route=secret"));
 }

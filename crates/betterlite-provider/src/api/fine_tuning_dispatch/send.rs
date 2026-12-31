@@ -7,7 +7,10 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, decode_fine_tune_job};
+use indexmap::IndexMap;
+use time::OffsetDateTime;
 
+use super::cookies::RedirectCookies;
 use super::error::{FineTuningDispatchError, ResponseOrigin};
 use super::provider_error::provider_error;
 use super::requests::{WireCall, cancel_call, read_call, request_for};
@@ -28,7 +31,12 @@ impl WireDispatch {
         integrations: Option<&[Json]>,
     ) -> Result<(UpstreamResponse, bool), FineTuningDispatchError> {
         let (request, is_azure) = request_for(call, integrations)?;
-        let (response, wire) = follow(&self.client, request, TransportLimits::DEFAULT.body_bytes)
+        let cookies = RedirectCookies {
+            entries: IndexMap::new(),
+            now: OffsetDateTime::now_utc,
+        };
+        let limit = TransportLimits::DEFAULT.body_bytes;
+        let (response, wire) = follow(&self.client, request, limit, Some(cookies))
             .await
             .map_err(|source| FineTuningDispatchError::Transport {
                 source: Box::new(source),

@@ -16,6 +16,7 @@ use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use url::Url;
 
+use super::cookies::RedirectCookies;
 use super::error::WireResponse;
 
 const MAX_REDIRECTS: usize = 10;
@@ -117,6 +118,7 @@ pub(super) async fn follow<Client: HopClient>(
     client: &Client,
     mut request: OutboundRequest,
     limit: usize,
+    mut cookies: Option<RedirectCookies>,
 ) -> Result<(UpstreamResponse, WireResponse), TransportError> {
     merge_query(&mut request.url, &request.query);
     request.query.clear();
@@ -142,6 +144,9 @@ pub(super) async fn follow<Client: HopClient>(
                 &destination,
                 response.status().as_u16(),
             )?;
+            if let Some(jar) = &mut cookies {
+                jar.apply(response.headers(), response.url(), &mut request)?;
+            }
             let _drained = read_bounded(response, REDIRECT_BODY_BYTES).await;
         } else {
             let answer = stream.buffered(limit).await.map_err(without_url)?;
