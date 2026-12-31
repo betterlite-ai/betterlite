@@ -40,6 +40,9 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10655.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/embedding_rerank_providers.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/request.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/embedding.rs"
     - "crates/betterlite-config/src/sections/deployment_request_params.rs"
     - "crates/betterlite-server/src/routes/embeddings.rs"
     - "crates/betterlite-openai/src/embedding.rs"
