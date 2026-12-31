@@ -2,6 +2,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::bandit_math::initial_cell;
+use rstest::rstest;
 
 use super::with_catalog;
 use crate::routing::strategy_registration::catalog::CatalogError;
@@ -33,20 +34,24 @@ async fn catalog_start_backend_error_index() {
     assert!(state.shared.strategies.get().is_none());
 }
 
+#[rstest]
+#[case::invalid_weights(
+    r#""tiers":{"SIMPLE":"big","MEDIUM":"big"},"adaptive_weights":{"quality":0.6,"cost":0.6}"#
+)]
+#[case::empty_pool(r#""tiers":{"SIMPLE":[],"MEDIUM":"big"}"#)]
 #[tokio::test]
-async fn catalog_start_next_complexity() {
-    let state = with_catalog(
-        r#"[{"model_name":"choice","model_info":{"id":"consumer","db_model":true},
-              "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
-            {"model_name":"small","model_info":{"id":"tiers","db_model":true,"adaptive_router_preferences":{"quality_tier":4}},
-              "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{
-                "tiers":{"SIMPLE":"big","MEDIUM":"big"},"adaptive":true,"deployment_affinity":false,
-                "adaptive_weights":{"quality":0.6,"cost":0.6}}}},
-            {"model_name":"big","model_info":{"id":"big","db_model":true,"adaptive_router_preferences":{"quality_tier":4}},
-              "litellm_params":{"model":"openai/gpt-4o"}},
-            {"model_name":"small","model_info":{"id":"backend","db_model":true,"adaptive_router_preferences":{"quality_tier":3}},
-              "litellm_params":{"model":"openai/gpt-4o-mini"}}]"#,
-    );
+async fn catalog_start_next_complexity(#[case] invalid: &str) {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"choice","model_info":{{"id":"consumer","db_model":true}},
+              "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
+            {{"model_name":"small","model_info":{{"id":"tiers","db_model":true,"adaptive_router_preferences":{{"quality_tier":4}}}},
+              "litellm_params":{{"model":"auto_router/complexity_router","complexity_router_config":{{
+                {invalid},"adaptive":true,"deployment_affinity":false}}}}}},
+            {{"model_name":"big","model_info":{{"id":"big","db_model":true,"adaptive_router_preferences":{{"quality_tier":4}}}},
+              "litellm_params":{{"model":"openai/gpt-4o"}}}},
+            {{"model_name":"small","model_info":{{"id":"backend","db_model":true,"adaptive_router_preferences":{{"quality_tier":3}}}},
+              "litellm_params":{{"model":"openai/gpt-4o-mini"}}}}]"#
+    ));
     start(&state).await.unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.models.len(), 3);
