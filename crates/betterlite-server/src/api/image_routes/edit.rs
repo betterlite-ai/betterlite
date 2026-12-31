@@ -156,15 +156,18 @@ fn edit_attempts(
         calls: Arc::clone(&state.calls),
         metadata: Mutex::default(),
     });
-    let prompt = data
-        .get("prompt")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned);
+    let mut options = optional_fields(data);
+    if let Some(JsonValue::String(prompt)) = data.get("prompt") {
+        options.insert(String::from("prompt"), Json::Text(prompt.clone()));
+    }
+    let (routed, passthrough) = options
+        .into_iter()
+        .partition(|(name, _)| EDIT_FIELDS.contains(&name.as_str()));
     Arc::new(EditAttempts {
         incoming,
         files,
-        prompt,
-        options: optional_fields(data),
+        routed,
+        passthrough,
         dispatch: Arc::clone(&state.dispatch),
         port,
     })
@@ -271,3 +274,21 @@ fn edit_data(uploads: &Uploads, call_id: &str) -> JsonMap {
     );
     data
 }
+
+// Only image arguments cross the router boundary. Deployment credentials and routing metadata stay private.
+pub(super) const EDIT_FIELDS: &[&str] = &[
+    "prompt",
+    "n",
+    "size",
+    "quality",
+    "user",
+    "response_format",
+    "headers",
+    "extra_headers",
+    "drop_params",
+    "additional_drop_params",
+    "extra_body",
+    "background",
+    "input_fidelity",
+    "imageConfig",
+];

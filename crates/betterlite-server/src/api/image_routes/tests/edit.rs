@@ -450,11 +450,16 @@ async fn image_config_defaults(
 }
 
 #[rstest]
-#[case::generation(false)]
-#[case::edit(true)]
+#[case::generation(false, ", response_format: url")]
+#[case::edit(true, ", response_format: url")]
+#[case::tools(false, ", tools: [{type: web_search}]")]
+#[case::search(false, ", web_search_options: {search_context_size: low}")]
+#[case::style(false, ", style: vivid")]
+#[case::config(false, ", imageConfig: {aspectRatio: '1:1'}")]
+#[case::edit_config(true, ", imageConfig: {aspectRatio: '1:1'}")]
 #[tokio::test]
-async fn unsupported_image_default(#[case] edit: bool) {
-    let router = image_proxy("http://127.0.0.1:1", (", response_format: url", "")).await;
+async fn unsupported_image_default(#[case] edit: bool, #[case] defaults: &str) {
+    let router = image_proxy("http://127.0.0.1:1", (defaults, "")).await;
     let request = image_request(edit, &[]);
     let answered = answer(router.oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 400, "{:?}", answered.body);
@@ -462,14 +467,38 @@ async fn unsupported_image_default(#[case] edit: bool) {
 }
 
 #[tokio::test]
-async fn edit_deployment_headers() {
+async fn generation_drops_defaults() {
+    let defaults = ", drop_params: true, tools: [{type: web_search}], web_search_options: {search_context_size: low}, style: vivid, imageConfig: {aspectRatio: '1:1'}";
+    let reply = http_reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        OPENROUTER_REPLY,
+    );
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let router = image_proxy(&format!("http://{}", serving.address), (defaults, "")).await;
+    let response = router.oneshot(image_request(false, &[])).await.unwrap();
+    let answered = answer(response).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
+    assert_eq!(body["messages"][0]["content"], "paint");
+    for key in ["tools", "web_search_options", "style", "imageConfig"] {
+        assert!(!body.contains_key(key), "{key} in {body:?}");
+    }
+}
+
+#[rstest]
+#[case::generation(false)]
+#[case::edit(true)]
+#[tokio::test]
+async fn edit_deployment_headers(#[case] edit: bool) {
     let json = [("content-type", "application/json")];
     let reply = http_reply("200 OK", &json, OPENROUTER_REPLY);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
     let headers = ", headers: {X-Source: Primary, X-Title: Original}, extra_headers: {X-Title: Override, X-View: Custom}";
     let router = image_proxy(&base, (headers, "")).await;
-    let answered = answer(router.oneshot(image_request(true, &[])).await.unwrap()).await;
+    let answered = answer(router.oneshot(image_request(edit, &[])).await.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
     let values = sent
@@ -478,26 +507,34 @@ async fn edit_deployment_headers() {
         .filter_map(|line| line.split_once(':'))
         .map(|(key, value)| (key.to_ascii_lowercase(), value.trim()))
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(values["x-source"], "Primary");
+    if edit {
+        assert_eq!(values["x-source"], "Primary");
+    }
+    assert_eq!(values["authorization"], "Bearer sk-upstream");
+    assert!(!sent.body.contains("sk-upstream"));
     assert_eq!(values["x-title"], "Override");
     assert_eq!(values["x-view"], "Custom");
 }
 
-async fn fallback_proxy(base: &str) -> Router {
+async fn fallback_proxy(base: &str, alternate: &str, target: &str) -> Router {
     let yaml = format!(
         r#"model_list:
   - model_name: openrouter-image
-    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 2}}
+    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first, "n": 3, output_cost_per_image: 0.61}}
   - model_name: alternate
-    litellm_params: {{model: openrouter/google/alternate, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
+    litellm_params: {{model: {alternate}, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
     model_info: {{id: alternate-id}}
 general_settings: {{master_key: sk-test}}
 router_settings:
   num_retries: 0
-  fallbacks: [{{openrouter-image: [alternate]}}]
+  fallbacks: [{{openrouter-image: [{target}]}}]
 "#
     );
-    let (app, server) = booted(&yaml).await;
+    routed_proxy(&yaml).await
+}
+
+async fn routed_proxy(yaml: &str) -> Router {
+    let (app, server) = booted(yaml).await;
     // The in-memory server leaves the production startup router slot empty.
     let setup = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
     assert!(
@@ -511,7 +548,50 @@ router_settings:
 }
 
 #[tokio::test]
-async fn edit_fallback_after_503() {
+async fn edit_preserves_413() {
+    let body = r#"{"error":{"message":"Request too large","code":413}}"#;
+    let reply = http_reply(
+        "413 Payload Too Large",
+        &[("content-type", "application/json")],
+        body,
+    );
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let yaml = format!(
+        r#"model_list:
+  - model_name: openrouter-image
+    litellm_params: {{model: openrouter/google/primary, api_base: "http://{}", api_key: first}}
+general_settings: {{master_key: sk-test}}
+router_settings: {{num_retries: 0}}
+"#,
+        serving.address
+    );
+    let app = routed_proxy(&yaml).await;
+    let answered = answer(app.oneshot(image_request(true, &[])).await.unwrap()).await;
+    serving.finish().unwrap();
+    assert_envelope(&answered, (413, "invalid_request_error"));
+    let envelope = answered.body.unwrap();
+    assert_eq!(envelope["error"].as_object().unwrap().len(), 4);
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Request too large")
+    );
+}
+
+#[rstest]
+#[case::plain("openrouter/google/alternate", "alternate", None)]
+#[case::overrides(
+    r#"openrouter/google/alternate, quality: medium, "n": 4"#,
+    r#"{model: alternate, quality: high, "n": 2}"#,
+    Some(2)
+)]
+#[tokio::test]
+async fn edit_fallback_after_503(
+    #[case] model: &str,
+    #[case] target: &str,
+    #[case] count: Option<u64>,
+) {
     let headers = [("content-type", "application/json")];
     let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
     let serving = serve_each(vec![
@@ -519,8 +599,11 @@ async fn edit_fallback_after_503() {
         http_reply("200 OK", &headers, HEADER_PRICED),
     ])
     .unwrap();
-    let app = fallback_proxy(&format!("http://{}", serving.address)).await;
-    let response = app.oneshot(image_request(true, &[])).await.unwrap();
+    let app = fallback_proxy(&format!("http://{}", serving.address), model, target).await;
+    let response = app
+        .oneshot(image_request(true, &[("quality", "low")]))
+        .await
+        .unwrap();
     let answered = answer(response).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     let sent = serving.finish().unwrap();
@@ -528,20 +611,62 @@ async fn edit_fallback_after_503() {
     assert_eq!(sent[1].line, "POST /alternate/chat/completions HTTP/1.1");
     let primary = serde_json::from_str::<JsonMap>(&sent[0].body).unwrap();
     let alternate = serde_json::from_str::<JsonMap>(&sent[1].body).unwrap();
-    assert_eq!(primary["n"], 2);
-    assert!(!alternate.contains_key("n"));
+    assert_eq!(primary["n"], 3);
+    assert_eq!(primary["image_config"]["image_size"], "1K");
+    assert_eq!(alternate.get("n").and_then(JsonValue::as_u64), count);
+    assert_eq!(
+        alternate["image_config"]["image_size"],
+        if count.is_some() { "4K" } else { "1K" }
+    );
     assert_eq!(primary["messages"], alternate["messages"]);
     assert_public_image(&answered);
-    let result = &answered.headers;
+    assert_fallback_headers(&answered.headers, "openrouter/google/alternate", "0.19");
+}
+
+fn assert_fallback_headers(result: &HeaderMap, model: &str, cost: &str) {
     assert_eq!(result["x-litellm-attempted-retries"], "0");
     assert_eq!(result["x-litellm-attempted-fallbacks"], "1");
     assert_eq!(result["x-litellm-model-id"], "alternate-id");
-    assert_eq!(
-        result["x-litellm-model-name"],
-        "openrouter/google/alternate"
-    );
+    assert_eq!(result["x-litellm-model-name"], model);
     assert_eq!(result["x-litellm-model-group"], "alternate");
-    assert_eq!(result["x-litellm-response-cost"], "0.19");
+    assert_eq!(result["x-litellm-response-cost"], cost);
+}
+
+#[rstest]
+#[case::flat("", "", "0.19")]
+#[case::usage(
+    ", input_cost_per_token: 0.01, output_cost_per_token: 0.02, output_cost_per_image_token: 0.02",
+    r#","usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}"#,
+    "0.07"
+)]
+#[tokio::test]
+async fn edit_gemini_fallback(#[case] prices: &str, #[case] usage: &str, #[case] cost: &str) {
+    let headers = [("content-type", "application/json")];
+    let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
+    let candidates = r#"[{"content":{"parts":[{"inlineData":{"data":"QUJD"}}]}}]"#;
+    let image = format!(r#"{{"candidates":{candidates}{usage}}}"#);
+    let serving = serve_each(vec![
+        http_reply("503 Service Unavailable", &headers, failure),
+        http_reply("200 OK", &headers, &image),
+    ])
+    .unwrap();
+    let model = "gemini/gemini-2.5-flash-image";
+    let deployment = format!("{model}{prices}");
+    let app = fallback_proxy(
+        &format!("http://{}", serving.address),
+        &deployment,
+        "alternate",
+    )
+    .await;
+    let answered = answer(app.oneshot(image_request(true, &[])).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let calls = serving.finish().unwrap();
+    assert_eq!(
+        calls[1].line,
+        "POST /alternate/models/gemini-2.5-flash-image:generateContent HTTP/1.1"
+    );
+    assert_public_image(&answered);
+    assert_fallback_headers(&answered.headers, model, cost);
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params

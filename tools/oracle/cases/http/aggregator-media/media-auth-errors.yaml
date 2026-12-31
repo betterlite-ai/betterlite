@@ -15,6 +15,12 @@ config: |-
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
       model_info: {id: openrouter-image-edit-id}
+    - model_name: openrouter-large
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-large-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -84,4 +90,22 @@ steps:
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream: *upstream_401
     capture: [{name: edit_provider_code, pointer: /body/error/code}]
+    compare: *upstream_refused
+  - name: edit-upstream-413
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-large}
+          - {name: prompt, text: turn the sky into a starry night}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream:
+      - status: 413
+        headers: {content-type: application/json}
+        body:
+          error: {message: Request too large, code: 413}
+    capture: [{name: edit_large_code, pointer: /body/error/code}]
     compare: *upstream_refused

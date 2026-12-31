@@ -45,7 +45,7 @@ config: |-
     master_key: sk-test
   router_settings:
     num_retries: 0
-    fallbacks: [{openrouter-primary: [openrouter-pixels]}]
+    fallbacks: [{openrouter-primary: [{model: openrouter-pixels, quality: high, "n": 2}]}]
 env: {}
 steps:
   # the upload becomes a JSON chat request: the image as a data URL first, the prompt second, modalities [image, text]
@@ -333,6 +333,7 @@ steps:
       body:
         parts:
           - {name: model, text: openrouter-primary}
+          - {name: quality, text: low}
           - {name: prompt, text: light the sky}
           - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
     upstream:

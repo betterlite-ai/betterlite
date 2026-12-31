@@ -9,7 +9,9 @@ use betterlite_core::operation::image_edit::{
     ImageEditResult,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
+use betterlite_error::azure_openrouter::openrouter::{
+    OpenrouterExceptionInput, map_openrouter_exception,
+};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -31,7 +33,8 @@ use betterlite_sdk::router_call_contract::{
 };
 use serde::de::DeserializeOwned;
 
-use super::edit::Uploads;
+use super::edit::{EDIT_FIELDS, Uploads};
+use super::operations;
 use super::success::{ImageMetadata, dispatch_image, now_seconds};
 use super::{ImageCalls, Incoming, edit_providers, error};
 use crate::api::responses_read_routes::processor::{ProxiedSource, ServerProcessor};
@@ -113,32 +116,30 @@ where
             ));
         };
         let calls = self.calls.borrow();
-        let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
-            let (result, metadata) =
-                edit_providers::edit(calls, &deployment, prompt, files, options).await?;
-            *self.metadata.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((deployment, metadata));
-            return Ok(result);
+        let studio = deployment.litellm_model.strip_prefix(MODEL_PREFIX);
+        let (result, metadata) = if let Some(model) = studio {
+            let input = media::StudioImageEditInput {
+                model,
+                prompt,
+                images: image.iter().map(|file| file.content.clone()).collect(),
+                optional_params: options,
+                api_key: deployment.api_key.as_ref(),
+                api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
+                created: now_seconds(),
+                timeout: deployment.timeout,
+            };
+            let client = &calls.executor.client;
+            let settings = &calls.executor.vertex_dispatch_settings;
+            let (reply, body) = media::image_answer(client, settings, &input, input.timeout)
+                .await
+                .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+            (ImageEditResult { reply, body }, ImageMetadata::default())
+        } else {
+            edit_providers::edit(calls, &deployment, prompt, files, options).await?
         };
-        let input = media::StudioImageEditInput {
-            model,
-            prompt,
-            images: image.iter().map(|file| file.content.clone()).collect(),
-            optional_params: options,
-            api_key: deployment.api_key.as_ref(),
-            api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
-            created: now_seconds(),
-            timeout: deployment.timeout,
-        };
-        let (reply, body) = media::image_answer(
-            &calls.executor.client,
-            &calls.executor.vertex_dispatch_settings,
-            &input,
-            input.timeout,
-        )
-        .await
-        .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
-        Ok(ImageEditResult { reply, body })
+        *self.metadata.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((deployment, metadata));
+        Ok(result)
     }
 }
 
@@ -162,21 +163,25 @@ where
 pub(super) struct EditAttempts {
     pub(super) incoming: Incoming,
     pub(super) files: Uploads,
-    pub(super) prompt: Option<String>,
-    pub(super) options: ImageParams,
+    pub(super) routed: ImageParams,
+    pub(super) passthrough: ImageParams,
     pub(super) dispatch: Arc<Dispatch>,
     pub(super) port: Arc<EditCall>,
 }
 
 impl EditAttempts {
-    async fn attempt(&self, deployment: &ChatDeployment) -> Result<Json, DispatchError> {
-        let mut options = self.options.clone();
+    async fn attempt(
+        &self,
+        deployment: &ChatDeployment,
+        mut options: ImageParams,
+    ) -> Result<Json, DispatchError> {
+        options.extend(self.passthrough.clone());
         self.incoming.apply_defaults(deployment, &mut options, true);
         let files = &self.files;
         let operation = Operation::ImageEdit(DispatchEditRequest {
             call_id: self.incoming.call_id.clone(),
             model_id: deployment.model_id.clone(),
-            prompt: self.prompt.clone(),
+            prompt: operations::text(&mut options, "prompt")?,
             image: (!files.image.is_empty()).then(|| files.image.clone()),
             mask: (!files.mask.is_empty()).then(|| files.mask.clone()),
             options,
@@ -198,7 +203,7 @@ impl EditAttempts {
                 && state.shared.router.get().is_some()
         }) else {
             // A standalone image mount has no router and makes just this one call.
-            let body = self.attempt(deployment).await?;
+            let body = self.attempt(deployment, self.routed.clone()).await?;
             let headers = [
                 "x-litellm-attempted-retries",
                 "x-litellm-attempted-fallbacks",
@@ -208,10 +213,12 @@ impl EditAttempts {
         };
         let calls = router_calls(active)
             .map_err(|source| error::provider_failure(500, source.to_string()))?;
-        let model = Json::Text(deployment.model_group.clone());
+        let mut args = self.routed.clone();
+        let group = Json::Text(deployment.model_group.clone());
+        args.insert(String::from("model"), group);
         let request = GenericRequest {
             call_type: String::from("aimage_edit"),
-            args: ImageParams::from([(String::from("model"), model)]),
+            args,
             logging: None,
             caller: Some(Arc::new(self.incoming.auth.clone())),
         };
@@ -256,25 +263,29 @@ impl EditAttempts {
 
 #[async_trait]
 impl GenericCallExecutor for EditAttempts {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let selection = self.selected(&request.args);
-        let model = text(&request.args, "model").unwrap_or_default();
-        let failure = if let Some(deployment) = selection {
-            match self.attempt(deployment).await {
+    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let (model, failure) = if let Some(deployment) = self.selected(&request.args) {
+            request
+                .args
+                .retain(|name, _| EDIT_FIELDS.contains(&name.as_str()));
+            match self.attempt(deployment, request.args).await {
                 Ok(reply) => return Ok(GenericOutcome::Json(reply)),
-                Err(source) => error::dispatch_failure(&source),
+                Err(source) => (
+                    deployment.litellm_model.as_str(),
+                    error::dispatch_failure(&source),
+                ),
             }
         } else {
-            error::unknown_model(model)
+            let name = text(&request.args, "model").unwrap_or_default();
+            (name, error::unknown_model(name))
         };
-        let class = map_openai_exception(&OpenaiExceptionInput {
+        let class = map_openrouter_exception(&OpenrouterExceptionInput {
             model: model.to_owned(),
             custom_llm_provider: String::from("openrouter"),
-            error_str: failure.message.clone(),
-            message: Some(failure.message),
+            error_str: failure.message,
+            exception_provider: String::from("OpenrouterException"),
             status_code: Some(failure.status),
             status_code_is_synthesized: false,
-            body: None,
         });
         Err(GenericError::from(class))
     }

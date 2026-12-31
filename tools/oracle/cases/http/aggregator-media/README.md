@@ -21,9 +21,9 @@ error responses cannot pass.
 
 | Scenario | What to look for in the transcript |
 | --- | --- |
-| Generation | One text message without modalities. The lighthouse has 9 text input tokens and 2580 image output tokens. The kite has no reported cost. |
+| Generation | One text message without modalities. The lighthouse has 9 text input tokens and 2580 image output tokens. The kite has no reported cost. The tools and search deployments reject unsupported defaults before transport. |
 | Edit | The PNG and JPEG data URLs precede the text in upload order. For the rainbow, 516 of 524 input tokens belong to the images. The portrait has no text part. |
-| Auth errors | The first two calls leave the mock untouched. The next two calls each consume a 401 on separate deployments so cooldown cannot mask an upstream failure. |
+| Auth errors | The first two calls leave the mock untouched. The next two calls each consume a 401 on separate deployments so cooldown cannot mask an upstream failure. The last edit retains HTTP 413 for “Request too large”. |
 
 Charged replies expose `x-litellm-response-cost`. On both routes a
 reported usage cost takes precedence over the price in the upstream header.
@@ -42,8 +42,13 @@ dimensions and charges 1.048576.
 The edit defaults also supply `X-Source` in `headers` and `X-View` in
 `extra_headers`. Both maps set `X-Title`, and the latter wins. The final
 edit gets a 503 from the primary deployment and succeeds through the
-pixel-priced fallback. The response should show zero retries and one
-fallback.
+pixel-priced fallback. The primary receives the caller’s low quality as
+1K. The fallback target overrides it with high quality (4K) and `n: 2`.
+The response should show zero retries and one fallback.
+
+The Rust HTTP test `edit_deployment_headers` also captures generation
+headers and checks that the generated credential stays out of the JSON
+body. See `docs/deviations/B041.yaml` for the difference from LiteLLM.
 
 Only the local creation timestamp and the wording of error messages are
 excluded from body comparisons.

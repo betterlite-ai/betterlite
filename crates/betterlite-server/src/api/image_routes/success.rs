@@ -142,7 +142,7 @@ pub(super) async fn respond(
             return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
-    if cost.is_none() && answer.deployment.litellm_model.starts_with("openrouter/") {
+    if cost.is_none() {
         cost = deployment_cost(answer, &reply, call_type, metadata.optional_params).await;
     }
     let hooks = state.hooks.as_ref();
@@ -203,10 +203,11 @@ async fn deployment_cost(
     params: ImageParams,
 ) -> Option<JsonValue> {
     let deployment = answer.deployment;
+    let (provider, model) = deployment.litellm_model.split_once('/')?;
     let (server, slot) = answer.incoming.deployment_slot(deployment)?;
     let hidden = IndexMap::from([(
         CUSTOM_LLM_PROVIDER.to_owned(),
-        Json::Text(String::from("openrouter")),
+        Json::Text(provider.to_owned()),
     )]);
     let view = ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Image,
@@ -220,8 +221,12 @@ async fn deployment_cost(
     let empty = IndexMap::new();
     let mut bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
     bill.body = Some(reply);
-    let price = calculate(server, slot, bill).await?;
-    reported_cost(decimal_json(price.amount))
+    let amount = match (provider, call_type) {
+        ("openrouter", _) => calculate(server, slot, bill).await?.amount,
+        ("gemini", CallType::AimageEdit) => Incoming::studio_edit_cost(server, slot, model, &bill)?,
+        _other => return None,
+    };
+    reported_cost(decimal_json(amount))
 }
 
 pub(super) fn reported_cost(value: Json) -> Option<JsonValue> {

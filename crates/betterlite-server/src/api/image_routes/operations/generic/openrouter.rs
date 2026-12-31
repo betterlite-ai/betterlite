@@ -3,9 +3,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::ModelDeployment;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
+use betterlite_core::cost::recording::{CostRequest, answer_parts::AnswerParts};
 use betterlite_error::dispatch::RawException;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
+use betterlite_models::image_cost::ImageUsageView;
+use betterlite_models::image_cost::pricing::{flat_image_cost, resolve_image_model_info};
+use betterlite_models::image_cost::usage::{ImageUsageCostRequest, image_usage_cost};
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
@@ -21,6 +27,8 @@ use betterlite_provider::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
+use chrono::Utc;
+use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::super::super::{Incoming, success::ImageMetadata};
@@ -168,6 +176,40 @@ impl Incoming {
         Some((server, slot))
     }
 
+    // An OpenRouter edit may fall back to Studio. The generic price policy has no Gemini edit adapter.
+    pub(in crate::api::image_routes) fn studio_edit_cost(
+        server: &ServerState,
+        slot: usize,
+        model: &str,
+        bill: &CostRequest<'_>,
+    ) -> Option<Decimal> {
+        let parts = AnswerParts::read(bill).ok()?;
+        let image = parts.completion_args(bill).charge.response.image;
+        let ImageResponseView::Image(response) = image.response else {
+            return None;
+        };
+        let service = server.cost_service.service.as_ref().ok()?;
+        let lookup = service.lookup.load();
+        let prices = &server.config.sections.deployment_pricing_params;
+        let row = prices.configured_prices(slot, None)?;
+        let rates = transcode(&row).ok()?;
+        let provider = bill.custom_llm_provider;
+        let info = resolve_image_model_info(model, provider, Some(&rates), &lookup).ok()?;
+        if let Some(ImageUsageView::Image(usage)) = &response.usage {
+            let request = ImageUsageCostRequest {
+                model,
+                custom_llm_provider: provider,
+                model_info: Some(&info),
+                usage,
+                moment: Utc::now(),
+            };
+            if let Some(cost) = image_usage_cost(&request, &lookup, &service.database).ok()? {
+                return Some(cost);
+            }
+        }
+        flat_image_cost(Some(&info), response.image_count).ok()
+    }
+
     // Only the image options enter the SDK. Credentials come from the selected deployment.
     pub(in crate::api::image_routes) fn apply_defaults(
         &self,
@@ -178,7 +220,17 @@ impl Incoming {
         if !deployment.litellm_model.starts_with("openrouter/") {
             return;
         }
-        apply_policy(deployment, options);
+        apply_image_fields(deployment, options, edit);
+        let policy = &deployment.drop_policy;
+        if let Some(drop) = policy.drop_params {
+            fill_default(options, "drop_params", || Json::Bool(drop));
+        }
+        let names = &policy.additional_drop_params;
+        if !names.is_empty() {
+            fill_default(options, "additional_drop_params", || {
+                Json::List(names.iter().cloned().map(Json::Text).collect())
+            });
+        }
         let Some((server, slot)) = self.deployment_slot(deployment) else {
             return;
         };
@@ -187,15 +239,10 @@ impl Incoming {
         let Some(mut loaded) = identity.loaded_params(&config.document, slot) else {
             return;
         };
-        let specific: &[&str] = if edit {
-            &["headers"]
-        } else {
-            &["style", "imageConfig", "tools", "web_search_options"]
-        };
-        for name in ["response_format", "extra_headers"]
-            .into_iter()
-            .chain(specific.iter().copied())
-        {
+        for name in ["response_format", "headers", "extra_headers"] {
+            if !edit && name == "headers" {
+                continue;
+            }
             if let Some(value) = loaded.shift_remove(name) {
                 fill_default(options, name, || value);
             }
@@ -203,7 +250,7 @@ impl Incoming {
     }
 }
 
-fn apply_policy(deployment: &ChatDeployment, options: &mut ImageParams) {
+fn apply_image_fields(deployment: &ChatDeployment, options: &mut ImageParams, edit: bool) {
     let params = &deployment.request_params;
     if let Some(count) = params.choice_count {
         fill_default(options, "n", || Json::Number(Number::from(count)));
@@ -217,15 +264,21 @@ fn apply_policy(deployment: &ChatDeployment, options: &mut ImageParams) {
             fill_default(options, name, || Json::Text(text.clone()));
         }
     }
-    let policy = &deployment.drop_policy;
-    if let Some(drop) = policy.drop_params {
-        fill_default(options, "drop_params", || Json::Bool(drop));
+    if let Some(config) = &params.image_config {
+        fill_default(options, "imageConfig", || config.clone());
     }
-    let names = &policy.additional_drop_params;
-    if !names.is_empty() {
-        fill_default(options, "additional_drop_params", || {
-            Json::List(names.iter().cloned().map(Json::Text).collect())
-        });
+    if !edit {
+        if let Some(style) = &params.style {
+            fill_default(options, "style", || Json::Text(style.clone()));
+        }
+        for (name, value) in [
+            ("tools", &params.tools),
+            ("web_search_options", &params.web_search_options),
+        ] {
+            if let Some(json) = value {
+                fill_default(options, name, || json.clone());
+            }
+        }
     }
 }
 
