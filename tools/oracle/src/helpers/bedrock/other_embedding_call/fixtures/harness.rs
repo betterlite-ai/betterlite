@@ -19,7 +19,7 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use serde_json::value::RawValue;
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::Builder;
 
 use super::super::input::{Case, Supplied};
 use super::super::output::AdapterError;
@@ -126,7 +126,8 @@ fn execute(
         signing: &signing,
         clock: Arc::new(FixedClock(clock(case.now)?)),
     };
-    Ok(runtime()?.block_on(embeddings(call, dependencies, supplied_view, &mut log)))
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    Ok(runtime.block_on(embeddings(call, dependencies, supplied_view, &mut log)))
 }
 
 fn embedding_call<'call>(
@@ -203,8 +204,4 @@ fn clock(now: u64) -> Result<SystemTime, AdapterError> {
     UNIX_EPOCH
         .checked_add(Duration::from_secs(now))
         .ok_or(AdapterError::Clock)
-}
-
-fn runtime() -> Result<Runtime, AdapterError> {
-    Ok(Builder::new_current_thread().enable_all().build()?)
 }
