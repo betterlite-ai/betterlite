@@ -1,3 +1,4 @@
+mod intake;
 mod ports;
 mod provider_routes;
 
@@ -85,7 +86,7 @@ async fn every_method_matches_its_template(
     assert_eq!(answer, (StatusCode::OK, template.to_owned()));
 }
 
-// OPTIONS and HEAD are none of the five methods, and the live and collection paths hand them to the catch-all, which refuses them the same way
+// Axum normally accepts HEAD on GET routes, even on a bare mount without key auth.
 #[rstest]
 #[case::discovery("/vertex_ai/discovery/v1/projects/p")]
 #[case::aiplatform(AIPLATFORM)]
