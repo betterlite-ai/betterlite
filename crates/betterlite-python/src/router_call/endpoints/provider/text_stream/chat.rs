@@ -5,7 +5,7 @@ use super::{Answer, ChatDeployment, ErrorBody, ErrorClass, Errors, GenericError,
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
 use super::{PreparedText, TextSession, TextStream, internal, mid_stream_failure};
 use crate::moderation::text::global_drop;
-use crate::router_call::streams::{TextFailure, redact};
+use crate::router_call::streams::{TextFailure, masked};
 use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
@@ -190,6 +190,20 @@ fn wrapper(model: String, stream_options: Option<StreamOptions>) -> StreamWrappe
     };
     StreamWrapper::new("openai", setup)
 }
+type SseFailure = (String, Option<ErrorBody>, Json);
+// A chat SSE error event: its message, its decoded body, and the provider's body masked as the SDK masks a status body.
+fn sse_error(raw: &JsonValue, errors: &Errors) -> Checked<Option<SseFailure>> {
+    let found = extract_error_from_chunk(&convert(raw)?);
+    let sent = masked(convert(raw)?, &errors.redactor);
+    let body = convert::<SseError, _>(&sent).ok().map(|decoded| ErrorBody {
+        kind: decoded.kind,
+        param: decoded.param,
+        code: decoded.code.as_ref().and_then(as_text).map(str::to_owned),
+        message: decoded.message,
+        error: None,
+    });
+    Ok(found.map(|(message, _)| (message, body, sent)))
+}
 fn remember_content(stream: &mut StreamWrapper, chunk: &Chunk) {
     let choice = chunk.choices.first();
     let content = choice.and_then(|row| row.delta.content.as_deref());
@@ -258,17 +272,8 @@ impl Chat {
             let fields = serde_json::from_slice::<JsonObject>(&payload)
                 .map_err(|error| fail(error.to_string(), None, None, stream))?;
             if let Some(raw) = fields.get("error")
-                && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
+                && let Some((message, body, sent)) = sse_error(raw, errors)?
             {
-                let mut sent: Json = convert(raw)?;
-                redact(&mut sent, None, &errors.redactor);
-                let body = convert::<SseError, _>(raw).ok().map(|decoded| ErrorBody {
-                    kind: decoded.kind,
-                    param: decoded.param,
-                    code: decoded.code.as_ref().and_then(as_text).map(str::to_owned),
-                    message: decoded.message,
-                    error: None,
-                });
                 return Err(fail(message, body, Some(sent), stream));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));

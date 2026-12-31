@@ -1,24 +1,21 @@
-use std::sync::{Arc, Mutex as StdMutex};
-
+use super::convert::{ConvertError, NativeErrorPayload};
+use super::endpoints::provider::text_stream::caller_error;
+use crate::completion::error::NativeError;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::Redactor;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-
-use super::convert::{ConvertError, NativeErrorPayload};
-use super::endpoints::provider::text_stream::caller_error;
-use crate::completion::error::NativeError;
-
 mod tests;
-
 // The key of the frame a routed text stream sends right before its error, since the router keeps only the error's class.
 pub(in crate::router_call) const TEXT_FAILURE: &str = "_router_text_failure";
 // A fallback envelope's mapped cause and the provider's error body, which belongs to the cause when there is one.
@@ -38,18 +35,32 @@ impl TextFailure {
         }
     }
 }
-// A provider's error body keeps its shape with every text value redacted.
-pub(in crate::router_call) fn redact(value: &mut Json, key: Option<&str>, redactor: &Redactor) {
+// A chat SSE error body, scrubbed with the keys the SDK transport masks in a status body.
+pub(crate) fn masked(mut sent: Json, redactor: &Redactor) -> Json {
+    let keys = SensitiveDataMasker::with_patterns(["apikey", "sessiontoken"], ["cost"]);
+    redact(&mut sent, &keys, redactor);
+    sent
+}
+// A provider's error body keeps its shape: a sensitive key's value goes whole and every other text is redacted.
+fn redact(value: &mut Json, keys: &SensitiveDataMasker, redactor: &Redactor) {
     match value {
-        Json::Text(text) => *text = redactor.redact_structured_value(key, text),
+        Json::Text(text) => *text = redactor.redact_string(text),
         Json::Object(fields) => {
             for (name, item) in fields {
-                redact(item, Some(name.as_str()), redactor);
+                let normalized = name.to_lowercase().replace(['_', '-'], "");
+                if keys.is_sensitive_key(name, &[]) || keys.sensitive_patterns.contains(&normalized)
+                {
+                    *item = Json::Text(REDACTED.to_owned());
+                } else if let Json::Text(text) = item {
+                    *text = redactor.redact_structured_value(Some(name.as_str()), text);
+                } else {
+                    redact(item, keys, redactor);
+                }
             }
         }
         Json::List(items) => {
             for item in items {
-                redact(item, key, redactor);
+                redact(item, keys, redactor);
             }
         }
         Json::Null | Json::Bool(_) | Json::Number(_) => {}
@@ -184,7 +195,6 @@ impl From<ChatSource> for NativeRouterChatStream {
         }
     }
 }
-
 #[pymethods]
 impl NativeRouterChatStream {
     // the blocking form: waits for the source with the GIL released, and a close unblocks it
@@ -198,7 +208,6 @@ impl NativeRouterChatStream {
         });
         chunk_text(outcome)
     }
-
     #[cfg_attr(test, mutants::skip)]
     fn anext_chunk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let source = Arc::clone(&self.source);
@@ -209,7 +218,6 @@ impl NativeRouterChatStream {
             Python::attach(|_attached| chunk_text(outcome))
         })
     }
-
     #[cfg_attr(test, mutants::skip)]
     fn close(&self, py: Python<'_>) {
         let source = Arc::clone(&self.source);
@@ -218,7 +226,6 @@ impl NativeRouterChatStream {
             get_runtime().block_on(close_chat(&source, &cancel));
         });
     }
-
     #[cfg_attr(test, mutants::skip)]
     fn aclose<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let source = Arc::clone(&self.source);
@@ -228,7 +235,6 @@ impl NativeRouterChatStream {
             Ok::<(), PyErr>(())
         })
     }
-
     // the current hidden params, read from the live source whenever no read holds it
     #[cfg_attr(test, mutants::skip)]
     fn hidden_params(&self) -> PyResult<String> {
@@ -245,7 +251,6 @@ impl NativeRouterChatStream {
             .map_err(|source| PyErr::from(ConvertError::Encode { source }))
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 fn store_hidden(hidden: &StdMutex<JsonObject>, value: JsonObject) {
     match hidden.lock() {
@@ -253,7 +258,6 @@ fn store_hidden(hidden: &StdMutex<JsonObject>, value: JsonObject) {
         Err(poisoned) => *poisoned.into_inner() = value,
     }
 }
-
 async fn close_chat(source: &Mutex<Option<ChatSource>>, cancel: &CancellationToken) {
     cancel.cancel();
     let taken = source.lock().await.take();
@@ -261,7 +265,6 @@ async fn close_chat(source: &Mutex<Option<ChatSource>>, cancel: &CancellationTok
         close_source(&mut stream).await;
     }
 }
-
 async fn next_json(
     source: &Mutex<Option<ChatSource>>,
     hidden: &StdMutex<JsonObject>,
@@ -277,7 +280,6 @@ async fn next_json(
     store_hidden(hidden, stream.hidden_params());
     outcome
 }
-
 #[cfg_attr(test, mutants::skip)]
 fn chunk_text(outcome: Result<Option<Json>, StreamError>) -> PyResult<Option<String>> {
     let chunk = match outcome {

@@ -18,7 +18,7 @@ use futures_util::FutureExt as _;
 use rstest::rstest;
 
 use super::{ChatSource, NativeRouterChatStream, close_chat, next_json};
-use super::{TEXT_FAILURE, TextFailure, TextSource, redact, stream_error};
+use super::{TEXT_FAILURE, TextFailure, TextSource, masked, stream_error};
 
 const SERVER: &str = r#"{"family":"internal_server","message":"The server had an error processing your request.","model":"gpt-4o","provider":"openai","body_code":"server_error"}"#;
 const CONNECTION: &str = r#"{"family":"api_connection","message":"provider failed","model":"gpt-4o","provider":"openai"}"#;
@@ -180,10 +180,10 @@ fn status_errors_answer_the_sdk_body(#[case] sent: &str, #[case] body: Option<&s
 fn provider_bodies_are_redacted_at_every_depth() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
-    let mut body = json(&format!(
+    let sent = json(&format!(
         r#"{{"message":"Rate limit reached","code":429,"detail":{{"api_key":"{secret}","keys":["{secret}"]}}}}"#
     ));
-    redact(&mut body, None, &redactor);
+    let body = masked(sent, &redactor);
     let detail = object_field(&body, "detail").unwrap();
     assert_eq!(
         object_field(&body, "message"),
@@ -192,6 +192,29 @@ fn provider_bodies_are_redacted_at_every_depth() {
     assert_eq!(object_field(&body, "code"), Some(&json("429")));
     assert!(!serde_json::to_string(detail).unwrap().contains(secret));
     assert!(matches!(object_field(detail, "keys"), Some(Json::List(items)) if items.len() == 1));
+}
+
+#[rstest]
+#[case::session_token("session_token", "opaque-session-77")]
+#[case::short_api_key("api_key", "ab12")]
+#[case::joined_api_key("apikey", "zz91")]
+#[case::access_key("access_key", "q8w7")]
+fn sensitive_keys_leave_raised_errors_whole(#[case] key: &str, #[case] value: &str) {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let sent = format!(r#"{{"message":"bad","session":{{"{key}":"{value}","param":"keep-me"}}}}"#);
+    let body = masked(json(&sent), &redactor);
+    let session = object_field(&body, "session").unwrap();
+    assert_eq!(object_field(session, key), Some(&json(r#""REDACTED""#)));
+    assert_eq!(object_field(session, "param"), Some(&json(r#""keep-me""#)));
+    let failure = TextFailure {
+        cause: None,
+        body: Some(body),
+    };
+    let error = stream_error(&RouterError::from(class(BAD_REQUEST)), failure);
+    let encoded = serde_json::to_string(&error).unwrap();
+    assert!(encoded.contains("keep-me"), "{encoded}");
+    assert!(!encoded.contains(value), "{encoded}");
+    assert!(!format!("{error:?}").contains(value));
 }
 
 struct Scripted(VecDeque<Result<Option<Json>, RouterError>>);
