@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -41,24 +42,17 @@ struct Offline;
 
 impl OidcHttp for Offline {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: String::from("the b8330 fixture holds no OIDC transport"),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: String::from("the b8330 fixture holds no OIDC transport"),
+        })))
     }
 }
 
 impl AzureOidcTokens for Offline {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _scope: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move {
-            Err(AzureOidcError::Provider {
-                message: String::from("the b8330 fixture holds no Azure token source"),
-            })
-        })
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
+            message: String::from("the b8330 fixture holds no Azure token source"),
+        })))
     }
 }
 

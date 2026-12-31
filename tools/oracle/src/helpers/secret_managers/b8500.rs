@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -65,26 +66,19 @@ struct NoOidcHttp;
 
 impl OidcHttp for NoOidcHttp {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: "the oracle helper has no OIDC network".to_owned(),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: "the oracle helper has no OIDC network".to_owned(),
+        })))
     }
 }
 
 struct NoAzureTokens;
 
 impl AzureOidcTokens for NoAzureTokens {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _scope: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move {
-            Err(AzureOidcError::Provider {
-                message: "the oracle helper has no Azure token provider".to_owned(),
-            })
-        })
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
+            message: "the oracle helper has no Azure token provider".to_owned(),
+        })))
     }
 }
 

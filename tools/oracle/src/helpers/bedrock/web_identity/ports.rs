@@ -11,6 +11,7 @@ use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSet
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
 use std::fmt::Debug;
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 use tracing::field::{Field, Visit};
@@ -26,19 +27,14 @@ impl ManagerSecretReader for Ports {
 }
 impl OidcHttp for Ports {
     fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: "the oracle fixture has no OIDC transport".to_owned(),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: "the oracle fixture has no OIDC transport".to_owned(),
+        })))
     }
 }
 impl AzureOidcTokens for Ports {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move { Ok(None) })
+    fn token(&self, _: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Ok(None)))
     }
 }
 impl OidcClock for Ports {

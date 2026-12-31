@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -103,20 +104,15 @@ struct NoPorts;
 
 impl OidcHttp for NoPorts {
     fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: "the fixture has no OIDC transport".to_owned(),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: "the fixture has no OIDC transport".to_owned(),
+        })))
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move { Ok(None) })
+    fn token(&self, _: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Ok(None)))
     }
 }
 

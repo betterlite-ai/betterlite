@@ -1,3 +1,4 @@
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -96,20 +97,15 @@ struct Offline;
 
 impl OidcHttp for Offline {
     fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
-        Box::pin(async move {
-            Err(OidcHttpError::Request {
-                message: "the oracle helper performs no HTTP requests".to_owned(),
-            })
-        })
+        Box::pin(ready(Err(OidcHttpError::Request {
+            message: "the oracle helper performs no HTTP requests".to_owned(),
+        })))
     }
 }
 
 impl AzureOidcTokens for Offline {
-    fn token<'borrowed>(
-        &'borrowed self,
-        _scope: &'borrowed str,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, AzureOidcError> {
-        Box::pin(async move { Ok(None) })
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Ok(None)))
     }
 }
 
