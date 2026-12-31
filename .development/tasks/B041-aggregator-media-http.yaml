@@ -54,6 +54,7 @@ description: >-
   their owners' work. In particular, this task never merges any router again.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/mcp/oauth_routes/byok.rs"
     - "crates/betterlite-config/src/sections/deployment_pricing_params.rs"
     - "crates/betterlite-config/src/sections/deployment_pricing_params/tests.rs"
     - "crates/betterlite-config/src/sections/deployment_request_params.rs"
