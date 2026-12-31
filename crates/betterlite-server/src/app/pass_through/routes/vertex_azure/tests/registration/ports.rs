@@ -16,7 +16,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{
-    JsonObject, ParsedBody, RequestBodyError, RequestBodyInput,
+    ErrorFacts, JsonObject, ParsedBody, RequestBodyError, RequestBodyInput,
 };
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply;
@@ -196,7 +196,12 @@ async fn stored_body_reads_the_body_the_auth_stage_buffered() {
 fn unsupported(content_type: &str) -> BodyError {
     BodyError {
         message: format!("Unsupported content type: {content_type}"),
-        facts: None,
+        facts: Some(ErrorFacts {
+            status: 415,
+            error_type: "invalid_request_error",
+            param: "request_body",
+            code: "415",
+        }),
     }
 }
 
@@ -287,6 +292,46 @@ async fn azure_keeps_upload_bytes_out_of_the_stream_flag() {
     assert_eq!(read.get("stream"), Some(&JsonValue::Null));
     let original = to_bytes(request.into_body(), 4096).await.unwrap();
     assert_eq!(original, body.as_bytes());
+}
+
+#[rstest]
+#[case::unbuffered(false)]
+#[case::buffered(true)]
+#[tokio::test]
+async fn milvus_rewrites_only_the_collection_in_a_multipart_upload(#[case] buffered: bool) {
+    let media = "multipart/form-data; boundary=example";
+    let body = concat!(
+        "--example\r\nContent-Disposition: form-data; name=\"collectionName\"\r\n\r\nlogical\r\n",
+        "--example\r\nContent-Disposition: form-data; name=\"data\"; filename=\"file.bin\"\r\n",
+        "Content-Type: application/octet-stream\r\n\r\nlogical\r\n--example--\r\n",
+    );
+    let mut request = body_request("POST", media, body, buffered.then_some(body));
+    let mut parsed = stored().request_body(&mut request).await.unwrap();
+    assert_eq!(parsed.get("data"), Some(&JsonValue::Null));
+    parsed.insert("collectionName".to_owned(), json!("physical"));
+    stored().set_parsed_body(&mut request, &parsed);
+    assert_eq!(stored().request_body(&mut request).await.unwrap(), parsed);
+    let content_type = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(content_type.starts_with("multipart/form-data; boundary="));
+    assert!(!request.headers().contains_key(CONTENT_LENGTH));
+    let cached = request.extensions().get::<RequestBodyInput>().cloned();
+    let bytes = to_bytes(request.into_body(), 4096).await.unwrap();
+    if buffered {
+        let input = cached.unwrap();
+        assert_eq!(input.body, bytes.as_ref());
+        assert_eq!(input.headers.get("content-type"), Some(&content_type));
+    }
+    let encoded = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(encoded.contains(
+        "filename=\"file.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nlogical\r\n"
+    ));
+    assert!(encoded.contains("name=\"collectionName\"\r\n\r\nphysical\r\n"));
 }
 
 #[rstest]
