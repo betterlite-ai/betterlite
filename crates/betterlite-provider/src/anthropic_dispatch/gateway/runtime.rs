@@ -79,8 +79,8 @@ pub struct AnthropicRuntime {
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     // Azure's case-insensitive lookup needs the declaration order of the active catalog.
-    pub(crate) catalog_store: Arc<CatalogStore>,
-    pub(crate) catalog_keys: KeyCache,
+    pub catalog_store: Arc<CatalogStore>,
+    pub catalog_keys: KeyCache,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
     pub source: RawCatalog,
