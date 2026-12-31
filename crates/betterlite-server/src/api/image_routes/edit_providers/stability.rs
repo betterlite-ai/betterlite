@@ -34,7 +34,6 @@ const API_BASE_SECRET: &str = "STABILITY_API_BASE";
 // StabilityImageEditConfig through B2451's handler, its key and base read through LiveSecrets when the call leaves them unset
 pub(super) struct StabilityEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) client: &'call RecordingClient,
     pub(super) catalog: EditCatalog<'call>,
 }
 
@@ -62,7 +61,7 @@ impl ImageEditProvider for StabilityEdits<'_> {
         let mask = request.mask.cloned();
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit, mask).await?;
-            handled(self.calls, self.client, &config, &edit).await
+            handled(self.calls, self.catalog.client, &config, &edit).await
         })))
     }
 }
@@ -104,7 +103,7 @@ impl StabilityEdits<'_> {
             config,
             auth,
             mask,
-            client: self.client,
+            client: self.catalog.client,
             prices: CatalogPrices {
                 catalog: &self.catalog.snapshot.catalog,
             },

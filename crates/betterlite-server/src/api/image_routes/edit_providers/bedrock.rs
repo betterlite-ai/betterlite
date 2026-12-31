@@ -37,7 +37,6 @@ use betterlite_provider::bedrock_image_dispatch::{BedrockImageRequest, BedrockIm
 use betterlite_provider::operation::{OperationRequest, OperationResult};
 
 use super::super::ImageCalls;
-use super::super::transport::RecordingClient;
 use super::EditCatalog;
 use super::handler::{OwnedEdit, duration};
 use super::openai::upstream;
@@ -46,7 +45,6 @@ use crate::api::responses_read_routes::processor::ServerProcessor;
 // bedrock_image_edit.image_edit: B634 and B638's Stability and Nova Canvas edits, signed with the process's AWS credential chain
 pub(super) struct BedrockEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) client: &'call RecordingClient,
     pub(super) catalog: EditCatalog<'call>,
 }
 
@@ -186,7 +184,7 @@ impl BedrockEdits<'_> {
             BedrockImageOperation::Edit(operation),
             &self.calls.generation.aws_credentials,
             Transport {
-                factory: self.client,
+                factory: self.catalog.client,
                 supplied: None,
             },
             &mut log,
@@ -197,7 +195,7 @@ impl BedrockEdits<'_> {
             let message = "the Bedrock image leaf answered another operation";
             return Err(ImageEditError::Raised(String::from(message)));
         };
-        let record = &self.client.record;
+        let record = &self.catalog.client.record;
         let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
         metadata.additional = reply.additional_headers;
         Ok(reply.response)

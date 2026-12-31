@@ -6,7 +6,7 @@ use betterlite_config::types::ModelDeployment;
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
-use betterlite_core::api::image_edit_call::error::ImageEditError;
+use betterlite_core::api::image_edit_call::error::{ImageEditError, ImageEditException};
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::send::{
     CustomEditLookup, CustomEditProviders, ImageEditProvider, ImageEditProviderSource,
@@ -20,7 +20,7 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
+use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
@@ -68,13 +68,13 @@ struct RouteEditProviders<'call> {
 
 impl<'call> RouteEditProviders<'call> {
     const fn new(
-        port: (&'call ImageCalls, &'call RecordingClient),
+        calls: &'call ImageCalls,
         deployment: &'call ChatDeployment,
         azure: Option<&'call AzureCredentials>,
         catalog: EditCatalog<'call>,
         kept: &'call Mutex<Option<ImageEditResult>>,
     ) -> Self {
-        let (calls, client) = port;
+        let client = catalog.client;
         Self {
             openai: OpenAiEdits {
                 client,
@@ -87,16 +87,8 @@ impl<'call> RouteEditProviders<'call> {
                 credentials: azure,
                 kept,
             },
-            stability: StabilityEdits {
-                client,
-                calls,
-                catalog,
-            },
-            bedrock: BedrockEdits {
-                client,
-                calls,
-                catalog,
-            },
+            stability: StabilityEdits { calls, catalog },
+            bedrock: BedrockEdits { calls, catalog },
             hosted_vllm: HostedVllmEdits {
                 client,
                 calls,
@@ -104,7 +96,6 @@ impl<'call> RouteEditProviders<'call> {
             },
             recraft: RecraftEdits { client, calls },
             fal: FalEdits {
-                client,
                 calls,
                 kept,
                 catalog,
@@ -208,11 +199,12 @@ pub(super) async fn edit(
     let snapshot = calls.executor.model_cost.load();
     let context = setup.context(&snapshot.catalog);
     let catalog = EditCatalog {
+        client,
         snapshot: &snapshot,
         resolution: &context,
     };
     let kept = Mutex::new(None);
-    let providers = RouteEditProviders::new((calls, client), deployment, azure, catalog, &kept);
+    let providers = RouteEditProviders::new(calls, deployment, azure, catalog, &kept);
     let edits = ImageEdits {
         settings: &setup.edit_settings,
         resolution: &context,
@@ -233,15 +225,9 @@ pub(super) async fn edit(
         logger: &mut logger,
         redactor,
     };
-    let response = operation
-        .aimage_edit(&call)
-        .await
-        .map_err(|exception| client.mapped(exception.class, exception.message))?;
-    if let Some(result) = kept.into_inner().unwrap_or_else(PoisonError::into_inner) {
-        return Ok(result);
-    }
-    let ImageGenerationResult { reply, body } = generated(response)?;
-    Ok(ImageEditResult { reply, body })
+    let answer = operation.aimage_edit(&call).await;
+    let sdk = kept.into_inner().unwrap_or_else(PoisonError::into_inner);
+    finish(answer, sdk, client)
 }
 
 // the declared fields leave the kwargs, and the deployment's litellm_params join them as the router hands both to aimage_edit
@@ -306,5 +292,20 @@ fn uploaded(file: &ImageEditFile) -> ImageFile {
         filename: file.name.clone(),
         content: file.content.clone(),
         content_type: None,
+    }
+}
+
+fn finish(
+    answer: Result<ImageResponse, ImageEditException>,
+    sdk: Option<ImageEditResult>,
+    client: &RecordingClient,
+) -> Result<ImageEditResult, ImageRouteFailure> {
+    match (answer, sdk) {
+        (Ok(_response), Some(result)) => Ok(result),
+        (Ok(response), None) => {
+            let ImageGenerationResult { reply, body } = generated(response)?;
+            Ok(ImageEditResult { reply, body })
+        }
+        (Err(exception), _sdk) => Err(client.mapped(exception.class, exception.message)),
     }
 }
