@@ -186,12 +186,11 @@ impl GenericCallExecutor for ReadExecutor {
         let start = self.parts.runtime.now();
         let deployment = self.parts.deployment(&request.args)?;
         let data = converted::<_, JsonMap>(&request.args).map_err(GenericError::from)?;
-        let built = self.parts.logging(&request)?;
+        let mut logging = self.parts.logging(&request)?;
         // function_setup reuses a passed litellm_logging_obj, so the provider call runs on the handle's state; nothing fails between the two swaps
-        let mut logging = match &request.logging {
-            Some(handle) => swapped(handle, built)?,
-            None => built,
-        };
+        if let Some(handle) = &request.logging {
+            logging = swapped(handle, logging)?;
+        }
         let provider = ProviderRequest {
             operation: self.operation,
             data,
