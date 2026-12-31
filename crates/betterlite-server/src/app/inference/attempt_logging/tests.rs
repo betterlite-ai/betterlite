@@ -21,6 +21,7 @@ use rstest::rstest;
 use super::{AttemptLogging, exception_facts, record_attempt};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::router_completion::chat_target::tests::delivery;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
@@ -329,6 +330,46 @@ fn passthrough_keeps_no_log_and_limits_the_logged_proxy_fields() {
     assert_eq!(
         params.get("proxy_server_request"),
         Some(&Json::Object(safe))
+    );
+}
+
+#[rstest]
+#[case::underscore(r#"{"no_log":true}"#, true)]
+#[case::hyphen(r#"{"no-log":true}"#, true)]
+#[case::named_true(r#"{"no_log":true,"no-log":false}"#, true)]
+#[case::named_false(r#"{"no_log":false,"no-log":true}"#, true)]
+#[case::named_null(r#"{"no_log":null,"no-log":true}"#, true)]
+#[case::both_false(r#"{"no_log":false,"no-log":false}"#, false)]
+#[case::absent("{}", false)]
+#[tokio::test]
+async fn passthrough_failure_respects_both_no_log_spellings(
+    #[case] flags: &str,
+    #[case] private: bool,
+) {
+    let server = state_for(&empty_config());
+    let external = delivery(&server);
+    let (attempts, internal) = recording(&server);
+    let handle = logging(0.0);
+    let mut direct = request(flags);
+    direct.insert("model".to_owned(), text("unrouted"));
+    let started = attempts
+        .stamp(&handle, &direct, Some("allm_passthrough_route"))
+        .unwrap();
+    let failure = plain_error("passthrough failed");
+    attempts.failed(&handle, &failure, None, started).await;
+
+    let heard = internal.heard();
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].id.is_none());
+    assert!(external.sync.lock().unwrap().is_empty());
+    assert_eq!(
+        external.asynchronous.lock().unwrap().len(),
+        usize::from(!private)
+    );
+    let state = handle.state.lock().unwrap();
+    assert_eq!(
+        state.litellm_params.get("no-log"),
+        Some(&Json::Bool(private))
     );
 }
 

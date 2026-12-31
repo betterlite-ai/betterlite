@@ -204,7 +204,8 @@ fn attempt_environment(
                 .insert("acompletion".to_owned(), value.clone());
         }
     }
-    let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
+    let private = matches!(request.get("no_log"), Some(Json::Bool(true)))
+        || matches!(request.get("no-log"), Some(Json::Bool(true)));
     let params = &mut environment.litellm_params;
     params.insert("no-log".to_owned(), Json::Bool(private));
     params.insert(
