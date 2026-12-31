@@ -18,7 +18,7 @@ use super::decision_check::{DecisionCheckAction, DecisionModelCheck, GuardrailCh
 use super::decode::{decode_apply_request, decode_litellm_params, decode_patch_request};
 use super::environment::resolve_params;
 use super::error::GuardrailParamsError;
-use super::keys::{BASE_KEYS, BOOL_KEYS, NUMBER_KEYS, PARAM_KEYS};
+use super::keys::{BASE_KEYS, BOOL_KEYS, NUMBER_KEYS, PARAM_FIELDS, PARAM_KEYS};
 use super::mode::{LitellmParamsMode, Mode, ModeTarget};
 use super::opaque::{ExactValue, OpaqueParams, ValueVisitor};
 use super::params::LitellmParams;
@@ -247,7 +247,7 @@ fn extras_keep_the_param_keys_on_the_base_type() {
     )
     .unwrap();
     assert!(
-        PARAM_KEYS
+        PARAM_FIELDS
             .iter()
             .all(|key| parsed.extra.0.contains_key(*key))
     );
@@ -260,7 +260,7 @@ fn extras_drop_the_param_keys_on_litellm_params() {
     )
     .unwrap();
     assert!(
-        PARAM_KEYS
+        PARAM_FIELDS
             .iter()
             .all(|key| !parsed.base.extra.0.contains_key(*key))
     );
