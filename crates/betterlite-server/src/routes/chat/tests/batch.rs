@@ -84,11 +84,7 @@ fn chat(model: &str, extra: &str) -> String {
 
 #[tokio::test]
 async fn a_comma_model_answers_the_json_list_of_every_model() {
-    let partial = ANSWER.replace(
-        r#""total_tokens":7}"#,
-        r#""total_tokens":7,"prompt_tokens_details":{"cached_tokens":1}}"#,
-    );
-    let answer = reply("200 OK", &JSON_HEADERS, &partial);
+    let answer = reply("200 OK", &JSON_HEADERS, ANSWER);
     let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
     let (app, _state) = routed_app(upstream.address, true).await;
     let got = answered(app, &chat("alpha, beta", "")).await;
@@ -110,27 +106,54 @@ async fn a_comma_model_answers_the_json_list_of_every_model() {
     assert!(first.get("_hidden_params").is_none(), "{first}");
     let message = &first["choices"][0]["message"];
     assert_eq!(message["content"], "Hello!");
-    let usage = &first["usage"];
     let dumped = [
         first.get("system_fingerprint"),
         first.get("moderation"),
         first.get("service_tier"),
-        usage.get("completion_tokens_details"),
+        first["usage"].get("prompt_tokens_details"),
         message.get("tool_calls"),
     ];
     let null = JsonValue::Null;
     assert_eq!(dumped, [Some(&null); 5], "{first}");
-    // a detail object the provider sent keeps its value and gains every field its wrapper declares, as null
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+// a detail object the provider sent keeps its values and gains every field its wrapper declares, as null
+#[tokio::test]
+async fn a_list_item_fills_the_fields_of_each_token_detail_object_it_carries() {
+    let partial = ANSWER.replace(
+        r#""total_tokens":7}"#,
+        r#""total_tokens":7,"prompt_tokens_details":{"cached_tokens":1},"completion_tokens_details":{"reasoning_tokens":2}}"#,
+    );
+    let answer = reply("200 OK", &JSON_HEADERS, &partial);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let (app, _state) = routed_app(upstream.address, true).await;
+    let got = answered(app, &chat("alpha,beta", "")).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.text);
+    let usage = &got.body[0]["usage"];
     let prompt = &usage["prompt_tokens_details"];
-    assert_eq!(prompt["cached_tokens"], 1_u8, "{first}");
-    let filled = [
+    let completion = &usage["completion_tokens_details"];
+    assert_eq!(prompt["cached_tokens"], 1_u8, "{usage}");
+    assert_eq!(completion["reasoning_tokens"], 2_u8, "{usage}");
+    let null = JsonValue::Null;
+    let prompt_filled = [
         "audio_tokens",
         "text_tokens",
         "image_tokens",
         "video_tokens",
     ]
     .map(|name| prompt.get(name));
-    assert_eq!(filled, [Some(&null); 4], "{first}");
+    assert_eq!(prompt_filled, [Some(&null); 4], "{usage}");
+    let completion_filled = [
+        "accepted_prediction_tokens",
+        "audio_tokens",
+        "rejected_prediction_tokens",
+        "text_tokens",
+        "image_tokens",
+        "video_tokens",
+    ]
+    .map(|name| completion.get(name));
+    assert_eq!(completion_filled, [Some(&null); 6], "{usage}");
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
