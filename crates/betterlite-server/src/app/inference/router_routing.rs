@@ -21,9 +21,12 @@ use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use tokio::task::JoinError;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -31,6 +34,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
@@ -46,6 +50,30 @@ struct RouterRouting {
 enum Backend {
     Generic(Arc<RouterGeneric>),
     Realtime(Arc<RouterCallTypes>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RequestCallsError {
+    #[error(transparent)]
+    Build(#[from] RouterCallsError),
+    #[error("router initialization failed: {0}")]
+    Worker(#[from] JoinError),
+}
+
+// Standalone routes may lack the startup bundle, whose TLS clients read certificate files.
+pub(crate) async fn request_calls(
+    state: &Arc<ServerState>,
+) -> Result<RouterCalls, RequestCallsError> {
+    if let Some(calls) = state.shared.router_calls.get() {
+        return Ok(calls.clone());
+    }
+    let server = Arc::clone(state);
+    let worker = state
+        .shared
+        .http
+        .tracker
+        .spawn_blocking(move || router_calls(&server));
+    worker.await?.map_err(RequestCallsError::Build)
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call

@@ -25,7 +25,8 @@ use super::internal;
 use super::local_count::count_local;
 use super::provider_counter::{ProviderChoice, SelectedDeployment, provider_token_counter};
 use super::token_counter as route_token_counter;
-use crate::app::inference::router_calls::{load_credentials, router_calls};
+use crate::app::inference::router_calls::load_credentials;
+use crate::app::inference::router_routing::request_calls;
 use crate::state::ServerState;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
@@ -249,7 +250,7 @@ pub(super) async fn token_counter_route(
 ) -> Response {
     if state.shared.router.get().is_some()
         && state.shared.router_calls.get().is_none()
-        && let Err(error) = router_calls(&state)
+        && let Err(error) = request_calls(&state).await
     {
         selection_error(&RouterError::from(error.to_string()));
     }

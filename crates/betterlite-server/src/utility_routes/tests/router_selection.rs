@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -8,6 +9,8 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use futures_util::poll;
+use tokio::runtime::Builder;
 use tower::ServiceExt as _;
 
 use super::super::{TokenCountResponse, routes};
@@ -118,6 +121,33 @@ async fn router_absent_counts_locally_even_for_a_configured_group() {
     assert!(state.shared.router_calls.get().is_none());
     assert_eq!(result.model_used, "group");
     assert!(result.total_tokens > 0);
+}
+
+#[test]
+fn router_initialization_waits_for_a_tracked_blocking_worker() {
+    let runtime = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let state = state_for(&config(
+            "model_list:\n  - model_name: group\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: mistral\n",
+        ));
+        assert!(install_router(&state, false));
+        let tracker = &state.shared.http.tracker;
+        let (release, waiting) = sync_channel(1);
+        let blocker = tracker.spawn_blocking(move || waiting.recv_timeout(Duration::from_secs(10)));
+        let occupied = tracker.len();
+        let mut pending = Box::pin(post_count(&state, r#"{"model":"group","prompt":"hello"}"#));
+        assert!(poll!(&mut pending).is_pending());
+        assert!(tracker.len() > occupied);
+        assert!(state.shared.router_calls.get().is_none());
+        release.try_send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+        assert_eq!(pending.await.model_used, "claude-3");
+        assert!(state.shared.router_calls.get().is_some());
+    });
 }
 
 fn add_partner(state: &ServerState, address: SocketAddr) {

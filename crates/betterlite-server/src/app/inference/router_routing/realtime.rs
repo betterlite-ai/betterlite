@@ -17,7 +17,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use bytes::Bytes;
 
 use super::failure::{class_failure, generic_failure};
-use super::{Backend, RouterRouting, routed};
+use super::{Backend, RouterRouting, request_calls, routed};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
@@ -26,7 +26,6 @@ use crate::api::realtime_routes::{RealtimeFailure, UpstreamAnswer};
 use crate::api::realtime_secret_routes::call::logging_state;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::realtime_executors::Reply;
-use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::route_read_through::route_with_read_through;
@@ -60,12 +59,13 @@ impl MessagesDispatch for Direct {
     }
 }
 
-fn steps(
+async fn steps(
     state: &Arc<ServerState>,
     route_type: &'static str,
 ) -> Result<MessagesCallSteps, MessagesCallError> {
-    let calls =
-        router_calls(state).map_err(|error| class_failure(&plain_error(&error.to_string())))?;
+    let calls = request_calls(state)
+        .await
+        .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
     let table = calls.call_types;
     let executor = table
         .executors
@@ -188,7 +188,7 @@ async fn attempt(
     auth: &UserAPIKeyAuth,
     logging: &Arc<Mutex<LoggingState>>,
 ) -> Result<UpstreamAnswer, MessagesCallError> {
-    let steps = steps(state, route_type)?;
+    let steps = steps(state, route_type).await?;
     let outcome = steps
         .call(data.clone(), auth_is_proxy_admin(auth), Some(logging))
         .await?;
