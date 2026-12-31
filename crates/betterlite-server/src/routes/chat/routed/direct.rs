@@ -91,9 +91,8 @@ impl RouterStream for DirectChunks {
         Ok(self.items.next())
     }
 
-    async fn close(&mut self) {
-        self.items = Vec::new().into_iter();
-    }
+    // the chunks were read before the stream was handed on, so there is no connection to release
+    async fn close(&mut self) {}
 
     fn hidden_params(&self) -> JsonObject {
         self.hidden.clone()
