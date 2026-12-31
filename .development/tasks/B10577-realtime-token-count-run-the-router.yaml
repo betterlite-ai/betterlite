@@ -61,6 +61,12 @@ description: >-
   secret value and times, each with a why.
 scope:
   paths:
+  - "crates/betterlite-provider/src/api/realtime_http_transport.rs"
+  - "crates/betterlite-provider/src/api/realtime_http_transport/calls.rs"
+  - "crates/betterlite-provider/src/api/realtime_http_transport/session.rs"
+  - "crates/betterlite-provider/src/api/realtime_http_transport/send.rs"
+  - "crates/betterlite-provider/src/api/realtime_http_transport/client.rs"
+  - "crates/betterlite-core/src/api/realtime_http_calls/dispatch.rs"
   - "crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs"
   - "crates/betterlite-server/src/utility_routes/provider_counter/tests.rs"
   - "crates/betterlite-server/src/utility_routes/provider_counter.rs"
@@ -127,5 +133,5 @@ pitfalls:
 - 'token_count.rs imports betterlite-router''s simple_shuffle::pick, not the server''s routing::simple_shuffle; drop that import too, since B10422 deletes only the server module.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
