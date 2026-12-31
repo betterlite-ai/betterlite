@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::ALLOW;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -120,7 +122,12 @@ pub fn agent_routes(
     let status = StoreIdentityStatus {
         store: services.store.clone(),
     };
-    Ok(agent_identity_routes(mounted.identity.clone(), status)
+    // Edge replaces only a default 405 fallback, and its replacement skips key auth's route admission.
+    let identity = agent_identity_routes(mounted.identity.clone(), status)
+        .method_not_allowed_fallback(|| async {
+            ([(ALLOW, "GET")], StatusCode::METHOD_NOT_ALLOWED)
+        });
+    Ok(identity
         .merge(agent_read_routes(read_state(&mounted)?))
         .merge(write_routes(&mounted))
         .merge(agent_admin_routes(admin_state(&mounted))))
