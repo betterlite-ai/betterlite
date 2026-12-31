@@ -3,7 +3,6 @@ use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -36,11 +35,8 @@ impl MessagesDispatch for ChatDirect {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let model = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default();
         let request = decision_object(&data);
+        let model = request.get("model").cloned().unwrap_or(Json::Null);
         // The agent bridge receives only data, so it borrows the same pre-call state here.
         let handle = LoggingHandle {
             state: logging.unwrap_or_else(|| Arc::clone(&self.logging)),
@@ -60,7 +56,7 @@ impl MessagesDispatch for ChatDirect {
 }
 
 // what litellm.acompletion returned, a stream carrying the model it called and the provider's headers as its hidden params
-fn direct_answer(outcome: CallOutcome, model: &str, context: &Context) -> AsyncAnswer {
+fn direct_answer(outcome: CallOutcome, model: Json, context: &Context) -> AsyncAnswer {
     match outcome {
         CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
             AsyncAnswer::Response(Box::new(body))
@@ -68,10 +64,7 @@ fn direct_answer(outcome: CallOutcome, model: &str, context: &Context) -> AsyncA
         CallOutcome::ChatStream(streamed) => {
             let headers = Json::Object(streamed.additional_headers);
             let hidden = JsonObject::from([
-                (
-                    "litellm_model_name".to_owned(),
-                    Json::Text(model.to_owned()),
-                ),
+                ("litellm_model_name".to_owned(), model),
                 ("additional_headers".to_owned(), headers),
             ]);
             AsyncAnswer::Stream(Box::new(DirectChunks {

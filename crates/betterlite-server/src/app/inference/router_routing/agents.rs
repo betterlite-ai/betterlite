@@ -17,13 +17,15 @@ use betterlite_proxy::agent_endpoints::a2a_routing::{
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use super::failure::class_failure;
 use super::{RouterRouting, completion::CompletionCall};
 use crate::app::agents::services::AgentServices;
+use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::registry_read_through::lookup::get_agent_with_read_through;
 use crate::router_views::RouterViews;
 use crate::state::shared::Shared;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_generic::RouterGeneric;
 
 const CARD_URL: &str = "url";
@@ -86,16 +88,11 @@ fn routing_failure(error: RoutingError<serde_json::Error>) -> MessagesCallError 
         RoutingError::Forbidden { .. } => Some(FORBIDDEN),
         RoutingError::Lookup { .. } => None,
     };
-    MessagesCallError::Call(Box::new(CallFailure {
-        status,
-        message: error.to_string(),
-        error_type: None,
-        param: None,
-        headers: BTreeMap::new(),
-        timeout: None,
-        cooldown: None,
-        provider_headers: None,
-    }))
+    let mut failure = class_failure(&plain_error(&error.to_string()));
+    if let MessagesCallError::Call(call) = &mut failure {
+        call.status = status;
+    }
+    failure
 }
 
 // get_agent_with_read_through, read back as the fields route_a2a_model reads

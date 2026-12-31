@@ -1,5 +1,5 @@
 use super::render::{close, next_batch, stream_chunk};
-use crate::routes::chat::routed::stream::{RoutedItems, event};
+use crate::routes::chat::routed::stream::{RoutedItems, event as routed_event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -139,25 +139,30 @@ impl Reader {
         Box::pin(fail_stream(&self.source.end, failure)).await;
     }
 
-    async fn read(&mut self) -> Read {
+    async fn next_decoded(&mut self) -> Decoded {
+        if let Some(items) = &mut self.routed {
+            return match routed_event(items, &mut self.source.hidden).await {
+                Ok(data) => self.decode(&data),
+                Err(error) => Decoded::Failed(error),
+            };
+        }
         loop {
-            let event = if let Some(items) = &mut self.routed {
-                match routed_event(items, &mut self.source.hidden).await {
-                    Ok(data) => data,
-                    Err(error) => return Read::Failed(error),
-                }
-            } else if let Some(next) = self.buffered.next() {
-                next
-            } else {
+            let Some(event) = self.buffered.next() else {
                 let upstream = &mut self.source.upstream;
                 self.buffered =
                     match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
                         Ok(events) => events.into_iter(),
-                        Err(error) => return Read::Failed(relay_failure(&error)),
+                        Err(error) => return Decoded::Failed(relay_failure(&error)),
                     };
                 continue;
             };
-            match self.decode(&event) {
+            return self.decode(&event);
+        }
+    }
+
+    async fn read(&mut self) -> Read {
+        loop {
+            match self.next_decoded().await {
                 Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
                 Decoded::Skipped => {}
                 Decoded::Done => {

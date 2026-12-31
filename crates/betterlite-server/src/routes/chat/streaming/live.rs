@@ -20,20 +20,23 @@ pub(super) fn capture(mut answer: ChatStreamAnswer, limit: usize) -> ChatStreamA
         let mut parser = SseParser::default();
         let mut total = 0_usize;
         loop {
-            let read = body.next().await.transpose().map_err(|error|RouterError::from(error.to_string()))?;
+            let read = body.next().await.transpose()
+                .map_err(|error| RouterError::from(error.to_string()))?;
             let events = if let Some(bytes) = &read {
                 total = total.saturating_add(bytes.len());
                 if total > limit {
-                    Err(RouterError::from(HttpError::TooLarge{limit}.to_string()))?;
+                    Err(RouterError::from(HttpError::TooLarge { limit }.to_string()))?;
                 }
-                parser.push(bytes).map_err(|error|RouterError::from(error.to_string()))?
+                parser.push(bytes).map_err(|error| RouterError::from(error.to_string()))?
             } else {
                 parser.finish()
             };
             for event in events {
                 let payload = event.trim_ascii();
                 if payload == b"[DONE]" { return; }
-                if !payload.is_empty() { yield serde_json::from_slice(payload).map_err(RouterError::from)?; }
+                if !payload.is_empty() {
+                    yield serde_json::from_slice(payload).map_err(RouterError::from)?;
+                }
             }
             if read.is_none() { return; }
         }

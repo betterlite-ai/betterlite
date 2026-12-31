@@ -38,8 +38,6 @@ const ACOMPLETION: &str = "acompletion";
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RoutedError {
     #[error(transparent)]
-    Router(#[from] Box<RouterCallsError>),
-    #[error(transparent)]
     Headers(#[from] CustomHeadersError),
     #[error(transparent)]
     Logging(#[from] ResponseRewriteError),
@@ -84,7 +82,7 @@ pub(super) async fn router_chat(
 }
 
 // the request's steps: the direct litellm.acompletion, the router's routing when a router is installed, and the model read-through
-fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, RoutedError> {
+fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>> {
     let server = &step.server;
     let calls = router_calls(server).map_err(Box::new)?;
     let tasks = server.shared.http.tracker.clone();
