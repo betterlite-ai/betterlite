@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -7,15 +8,17 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use tokio_util::task::TaskTracker;
 
 use crate::api::anthropic_messages_routes::hooks::{
-    DuringCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+    DuringCall, FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::blocked::raised_error;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -36,10 +39,17 @@ pub(crate) struct ProxyMessagesHooks {
     pub(crate) logging: Arc<ProxyLogging>,
     // the server's tracker, where asyncio.create_task(update_request_status(...)) runs
     pub(crate) tasks: TaskTracker,
+    // wraps the request's own state as the logging object the proxy-only failure log runs on
+    pub(crate) failure: Arc<FailureExit>,
+    pub(crate) detached_drains: Arc<AtomicUsize>,
 }
 
 #[async_trait]
 impl MessagesHooks for ProxyMessagesHooks {
+    fn prepare_stream(&self, state: &mut LoggingState) {
+        state.parked.detached_drains = Some(Arc::clone(&self.detached_drains));
+    }
+
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError> {
         let call_type = HookCallType::Known(CallType::AnthropicMessages);
         let hooked = during_call_hook(&self.logging, call.data, &call.key.auth, call_type).await;
@@ -92,15 +102,13 @@ impl MessagesHooks for ProxyMessagesHooks {
     }
 
     // anthropic_response awaits post_call_failure_hook and drops what it answers
-    async fn post_call_failure_hook(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        exception: FailureException<'_>,
-    ) -> Result<(), HookError> {
-        let error = raised(&exception)?;
-        let mut request_data = data.clone();
-        let call = FailureCall {
+    async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError> {
+        let error = raised(&call.exception)?;
+        // the logging object LiteLLM's base_llm_response_processor.data still holds, None when the call never built one
+        let logging = call.logging.map(|state| self.failure.logging(&state));
+        let key = call.key;
+        let mut request_data = call.data.clone();
+        let failure_call = FailureCall {
             request_data: &mut request_data,
             error: &error,
             auth: &key.auth,
@@ -113,9 +121,9 @@ impl MessagesHooks for ProxyMessagesHooks {
             // anthropic_endpoints passes no route, so the proxy-only failure log names IGNORE_THIS as LiteLLM's does
             route: None,
             traceback: None,
-            logging: None,
+            logging,
         };
-        let _replacement = post_call_failure_hook(&self.logging, call).await;
+        let _replacement = post_call_failure_hook(&self.logging, failure_call).await;
         Ok(())
     }
 }
@@ -169,6 +177,16 @@ fn raised(exception: &FailureException<'_>) -> Result<ProxyHookError, HookError>
                 .as_str()
                 .map_or_else(|| detail.to_string(), str::to_owned),
         }),
+        FailureException::Stream { status, .. } => {
+            let message = exception.to_string();
+            Ok(match status {
+                Some(code) => ProxyHookError::Provider {
+                    status: code,
+                    message,
+                },
+                None => ProxyHookError::Other(message),
+            })
+        }
         FailureException::Other { message } => Ok(ProxyHookError::Other(message.to_owned())),
     }
 }
