@@ -55,6 +55,23 @@ fn seeded_state(source: &str, strategy: &str) -> Arc<ServerState> {
     state
 }
 
+// a chat call on the deployment that took the given seconds from start to end
+fn chat_success(id: &str, seconds: i64) -> SuccessEvent<'_> {
+    SuccessEvent {
+        call_type: None,
+        channels: RequestChannels {
+            litellm_metadata: Channel::Present(Some("chat")),
+            metadata: Channel::Absent,
+        },
+        deployment_id: Some(id),
+        stream: false,
+        start_time: Decimal::ZERO,
+        end_time: Decimal::from(seconds),
+        completion_start_time: None,
+        usage: None,
+    }
+}
+
 // one chat call through the proxy's RouterCompletion, then which fixture it reached
 async fn call_once(state: &Arc<ServerState>, first: Serving, second: Serving) -> (bool, bool) {
     let completion = router_completion(state).unwrap().completion;
@@ -94,21 +111,11 @@ async fn strategy_seeded_latency_sends_the_call_to_the_fastest_deployment() {
     let state = seeded_state(&source, "latency-based-routing");
     let strategies = &state.token_limits.as_ref().unwrap().strategies;
     let samples = strategies.latency.as_ref().unwrap();
-    for (id, seconds) in [("dep-first-fast", 5_i64), ("dep-second-fast", 1_i64)] {
-        let success = SuccessEvent {
-            call_type: None,
-            channels: RequestChannels {
-                litellm_metadata: Channel::Present(Some("chat")),
-                metadata: Channel::Absent,
-            },
-            deployment_id: Some(id),
-            stream: false,
-            start_time: Decimal::ZERO,
-            end_time: Decimal::from(seconds),
-            completion_start_time: None,
-            usage: None,
-        };
-        samples.record_success(&success).unwrap();
-    }
+    samples
+        .record_success(&chat_success("dep-first-fast", 5_i64))
+        .unwrap();
+    samples
+        .record_success(&chat_success("dep-second-fast", 1_i64))
+        .unwrap();
     assert_eq!(call_once(&state, first, second).await, (false, true));
 }

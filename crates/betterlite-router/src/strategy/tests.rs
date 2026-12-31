@@ -241,16 +241,33 @@ fn pool() -> [DeploymentSpec; 2] {
     [deployment("chat", "a", &[]), deployment("chat", "b", &[])]
 }
 
+// a chat call on the deployment that took the given seconds from start to end
+fn chat_success(id: &str, seconds: i64) -> LatencySuccess<'_> {
+    LatencySuccess {
+        call_type: None,
+        channels: RequestChannels {
+            litellm_metadata: Channel::Present(Some("chat")),
+            metadata: Channel::Absent,
+        },
+        deployment_id: Some(id),
+        stream: false,
+        start_time: Decimal::ZERO,
+        end_time: Decimal::from(seconds),
+        completion_start_time: None,
+        usage: None,
+    }
+}
+
 #[tokio::test]
 async fn stateful_least_busy_picks_the_fewest_in_flight_calls() {
     let service = LeastBusy {
         local: in_flight_store(),
         shared: None,
     };
-    for (id, in_flight) in [("a", 3_i64), ("b", 1_i64)] {
-        let key = request_count_key("chat", id).unwrap();
-        assert!(service.add_local(&key, in_flight).is_none());
-    }
+    let busy = request_count_key("chat", "a").unwrap();
+    assert!(service.add_local(&busy, 3_i64).is_none());
+    let idle = request_count_key("chat", "b").unwrap();
+    assert!(service.add_local(&idle, 1_i64).is_none());
     let services = Stateful {
         least_busy: Some(Arc::new(service)),
         latency: None,
@@ -270,22 +287,8 @@ async fn stateful_latency_picks_the_lowest_latency() {
     let service =
         LatencyObservations::new(LatencySettings::default(), Arc::new(|| 1_700_000_000.0_f64))
             .unwrap();
-    for (id, seconds) in [("a", 5_i64), ("b", 1_i64)] {
-        let success = LatencySuccess {
-            call_type: None,
-            channels: RequestChannels {
-                litellm_metadata: Channel::Present(Some("chat")),
-                metadata: Channel::Absent,
-            },
-            deployment_id: Some(id),
-            stream: false,
-            start_time: Decimal::ZERO,
-            end_time: Decimal::from(seconds),
-            completion_start_time: None,
-            usage: None,
-        };
-        service.record_success(&success).unwrap();
-    }
+    service.record_success(&chat_success("a", 5_i64)).unwrap();
+    service.record_success(&chat_success("b", 1_i64)).unwrap();
     let services = Stateful {
         least_busy: None,
         latency: Some(service),
