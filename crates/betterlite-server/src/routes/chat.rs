@@ -262,7 +262,7 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
+        Err(failure) => call_failed(failure, &prepared, call, deployment),
     }
 }
 
