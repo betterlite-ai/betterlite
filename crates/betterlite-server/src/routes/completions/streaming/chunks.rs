@@ -30,6 +30,7 @@ use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
 pub(crate) use betterlite_provider::stream_frames::ProviderOrigin;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::{
@@ -193,7 +194,6 @@ impl FrameSource<TextCompletionFailure> for RedactedChunks {
 }
 
 type FillOutcome = Result<bool, TextCompletionFailure>;
-type FrameOutcome = Result<Option<Json>, io::Error>;
 
 impl ChatChunks {
     pub(super) fn new(
@@ -285,16 +285,16 @@ fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextCompletionFailure>
     }
     Ok(frame)
 }
-// One relayed event as the chunk the client parses; the two origins differ only in how the usage object is read.
+
 pub(crate) fn client_frame(
     event: &[u8],
     model: &str,
-    usage: bool,
+    usage: &mut Accumulator,
     origin: &Origin,
-) -> FrameOutcome {
-    match origin {
-        Origin::Bedrock => frame(event, model, usage, UsageMode::Grafted),
-        Origin::Provider(provider) => provider.project_frame(event, model, usage),
-    }
-    .map_err(io::Error::other)
+) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
+    let mode = match origin {
+        Origin::Bedrock => UsageMode::Grafted,
+        Origin::Provider(_) => UsageMode::Typed,
+    };
+    usage.push(event, model, mode).map_err(io::Error::other)
 }
