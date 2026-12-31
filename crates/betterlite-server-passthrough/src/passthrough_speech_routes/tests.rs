@@ -17,19 +17,25 @@ mod transcribe_policy;
 mod transcribe_sdk;
 mod transcribe_signing;
 
+// the mounting crate's fuzz target keeps its own corpus beside this crate's
 #[test]
 fn replays_corpus() {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/azure_speech_clean_path");
-    let seeds: Vec<String> = fs::read_dir(corpus)
-        .expect("the corpus folder reads")
-        .map(|entry| {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folders = [
+        manifest.join("fuzz/corpus/azure_speech_clean_path"),
+        manifest.join("../betterlite-server/fuzz/corpus/azure_speech_clean_path"),
+    ];
+    let mut seeds: Vec<String> = Vec::new();
+    for folder in folders {
+        let entries = fs::read_dir(folder).expect("the corpus folder reads");
+        seeds.extend(entries.map(|entry| {
             fs::read_to_string(entry.expect("the entry reads").path()).expect("the seed reads")
-        })
-        .collect();
+        }));
+    }
     let broken: Vec<&String> = seeds
         .iter()
         .filter(|seed| !clean_path_holds(&azure_speech_clean_path(seed)))
         .collect();
-    assert!(seeds.len() >= 6);
+    assert!(seeds.len() >= 13);
     assert_eq!(broken, Vec::<&String>::new());
 }
