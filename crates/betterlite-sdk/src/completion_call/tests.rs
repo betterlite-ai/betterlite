@@ -8,6 +8,7 @@ mod fallback_attempts;
 mod hidden_headers;
 mod probe_requests;
 mod retry_policy;
+mod router_rows;
 mod support;
 mod target_calls;
 mod tokens_counting;
