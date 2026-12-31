@@ -397,7 +397,8 @@ jobs:
             checks=$(cargo gate list "$TASK")
             # find gave the task a task-server part, so the checks that build betterlite-server's lib tests run there and the task part runs the rest beside them
             server=()
-            if [[ $PARTS == *task-server* ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
+            # a pull request has no task-server part and skips those checks, which the queue runs (Max, 12-31)
+            if [[ $PARTS == *task-server* || $EVENT == pull_request ]]; then mapfile -t server < <(awk '/^[^ ]/ {id = $1} /-p betterlite-server([^-]|$)/ {print id}' <<<"$checks" | sort -u); fi
             if [[ $PART == task-server ]]; then
               if [[ ${#server[@]} -eq 0 ]]; then echo "no task check builds betterlite-server's tests"; exit 0; fi
               selection=()
