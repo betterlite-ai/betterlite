@@ -42,7 +42,7 @@ pub(super) fn check_headers(headers: &HeaderMap, authenticated: bool) {
 async fn gateway(base: &str) -> Router {
     let mut source = config(base, Deployment::Studio, "");
     let row = source.model_list.first_mut().unwrap();
-    row.litellm_params.timeout = Some(0.05);
+    row.litellm_params.timeout = Some(0.05_f64);
     let (app, state) = boot(&source).await;
     let live = state.shared.router.get().unwrap();
     let mut catalog = live.catalog.write().unwrap();

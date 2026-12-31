@@ -65,7 +65,7 @@ impl VideoRuntime {
         }))
     }
 
-    pub(crate) fn resolve(&self, id: &str) -> Result<Option<String>, LookupError> {
+    pub(crate) fn resolve_model_name(&self, id: &str) -> Result<Option<String>, LookupError> {
         let Some(router) = self.view.views.handle.get() else {
             return Ok(None);
         };

@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use axum::body::Bytes;
+use axum::extract::Request;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::oidc::credential_dirs::resolve_oidc_file_path;
 use betterlite_secret_managers::secret_lookup::{
@@ -12,7 +14,9 @@ use betterlite_secret_managers::secret_lookup::{
 use tokio::time::timeout;
 
 use super::writes::Writer;
+use crate::app::pass_through::PATHS;
 use crate::config_fields::error::ConfigFieldError;
+use crate::endpoints::passthrough_config_writes::routes::decode_body;
 
 type Environment = BTreeMap<String, String>;
 
@@ -35,54 +39,74 @@ impl OidcHttp for Deadline {
     }
 }
 
-impl Writer {
-    pub(super) async fn resolve<T, Work>(&self, work: Work) -> Result<T, ConfigFieldError>
-    where
-        T: Send + 'static,
-        Work: FnOnce(Arc<SecretLookup>, Arc<Environment>) -> Result<T, ConfigFieldError>
-            + Send
-            + 'static,
-    {
-        let live = &self.state.shared.live_secrets;
-        let slot = Arc::clone(&self.lookups)
-            .try_acquire_owned()
-            .map_err(|_busy| ConfigFieldError::Internal)?;
-        let env = Arc::new(live.environment.lock().await.clone());
-        let source = Arc::clone(&live.lookup);
-        let end = Instant::now()
-            .checked_add(self.lookup_wait)
-            .ok_or(ConfigFieldError::Internal)?;
-        let job = self.tasks.spawn_blocking(move || {
-            let mut lookup = source.as_ref().clone();
-            lookup.oidc_http = Arc::new(Deadline {
-                source: Arc::clone(&source.oidc_http),
-                end,
-            });
-            let scoped = Arc::new(lookup);
-            let result = work(Arc::clone(&scoped), env);
-            if let Some(finished) = Arc::into_inner(scoped) {
-                remember(&source.oidc_cache, finished.oidc_cache);
-            }
-            drop(slot);
-            result
+pub(super) async fn resolve<T, Work>(writer: &Writer, work: Work) -> Result<T, ConfigFieldError>
+where
+    T: Send + 'static,
+    Work:
+        FnOnce(Arc<SecretLookup>, Arc<Environment>) -> Result<T, ConfigFieldError> + Send + 'static,
+{
+    let live = &writer.state.shared.live_secrets;
+    let slot = Arc::clone(&writer.lookups)
+        .try_acquire_owned()
+        .map_err(|_busy| ConfigFieldError::Internal)?;
+    let env = Arc::new(live.environment.lock().await.clone());
+    let source = Arc::clone(&live.lookup);
+    let end = Instant::now()
+        .checked_add(writer.lookup_wait)
+        .ok_or(ConfigFieldError::Internal)?;
+    let job = writer.tasks.spawn_blocking(move || {
+        let mut lookup = source.as_ref().clone();
+        lookup.oidc_http = Arc::new(Deadline {
+            source: Arc::clone(&source.oidc_http),
+            end,
         });
-        timeout(self.lookup_wait, job)
-            .await
-            .map_err(|_elapsed| ConfigFieldError::Internal)?
-            .map_err(|_join| ConfigFieldError::Internal)?
-    }
+        let scoped = Arc::new(lookup);
+        let result = work(Arc::clone(&scoped), env);
+        if let Some(finished) = Arc::into_inner(scoped) {
+            remember(&source.oidc_cache, finished.oidc_cache);
+        }
+        drop(slot);
+        result
+    });
+    timeout(writer.lookup_wait, job)
+        .await
+        .map_err(|_elapsed| ConfigFieldError::Internal)?
+        .map_err(|_join| ConfigFieldError::Internal)?
 }
 
 fn remember(source: &OidcTokenCache, finished: OidcTokenCache) {
     let fetched = finished
         .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
     let mut cache = source.lock().unwrap_or_else(PoisonError::into_inner);
     for (key, token) in fetched {
         if cache.get(&key).is_none_or(|current| current.1 < token.1) {
             cache.insert(key, token);
         }
     }
+}
+
+pub(super) fn check_header_files(
+    request: &Request<Bytes>,
+    original: &JsonValue,
+    environment: &Environment,
+) -> Result<(), ConfigFieldError> {
+    let [root, ..] = PATHS;
+    if (request.uri().path() == root || !original.is_null())
+        && let Ok(input) = decode_body(request.body())
+    {
+        if let Some(headers) = input.headers {
+            let values =
+                serde_json::to_value(headers).map_err(|_invalid| ConfigFieldError::Internal)?;
+            return check_files(&values, environment);
+        }
+        if request.uri().path() != root {
+            return check_files(original, environment);
+        }
+    }
+    Ok(())
 }
 
 // A FIFO or device can block read_to_string forever, even after the async deadline.

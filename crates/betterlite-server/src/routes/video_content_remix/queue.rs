@@ -1,6 +1,6 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
+use super::openai::{AuthorizationError, Failure, OpenAi, form_parts, params_api_key};
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
@@ -25,6 +25,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc};
@@ -224,6 +225,20 @@ impl Eden {
             openai: openai.clone(),
             env,
         }
+    }
+
+    pub(super) fn video_form(
+        &self,
+        model: &str,
+        prompt: &str,
+        base: &str,
+        params: &Params,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let options = transcode(params)?;
+        let upload = self.openai.upload.as_ref();
+        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
+        let form = edenai_videos::create_request(model, prompt, base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
     }
 
     pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
