@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
 use rstest::rstest;
@@ -65,10 +66,14 @@ fn reservation() -> PtuDeclaration {
 #[test]
 fn mirrored_prices() {
     let rows = declared(
-        "{output_cost_per_token: os.environ/OUT, input_cost_per_character: 2, output_cost_per_character: 3, cache_read_input_token_cost: 4, cache_creation_input_token_cost: 5, tiered_pricing: [{range: [1, 10], input_cost_per_token: 6, cache_creation_input_token_cost_above_1hr: 0.007}]}",
+        "{output_cost_per_token: os.environ/OUT, input_cost_per_character: 2, output_cost_per_character: 3, cache_read_input_token_cost: 4, cache_creation_input_token_cost: 5, tiered_pricing: [{range: [1, 10], input_cost_per_token: 6, cache_creation_input_token_cost_above_1hr: 0.007, label: standard}]}",
         &[("OUT", "0.001")],
     ).unwrap();
     let prices = &rows[0].prices;
+    assert_eq!(
+        prices.tiers[0].metadata.get("label"),
+        Some(&Json::Text("standard".to_owned()))
+    );
     assert_eq!(prices.output_token, Some(Decimal::new(1, 3)));
     assert_eq!(prices.input_character, Some(Decimal::from(2_i32)));
     assert_eq!(prices.output_character, Some(Decimal::from(3_i32)));

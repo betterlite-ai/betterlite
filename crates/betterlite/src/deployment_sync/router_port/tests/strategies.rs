@@ -481,7 +481,7 @@ async fn priced_backend_and_second_id() {
     params(&mut backend).insert(
         "tiered_pricing".to_owned(),
         serde_json::from_str(
-            r#"[{"range":[1,100],"cache_creation_input_token_cost_above_1hr":0.007}]"#,
+            r#"[{"range":[1,100],"cache_creation_input_token_cost_above_1hr":0.007,"label":"standard"}]"#,
         )
         .unwrap(),
     );

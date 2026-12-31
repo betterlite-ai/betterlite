@@ -52,7 +52,7 @@ async fn catalog_start_includes_db() {
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     parts.entries = serde_json::from_str(
         r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","output_cost_per_token":0.001,
-                "tiered_pricing":[{"range":[0,100],"cache_creation_input_token_cost_above_1hr":0.002}]}},
+                "tiered_pricing":[{"range":[0,100],"cache_creation_input_token_cost_above_1hr":0.002,"label":"standard"}]}},
             {"model_name":"from-db","model_info":{"id":"db-id","db_model":true},
              "litellm_params":{"model":"auto_router/adaptive_router","tags":["tenant"],
                 "adaptive_router_config":{"available_models":["small"]}}}]"#,

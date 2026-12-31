@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_models::decisions::Json;
 use betterlite_models::savings_evidence::billed_at::decode_billed_at;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
@@ -66,7 +67,6 @@ struct RawInfo {
 // Deployment tiers also accept the long-lived cache rate omitted by the catalog price model.
 #[serde_as]
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct MirroredTier {
     #[serde(rename = "input_cost_per_token")]
     #[serde_as(as = "Option<DisplayFromStr>")]
@@ -91,6 +91,8 @@ pub struct MirroredTier {
     pub range: Option<Vec<Decimal>>,
     #[serde_as(as = "Option<Vec<DisplayFromStr>>")]
     pub max_results_range: Option<Vec<Decimal>>,
+    #[serde(flatten)]
+    pub metadata: BTreeMap<String, Json>,
 }
 
 // The quality-router view already reads model_info.input_cost_per_token.
@@ -137,7 +139,7 @@ impl RawInfo {
     }
 }
 
-// Keep absent flags distinct from the explicit false defaults supplied by database deployments.
+// One deployment's PTU values in ModelInfo's declared types.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PtuDeclaration {
     pub ptu_count: Option<i64>,
@@ -210,13 +212,8 @@ impl Section for Raw {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let params = deployment.litellm_params;
-            let flag = |value, field: &str| {
-                resolve_flag(
-                    value,
-                    &format!("model_list.{index}.litellm_params.{field}"),
-                    lookup,
-                )
-            };
+            let prefix = format!("model_list.{index}.litellm_params");
+            let flag = |value, field| resolve_flag(value, &format!("{prefix}.{field}"), lookup);
             let flags = ParameterFlags {
                 allow_keepalive_override: flag(
                     params.allow_keepalive_override,
