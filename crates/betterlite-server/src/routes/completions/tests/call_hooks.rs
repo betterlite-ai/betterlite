@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::routes::completions::options::text_headers;
 use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -528,10 +528,11 @@ fn bridge_keeps_intake_fields() {
     );
     assert!(!chat.passthrough.contains_key("extra_headers"));
     assert!(!chat.passthrough.contains_key("headers"));
-    let encoded = serde_json::to_string(&chat).unwrap();
-    for forbidden in ["headers", "x-client", "Cookie", "credential-sentinel"] {
-        assert!(!encoded.contains(forbidden));
-    }
+    let encoded = serde_json::to_string(&chat).unwrap().to_ascii_lowercase();
+    assert!(!encoded.contains("headers"));
+    assert!(!encoded.contains("x-client"));
+    assert!(!encoded.contains("cookie"));
+    assert!(!encoded.contains("credential-sentinel"));
     assert!(!chat.passthrough.contains_key("private"));
 }
 
@@ -563,17 +564,20 @@ async fn private_text_headers(
     let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, config).await;
     let input = r#"{"model":"routed","prompt":"hi","stream":STREAM,"session_id":"session-123","provider_affinity_header":"x-session","extra_headers":{"x-scope":"extra","X-Scope":"second","x-extra":"winner","Cookie":"credential-sentinel"},"provider_specific_header":[{"custom_llm_provider":"mistral, openai","extra_headers":{"x-scope":"first"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"last"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"wrong"}}]}"#.replace("STREAM", &stream.to_string());
     let mut request = posted("/v1/completions", &input);
-    for name in [
+    let forwarded = [
         "x-trace",
         "x-stainless-lang",
         "anthropic-beta",
         "x-scope",
         "x-extra",
-    ] {
-        request
-            .headers_mut()
-            .insert(name, "forwarded".parse().unwrap());
-    }
+    ]
+    .map(|name| {
+        (
+            HeaderName::from_static(name),
+            HeaderValue::from_static("forwarded"),
+        )
+    });
+    request.headers_mut().extend(forwarded);
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -584,27 +588,20 @@ async fn private_text_headers(
 
 fn check_private_request(raw: &str, body: &str) {
     let head = raw.to_ascii_lowercase();
-    for expected in [
-        "x-trace: forwarded",
-        "anthropic-beta: forwarded",
-        "x-extra: winner",
-        "x-session: session-123",
-        "cookie: credential-sentinel",
-    ] {
-        assert!(head.contains(expected), "{head}");
-    }
+    assert!(head.contains("x-trace: forwarded"));
+    assert!(head.contains("anthropic-beta: forwarded"));
+    assert!(head.contains("x-extra: winner"));
+    assert!(head.contains("x-session: session-123"));
+    assert!(head.contains("cookie: credential-sentinel"));
     assert!(!head.contains("x-stainless-lang: forwarded"));
     let scopes: Vec<_> = head
         .lines()
         .filter_map(|line| line.strip_prefix("x-scope: "))
         .collect();
     assert_eq!(scopes, ["last", "second"]);
-    for forbidden in [
-        "cookie",
-        "credential-sentinel",
-        "extra_headers",
-        "provider_specific_header",
-    ] {
-        assert!(!body.to_ascii_lowercase().contains(forbidden));
-    }
+    let json = body.to_ascii_lowercase();
+    assert!(!json.contains("cookie"));
+    assert!(!json.contains("credential-sentinel"));
+    assert!(!json.contains("extra_headers"));
+    assert!(!json.contains("provider_specific_header"));
 }
