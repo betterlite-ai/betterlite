@@ -12,4 +12,7 @@ deviations:
   - what: When a streaming callback raises on an A2A chunk, post_call_failure_hook gets an error rebuilt from the stream failure (an HTTP error with its status and detail, else the message), not the exception object the callback raised.
     why: The chunk hook and the failure hook of a shared generator run on separate hook objects, so the raised exception can't be carried from one to the other.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L535-L549
+  - what: An A2A send waits for the success hook before queuing the spend log, but guardrail edits made only to the request's metadata during that hook do not reach the log.
+    why: B8589 passes the request data to the hook and only the separate logging state to enqueue_deferred. The handler would need to pass the metadata edits through as well.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L865-L890
 kept_bugs: []

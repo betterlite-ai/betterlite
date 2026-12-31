@@ -17,6 +17,7 @@ use betterlite_a2a::agentcore_transform::{AgentCoreError, TransformError};
 use betterlite_a2a::completion_bridge::dispatch::BridgeError;
 use betterlite_a2a::send::error::{SendCallError, SendEntryError};
 use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatch as _};
+use betterlite_a2a::watsonx_credentials::token_cache::TokenStore as _;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -468,6 +469,36 @@ async fn agentcore_reads_the_bedrock_bearer_token_only_when_set(
         bearer.map(|secret| secret.expose_secret().to_owned()),
         configured.then(|| token.to_owned())
     );
+}
+
+#[rstest]
+#[case::default(None, Duration::from_secs(600))]
+#[case::configured(Some(1.5_f64), Duration::from_millis(1500))]
+#[tokio::test]
+async fn agentcore_uses_the_server_timeout_without_a_bearer(
+    #[case] seconds: Option<f64>,
+    #[case] expected: Duration,
+) {
+    let mut config = empty_config();
+    config.litellm_settings.request_timeout = seconds;
+    let runtime = a2a_runtime(&state_in(&config, BTreeMap::new())).unwrap();
+    assert!(runtime.providers.agentcore.configured_bearer.is_none());
+    assert_eq!(runtime.providers.agentcore.timeout, expected);
+}
+
+#[tokio::test]
+async fn watsonx_cache_evicts_the_oldest_unused_token_after_1024_entries() {
+    let runtime = a2a_runtime(&state_for(&empty_config())).unwrap();
+    let cache = &runtime.providers.tokens;
+    let expires = Duration::from_secs(60);
+    for index in 0_u16..1024_u16 {
+        cache.insert(index.to_string(), SecretString::from("token"), expires);
+    }
+    // Touch the first token so the next insertion should evict the second.
+    assert!(cache.lookup("0", Duration::ZERO).is_some());
+    cache.insert("extra".to_owned(), SecretString::from("token"), expires);
+    assert!(cache.lookup("1", Duration::ZERO).is_none());
+    assert!(cache.lookup("0", Duration::ZERO).is_some());
 }
 
 #[rstest]
