@@ -19,7 +19,8 @@ use tracing::Level;
 use super::super::{PassThroughRuntime, RuntimeInputs};
 use super::base;
 use crate::api::anthropic_messages_routes::tests::support::auth_config;
-use crate::app::pass_through;
+use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::app::start;
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::tests::{state_for, state_in};
 use crate::server::ServerError;
@@ -78,7 +79,7 @@ async fn runtime_stop_runs_the_queued_jobs_and_rejects_later_ones() {
 #[tokio::test(start_paused = true)]
 async fn runtime_stop_on_background_close_drains_messages_before_streams() {
     let server = state_for(&auth_config());
-    pass_through::start(&server).await.unwrap();
+    shared_runtime(&server).unwrap();
     let runtime = server.shared.pass_through_logging.get().unwrap();
     let tracker = server.shared.audit.tasks.lock().unwrap().clone();
     let ran = Arc::new(AtomicBool::new(false));
@@ -117,7 +118,7 @@ async fn startup_builds_the_runtime_or_names_the_bad_clear_queue(
         .into_iter()
         .collect();
     let server = state_in(&auth_config(), environment);
-    let started = pass_through::start(&server).await;
+    let started = start(&server).await;
     assert_eq!(server.shared.pass_through_logging.get().is_some(), starts);
     match started {
         Ok(()) => assert!(starts),

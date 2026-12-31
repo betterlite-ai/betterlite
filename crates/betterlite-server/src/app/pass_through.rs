@@ -4,7 +4,7 @@ pub mod ports;
 pub mod routes;
 pub mod sockets;
 
-use std::future::{Future, Ready, ready};
+use std::future::{Future, ready};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -26,13 +26,11 @@ use self::configured::{ConfiguredDispatch, configured_fallback};
 use self::routes::deps::PassThroughState;
 use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
-use self::routes::deps::runtime::shared_runtime;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::error_body::json_error;
 use crate::passthrough::route_registration::{PassThroughRoutes, SharedPassThroughRoutes};
 use crate::passthrough_route_factory::read_request_body;
-use crate::server::ServerError;
 use crate::state::ServerState;
 
 const CONFIGURED_INTAKE: Duration = Duration::from_secs(90);
@@ -146,11 +144,6 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     };
     let with_openai = openai_common::mount_public(router, &ps);
     langfuse::mount_public(with_openai, &ps)
-}
-
-// /v1/messages streams log through the shared runtime, so it exists before the first pass-through request
-pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
-    ready(shared_runtime(state).map(drop).map_err(ServerError::from))
 }
 
 pub(crate) fn configured_route(
