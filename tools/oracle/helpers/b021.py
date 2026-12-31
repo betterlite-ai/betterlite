@@ -1,12 +1,12 @@
 import asyncio
 import json
 from collections.abc import Sized
-from typing import Final, Literal, Protocol, TypedDict, overload
+from typing import Final, Literal, TypedDict, overload
 
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
-from litellm.types.router import PreRoutingHookResponse
+from litellm.types.router import PreRoutingStrategy
 from litellm.types.utils import ModelResponse
 from pydantic import JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
@@ -21,10 +21,8 @@ class Routed(TypedDict):
     messages: list[dict[str, JsonValue]] | None
 
 
-class Turn(TypedDict):
-    model: str
+class Turn(Routed):
     request_kwargs: dict[str, JsonValue]
-    messages: list[dict[str, JsonValue]] | None
     input: str | list[JsonValue] | None
 
 
@@ -58,17 +56,6 @@ class Recorded(TypedDict):
 class Trace(TypedDict):
     outcomes: list[Outcome]
     provider_requests: list[Recorded]
-
-
-class PreRoutingHook(Protocol):
-    async def async_pre_routing_hook(
-        self,
-        model: str,
-        request_kwargs: dict[str, object],  # ast-grep-ignore: no-loose-types
-        messages: list[dict[str, JsonValue]] | None,
-        input_value: str | list[JsonValue] | None,
-        /,
-    ) -> PreRoutingHookResponse | None: ...
 
 
 class RecordingRouter(Router):
@@ -121,9 +108,9 @@ class RecordingRouter(Router):
 
 
 async def attempt(
-    hook: PreRoutingHook, turn: Turn, request_kwargs: dict[str, JsonValue]
+    hook: PreRoutingStrategy, turn: Turn, request_kwargs: dict[str, JsonValue]
 ) -> Outcome:
-    kwargs: dict[str, object] = dict(request_kwargs)  # ast-grep-ignore: no-loose-types
+    kwargs = request_kwargs.copy()
     outcome = Outcome(
         model=None, messages_kept=None, status=200, code=None, headers={}, request_kwargs={}
     )
@@ -148,7 +135,7 @@ async def attempt(
     return outcome
 
 
-async def drive(hook: PreRoutingHook, case: Input) -> list[Outcome]:
+async def drive(hook: PreRoutingStrategy, case: Input) -> list[Outcome]:
     outcomes: list[Outcome] = []
     for index, turn in enumerate(case["turns"]):
         if case["mode"] == "concurrent" and index == 1:

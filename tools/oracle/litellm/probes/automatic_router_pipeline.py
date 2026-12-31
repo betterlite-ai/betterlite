@@ -1,12 +1,12 @@
 import asyncio
 import json
 from functools import partial
-from typing import Protocol, TypedDict
+from typing import TypedDict
 from unittest.mock import patch
 
 from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
-from litellm.types.router import PreRoutingHookResponse
+from litellm.types.router import PreRoutingStrategy
 from pydantic import JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from typing_extensions import override
@@ -29,13 +29,6 @@ class Routed(TypedDict):
     messages: list[dict[str, JsonValue]] | None
 
 
-class Hook(Protocol):
-    async def async_pre_routing_hook(
-        self, model: str, kwargs: dict[str, object], messages: list[dict[str, JsonValue]] | None,
-        value: str | list[JsonValue] | None, /,
-    ) -> PreRoutingHookResponse | None: ...
-
-
 class Output(Strict):
     model: str | None
     messages_kept: bool | None
@@ -56,9 +49,9 @@ class AutomaticRouterPipeline(Operation):
         with patch.object(router, "acompletion", partial(provider.answer, "acompletion")):
             return self.route(router)
 
-    def route(self, hook: Hook) -> Output:
+    def route(self, hook: PreRoutingStrategy) -> Output:
         turn = self.turn
-        kwargs: dict[str, object] = dict(turn.request_kwargs)
+        kwargs = turn.request_kwargs.copy()
         status = 200
         try:
             response = asyncio.run(hook.async_pre_routing_hook(turn.model, kwargs, turn.messages, turn.input))
