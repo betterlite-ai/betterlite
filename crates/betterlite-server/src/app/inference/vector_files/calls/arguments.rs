@@ -41,19 +41,19 @@ pub(super) fn parse(
     }
     if let Some(selected) = hint {
         fields.shift_remove(SELECTION);
-        fields.shift_remove("api_key");
         if let Some(model) = &selected.concrete_model {
+            fields.shift_remove("api_key");
+            fields.shift_remove("api_base");
             fields.insert("model".to_owned(), Json::Text(model.clone()));
         }
-        fields.shift_remove("api_base");
         if let Some(base) = &selected.base {
             fields.insert("api_base".to_owned(), Json::Text(base.clone()));
         }
     }
     let data = serde_json::to_value(fields).map_err(|error| plain_error(&error.to_string()))?;
     let mut input: Arguments = bind(&data)?;
-    if let Some(selected) = hint {
-        input.api_key.clone_from(&selected.key);
+    if let Some(key) = hint.and_then(|selected| selected.key.as_ref()) {
+        input.api_key = Some(key.clone());
     }
     Ok(input)
 }

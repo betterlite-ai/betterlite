@@ -16,8 +16,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use opentelemetry::{Context, context::FutureExt as _};
 use strum::VariantArray as _;
 
-use super::calls::destination::Destinations;
-use super::calls::{CheckedDestination, FileRoute, VectorFileCalls};
+use super::calls::{CheckedDestination, FileRoute, VectorFileCalls, destination};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -27,7 +26,6 @@ use crate::state::ServerState;
 // The table hands model-less calls directly to the executor. Check routed input before deployment merging.
 pub(crate) struct FileRouting {
     pub(crate) engine: Arc<dyn Engine>,
-    pub(crate) destinations: Destinations,
 }
 
 #[async_trait]
@@ -49,7 +47,7 @@ impl Engine for FileRouting {
         if request.call_type.parse::<FileRoute>().is_err() {
             return self.engine.routed(request, executor, blocking).await;
         }
-        let hint = self.destinations.resolve(&request.args)?;
+        let hint = destination::resolve(&request.args)?;
         if let Some(selected) = &hint {
             request.args.shift_remove("specific_deployment");
             request.args.shift_remove("api_key");

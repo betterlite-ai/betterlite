@@ -25,6 +25,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use opentelemetry::Context;
 use secrecy::SecretString;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -33,7 +34,6 @@ use uuid::Uuid;
 
 use self::arguments::{Arguments, Collection, Item, bind};
 use self::catalog::ModelHint;
-use self::destination::Destinations;
 use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
 use crate::credentials::registry::CredentialRegistry;
@@ -60,7 +60,7 @@ pub struct VectorFileCalls {
     clients: Clients,
     configs: FileConfigs,
     redactor: Arc<Redactor>,
-    destinations: Destinations,
+    stores: Arc<VectorStores>,
     credentials: Arc<CredentialRegistry>,
     timeout: f64,
     next_id: fn() -> Uuid,
@@ -91,7 +91,7 @@ impl VectorFileCalls {
                 env_api_key: settings.openai_api_key.clone(),
             },
             redactor: Arc::clone(&state.redactor),
-            destinations: Destinations::from(state.as_ref()),
+            stores: Arc::clone(&state.shared.vector_stores),
             credentials: Arc::clone(&state.shared.credentials),
             timeout: sections.routing_timeouts.global.seconds,
             next_id: state.executor.next_id,
@@ -125,7 +125,7 @@ impl VectorFileCalls {
         let hint = if let Some(checked) = context.get::<CheckedDestination>() {
             checked.0.as_ref()
         } else {
-            direct = self.destinations.resolve(args)?;
+            direct = destination::resolve(args)?;
             direct.as_ref()
         };
         arguments::parse(route, args, &self.credentials, hint)
@@ -170,7 +170,7 @@ impl VectorFileCalls {
     }
 
     fn registry(&self, args: &mut Arguments) -> Result<RequestMap, GenericError> {
-        let stores = &self.destinations.stores.stores;
+        let stores = &self.stores.stores;
         let live = stores.read().unwrap_or_else(PoisonError::into_inner);
         let Some(registry) = live.as_ref() else {
             return Ok(RequestMap::new());

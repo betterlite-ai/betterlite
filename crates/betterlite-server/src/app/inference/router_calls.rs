@@ -63,7 +63,6 @@ use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, att
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
-use crate::app::inference::vector_files::calls::destination::Destinations;
 use crate::app::inference::vector_files::executors::{FileRouting, vector_file_executors};
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
@@ -247,7 +246,6 @@ fn single_and_table(
     let types = Arc::get_mut(&mut table).ok_or(RouterCallsError::SharedTable)?;
     types.generic = Arc::new(FileRouting {
         engine: Arc::clone(&types.generic),
-        destinations: Destinations::from(state.as_ref()),
     });
     Ok((single, table))
 }

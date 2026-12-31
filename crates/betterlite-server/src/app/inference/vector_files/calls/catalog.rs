@@ -34,13 +34,16 @@ pub(crate) struct ModelHint {
     pub(super) key: Option<SecretString>,
 }
 
-#[derive(Default)]
-pub(super) struct Resolution(Mutex<Option<(String, ModelHint)>>);
+pub(super) struct Resolution {
+    pub(super) state: Arc<ServerState>,
+    pub(super) store_id: String,
+    pending: Mutex<Option<(String, ModelHint)>>,
+}
 
 impl Resolution {
     pub(super) fn take_applied(&self, token: &str) -> Option<ModelHint> {
         let (candidate, hint) = self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()?;
@@ -49,12 +52,20 @@ impl Resolution {
 }
 
 // Scope the entire file route, from its authorized catalog lookup through dispatch.
-pub async fn with_resolution<Work>(work: Work) -> Work::Output
+pub async fn with_resolution<Work>(
+    state: &Arc<ServerState>,
+    store_id: &str,
+    work: Work,
+) -> Work::Output
 where
     Work: Future,
 {
-    work.with_context(Context::current_with_value(Resolution::default()))
-        .await
+    let scope = Resolution {
+        state: Arc::clone(state),
+        store_id: store_id.to_owned(),
+        pending: Mutex::default(),
+    };
+    work.with_context(Context::current_with_value(scope)).await
 }
 
 impl FileCatalog {
@@ -108,7 +119,7 @@ impl CredentialSource for FileCatalog {
             };
             let token = (self.next_id)().to_string();
             fields.insert(SELECTION.to_owned(), Json::Text(token.clone()));
-            *scope.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, hint));
+            *scope.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, hint));
         }
         Ok(Some(fields))
     }

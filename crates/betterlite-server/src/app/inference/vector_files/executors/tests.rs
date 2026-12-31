@@ -605,7 +605,7 @@ async fn list_uses_configured_store_destination(#[case] table: bool) {
         store.address
     );
     let state = server(global.address, global.address, &extra);
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let args = store_overlay(&state, table);
         send_list(&state, args, table).await;
     })
@@ -661,7 +661,7 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let direct = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(deployed.address, direct.address, "");
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let args = hint_overlay(&state, "vs-group").await;
         assert!(args.contains_key("api_base"));
         assert_eq!(
@@ -690,7 +690,7 @@ async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
 async fn list_rejects_mismatched_hint_fields(#[case] field: &str, #[case] value: &str) {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(deployed.address, deployed.address, "");
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let mut args = hint_overlay(&state, "vs-group").await;
         args.insert(field.to_owned(), Json::Text(value.to_owned()));
         let calls = router_calls(&state).unwrap();
@@ -713,7 +713,7 @@ async fn store_destination_is_bound_to_the_requested_store() {
         store.address
     );
     let state = server(store.address, store.address, &extra);
-    let failure = with_resolution(async {
+    let failure = with_resolution(&state, "vs_a", async {
         let mut args = store_overlay(&state, true);
         args.insert("vector_store_id".to_owned(), Json::Text("vs_b".to_owned()));
         Box::pin(VectorFileCalls::new(&state).call(FileRoute::List, &args, None))
@@ -745,9 +745,8 @@ async fn first_configured_store_wins_without_a_live_registry() {
         .await
         .unwrap_err();
     assert_eq!(generic_failure(untrusted).status(), 400);
-    with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
-        .await
-        .unwrap();
+    let valid = Box::pin(sdk.call(FileRoute::List, &args, None));
+    with_resolution(&state, "vs_a", valid).await.unwrap();
     let sent = first.finish().unwrap();
     assert!(
         sent.head
@@ -758,9 +757,8 @@ async fn first_configured_store_wins_without_a_live_registry() {
         "api_base".to_owned(),
         Json::Text(format!("http://{}", later.address)),
     );
-    let error = with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
-        .await
-        .unwrap_err();
+    let invalid = Box::pin(sdk.call(FileRoute::List, &args, None));
+    let error = with_resolution(&state, "vs_a", invalid).await.unwrap_err();
     assert_eq!(generic_failure(error).status(), 400);
     assert!(matches!(later.finish(), Err(FixtureError::NoRequest)));
 }
@@ -788,7 +786,7 @@ router_settings: {{num_retries: 0}}"
 async fn shared_model_and_url_keep_the_authorized_group_key(#[case] table: bool) {
     let shared = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = paired_deployments(shared.address, shared.address, "permitted");
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let args = hint_overlay(&state, "permitted").await;
         send_list(&state, args, table).await;
     })
@@ -807,7 +805,7 @@ async fn deployment_hint_keeps_its_endpoint_and_key_inside_a_group() {
     let other = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let selected = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = paired_deployments(other.address, selected.address, "other");
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let args = hint_overlay(&state, "vs-chosen").await;
         send_list(&state, args, true).await;
     })
@@ -837,7 +835,7 @@ router_settings: {{num_retries: 0}}",
     );
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
-    with_resolution(async {
+    with_resolution(&state, "vs_a", async {
         let args = hint_overlay(&state, "openai/embedding").await;
         assert_eq!(args["model"], Json::Text("openai/embedding".to_owned()));
         send_list(&state, args, table).await;
@@ -856,14 +854,19 @@ router_settings: {{num_retries: 0}}",
 async fn copying_resolved_fields_cannot_authorize_another_request() {
     let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(deployed.address, deployed.address, "");
-    let args = with_resolution(hint_overlay(&state, "vs-group")).await;
+    let args = with_resolution(&state, "vs_a", hint_overlay(&state, "vs-group")).await;
     let sdk = VectorFileCalls::new(&state);
-    let failure = with_resolution(Box::pin(sdk.call(FileRoute::List, &args, None)))
-        .await
-        .unwrap_err();
+    let failure = with_resolution(
+        &state,
+        "vs_a",
+        Box::pin(sdk.call(FileRoute::List, &args, None)),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(generic_failure(failure).status(), 400);
     let calls = router_calls(&state).unwrap();
-    let Err(error) = with_resolution(calls.call_types.call(LIST, args)).await else {
+    let Err(error) = with_resolution(&state, "vs_a", calls.call_types.call(LIST, args)).await
+    else {
         panic!("caller-supplied fields acquired a deployment credential");
     };
     assert_eq!(generic_failure(error).status(), 400);
