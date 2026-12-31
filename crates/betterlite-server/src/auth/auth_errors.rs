@@ -21,6 +21,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
+use super::auth_model_patterns::ModelAccessRejection::Denied;
 use super::extract_key;
 use crate::auth::failures::StageFailure;
 use crate::auth::stage_request::StageRequest;
@@ -224,6 +225,7 @@ pub(crate) fn raised_exception(failure: &StageFailure) -> Option<ProxyException>
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
+        StageFailure::ModelAccess(rejection) if let Denied(error) = rejection.as_ref() => Some(error.as_proxy_exception().clone()),
         StageFailure::ModelAccess(_) | StageFailure::AuthAdmission(_) | StageFailure::Unhandled => None,
     }
 }
