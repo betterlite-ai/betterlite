@@ -31,9 +31,17 @@ Edits compare the deployment name, group, retry and fallback counts, plus
 `llm_provider-x-litellm-response-cost` and both names for the remaining
 request count. The starry night edit reports 0.0387243 from usage even
 when the upstream header says 0.25. Omitting the usage cost makes both
-cost headers read 0.25. Each scenario ends with one image and no upstream
-price. The gateway then uses the selected deployment's
-`litellm_params.output_cost_per_image` rate of 0.16.
+cost headers read 0.25. Both image routes also receive a single image
+without an upstream price. The gateway uses the selected deployment's rate of 0.16 per
+image or 0.000001 per pixel. OpenRouter maps the requested 512x512
+size into `image_config`, so the calculator uses its default 1024x1024
+dimensions and charges 1.048576.
+
+The edit defaults also supply `X-Source` in `headers` and `X-View` in
+`extra_headers`. Both maps set `X-Title`, and the latter wins. The final
+edit gets a 503 from the primary deployment and succeeds through the
+pixel-priced fallback. The response should show zero retries and one
+fallback.
 
 Only the local creation timestamp and the wording of error messages are
 excluded from body comparisons.
