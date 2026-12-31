@@ -6,7 +6,9 @@ use crate::engine::hub::{HubDownloader, HubError};
 use crate::engine::huggingface::HuggingFaceEngine;
 use crate::engine::limits::{BuildJob, CountingService};
 use crate::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -51,7 +53,9 @@ type CustomKey = (String, String, Option<String>);
 pub struct Selector {
     fetcher: Arc<TiktokenFetcher>,
     hub: Arc<HubDownloader>,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
+    // litellm.anthropic_models and cohere_models: add_known_models grows them with each map and never drops a model
+    known: CatalogDerived<ProviderModelSets>,
     counter: Arc<CountingService>,
     disable_hf_tokenizer_download: bool,
     kinds: Mutex<BTreeMap<Kind, Engine>>,
@@ -63,7 +67,7 @@ impl Selector {
     pub fn new(
         fetcher: Arc<TiktokenFetcher>,
         hub: Arc<HubDownloader>,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         counter: Arc<CountingService>,
         disable_hf_tokenizer_download: bool,
     ) -> Self {
@@ -71,7 +75,8 @@ impl Selector {
         Self {
             fetcher,
             hub,
-            catalog,
+            model_cost,
+            known: CatalogDerived::default(),
             counter,
             disable_hf_tokenizer_download,
             kinds: Mutex::new(BTreeMap::new()),
@@ -192,10 +197,22 @@ impl Selector {
         self.build_huggingface(bytes).await
     }
     fn kind(&self, model: &str) -> Option<Kind> {
-        if self.provider_is(model, "cohere") && model.contains("command-r") {
+        let snapshot = self.model_cost.load();
+        let known = self.known.get(&snapshot, |loaded, previous| {
+            let mut sets = previous.cloned().unwrap_or_default();
+            sets.add_known_models(&loaded.catalog);
+            sets
+        });
+        let listed = |set: ProviderModelSet| {
+            known
+                .sets
+                .get(&set)
+                .is_some_and(|models| models.contains(model))
+        };
+        if listed(ProviderModelSet::Cohere) && model.contains("command-r") {
             return Some(Kind::Cohere);
         }
-        if self.provider_is(model, "anthropic") && !model.contains("claude-3") {
+        if listed(ProviderModelSet::Anthropic) && !model.contains("claude-3") {
             return Some(Kind::Anthropic);
         }
         let lowered = model.to_lowercase();
@@ -206,12 +223,6 @@ impl Selector {
             return Some(Kind::Llama3);
         }
         None
-    }
-    fn provider_is(&self, model: &str, provider: &str) -> bool {
-        self.catalog
-            .entries
-            .get(model)
-            .is_some_and(|entry| entry.fields.provider_projection().litellm_provider == provider)
     }
 }
 fn tokenizer_job(encoding: Encoding, data: Vec<u8>) -> BuildJob {

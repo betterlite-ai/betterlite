@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::huggingface_hub::Settings as HubSettings;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -43,15 +44,23 @@ fn tokenizer_reply(request: &Request) -> Reply {
     }
 }
 
-fn selector(settings: &HubSettings, disable: bool) -> Selector {
+fn snapshot() -> Arc<CatalogSnapshot> {
+    let catalog = Arc::new(ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Reject).unwrap());
+    Arc::new(CatalogSnapshot::from(catalog))
+}
+
+fn store_selector(settings: &HubSettings, store: Arc<CatalogStore>, disable: bool) -> Selector {
     let hub = Arc::new(HubDownloader::new(
         Arc::new(settings.clone()),
         resolver(settings),
         system_clock(),
     ));
     let fetcher = Arc::new(TiktokenFetcher::new(client(), None, counter()));
-    let catalog = Arc::new(ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Reject).unwrap());
-    Selector::new(fetcher, hub, catalog, counter(), disable)
+    Selector::new(fetcher, hub, store, counter(), disable)
+}
+
+fn selector(settings: &HubSettings, disable: bool) -> Selector {
+    store_selector(settings, Arc::new(CatalogStore::from(snapshot())), disable)
 }
 
 #[rstest]
@@ -197,4 +206,22 @@ async fn default_encoding_is_the_bundled_cl100k() {
         .unwrap();
     assert!(matches!(selected, Engine::Tiktoken(_)));
     assert_eq!(selected.encode("hello world").unwrap(), [15339, 1917]);
+}
+
+#[tokio::test]
+async fn selector_follows_a_swapped_cost_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings("http://127.0.0.1:1", directory.path());
+    let store = Arc::new(CatalogStore::default());
+    let selector = store_selector(&settings, Arc::clone(&store), false);
+    let unlisted = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(unlisted.1, TokenizerType::OpenAi);
+    store.store(snapshot());
+    let listed = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(listed.1, TokenizerType::HuggingFace);
+    assert_eq!(listed.0.encode("hello world").unwrap(), [9381, 2253]);
+    // add_known_models never drops a model, so a map without it keeps the Anthropic tokenizer
+    store.store(Arc::default());
+    let dropped = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(dropped.1, TokenizerType::HuggingFace);
 }

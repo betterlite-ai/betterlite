@@ -13,7 +13,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::source::CatalogStore;
 
 use tokio::time::Instant;
 
@@ -50,8 +50,8 @@ pub(crate) fn client() -> Arc<ProxiedClient> {
     Arc::new(ProxiedClient::outbound(&policy).unwrap())
 }
 
-pub(crate) fn catalog() -> Arc<ModelCatalog> {
-    BundledCatalog::default().get()
+pub(crate) fn store() -> Arc<CatalogStore> {
+    Arc::new(CatalogStore::bundled())
 }
 
 pub(crate) fn service(settings: Settings) -> Arc<CountingService> {
@@ -157,26 +157,26 @@ fn downloader(hub: &HubSettings) -> Arc<HubDownloader> {
 
 pub(crate) fn selector(hub: &HubSettings, settings: Settings) -> Selector {
     let (fetcher, service) = parts(settings);
-    Selector::new(fetcher, downloader(hub), catalog(), service, false)
+    Selector::new(fetcher, downloader(hub), store(), service, false)
 }
 
 pub(crate) fn counter(settings: Settings, directory: &Path) -> Counter {
-    counter_with_catalog(settings, directory, catalog())
+    counter_with_store(settings, directory, store())
 }
 
-pub(crate) fn counter_with_catalog(
+pub(crate) fn counter_with_store(
     settings: Settings,
     directory: &Path,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
 ) -> Counter {
     let hub = hub_settings("http://127.0.0.1:1", directory);
     let (fetcher, service) = parts(settings);
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader(&hub),
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, settings)
+    Counter::new(selector, service, model_cost, settings)
 }

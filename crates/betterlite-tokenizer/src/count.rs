@@ -11,6 +11,7 @@ pub mod wire;
 use std::sync::Arc;
 
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 
 use crate::engine::limits::CountingService;
 use crate::engine::selection::Selector;
@@ -24,7 +25,7 @@ use text::{Counted, Texter};
 pub struct Counter {
     selector: Arc<Selector>,
     service: Arc<CountingService>,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     settings: Settings,
 }
 
@@ -33,13 +34,13 @@ impl Counter {
     pub const fn new(
         selector: Arc<Selector>,
         service: Arc<CountingService>,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         settings: Settings,
     ) -> Self {
         Self {
             selector,
             service,
-            catalog,
+            model_cost,
             settings,
         }
     }
@@ -51,10 +52,13 @@ impl Counter {
         if request.text.is_some() && request.messages.is_some() {
             return Err(CountError::TextAndMessages);
         }
+        // one snapshot for the whole count, so the message accounting and the encoding read the same map
+        let snapshot = self.model_cost.load();
+        let catalog = snapshot.catalog.as_ref();
         match request.text {
-            Some(text) => self.count_text(request, text).await,
+            Some(text) => self.count_text(request, text, catalog).await,
             None => match request.messages {
-                Some(messages) => self.count_message_tokens(request, messages).await,
+                Some(messages) => self.count_message_tokens(request, messages, catalog).await,
                 None => Err(CountError::MissingInput),
             },
         }
@@ -64,11 +68,12 @@ impl Counter {
         &self,
         request: &TokenRequest<'_>,
         text: &TextInput,
+        catalog: &ModelCatalog,
     ) -> Result<usize, CountError> {
         if request.tools.is_some_and(|tools| !tools.is_empty()) || request.tool_choice.is_some() {
             return Err(CountError::ToolsWithText);
         }
-        let counted = self.counted(request).await?;
+        let counted = self.counted(request, catalog).await?;
         let texter = Texter {
             counter: self.service.as_ref(),
             counted: &counted,
@@ -81,14 +86,15 @@ impl Counter {
         &self,
         request: &TokenRequest<'_>,
         messages: &[request::Message],
+        catalog: &ModelCatalog,
     ) -> Result<usize, CountError> {
-        let counted = self.counted(request).await?;
+        let counted = self.counted(request, catalog).await?;
         let texter = Texter {
             counter: self.service.as_ref(),
             counted: &counted,
             max_exact_chars: self.settings.max_exact_chars,
         };
-        let params = messages::message_params(request.model, &self.catalog);
+        let params = messages::message_params(request.model, catalog);
         let mut total = messages::count_messages(&texter, params, messages).await?;
         if request.count_response_tokens == Some(false) {
             let includes_system = messages.iter().any(|message| message.role == "system");
@@ -100,7 +106,11 @@ impl Counter {
         Ok(total)
     }
 
-    async fn counted(&self, request: &TokenRequest<'_>) -> Result<Counted, CountError> {
+    async fn counted(
+        &self,
+        request: &TokenRequest<'_>,
+        catalog: &ModelCatalog,
+    ) -> Result<Counted, CountError> {
         let selected = if let Some(tokenizer) = request.custom_tokenizer {
             tokenizer.clone()
         } else {
@@ -110,7 +120,7 @@ impl Counter {
         match selected {
             // an openai handle carries no encoding: LiteLLM re-derives it from the model name
             SelectedTokenizer::OpenAi => {
-                let encoding = openai_tokenizer_encoding_name(request.model, &self.catalog);
+                let encoding = openai_tokenizer_encoding_name(request.model, catalog);
                 Ok(Counted {
                     engine: self.selector.encoding(encoding).await?,
                     chunks: Some(self.settings.chunk_chars),

@@ -5,7 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use tokio::time::Instant;
 
 use crate::count::Counter;
@@ -24,7 +24,7 @@ const TOKEN_COUNT_CONCURRENCY: usize = 4;
 pub fn runtime_counter(
     config: &Config,
     client: &Arc<ProxiedClient>,
-    catalog: &Arc<ModelCatalog>,
+    model_cost: &Arc<CatalogStore>,
 ) -> Result<Counter, CountError> {
     let settings = CountSettings::from_config(&config.sections.token_counting);
     let limits = settings.encode_limits()?;
@@ -42,14 +42,14 @@ pub fn runtime_counter(
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         hub_downloader(config, client),
-        Arc::clone(catalog),
+        Arc::clone(model_cost),
         Arc::clone(&service),
         false,
     ));
     Ok(Counter::new(
         selector,
         service,
-        Arc::clone(catalog),
+        Arc::clone(model_cost),
         settings,
     ))
 }

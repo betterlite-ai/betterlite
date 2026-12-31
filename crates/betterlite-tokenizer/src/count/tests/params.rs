@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 
 use crate::count::messages::message_params;
 use crate::count::settings::Settings;
@@ -38,9 +39,42 @@ fn every_other_model_uses_three_and_one() {
 #[tokio::test]
 async fn legacy_accounting_counts_a_named_message() {
     let directory = tempfile::tempdir().unwrap();
-    let catalog = Arc::new(ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap());
-    let counter = support::counter_with_catalog(Settings::default(), directory.path(), catalog);
-    let request = r#"{"model":"gpt-3.5-turbo-0301","messages":[{"role":"user","content":"hello world","name":"bob"}]}"#;
+    let counter =
+        support::counter_with_store(Settings::default(), directory.path(), legacy_store());
     // 4 per message + role(1) + content(2) + name(1) - 1 for the name + 3 reply priming
-    assert_eq!(support::count_request(&counter, request).await.unwrap(), 10);
+    assert_eq!(
+        support::count_request(&counter, NAMED_REQUEST)
+            .await
+            .unwrap(),
+        10
+    );
+}
+
+const NAMED_REQUEST: &str = r#"{"model":"gpt-3.5-turbo-0301","messages":[{"role":"user","content":"hello world","name":"bob"}]}"#;
+
+fn legacy_store() -> Arc<CatalogStore> {
+    let catalog = Arc::new(ModelCatalog::parse(CATALOG, UnknownFields::Reject).unwrap());
+    Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog))))
+}
+
+#[tokio::test]
+async fn counter_follows_a_swapped_cost_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::default());
+    let counter =
+        support::counter_with_store(Settings::default(), directory.path(), Arc::clone(&store));
+    // 3 per message + role(1) + content(2) + name(1) + 1 for the name + 3 reply priming
+    assert_eq!(
+        support::count_request(&counter, NAMED_REQUEST)
+            .await
+            .unwrap(),
+        11
+    );
+    store.store(legacy_store().load());
+    assert_eq!(
+        support::count_request(&counter, NAMED_REQUEST)
+            .await
+            .unwrap(),
+        10
+    );
 }
