@@ -61,6 +61,7 @@ use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
+use crate::app::inference::vector_files::executors::vector_file_executors;
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::CacheEmbedding;
@@ -125,6 +126,7 @@ pub(crate) fn calls_over(
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
+    executors.extend(vector_file_executors(state)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
 

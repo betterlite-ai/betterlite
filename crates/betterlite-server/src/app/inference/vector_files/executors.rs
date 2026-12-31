@@ -1,0 +1,83 @@
+mod tests;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use opentelemetry::Context;
+use strum::VariantArray as _;
+
+use super::calls::{FileRoute, VectorFileCalls, text};
+use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_calls::CallExecutors;
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::state::ServerState;
+
+struct Executor {
+    route: FileRoute,
+    calls: Arc<VectorFileCalls>,
+    metadata: Arc<AttemptMetadata>,
+    clock: Arc<dyn WrapperClock>,
+}
+
+pub(crate) fn vector_file_executors(
+    state: &Arc<ServerState>,
+) -> Result<CallExecutors, RouterCallsError> {
+    let calls = Arc::new(VectorFileCalls::new(state));
+    let metadata = Arc::new(router_metadata(state)?);
+    let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
+        start: Instant::now(),
+    });
+    Ok(FileRoute::VARIANTS
+        .iter()
+        .map(|&route| {
+            let executor: Arc<dyn GenericCallExecutor> = Arc::new(Executor {
+                route,
+                calls: Arc::clone(&calls),
+                metadata: Arc::clone(&metadata),
+                clock: Arc::clone(&clock),
+            });
+            (<&str>::from(route).to_owned(), executor)
+        })
+        .collect())
+}
+
+#[async_trait]
+impl GenericCallExecutor for Executor {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let start = self.clock.now();
+        let context = Context::current();
+        let logging = request.logging.as_ref().or_else(|| {
+            context
+                .get::<AttemptScope>()
+                .and_then(|scope| scope.logging.as_ref())
+        });
+        let mut body = Box::pin(self.calls.call(self.route, &request.args, logging)).await?;
+        if let Json::Object(fields) = &mut body {
+            fields
+                .entry("_hidden_params".to_owned())
+                .or_insert(Json::Null);
+        }
+        let update = MetadataUpdate {
+            logging,
+            call_type: &request.call_type,
+            model: text(&request.args, "model"),
+            request: &request.args,
+            times: CallTimes {
+                start,
+                end: self.clock.now(),
+            },
+            answer: None,
+        };
+        update_answer(self.metadata.as_ref(), &mut body, update).await;
+        Ok(GenericOutcome::Json(body))
+    }
+}
