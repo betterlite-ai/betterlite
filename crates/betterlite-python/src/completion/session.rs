@@ -30,15 +30,16 @@ use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
-use betterlite_sdk::completion_call::error::into_call_error;
+use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
 use betterlite_sdk::completion_call::probe::CompletionProbe;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_sdk::completion_call::tokens::{
     TokenCountRequest, TokenCountResponse, count_tokens,
 };
-use betterlite_sdk::completion_request::args::CompletionSettings;
-use betterlite_sdk::completion_request::ports::ProviderLookup;
+use betterlite_sdk::completion_request::args::{CompletionArgs, CompletionSettings};
+use betterlite_sdk::completion_request::ports::{ProviderLookup, RetainedPricing};
+use betterlite_sdk::completion_request::prepare_completion;
 use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -80,6 +81,7 @@ pub(crate) struct SessionCore {
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
     sleeper: TokioSleeper,
+    pub(crate) pricing: Arc<RetainedPricing>,
     medium_thinking_budget: u32,
     pub(crate) mcp: ChatMcpRunner,
 }
@@ -119,6 +121,7 @@ impl SessionCore {
             ids: Arc::new(SystemIds),
             clock: Arc::new(SystemClock::new()),
             sleeper: TokioSleeper,
+            pricing: Arc::default(),
             medium_thinking_budget: wire
                 .medium_thinking_budget
                 .unwrap_or(DEFAULT_MEDIUM_THINKING_BUDGET),
@@ -161,6 +164,7 @@ impl SessionCore {
             bridge: targets::bridge(&self.facts),
             mcp: &self.mcp,
             sleeper: &self.sleeper,
+            pricing: self.pricing.as_ref(),
         }
     }
     fn target<'scope>(
@@ -203,6 +207,23 @@ impl SessionCore {
             target.call(wire.arguments, None).await
         };
         outcome_parts(outcome?).map_err(|error| CallError::from(plain_error(&error.to_string())))
+    }
+    // completion() registers a call's prices before mock_completion raises, so a mock raised in Python prepares first
+    pub(crate) async fn register_prices(&self, wire: CallWire) -> Result<(), CallError> {
+        let settings = wire.settings.into_settings(self.medium_thinking_budget);
+        let scope = self.scope(global_credentials(&settings));
+        let target = self.target(&scope, settings, Vec::new())?;
+        let mapped = |error: CompletionCallError, model: &str| {
+            into_call_error(&error, model, "", &target.redactor)
+        };
+        let encoded = serde_json::to_value(&wire.arguments);
+        let args: CompletionArgs = encoded
+            .and_then(serde_json::from_value)
+            .map_err(|error| mapped(CompletionCallError::from(error), ""))?;
+        let model = args.model.clone().unwrap_or_default();
+        let prepared = prepare_completion(&args, &target.settings, &target.ports).await;
+        prepared.map_err(|error| mapped(CompletionCallError::from(error), &model))?;
+        Ok(())
     }
     pub(crate) async fn count(&self, call: TokenCall) -> Result<TokenCountResponse, CallError> {
         let metadata = SessionMetadata {

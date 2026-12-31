@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,9 +10,9 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
@@ -23,7 +23,7 @@ use betterlite_core::api::video_remix_list_transport::{
     records as remix,
 };
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::video_status_transport::{
     config::{VideoErrorClasses, VideoStatusConfig},
@@ -46,43 +46,45 @@ use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provi
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_secret_managers::custom_interface::{
-    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-};
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
-use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::creation::{Creator, Creators, HostedVllm};
 use super::queue::Eden;
-use super::{
-    bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
-};
-use crate::app::inference::pre_call::pre_call_step;
+use super::{caller, openai::Failure, sdk::NoBlockingClient, services};
+use crate::api::video_content_remix_routes::tests::captured;
+use crate::app::inference::video_runtime::VideoRuntime;
+use crate::app::inference::video_runtime::tests::{record_secret_reads, video_router};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{router, state_for, state_in};
 use crate::state::ServerState;
+use betterlite_http_fixture::error::FixtureError;
 
-fn configured(name: &str) -> Arc<ServerState> {
+fn team_config(name: &str, base: &str) -> Config {
     let source = format!(
-        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: https://deployment.test, timeout: 120}}\n    model_info: {{id: fixed}}\n"
+        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}', timeout: 120}}\n    model_info: {{id: fixed}}\n"
     );
-    let config = ConfigLoader {
+    ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(&source)
-    .unwrap();
-    let state = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    .unwrap()
+}
+
+fn configured(name: &str) -> Arc<ServerState> {
+    let config = team_config(name, "https://deployment.test");
+    let server = state_for(&config);
+    install_team(&server, &config);
+    server
+}
+
+fn install_team(state: &ServerState, config: &Config) {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     let info = &mut parts.entries.first_mut().unwrap().model_info;
     info.insert("team_id".to_owned(), Json::Text("studio".to_owned()));
     info.insert(
@@ -95,56 +97,18 @@ fn configured(name: &str) -> Arc<ServerState> {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
-    state
-}
-
-#[derive(Default)]
-struct FlagReads(Mutex<Vec<String>>);
-
-impl CustomSecretManager for FlagReads {
-    fn secret_manager_name(&self) -> &'static str {
-        "flag-reads"
-    }
-
-    fn async_read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-        optional_params: Option<&'borrowed CustomParams>,
-    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
-    }
-
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        _optional_params: Option<&CustomParams>,
-    ) -> Result<Option<SecretString>, CustomSecretError> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        Ok(match secret_name {
-            PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
-            _ => None,
-        })
-    }
 }
 
 #[test]
 fn installed_router_reads_no_secrets() {
     let state = configured("cinema");
-    let recorder = Arc::new(FlagReads::default());
-    let manager = Arc::clone(&recorder);
-    *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Custom(manager),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::Custom),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-        writer: None,
-    }));
-    let _routes = services(&state);
+    let runtime = VideoRuntime::build(&state).unwrap().unwrap();
+    let recorder = record_secret_reads(&state);
+    let routes = services(&state, &Ok(Some(runtime)));
+    assert_eq!(
+        (routes.resolve)("fixed").unwrap().as_deref(),
+        Some("cinema")
+    );
     let reads = recorder.0.lock().unwrap();
     assert!(reads.is_empty(), "services read secrets: {reads:?}");
 }
@@ -152,6 +116,12 @@ fn installed_router_reads_no_secrets() {
 async fn job(name: &str) -> VideoContentRequest {
     let server = configured(name);
     let identity = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    bound_job(&server, &identity).await
+}
+
+async fn bound_job(server: &Arc<ServerState>, identity: &UserAPIKeyAuth) -> VideoContentRequest {
+    let runtime = VideoRuntime::build(server).unwrap().unwrap();
+    let routes = services(server, &Ok(Some(runtime)));
     let (parts, _) = Request::builder()
         .uri("/videos/video_123/content")
         .body(Body::empty())
@@ -162,20 +132,14 @@ async fn job(name: &str) -> VideoContentRequest {
     let input = PreCallInput {
         data,
         request: &parts,
-        key: &identity,
+        key: identity,
         route_type: RouteType::VideoContent,
         model: None,
         version: None,
         skip_guardrails: false,
     };
-    let output = pre_call_step(&server).pre_call(input).await.unwrap();
-    bind(
-        &server,
-        &caller(&server).unwrap(),
-        server.shared.router.get(),
-        output,
-        &identity,
-    )
+    let output = routes.step.pre_call(input).await.unwrap();
+    (routes.bind)(output, identity).unwrap()
 }
 
 #[tokio::test]
@@ -209,34 +173,98 @@ fn args(specific_deployment: bool) -> VideoCallArgs {
     }
 }
 
+#[rstest]
+#[case::owner(r#"{"team_id":"studio"}"#, "public", true)]
+#[case::admin(r#"{"user_role":"proxy_admin"}"#, "public", true)]
+#[case::unscoped("{}", "public", false)]
+#[case::other(r#"{"team_id":"other"}"#, "public", false)]
+#[case::group(r#"{"team_id":"other"}"#, "cinema", false)]
+#[case::specific("{}", "openai/sora-2", false)]
+#[case::id("{}", "fixed", false)]
+#[case::foreign_id(r#"{"team_id":"other"}"#, "fixed", false)]
+#[case::owner_id(r#"{"team_id":"studio"}"#, "fixed", true)]
 #[tokio::test]
-async fn deployment_team_boundary() {
-    let calls = job("cinema").await.router.unwrap();
-    let selected = calls.avideo_content("openai/sora-2", args(true)).await;
-    assert!(matches!(selected, Err(VideoRouterError::NotFound(_))));
-    let by_id = calls.avideo_remix("fixed", args(false)).await;
-    assert!(matches!(by_id, Err(VideoRouterError::NotFound(_))));
+async fn deployment_team_boundary(#[case] team: &str, #[case] model: &str, #[case] allowed: bool) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "video/mp4")], "clip"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = team_config("cinema", &format!("http://{}", upstream.address));
+    let server = state_for(&config);
+    install_team(&server, &config);
+    let fields = serde_json::from_str(team).unwrap();
+    let identity = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let request = bound_job(&server, &identity).await;
+    let calls = request.router.unwrap();
+    let input = VideoCallArgs {
+        fields: request.fields,
+        ..args(model == "openai/sora-2")
+    };
+    let result = calls.avideo_content(model, input).await;
+    if allowed {
+        assert_eq!(result.unwrap(), VideoReply::Bytes(b"clip".to_vec()));
+        let sent = captured(upstream).await.unwrap();
+        assert_eq!(sent.line, "GET /videos/video_123/content HTTP/1.1");
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("authorization: bearer deployed")
+        );
+    } else {
+        let _denied = result.unwrap_err();
+        assert!(matches!(
+            captured(upstream).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
 }
 
+#[rstest]
+#[case::admin(r#"{"user_role":"proxy_admin"}"#, "global")]
+#[case::owner(r#"{"team_id":"studio"}"#, "deployed")]
 #[tokio::test]
-async fn null_base_selects_default() {
+async fn shared_public_name(#[case] key: &str, #[case] expected: &str) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "video/mp4")], "clip"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut config = team_config("cinema", &format!("http://{}", upstream.address));
+    let mut global = config.model_list.first().unwrap().clone();
+    global.model_name = "public".to_owned();
+    global.model_info.id = Some("shared".to_owned());
+    global.litellm_params.api_key = Some(SecretString::from("global"));
+    config.model_list.push(global);
+    let server = state_for(&config);
+    install_team(&server, &config);
+    let fields = serde_json::from_str(key).unwrap();
+    let identity = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let request = bound_job(&server, &identity).await;
+    let input = VideoCallArgs {
+        fields: request.fields,
+        ..args(false)
+    };
+    let reply_body = request
+        .router
+        .unwrap()
+        .avideo_content("public", input)
+        .await
+        .unwrap();
+    assert_eq!(reply_body, VideoReply::Bytes(b"clip".to_vec()));
+    let wire = captured(upstream).await.unwrap();
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {expected}"))
+    );
+}
+
+#[test]
+fn null_base_selects_default() {
     let server = configured("cinema");
     let runtime = caller(&server).unwrap();
-    let calls = DeploymentCalls {
-        router: server.shared.router.get().unwrap(),
-        direct: job("cinema").await.direct,
-        team: Some("studio".to_owned()),
-    };
-    let mut request = args(false);
-    request.fields = serde_json::from_str(
-        r#"{"model":"public","custom_llm_provider":"other","api_key":"sk-client","api_base":null,"timeout":5}"#,
-    ).unwrap();
-    let fields = calls
-        .fields(VideoCallKind::Remix, "public", request)
-        .unwrap();
-    assert_eq!(fields.get("model").unwrap(), "openai/sora-2");
-    assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
-    assert_eq!(fields.get("timeout").unwrap(), &JsonValue::from(5_u64));
+    let fields = serde_json::from_str(r#"{"api_key":"sk-client","api_base":null}"#).unwrap();
     assert_default_destination(&runtime.providers, &fields);
 }
 
@@ -292,7 +320,7 @@ async fn async_only_provider() {
 }
 
 #[tokio::test]
-async fn logging_taken_after_decode() {
+async fn logging_survives_decode_and_provider_errors() {
     let direct = job("cinema").await.direct;
     let mut fields = VideoOptions::new();
     fields.insert("video_id".to_owned(), JsonValue::from("video_123"));
@@ -302,23 +330,8 @@ async fn logging_taken_after_decode() {
     let unsupported = direct.content(fields.clone()).await.unwrap_err();
     assert!(unsupported.to_string().contains("unknown"));
     fields.insert("prompt".to_owned(), JsonValue::from("change"));
-    let duplicate = direct.remix(fields).await.unwrap_err();
-    assert!(duplicate.to_string().contains("already dispatched"));
-}
-
-#[tokio::test]
-async fn unsupported_router_operations() {
-    let calls = job("cinema").await.router.unwrap();
-    let check = |result: Result<VideoReply, VideoRouterError>| {
-        assert!(matches!(result, Err(VideoRouterError::NotFound(_))));
-    };
-    check(calls.avideo_generation("m", args(false)).await);
-    check(calls.avideo_list("m", args(false)).await);
-    check(calls.avideo_status("m", args(false)).await);
-    check(calls.avideo_create_character("m", args(false)).await);
-    check(calls.avideo_get_character("m", args(false)).await);
-    check(calls.avideo_edit("m", args(false)).await);
-    check(calls.avideo_extension("m", args(false)).await);
+    let retried = direct.remix(fields).await.unwrap_err();
+    assert!(retried.to_string().contains("unknown"));
 }
 
 #[tokio::test]
@@ -729,7 +742,7 @@ async fn eden_video_requires_key(#[case] read: EdenRead) {
     }
     .load("general_settings: {master_key: sk-test}\nenvironment_variables: {EDENAI_API_BASE: 'http://127.0.0.1:1/v3'}")
     .unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
+    let app = eden_app(state_for(&config));
     let response = app.oneshot(eden_video_request(read)).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
@@ -749,13 +762,11 @@ async fn eden_video_exchange(read: EdenRead, missing: bool) -> Response {
     let app = eden_video_router(&format!("http://{}/v3", upstream.address));
     let request = eden_video_request(read);
     let response = app.oneshot(request).await.unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || upstream.finish());
-    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let sent = captured(upstream).await.unwrap();
     let target = sent.line.split_whitespace().nth(1).unwrap();
     assert_eq!(target.split('?').next().unwrap(), read.upstream());
-    let headers = sent.head.to_ascii_lowercase();
-    assert!(headers.contains("authorization: bearer eden-key\r\n"));
+    let sent_headers = sent.head.to_ascii_lowercase();
+    assert!(sent_headers.contains("authorization: bearer eden-key\r\n"));
     response
 }
 
@@ -790,7 +801,12 @@ fn eden_video_router(base: &str) -> Router {
     }
     .load(&source)
     .unwrap();
-    router(state_for(&config), Router::new(), Router::new())
+    eden_app(state_for(&config))
+}
+
+fn eden_app(state: Arc<ServerState>) -> Router {
+    assert!(state.shared.router.install(video_router(&state.config)));
+    router(state, Router::new(), Router::new())
 }
 
 #[rstest]
@@ -856,19 +872,9 @@ async fn eden_media_generation(
     let server = serve(reply(status, &headers, provider_body), Duration::ZERO).unwrap();
     let app = eden_media_router(model, &format!("http://{}/v3", server.address));
     let body = format!(r#"{{"model":"media","prompt":"lake","{option}":{value}}}"#);
-    let response = app
-        .oneshot(
-            Request::post(format!("/v1{endpoint}"))
-                .header("authorization", "Bearer sk-test")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || server.finish());
-    let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let request = eden_post(&format!("/v1{endpoint}"), body);
+    let response = app.oneshot(request).await.unwrap();
+    let wire = captured(server).await.unwrap();
     assert_eden_generation_wire(&wire, endpoint, model, option, value);
     assert_eq!(response.status(), expected);
     if expected == StatusCode::OK {
@@ -895,6 +901,14 @@ fn assert_eden_generation_wire(
     assert_eq!(sent.get(option), Some(&expected));
 }
 
+fn eden_post(path: &str, body: String) -> Request<Body> {
+    Request::post(path)
+        .header("authorization", "Bearer sk-test")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
 fn eden_media_router(model: &str, base: &str) -> Router {
     let source = format!(
         "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: sk-eden-test}}\nmodel_list:\n  - model_name: media\n    litellm_params: {{model: edenai/{model}, api_key: sk-eden-test}}\n",
@@ -909,8 +923,7 @@ fn eden_media_router(model: &str, base: &str) -> Router {
     }
     .load(&source)
     .unwrap();
-    let state = state_in(&config, BTreeMap::from(environment));
-    router(state, Router::new(), Router::new())
+    eden_app(state_in(&config, BTreeMap::from(environment)))
 }
 
 async fn assert_eden_generation(response: Response, video: bool) {
@@ -959,12 +972,7 @@ async fn eden_chat_stream_cost(
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let base = format!("http://{}/v3", upstream.address);
     let app = eden_media_router("openai/gpt-4o-mini", &base);
-    let request = Request::post(path)
-        .header("authorization", "Bearer sk-test")
-        .header("content-type", "application/json")
-        .body(Body::from(sent.to_owned()))
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = app.oneshot(eden_post(path, sent.to_owned())).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let frames: Vec<JsonValue> = SseParser::default()
@@ -984,9 +992,7 @@ async fn eden_chat_stream_cost(
     if let Some(expected) = cost {
         assert_eq!(usage, Some(serde_json::from_str(expected).unwrap()));
     }
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || upstream.finish());
-    tasks.join_next().await.unwrap().unwrap().unwrap();
+    captured(upstream).await.unwrap();
 }
 
 mod media_providers;

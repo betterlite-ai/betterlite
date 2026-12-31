@@ -16,7 +16,7 @@ use crate::completion_request::prepare_completion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::failure::MockError;
-use betterlite_config::sections::mock_response::selection::resolve_mock;
+use betterlite_config::sections::mock_response::selection::{MockPlan, resolve_mock};
 use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::dispatch::Dispatch;
@@ -62,17 +62,14 @@ impl CompletionTarget<'_> {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
             PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
-            PreparedCompletion::Mock(call) if call.call.stream => {
+            PreparedCompletion::Mock(mut call) if call.call.stream => {
                 let mock = call.call.kwargs.get("mock_response");
                 if let Some([raw @ Json::Object(_)]) = mock.and_then(list) {
                     let wrapper = self.mock_wrapper(&call.call)?;
-                    return chunk_mock(wrapper, &call, raw, acompletion).await;
-                }
-                if let Some(data @ Json::Object(fields)) = mock
-                    && (fields.contains_key("model_response_stream")
-                        || matches!(fields.get("object"), Some(Json::Text(name)) if name == "chat.completion.chunk"))
-                {
-                    return Ok(CallOutcome::Response(data.clone()));
+                    let source = serde_json::from_value(serde_json::to_value(raw)?)?;
+                    call.acompletion = acompletion;
+                    let prices = self.ports.pricing.retained();
+                    return Box::pin(chunk_mock(wrapper, call, source, prices)).await;
                 }
                 self.mock_call(&call)
             }
@@ -111,6 +108,13 @@ impl CompletionTarget<'_> {
         }))
     }
     fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
+        // A streamed dictionary and a finished ModelResponse use the SDK's open response schema.
+        if let Some(data @ Json::Object(fields)) = call.call.kwargs.get("mock_response")
+            && (call.call.stream
+                || matches!(fields.get("object"), Some(Json::Text(name)) if name == "chat.completion"))
+        {
+            return Ok(CallOutcome::Response(data.clone()));
+        }
         let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
         let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(&call.call, "mock_tool_calls")?;
         let choice_count = call
@@ -126,6 +130,13 @@ impl CompletionTarget<'_> {
             return Err(CompletionCallError::MissingMock);
         };
         plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
+        self.mock_answer(call, plan)
+    }
+    fn mock_answer(
+        &self,
+        call: &MockCall,
+        plan: MockPlan<'_>,
+    ) -> Result<CallOutcome, CompletionCallError> {
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
         if call.call.stream {

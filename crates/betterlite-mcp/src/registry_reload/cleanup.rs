@@ -149,15 +149,14 @@ pub struct Registrations {
 impl Registrations {
     pub fn publish(&mut self, change: ToolChange, tools: &ToolRegistry, owners: &mut ToolOwners) {
         let mut previous = self.visible();
-        let configuring = matches!(change, ToolChange::Configure(_, _));
+        let configuring = matches!(change, ToolChange::Configure(..) | ToolChange::Stage(..));
         match change {
-            ToolChange::RetireConfig(id) => {
-                self.configured.entry(id).and_modify(ServerTools::clear);
-            }
             ToolChange::Configure(specs, names) => {
                 self.configured.extend(specs);
                 self.names = names;
             }
+            ToolChange::Stage(specs) => self.configured.extend(specs),
+            ToolChange::Names(names) => self.names = names,
             ToolChange::Reload(staged, names) => {
                 self.database = staged;
                 self.names = names;
