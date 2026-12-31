@@ -1,11 +1,11 @@
 use axum::http::header::AUTHORIZATION;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply as http_reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use rstest::rstest;
 
 use super::*;
 use crate::app::inference::chat_stream::tests::booted;
-use crate::proxy_router::tests::router_over;
 
 #[tokio::test]
 async fn image_edit_form() {
@@ -342,12 +342,12 @@ fn assert_openrouter_headers(headers: &HeaderMap, edit: bool, price: &str) {
     }
 }
 
-async fn priced_router(base: &str, registered: Option<&str>) -> Router {
-    let params = if registered.is_none() {
-        ", output_cost_per_image: 0.16"
-    } else {
-        ""
-    };
+const INFO_PRICE: (&str, &str) = ("", ", output_cost_per_image: 0.16");
+const PARAM_PRICE: (&str, &str) = (", output_cost_per_image: 0.16", "");
+const PIXEL_PRICE: (&str, &str) = (", input_cost_per_pixel: 0.000001", "");
+
+async fn image_proxy(base: &str, defaults: (&str, &str)) -> Router {
+    let (params, info) = defaults;
     let yaml = format!(
         r#"model_list:
   - model_name: other-image
@@ -355,26 +355,37 @@ async fn priced_router(base: &str, registered: Option<&str>) -> Router {
     model_info: {{id: other}}
   - model_name: openrouter-image
     litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-upstream{params}}}
-    model_info: {{id: selected}}
+    model_info: {{id: selected{info}}}
 general_settings: {{master_key: sk-test}}
 router_settings: {{num_retries: 0}}
 "#
     );
-    let (app, server) = booted(&yaml).await;
-    if let Some(rows) = registered {
-        let entries = serde_json::from_str(rows).unwrap();
-        let router = router_over(&server.config, entries);
-        assert!(server.shared.router_views.handle.install(router));
-    }
+    let (app, _server) = booted(&yaml).await;
     app
 }
 
-const REGISTERED_PRICES: &str = r#"[
-    {"model_name":"other-image","litellm_params":{"model":"openrouter/google/gemini-2.5-flash-image"},
-     "model_info":{"id":"other","output_cost_per_image":0.53}},
-    {"model_name":"openrouter-image","litellm_params":{"model":"openrouter/google/gemini-2.5-flash-image"},
-     "model_info":{"id":"selected","output_cost_per_image":0.16}}
-]"#;
+fn image_request(edit: bool, options: &[(&str, &str)]) -> Request<Body> {
+    let mut request = if edit {
+        let mut parts = vec![
+            ("model", None, "openrouter-image"),
+            ("prompt", None, "paint"),
+            ("image", Some("a.png"), "abc"),
+        ];
+        parts.extend(options.iter().map(|&(name, value)| (name, None, value)));
+        edit_request("/v1/images/edits", &parts)
+    } else {
+        let mut body = BTreeMap::from([("model", "openrouter-image"), ("prompt", "paint")]);
+        body.extend(options.iter().copied());
+        generation_request(
+            "/v1/images/generations",
+            &serde_json::to_string(&body).unwrap(),
+        )
+    };
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, HeaderValue::from_static("Bearer sk-test"));
+    request
+}
 
 const TWO_IMAGES: &str = r#"{"choices":[{"message":{"images":[
     {"image_url":{"url":"data:image/png;base64,QUJD"}},
@@ -382,16 +393,18 @@ const TWO_IMAGES: &str = r#"{"choices":[{"message":{"images":[
 ]}}]}"#;
 
 #[rstest]
-#[case::generation(false, Some(REGISTERED_PRICES), HEADER_PRICED, "0.16")]
-#[case::edit(true, Some(REGISTERED_PRICES), HEADER_PRICED, "0.16")]
-#[case::generation_params(false, None, HEADER_PRICED, "0.16")]
-#[case::edit_params(true, None, HEADER_PRICED, "0.16")]
-#[case::returned_count(false, Some(REGISTERED_PRICES), TWO_IMAGES, "0.32")]
-#[case::provider_price(true, Some(REGISTERED_PRICES), OPENROUTER_REPLY, "0.0774")]
+#[case::generation(false, INFO_PRICE, HEADER_PRICED, "0.16")]
+#[case::edit(true, INFO_PRICE, HEADER_PRICED, "0.16")]
+#[case::generation_params(false, PARAM_PRICE, HEADER_PRICED, "0.16")]
+#[case::edit_params(true, PARAM_PRICE, HEADER_PRICED, "0.16")]
+#[case::generation_pixels(false, PIXEL_PRICE, HEADER_PRICED, "1.048576")]
+#[case::edit_pixels(true, PIXEL_PRICE, HEADER_PRICED, "1.048576")]
+#[case::returned_count(false, INFO_PRICE, TWO_IMAGES, "0.32")]
+#[case::provider_price(true, INFO_PRICE, OPENROUTER_REPLY, "0.0774")]
 #[tokio::test]
 async fn unpriced_image_uses_model_rate(
     #[case] edit: bool,
-    #[case] registered: Option<&str>,
+    #[case] defaults: (&str, &str),
     #[case] body: &str,
     #[case] price: &str,
 ) {
@@ -399,29 +412,123 @@ async fn unpriced_image_uses_model_rate(
     let reply = http_reply("200 OK", &headers, body);
     let serving = serve(reply, Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
-    let router = priced_router(&base, registered).await;
-    let mut request = if edit {
-        let parts = [
-            ("model", None, "openrouter-image"),
-            ("prompt", None, "paint"),
-            ("image", Some("a.png"), "abc"),
-        ];
-        edit_request("/v1/images/edits", &parts)
-    } else {
-        generation_request(
-            "/v1/images/generations",
-            r#"{"model":"openrouter-image","prompt":"paint"}"#,
-        )
-    };
-    request
-        .headers_mut()
-        .insert(AUTHORIZATION, HeaderValue::from_static("Bearer sk-test"));
+    let router = image_proxy(&base, defaults).await;
+    let request = image_request(edit, &[("size", "512x512"), ("quality", "high")]);
     let answered = answer(router.oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     serving.finish().unwrap();
     assert_eq!(answered.headers["x-litellm-model-id"], "selected");
     assert_eq!(answered.headers["x-litellm-response-cost"], price);
     assert_public_image(&answered);
+}
+
+#[rstest]
+#[case::generation_defaults(false, &[], "16:9", "2K")]
+#[case::edit_defaults(true, &[], "16:9", "2K")]
+#[case::generation_override(false, &[("size", "1024x1536"), ("quality", "high")], "2:3", "4K")]
+#[case::edit_override(true, &[("size", "1024x1536"), ("quality", "high")], "2:3", "4K")]
+#[tokio::test]
+async fn image_config_defaults(
+    #[case] edit: bool,
+    #[case] options: &[(&str, &str)],
+    #[case] aspect: &str,
+    #[case] resolution: &str,
+) {
+    let headers = [("content-type", "application/json")];
+    let reply = http_reply("200 OK", &headers, OPENROUTER_REPLY);
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let router = image_proxy(&base, (", size: 1792x1024, quality: medium", "")).await;
+    let answered = answer(router.oneshot(image_request(edit, options)).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    let body = serde_json::from_str::<JsonMap>(&sent.body).unwrap();
+    assert_eq!(body["image_config"]["aspect_ratio"], aspect);
+    assert_eq!(body["image_config"]["image_size"], resolution);
+    assert!(!body.contains_key("quality"));
+    assert!(!body.contains_key("size"));
+}
+
+#[rstest]
+#[case::generation(false)]
+#[case::edit(true)]
+#[tokio::test]
+async fn unsupported_image_default(#[case] edit: bool) {
+    let router = image_proxy("http://127.0.0.1:1", (", response_format: url", "")).await;
+    let request = image_request(edit, &[]);
+    let answered = answer(router.oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 400, "{:?}", answered.body);
+    assert_eq!(error_field(&answered, "type"), "invalid_request_error");
+}
+
+#[tokio::test]
+async fn edit_deployment_headers() {
+    let json = [("content-type", "application/json")];
+    let reply = http_reply("200 OK", &json, OPENROUTER_REPLY);
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let headers = ", headers: {X-Source: primary, X-Title: original}, extra_headers: {X-Title: override, X-View: custom}";
+    let router = image_proxy(&base, (headers, "")).await;
+    let answered = answer(router.oneshot(image_request(true, &[])).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    let head = sent.head.to_ascii_lowercase();
+    assert_eq!(head_value(&head, "x-source"), "primary");
+    assert_eq!(head_value(&head, "x-title"), "override");
+    assert_eq!(head_value(&head, "x-view"), "custom");
+}
+
+#[tokio::test]
+async fn edit_fallback_after_503() {
+    let headers = [("content-type", "application/json")];
+    let failure = r#"{"error":{"message":"unavailable","code":503}}"#;
+    let serving = serve_each(vec![
+        http_reply("503 Service Unavailable", &headers, failure),
+        http_reply("200 OK", &headers, HEADER_PRICED),
+    ])
+    .unwrap();
+    let base = format!("http://{}", serving.address);
+    let yaml = format!(
+        r#"model_list:
+  - model_name: openrouter-image
+    litellm_params: {{model: openrouter/google/primary, api_base: "{base}/primary", api_key: first}}
+    model_info: {{id: primary-id}}
+  - model_name: alternate
+    litellm_params: {{model: openrouter/google/alternate, api_base: "{base}/alternate", api_key: second, output_cost_per_image: 0.19}}
+    model_info: {{id: alternate-id}}
+general_settings: {{master_key: sk-test}}
+router_settings:
+  num_retries: 0
+  fallbacks: [{{openrouter-image: [alternate]}}]
+"#
+    );
+    let (app, server) = booted(&yaml).await;
+    // The in-memory server leaves the production startup router slot empty.
+    let setup = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&server.config, false, setup)
+            .unwrap()
+    );
+    let response = app.oneshot(image_request(true, &[])).await.unwrap();
+    let answered = answer(response).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent[0].line, "POST /primary/chat/completions HTTP/1.1");
+    assert_eq!(sent[1].line, "POST /alternate/chat/completions HTTP/1.1");
+    assert_public_image(&answered);
+    let result = &answered.headers;
+    assert_eq!(result["x-litellm-attempted-retries"], "0");
+    assert_eq!(result["x-litellm-attempted-fallbacks"], "1");
+    assert_eq!(result["x-litellm-model-id"], "alternate-id");
+    assert_eq!(
+        result["x-litellm-model-name"],
+        "openrouter/google/alternate"
+    );
+    assert_eq!(result["x-litellm-model-group"], "alternate");
+    assert_eq!(result["x-litellm-response-cost"], "0.19");
 }
 
 // an edit spreads the provider's additional_headers into its response headers, a generation answers only the cost they report, and neither body keeps _hidden_params

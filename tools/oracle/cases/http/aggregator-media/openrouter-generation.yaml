@@ -25,6 +25,13 @@ config: |-
         drop_params: true
         additional_drop_params: [quality]
       model_info: {id: openrouter-defaults-id}
+    - model_name: openrouter-pixels
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-pixel-key
+        input_cost_per_pixel: 0.000001
+      model_info: {id: openrouter-pixels-id}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -158,7 +165,7 @@ steps:
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {model: openrouter-image, prompt: an island lighthouse}
-    upstream:
+    upstream: &unpriced
       - status: 200
         headers: {content-type: application/json}
         body:
@@ -180,4 +187,13 @@ steps:
             total_tokens: 1302
             completion_tokens_details: {image_tokens: 1290}
     capture: [{name: deployment_price_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-bills-the-mapped-options
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-pixels, prompt: an island lighthouse, size: 512x512, quality: high}
+    upstream: *unpriced
+    capture: [{name: pixel_priced_generation, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
