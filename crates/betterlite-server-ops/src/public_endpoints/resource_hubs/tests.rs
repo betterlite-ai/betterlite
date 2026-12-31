@@ -504,7 +504,6 @@ async fn skill_hub_without_a_database_answers_500_with_the_policy_detail() {
             Vec::new(),
             Vec::new(),
         ))),
-        public_mcp_servers: None,
         plugins: None,
         custom_urls: CustomUrls::default(),
     };

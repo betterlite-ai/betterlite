@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport};
+use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::public_servers::PublicServers as _;
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::server_record::MCPServer;
@@ -28,10 +29,9 @@ pub async fn mcp_hub(
     State(state): State<ResourceHubsState>,
 ) -> Result<Json<Vec<PublicMcpServer>>, ResourceHubsError> {
     let registry = state.mcp.read().await;
-    Ok(Json(public_mcp_servers(
-        &registry,
-        state.public_mcp_servers.as_deref(),
-    )?))
+    // litellm.public_mcp_servers as make_public last wrote it; an empty list flags nothing, like LiteLLM's empty tuple
+    let explicit = registry.public_mcp_servers();
+    Ok(Json(public_mcp_servers(&registry, Some(explicit))?))
 }
 
 pub fn public_mcp_servers(
