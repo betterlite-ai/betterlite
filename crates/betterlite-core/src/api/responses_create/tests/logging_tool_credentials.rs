@@ -1,3 +1,5 @@
+use betterlite_models::decisions::Json;
+
 use super::builders::{body_json, call, field, json, object, prompt_json, run_create, text, tools};
 use super::support::{Harness, NoInterception, Nothing, OK_RESPONSE, RecordingBridge, Rig, Seams};
 
@@ -32,6 +34,16 @@ async fn responses_logging_masks_tool_credentials() {
     assert!(!format!("{:?}", state.optional_params).contains("sentinel"));
     assert!(!format!("{:?}", state.litellm_params).contains("sentinel"));
     assert!(!format!("{:?}", state.model_call_details).contains("sentinel"));
+    let Some(Json::Object(args)) = state.model_call_details.get("additional_args") else {
+        panic!("pre_call records its additional arguments");
+    };
+    let Some(Json::Object(recorded)) = args.get("complete_input_dict") else {
+        panic!("pre_call records the provider body");
+    };
+    assert_eq!(
+        recorded.get("api_key"),
+        Some(&Json::Text(String::from("sent*****0013")))
+    );
     let body = object(&body_json(&rig.wire.requests()[0]));
     assert_eq!(field(&body, "tools"), &prompt_json(MCP_TOOLS));
     assert_eq!(text(&body, "api_key"), "sentinel-0013");
