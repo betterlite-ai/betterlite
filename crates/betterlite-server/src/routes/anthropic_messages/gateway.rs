@@ -57,7 +57,7 @@ mod render;
 mod selector;
 mod service;
 mod standins;
-mod stream_logging;
+pub(crate) mod stream_logging;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};

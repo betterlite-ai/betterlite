@@ -26,20 +26,23 @@ use betterlite_logging::passthrough_stream_logging::types::{
     ProviderChunkHandlers,
 };
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 
-use super::host::{GatewayHost, logging_state};
+use super::host::logging_state;
 use super::port::NativeRequest;
 use crate::passthrough_runtime::PassThroughRuntime;
+use crate::state::shared::Shared;
 
+pub(crate) mod replay;
 mod tests;
 
 // One native stream's seams: the request's own state reaches the log only when the logging work runs.
 pub(super) struct GatewayStreamSeams {
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
-    host: Arc<GatewayHost>,
+    redactor: Arc<Redactor>,
     // the core stamps its first-chunk time on the object's slot, which stays empty until the swap
     first_chunk: Mutex<Option<DateTime<FixedOffset>>>,
     // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
@@ -92,10 +95,10 @@ impl StreamSeams for GatewayStreamSeams {
             .unwrap_or_else(PoisonError::into_inner);
         let router = Arc::clone(&self.runtime.streaming.router);
         let state = Arc::clone(&self.state);
-        let host = Arc::clone(&self.host);
+        let redactor = Arc::clone(&self.redactor);
         let assembled = Arc::clone(&self.assembled);
         let work = async move {
-            transfer(&state, &host, &call, first_chunk)?;
+            transfer(&state, &redactor, &call, first_chunk)?;
             let input = StreamLoggingInput {
                 logging_obj: call.logging_obj,
                 passthrough: call.success_handler,
@@ -150,16 +153,14 @@ fn logging_object(
 
 fn transfer(
     state: &Mutex<LoggingState>,
-    host: &GatewayHost,
+    redactor: &Redactor,
     call: &RouteStreamingLogging,
     first_chunk: Option<DateTime<FixedOffset>>,
 ) -> Result<(), ReportedFailure> {
     let placeholder =
-        logging_state(&host.anthropic.redactor, call.start_time).map_err(|error| {
-            ReportedFailure {
-                kind: "GatewaySetupError".to_owned(),
-                message: error.to_string(),
-            }
+        logging_state(redactor, call.start_time).map_err(|error| ReportedFailure {
+            kind: "GatewaySetupError".to_owned(),
+            message: error.to_string(),
         })?;
     let mut logging = mem::replace(
         &mut *state.lock().unwrap_or_else(PoisonError::into_inner),
@@ -180,6 +181,40 @@ fn transfer(
     Ok(())
 }
 
+fn stream_port(
+    server: &Shared,
+    state: Arc<Mutex<LoggingState>>,
+    redactor: Arc<Redactor>,
+    body: IndexMap<String, Json>,
+) -> Option<(
+    Arc<GatewayStreamSeams>,
+    MessagesStreamLogging<GatewayStreamSeams>,
+)> {
+    let Some(runtime) = server.pass_through_logging.get() else {
+        tracing::warn!(
+            "no pass-through logging runtime is built, so the messages stream is not logged"
+        );
+        return None;
+    };
+    let assembled = Arc::new(AtomicBool::new(false));
+    let seams = Arc::new(GatewayStreamSeams {
+        runtime: Arc::clone(runtime),
+        state,
+        redactor,
+        first_chunk: Mutex::new(None),
+        assembled: Arc::clone(&assembled),
+    });
+    let logging_obj = logging_object(runtime, assembled);
+    let deps = StreamDeps {
+        seams: Arc::clone(&seams),
+        worker: Arc::clone(&runtime.messages_worker),
+        slots: Arc::new(StreamSlots::default()),
+        clock: Arc::clone(&runtime.clock),
+        success_handler: Arc::clone(&runtime.passthrough),
+    };
+    Some((seams, MessagesStreamLogging::new(deps, logging_obj, body)))
+}
+
 // What HostSseStream keeps for one stream: the raw upstream chunks and the logging that bills them.
 pub(super) struct StreamLog {
     pub(super) logging: MessagesStreamLogging<GatewayStreamSeams>,
@@ -194,31 +229,15 @@ impl StreamLog {
     pub(super) fn start(request: &NativeRequest) -> Option<Self> {
         let state = request.logging.as_ref()?;
         let server = request.shared.upgrade()?;
-        let Some(runtime) = server.pass_through_logging.get() else {
-            tracing::warn!(
-                "no pass-through logging runtime is built, so the messages stream is not logged"
-            );
-            return None;
-        };
-        let assembled = Arc::new(AtomicBool::new(false));
-        let seams = Arc::new(GatewayStreamSeams {
-            runtime: Arc::clone(runtime),
-            state: Arc::clone(state),
-            host: Arc::clone(&request.host),
-            first_chunk: Mutex::new(None),
-            assembled: Arc::clone(&assembled),
-        });
-        let logging_obj = logging_object(runtime, assembled);
-        let deps = StreamDeps {
-            seams: Arc::clone(&seams),
-            worker: Arc::clone(&runtime.messages_worker),
-            slots: Arc::new(StreamSlots::default()),
-            clock: Arc::clone(&runtime.clock),
-            success_handler: Arc::clone(&runtime.passthrough),
-        };
+        let (seams, logging) = stream_port(
+            &server,
+            Arc::clone(state),
+            Arc::new(request.host.anthropic.redactor.clone()),
+            sent_body(state),
+        )?;
         let limits = ApiLimits::default();
         Some(Self {
-            logging: MessagesStreamLogging::new(deps, logging_obj, sent_body(state)),
+            logging,
             chunks: Vec::new(),
             superseded: Arc::clone(&request.superseded),
             seams,

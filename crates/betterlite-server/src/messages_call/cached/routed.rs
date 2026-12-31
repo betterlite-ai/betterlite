@@ -8,9 +8,7 @@ use betterlite_core::api::messages_stream_restamp::cache_stream::{
     MessagesStreamCacheError, MessagesStreamCacheWriter,
 };
 use betterlite_core::api::messages_stream_restamp::replay::CachedMessagesReplay;
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_models::decisions::{HiddenParams, Json};
-use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
@@ -19,13 +17,14 @@ use betterlite_sdk::router_call_contract::{
 use betterlite_sdk::router_generic::ports::{ActiveStream, MessagesEntry, MessagesEntryCall};
 use tokio::sync::{Mutex, OnceCell};
 
-use super::{CachedOutcome, answered};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::response_cache::replay::AnswerShape;
 use crate::app::inference::response_cache::step::FormedCall;
-use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
+use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::routed::{pre_called, settled};
-use crate::messages_call::stream_cache::{UnloggedReplay, wraps, writer};
+use crate::messages_call::stream_cache::{wraps, writer};
+use crate::routes::anthropic_messages::gateway::stream_logging::replay::{ReplayLog, from_events};
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -108,66 +107,77 @@ impl GenericCallExecutor for CachedMessagesCall {
         }
         // the pre-call hooks run before the lookup, so the key is built from the kwargs they leave
         let sent = pre_called(&self.hooks, request).await?;
-        let attempt = self.begin(&sent).await;
-        answered(attempt, settled(&self.hooks, self.executor.as_ref(), sent)).await
+        let Some((server, mut attempt)) = self.begin(&sent).await else {
+            return settled(&self.hooks, self.executor.as_ref(), sent).await;
+        };
+        if let Found::Hit { answer, cache_key } = attempt.found().await {
+            match answer.shape {
+                AnswerShape::Body(body) => return Ok(GenericOutcome::Json(Json::Object(body))),
+                AnswerShape::Events(events) => {
+                    let mut hidden = answer.hidden;
+                    if let Some(key) = cache_key {
+                        hidden.insert("cache_key".to_owned(), Json::Text(key));
+                    }
+                    return Ok(GenericOutcome::Stream(Box::new(ReplayStream {
+                        replay: from_events(&server, sent, events),
+                        hidden,
+                    })));
+                }
+                // A chat chunk list cannot answer a messages request.
+                AnswerShape::Chunks(_) => {}
+            }
+        }
+        let outcome = settled(&self.hooks, self.executor.as_ref(), sent).await?;
+        Ok(stored(outcome, attempt))
     }
 }
 
 impl CachedMessagesCall {
-    async fn begin(&self, request: &GenericRequest) -> Option<Box<CacheAttempt>> {
+    async fn begin(
+        &self,
+        request: &GenericRequest,
+    ) -> Option<(Arc<ServerState>, Box<CacheAttempt>)> {
         let state = self.state.upgrade()?;
         let step = cache_step(&self.slot, &state).await?;
-        step.begin_formed(FormedCall {
+        let attempt = step.begin_formed(FormedCall {
             call_type: CachingSupportedCallType::AnthropicMessages,
             args: &request.args,
             logging: request.logging.as_ref().map(|log| Arc::clone(&log.state)),
-        })
+        })?;
+        Some((state, attempt))
     }
 }
 
-impl CachedOutcome for GenericOutcome {
-    fn message(body: JsonObject, _hidden: JsonObject) -> Result<Self, ResponseRewriteError> {
-        Ok(Self::Json(Json::Object(body)))
-    }
-
-    fn replay(events: Vec<String>, hidden: JsonObject) -> Result<Self, ResponseRewriteError> {
-        Ok(Self::Stream(Box::new(ReplayStream {
-            replay: CachedMessagesReplay::new(events, UnloggedReplay),
-            hidden,
-        })))
-    }
-
-    fn stored(self, attempt: Box<CacheAttempt>) -> Self {
-        match self {
-            Self::Json(Json::Object(body)) => {
-                let mut stored = body.clone();
-                stored.shift_remove(HIDDEN_PARAMS);
-                attempt.store(&CacheableResult::Other(Json::Object(stored)));
-                Self::Json(Json::Object(body))
-            }
-            Self::Stream(stream) if wraps(&attempt) => {
-                let provider: SharedProvider = Arc::new(Mutex::new(stream));
-                let chunks = ProviderChunks {
-                    stream: Arc::clone(&provider),
-                };
-                Self::Stream(Box::new(WrittenStream {
-                    writer: writer(attempt, chunks),
-                    provider,
-                }))
-            }
-            other @ (Self::Json(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-            )
-            | Self::Stream(_)
-            | Self::Bytes(_)
-            | Self::Http(_)) => other,
+fn stored(outcome: GenericOutcome, attempt: Box<CacheAttempt>) -> GenericOutcome {
+    match outcome {
+        GenericOutcome::Json(Json::Object(body)) => {
+            let mut stored = body.clone();
+            stored.shift_remove(HIDDEN_PARAMS);
+            attempt.store(&CacheableResult::Other(Json::Object(stored)));
+            GenericOutcome::Json(Json::Object(body))
         }
+        GenericOutcome::Stream(stream) if wraps(&attempt) => {
+            let provider: SharedProvider = Arc::new(Mutex::new(stream));
+            let chunks = ProviderChunks {
+                stream: Arc::clone(&provider),
+            };
+            GenericOutcome::Stream(Box::new(WrittenStream {
+                writer: writer(attempt, chunks),
+                provider,
+            }))
+        }
+        other @ (GenericOutcome::Json(
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+        )
+        | GenericOutcome::Stream(_)
+        | GenericOutcome::Bytes(_)
+        | GenericOutcome::Http(_)) => other,
     }
 }
 
 // the stored events as the stream B312 wraps, with the hidden params that carry the key
 struct ReplayStream {
-    replay: CachedMessagesReplay<UnloggedReplay>,
+    replay: CachedMessagesReplay<ReplayLog>,
     hidden: HiddenParams,
 }
 

@@ -16,6 +16,7 @@ use betterlite_core::api::messages_native_call::records::{
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream as _,
 };
+use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream as _;
 use betterlite_core::api::messages_stream_logging::Logged;
 use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_http::error::HttpError;
@@ -37,7 +38,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::{
     ActiveStream, MessagesCall, MessagesCallAnswer, MessagesLog,
@@ -46,6 +47,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -55,6 +57,7 @@ use super::super::port::NativeRequest;
 use super::super::port::stream::HostSseStream;
 use super::super::{GatewayMessagesDispatch, GatewayRouterMessages};
 use super::StreamLog;
+use super::replay::from_events;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
     CALL_ID, DispatchReply, Harness, config, harness, hidden, logging_state, message_body,
@@ -408,11 +411,11 @@ async fn stream_logging_a_streaming_fallback_bills_only_the_adopted_source() {
     assert_native_success(&fixture, &server, &messages_body(Some(true)), provider).await;
 }
 
-async fn read_routed_stream(
+async fn routed_stream(
     server: &Arc<ServerState>,
     group: &str,
     logging: Option<LoggingHandle>,
-) -> String {
+) -> Box<dyn GenericStream> {
     let mut data = messages_body(Some(true));
     data.insert("model".to_owned(), JsonValue::String(group.to_owned()));
     let request = GenericRequest {
@@ -423,13 +426,18 @@ async fn read_routed_stream(
     };
     let router = router_calls(server).unwrap().generic;
     let outcome = router.generic_call(request).await.unwrap();
-    let GenericOutcome::Stream(mut body) = outcome else {
+    let GenericOutcome::Stream(body) = outcome else {
         panic!("expected a routed stream");
     };
+    body
+}
+
+async fn read_routed_stream(mut body: Box<dyn GenericStream>) -> String {
     let mut received = Vec::new();
     while let Some(chunk) = body.next_chunk().await.unwrap() {
         received.extend(chunk);
     }
+    assert_eq!(body.next_chunk().await.unwrap(), None);
     body.close().await;
     String::from_utf8(received).unwrap()
 }
@@ -462,15 +470,14 @@ async fn stream_logging_cached_fallback_submits_no_job_for_the_failed_primary() 
     let server = cached_server(&fallback_config(&primary, &backup));
     let (runtime, recorder) = logged(&server);
     // Warm the fallback without a log, then take its provider offline so only a replay can answer.
-    let warm = read_routed_stream(&server, "backup", None).await;
+    let warm = read_routed_stream(routed_stream(&server, "backup", None).await).await;
     assert!(warm.contains("hello world"), "{warm}");
     server.shared.cache_writes.wait_idle().await;
     assert!(last_request(backup).await.body.contains(MODEL));
     assert_eq!(runtime.messages_worker.stats().accepted, 0);
 
-    let handle = attempt_log().logging;
-    let state = Arc::clone(&handle.state);
-    let replay = read_routed_stream(&server, "messages-test", Some(handle)).await;
+    let primary_stream = routed_stream(&server, "messages-test", Some(attempt_log().logging)).await;
+    let replay = read_routed_stream(primary_stream).await;
     assert!(
         last_request(primary)
             .await
@@ -480,14 +487,57 @@ async fn stream_logging_cached_fallback_submits_no_job_for_the_failed_primary() 
     assert!(replay.contains("hello world"), "{replay}");
     assert!(!replay.contains("overloaded_error"), "{replay}");
     runtime.stop_workers().await;
-    assert_eq!(runtime.messages_worker.stats().accepted, 0);
-    assert_eq!(recorder.count(), 0);
-    let held = state.lock().unwrap();
-    assert_eq!(held.litellm_call_id, CALL_ID);
-    let Some(Json::Object(details)) = held.model_call_details.get(CACHING_DETAILS) else {
-        panic!("the fallback did not hit the cache");
+    assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    assert_cached_success(&recorder);
+}
+
+fn assert_cached_success(recorder: &Recorder) {
+    let (event, call) = recorder.only_call();
+    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
+    assert_eq!(event.payload.cache_hit, Some(true));
+    assert_eq!(event.payload.response_cost, Decimal::ZERO);
+    assert_eq!(event.payload.prompt_tokens, 10);
+    assert_eq!(event.payload.completion_tokens, 5);
+    assert!(call.upstream.is_none());
+    assert_eq!(call.call_details.get("cache_hit"), Some(&Json::Bool(true)));
+    let Some(Json::Object(details)) = call.call_details.get(CACHING_DETAILS) else {
+        panic!("the replay did not carry cache timing");
     };
     assert_eq!(details.get("cache_hit"), Some(&Json::Bool(true)));
+    let response = logged_response(&call);
+    assert_eq!(response["id"], "msg_1");
+    assert_eq!(response["model"], format!("anthropic/{MODEL}"));
+    assert_eq!(response["choices"][0]["message"]["content"], "hello world");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_logging_cache_hit_waits_for_eof_and_bills_only_once() {
+    let provider = serve_each(vec![stream_reply(&format!("{HEAD}{TAIL}"))]).unwrap();
+    let row = deployment("messages-test", MODEL, &provider);
+    let server = cached_server(&format!("model_list:\n{row}"));
+    let (runtime, recorder) = logged(&server);
+    let warm = routed_stream(&server, "messages-test", None).await;
+    assert!(read_routed_stream(warm).await.contains("hello world"));
+    server.shared.cache_writes.wait_idle().await;
+    assert!(last_request(provider).await.body.contains(MODEL));
+    let handle = attempt_log().logging;
+    let state = Arc::clone(&handle.state);
+    let mut replay = routed_stream(&server, "messages-test", Some(handle)).await;
+    assert!(replay.hidden_params().contains_key("cache_key"));
+    assert_eq!(
+        replay.hidden_params().get("cache_hit"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        state.lock().unwrap().model_call_details.get("cache_hit"),
+        Some(&Json::Bool(true))
+    );
+    assert!(replay.next_chunk().await.unwrap().is_some());
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    assert!(read_routed_stream(replay).await.contains("message_stop"));
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    assert_cached_success(&recorder);
 }
 
 #[tokio::test]
@@ -607,6 +657,7 @@ struct Handed {
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
     first_chunk: Option<DateTime<FixedOffset>>,
+    body: Option<Json>,
     lines: Vec<String>,
 }
 
@@ -625,6 +676,7 @@ impl CollectedChunksHandler for RouteProbe {
             start: call.start_time,
             end: call.end_time,
             first_chunk,
+            body: call.request_body.cloned(),
             lines: call.lines.to_vec(),
         });
         Ok(HandlerOutcome::default())
@@ -661,6 +713,47 @@ fn probed(server: &ServerState) -> (Arc<RouteProbe>, Arc<SetClock>, Arc<PassThro
         .pass_through_logging
         .get_or_init(|| Arc::new(built));
     (probe, clock, Arc::clone(runtime))
+}
+
+#[tokio::test]
+async fn stream_logging_replay_keeps_the_deployment_model_and_speed_without_credentials() {
+    let server = fixture().server;
+    let (probe, clock, runtime) = probed(&server);
+    let request = GenericRequest {
+        call_type: ANTHROPIC_MESSAGES.to_owned(),
+        args: serde_json::from_str(
+            r#"{"model":"anthropic/backup","speed":"fast","api_key":"sk-private"}"#,
+        )
+        .unwrap(),
+        logging: Some(attempt_log().logging),
+        caller: None,
+    };
+    let events = vec![HEAD.to_owned(), TAIL.to_owned()];
+    let mut replay = from_events(&server, request, events);
+    assert_eq!(
+        replay.next_chunk().await.unwrap(),
+        Some(HEAD.as_bytes().to_vec())
+    );
+    assert_eq!(
+        replay.next_chunk().await.unwrap(),
+        Some(TAIL.as_bytes().to_vec())
+    );
+    assert_eq!(runtime.messages_worker.stats().accepted, 0);
+    let finished = DateTime::parse_from_rfc3339(FINISHED).unwrap();
+    *clock.0.lock().unwrap() = finished;
+    assert_eq!(replay.next_chunk().await.unwrap(), None);
+    assert_eq!(replay.next_chunk().await.unwrap(), None);
+    runtime.stop_workers().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    let handed = probe.0.lock().unwrap();
+    let [only] = handed.as_slice() else {
+        panic!("expected exactly one replay log");
+    };
+    let expected: Json =
+        serde_json::from_str(r#"{"model":"anthropic/backup","speed":"fast"}"#).unwrap();
+    assert_eq!(only.body.as_ref(), Some(&expected));
+    assert_eq!(only.first_chunk, None);
+    assert_eq!(only.end, finished);
 }
 
 #[tokio::test]
