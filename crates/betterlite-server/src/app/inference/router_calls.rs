@@ -94,8 +94,7 @@ pub struct RouterCalls {
     pub embedding: Arc<dyn GenericCallExecutor>,
 }
 
-// The utility routes can be mounted on their own, without application()'s startup.
-// An initialized gateway always uses its existing slot, even when it has no router.
+// Standalone utility routes skip the gateway startup that normally initializes RouterCalls.
 pub(crate) async fn utility_router(state: &Arc<ServerState>) -> Result<(), RouterError> {
     let server = Arc::clone(state);
     let task = state.shared.client.tracker.spawn_blocking(move || {

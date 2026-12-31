@@ -66,8 +66,7 @@ enum CounterLookup {
     Unlisted,
 }
 
-// A configured counter can borrow its file settings. A router result is a separate
-// snapshot, including when a live update reused an existing deployment id.
+// A live update can reuse a deployment ID with different provider settings.
 pub(super) trait CounterParams: Copy {
     fn custom<'row>(&'row self, state: &'row ServerState) -> Option<&'row str>;
     fn vertex(self, state: &ServerState) -> VertexCounter;

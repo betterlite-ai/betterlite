@@ -36,22 +36,23 @@ pub(crate) struct Reply {
     pub(crate) body: String,
 }
 
-struct WebRtc {
-    transport: Arc<dyn RealtimeCallsDispatch>,
-    timeout: f64,
-}
-
-struct Session {
-    server: Weak<ServerState>,
-    route: Route,
+enum RealtimeExecutor {
+    WebRtc {
+        transport: Arc<dyn RealtimeCallsDispatch>,
+        timeout: f64,
+    },
+    Session {
+        server: Weak<ServerState>,
+        route: Route,
+    },
 }
 
 pub(super) fn realtime_executors(state: &Arc<ServerState>) -> CallExecutors {
     let (transport, timeout) = state.realtime_transport();
-    let calls = WebRtc { transport, timeout };
+    let calls = RealtimeExecutor::WebRtc { transport, timeout };
     let mut entries: CallExecutors = vec![(CALLS.to_owned(), Arc::new(calls))];
     for route in [Route::ClientSecret, Route::Transcription] {
-        let session = Session {
+        let session = RealtimeExecutor::Session {
             server: Arc::downgrade(state),
             route,
         };
@@ -61,58 +62,79 @@ pub(super) fn realtime_executors(state: &Arc<ServerState>) -> CallExecutors {
 }
 
 #[async_trait]
-impl GenericCallExecutor for WebRtc {
+impl GenericCallExecutor for RealtimeExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let mut fields = request.args;
-        let chosen = Chosen::try_from(&fields)?;
-        let Some(Json::Text(sdp)) = fields.shift_remove("sdp_body") else {
-            return Err(GenericError::from(FailureCause::Argument {
-                key: "sdp_body".to_owned(),
-                expected: "a string",
-            }));
+        let chosen = Chosen::try_from(&request.args)?;
+        let answer = match self {
+            Self::WebRtc { transport, timeout } => {
+                webrtc(transport.as_ref(), *timeout, request.args, chosen).await?
+            }
+            Self::Session { server, route } => {
+                let active = server
+                    .upgrade()
+                    .ok_or_else(|| plain_error("the realtime server has stopped"))?;
+                let state = RouteState::new(&active, Arc::new(PassThroughHooks));
+                create_session(&state, *route, &request.args, &chosen).await?
+            }
         };
-        let routed = RoutedCalls {
-            litellm_model: chosen.litellm_model,
-            api_base: chosen.api_base,
-            api_key: chosen.api_key,
-            api_version: chosen.api_version,
-            timeout_seconds: chosen.timeout_seconds.unwrap_or(self.timeout),
-            extra_headers: None,
+        let reply = Reply {
+            status: answer.status,
+            content_type: answer.content_type,
+            body: STANDARD.encode(answer.body),
         };
-        let data = RealtimeCallsData {
-            fields,
-            sdp_body: Bytes::from(sdp),
-        };
-        let answer = self
-            .transport
-            .exchange(RealtimeCallsExchange {
-                data: &data,
-                routed: &routed,
-            })
-            .await
-            .map_err(provider_failure)?;
-        encoded(answer)
+        Ok(GenericOutcome::Json(converted(reply)?))
     }
 }
 
-#[async_trait]
-impl GenericCallExecutor for Session {
-    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let server = self
-            .server
-            .upgrade()
-            .ok_or_else(|| plain_error("the realtime server has stopped"))?;
-        let state = RouteState::new(&server, Arc::new(PassThroughHooks));
-        let data = &request.args;
-        let chosen = Chosen::try_from(data)?;
-        let operation = self.operation(data);
-        let upstream = Box::pin(send(
-            &state,
-            data,
-            &chosen,
-            self.route.call_type(),
-            operation,
-        ))
+async fn webrtc(
+    transport: &dyn RealtimeCallsDispatch,
+    timeout: f64,
+    mut fields: RequestMap,
+    chosen: Chosen,
+) -> Result<UpstreamAnswer, GenericError> {
+    let Some(Json::Text(sdp)) = fields.shift_remove("sdp_body") else {
+        return Err(GenericError::from(FailureCause::Argument {
+            key: "sdp_body".to_owned(),
+            expected: "a string",
+        }));
+    };
+    let routed = RoutedCalls {
+        litellm_model: chosen.litellm_model,
+        api_base: chosen.api_base,
+        api_key: chosen.api_key,
+        api_version: chosen.api_version,
+        timeout_seconds: chosen.timeout_seconds.unwrap_or(timeout),
+        extra_headers: None,
+    };
+    let data = RealtimeCallsData {
+        fields,
+        sdp_body: Bytes::from(sdp),
+    };
+    transport
+        .exchange(RealtimeCallsExchange {
+            data: &data,
+            routed: &routed,
+        })
+        .await
+        .map_err(provider_failure)
+}
+
+async fn create_session(
+    state: &RouteState,
+    route: Route,
+    data: &RequestMap,
+    chosen: &Chosen,
+) -> Result<UpstreamAnswer, GenericError> {
+    let operation = match route {
+        Route::ClientSecret => Operation::ClientSecret {
+            session: data.get("session"),
+            expires_after: data.get("expires_after"),
+        },
+        Route::Transcription => Operation::Transcription {
+            transcription_session: data.get("transcription_session"),
+        },
+    };
+    let upstream = Box::pin(send(state, data, chosen, route.call_type(), operation))
         .await
         .map_err(|raised| {
             let info = raised.failure_info();
@@ -123,35 +145,11 @@ impl GenericCallExecutor for Session {
                 param: None,
             })
         })?;
-        encoded(UpstreamAnswer {
-            status: upstream.status,
-            content_type: None,
-            body: Bytes::from(upstream.body),
-        })
-    }
-}
-
-impl Session {
-    fn operation<'call>(&self, data: &'call RequestMap) -> Operation<'call> {
-        match self.route {
-            Route::ClientSecret => Operation::ClientSecret {
-                session: data.get("session"),
-                expires_after: data.get("expires_after"),
-            },
-            Route::Transcription => Operation::Transcription {
-                transcription_session: data.get("transcription_session"),
-            },
-        }
-    }
-}
-
-fn encoded(answer: UpstreamAnswer) -> Result<GenericOutcome, GenericError> {
-    let reply = Reply {
-        status: answer.status,
-        content_type: answer.content_type,
-        body: STANDARD.encode(answer.body),
-    };
-    Ok(GenericOutcome::Json(converted(reply)?))
+    Ok(UpstreamAnswer {
+        status: upstream.status,
+        content_type: None,
+        body: Bytes::from(upstream.body),
+    })
 }
 
 // Keep the provider status on the exception so the router can decide whether to retry.
