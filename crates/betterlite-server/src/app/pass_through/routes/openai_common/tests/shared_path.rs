@@ -15,9 +15,7 @@ use betterlite_server_passthrough::passthrough_common_routes::router::{
 };
 use betterlite_server_passthrough::passthrough_deepgram_ws::{ModelAuth, ModelSocketAuth as _};
 use betterlite_server_passthrough::passthrough_openai_routes::DISABLED_WS_CLOSE_REASON;
-use betterlite_server_passthrough::passthrough_openai_routes::router::{
-    OpenAiRouterDeps, openai_router,
-};
+use betterlite_server_passthrough::passthrough_openai_routes::router::OpenAiRouterDeps;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
     RouteSocket, SocketAuth, SocketRoute, SocketServePort,
 };
@@ -276,17 +274,18 @@ fn echo_router() -> Router {
         .route("/{provider}/v1/batches/{*batch_id}", any(native_echo))
 }
 
-// the echo router stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched; the rest is what mount and mount_public merge, without the key auth
+// the echo router stands in for the application's router on LiteLLM's files and batches paths, so its answer names the template and parameters it matched; the rest is what mount and mount_public merge, without the key auth and with the /openai socket route standing in for the /openai relay
 fn native_app(serve: &Arc<RecordingServe>, recorded: &Arc<RecordingRoutes>) -> Router {
-    let deps = recorded_deps(serve, recorded);
-    let relays = common_routes_router(deps.common).merge(openai_router(deps.openai));
+    let sockets = shared_routes(serve, recorded);
+    let openai = openai_fallthrough(Arc::clone(&sockets));
+    let relays = common_routes_router(Arc::clone(&sockets.common)).merge(openai.clone());
     native_methods(NativeRoutes {
         native: Arc::new(echo_router()),
-        openai: Arc::new(openai_fallthrough(shared_routes(serve, recorded))),
+        openai: Arc::new(openai),
     })
     .merge(relays.clone())
     .merge(other_methods(&PREFIXES, Arc::new(relays)))
-    .merge(socket_router(shared_routes(serve, recorded)))
+    .merge(socket_router(sockets))
 }
 
 #[rstest]
