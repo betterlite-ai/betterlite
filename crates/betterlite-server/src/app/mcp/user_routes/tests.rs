@@ -1,0 +1,126 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::server_record::MCPServer;
+use rstest::rstest;
+use secrecy::SecretString;
+use tower::ServiceExt as _;
+
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{router, state_for, state_over};
+use crate::shared_ports::tests::support::AgentDatabase;
+
+pub(super) const MASTER_KEY: &str = "sk-user-routes-master";
+// the key's user id when the master key authenticates, LiteLLM's litellm_proxy_admin_name
+pub(super) const ADMIN_USER: &str = "default_user_id";
+const RESPONSE_LIMIT: usize = 0x0001_0000;
+const NO_DATABASE: &[u8] =
+    br#"{"detail":{"error":"Database not connected. Connect a database to your proxy"}}"#;
+
+pub(super) fn config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {master_key: sk-user-routes-master}")
+    .unwrap()
+}
+
+pub(super) async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: &str,
+    expected: StatusCode,
+) -> Bytes {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let answer = app.clone().oneshot(request).await.unwrap();
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), RESPONSE_LIMIT).await.unwrap();
+    assert_eq!(status, expected, "{method} {path} {bytes:?}");
+    bytes
+}
+
+pub(super) struct Mounted {
+    pub(super) app: Router,
+    pub(super) mcp: Arc<McpState>,
+    database: AgentDatabase,
+}
+
+impl Mounted {
+    // the app over a fixture database, with one registry server the master key may manage
+    pub(super) async fn over(server: MCPServer) -> Self {
+        let database = AgentDatabase::start().await;
+        let mut loaded = config();
+        loaded.general_settings.cipher.signing_key = Some(SecretString::from("user-routes-key"));
+        let stores = RoutedStores::writer_only(Arc::new(database.store()));
+        let state = state_over(&loaded, Some(stores));
+        let mcp = McpState::shared(&state);
+        let settings = RegistrySettings {
+            public_mcp_servers: Vec::new(),
+            public_hub_strict: false,
+            internal_ip_ranges: None,
+        };
+        *mcp.core.registry.servers.write().await =
+            ServerRegistry::new(settings, vec![server], Vec::new());
+        Self {
+            app: router(state, Router::new(), Router::new()),
+            mcp,
+            database,
+        }
+    }
+
+    pub(super) async fn close(self) {
+        drop(self.app);
+        drop(self.mcp);
+        self.database.close().await;
+    }
+}
+
+// each path answers from its handler's database check, so a 404 would mean the router never merged
+#[rstest]
+#[case::byok_store("POST", "/v1/mcp/server/docs/user-credential", r#"{"credential":"k"}"#)]
+#[case::byok_delete("DELETE", "/v1/mcp/server/docs/user-credential", "")]
+#[case::oauth_store(
+    "POST",
+    "/v1/mcp/server/docs/oauth-user-credential",
+    r#"{"access_token":"t"}"#
+)]
+#[case::oauth_delete("DELETE", "/v1/mcp/server/docs/oauth-user-credential", "")]
+#[case::oauth_status("GET", "/v1/mcp/server/docs/oauth-user-credential/status", "")]
+#[case::server_list("GET", "/v1/mcp/server/docs/user-credentials", "")]
+#[case::env_read("GET", "/v1/mcp/server/docs/user-env-vars", "")]
+#[case::env_store("POST", "/v1/mcp/server/docs/user-env-vars", r#"{"values":{}}"#)]
+#[case::env_clear("DELETE", "/v1/mcp/server/docs/user-env-vars", "")]
+#[tokio::test]
+async fn both_routers_answer_behind_key_auth(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] body: &'static str,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let unauthorized = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    let answer = send(&app, method, path, body, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_eq!(&*answer, NO_DATABASE);
+}
