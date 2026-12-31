@@ -888,6 +888,13 @@ async fn router_speech_fallback_credentials() {
     "/v1/audio/speech",
     "authorization: bearer replacement"
 )]
+#[case::to_voxtral(
+    "tts-1",
+    ", custom_llm_provider: mistral",
+    reply("200 OK", &JSON, r#"{"audio_data":"YWJj"}"#),
+    "/v1/audio/speech",
+    "authorization: bearer replacement"
+)]
 #[case::elevenlabs(
     "tts-1",
     ", custom_llm_provider: elevenlabs",
