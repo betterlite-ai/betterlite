@@ -29,7 +29,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::sync::oneshot;
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{
@@ -185,26 +185,28 @@ async fn write_yields_the_worker() {
     let (state, port) = installed().await;
     let router = state.shared.router.get().unwrap();
     let (locked, holding) = oneshot::channel();
-    let (progressed, progress) = mpsc::channel();
-    let holder = spawn_blocking(move || {
+    let (progressed, progress) = mpsc::sync_channel(1);
+    let mut jobs = JoinSet::new();
+    let _holder = jobs.spawn_blocking(move || {
         let registry = router.registry.lock().unwrap();
         locked.send(()).unwrap();
         let yielded = progress.recv_timeout(Duration::from_secs(5)).is_ok();
         drop(registry);
-        yielded
+        assert!(yielded, "the only runtime worker was blocked by the upsert");
     });
     holding.await.unwrap();
     let (started, writing) = oneshot::channel();
-    let write = tokio::spawn(async move {
+    let _write = jobs.spawn(async move {
         started.send(()).unwrap();
-        port.upsert_deployment(adaptive("bandit", "db"))
+        assert!(port.upsert_deployment(adaptive("bandit", "db")));
     });
     writing.await.unwrap();
-    let probe = tokio::spawn(async move { progressed.send(()) });
-    let yielded = holder.await.unwrap();
-    assert!(write.await.unwrap());
-    let _delivered = probe.await.unwrap();
-    assert!(yielded);
+    let _probe = jobs.spawn(async move {
+        let _delivered = progressed.try_send(());
+    });
+    while let Some(joined) = jobs.join_next().await {
+        joined.unwrap();
+    }
 }
 
 #[rstest]
