@@ -180,11 +180,7 @@ async fn edenai(
                 settings.api_key.as_ref(),
                 input.api_base,
             )
-            .await
-            .map_err(|error| DispatchFailure::Provider {
-                status: None,
-                message: error.to_string(),
-            })?,
+            .await?,
     };
     let audio = AudioFile::Tuple(AudioTuple {
         filename: &input.file.filename,
