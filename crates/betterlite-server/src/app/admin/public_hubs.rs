@@ -3,8 +3,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::middleware::from_fn_with_state;
-use axum::{Extension, Router};
+use axum::Router;
 use betterlite_db::health_check_rows::HealthCheckRows;
 use betterlite_server_base::custom_url::CustomUrls;
 use betterlite_server_ops::public_endpoints::blog_feed::local::BundledBlogPosts;
@@ -28,7 +27,7 @@ use uuid::Uuid;
 
 use self::adapters::{InstalledRouter, LiveCostMap, PublishedGroups, SavedLinks, configured_links};
 use crate::app::agents::api::public_groups::PublicAgentGroups;
-use crate::auth::auth_route_patterns::{self, AuthSettings};
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::shared::shared_stores;
@@ -51,14 +50,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         }),
         health: health_snapshots(state),
     };
-    let auth = AuthSettings {
-        master_key: state.config.general_settings.master_key.clone(),
-        routes: state.config.sections.auth_route_patterns.clone(),
-    };
-    // the admission table omits the public paths, so the v1 hub takes user_api_key_auth alone, like usage chat
-    let keyed = v1_model_hub_routes(hub.clone())
-        .route_layer(from_fn_with_state(auth, auth_route_patterns::stage))
-        .layer(Extension(Arc::clone(state)));
+    let keyed = with_key_auth(v1_model_hub_routes(hub.clone()), state);
     let presets = AutorouterPresetService::new(
         state.shared.http.clone(),
         state.config.sections.public_router_presets.clone(),
