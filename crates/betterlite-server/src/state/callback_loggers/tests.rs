@@ -266,9 +266,17 @@ async fn newrelic_without_a_team_key_reaches_the_catalog() {
 }
 
 #[tokio::test]
-async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
+async fn newrelic_with_otel_v2_uses_the_shared_runtime() {
     let slot = slot_with("", &[("LITELLM_OTEL_V2", "true")]);
-    assert_eq!(unavailable_name(resolve(&slot, "newrelic")), "newrelic");
+    let callback = resolve(&slot, "newrelic").unwrap().unwrap();
+    let runtime = slot.runtime.as_ref().unwrap();
+    assert!(runtime.v2_enabled);
+    let built = runtime.loggers.lock().unwrap();
+    assert!(
+        built
+            .iter()
+            .any(|logger| Arc::ptr_eq(&logger.callback, &callback))
+    );
 }
 
 #[rstest]
@@ -415,4 +423,12 @@ async fn hook_names_resolve_to_none() {
         unavailable_name(slot.catalog.resolve_logger("presidio")),
         "presidio"
     );
+}
+
+#[test]
+fn rejects_a_negative_attribute_limit_before_callback_resolution() {
+    let slot = slot_with("", &[("OTEL_ATTRIBUTE_COUNT_LIMIT", "-1")]);
+    let error = slot.runtime.as_ref().err().unwrap();
+    assert!(error.to_string().contains("OTEL_ATTRIBUTE_COUNT_LIMIT"));
+    assert!(slot.catalog.in_memory_loggers().is_empty());
 }

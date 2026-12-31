@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
-use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::app::callbacks::telemetry::{self, ManagementTelemetry, TelemetryError};
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -18,6 +18,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
@@ -51,6 +52,7 @@ struct ServerLoggers {
 }
 
 pub struct Slot {
+    pub(crate) runtime: Result<Arc<LoggerRuntime>, Arc<TelemetryError>>,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
     pub(crate) catalog: Arc<LoggerCatalog>,
@@ -109,22 +111,25 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(
-            LoggerCatalog::new(CatalogInputs {
-                config: Arc::new(config.clone()),
-                http: shared.http.clone(),
-                env: Arc::new(shared.environment.clone()),
-                callback_settings: config.sections.callback_settings.callback_settings.clone(),
-                tracker: shared.http.tracker.clone(),
-                shutdown: shutdown.clone(),
-                aws: Arc::new(shared.aws_credentials.clone()),
-            })
-            .with_zerobus(shared.live_secrets.clone()),
-        );
+        let inputs = CatalogInputs {
+            config: Arc::new(config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: config.sections.callback_settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown: shutdown.clone(),
+            aws: Arc::new(shared.aws_credentials.clone()),
+        };
+        let runtime = telemetry::build(&inputs).map_err(Arc::new);
+        let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
+        if let Ok(active) = &runtime {
+            catalog = catalog.with_runtime(Arc::clone(active));
+        }
         Self {
             management,
+            runtime,
             otel_v2_enabled,
-            catalog,
+            catalog: Arc::new(catalog),
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
@@ -140,6 +145,7 @@ impl Slot {
     #[must_use]
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
         Arc::new(Self {
+            runtime: self.runtime.clone(),
             management: self.management.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
             catalog: Arc::clone(&self.catalog),

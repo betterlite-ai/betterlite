@@ -1,3 +1,4 @@
+mod assembly;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 pub mod receiver;
@@ -24,7 +25,11 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
     LegacyLifecycle, LegacyLifecycleOptions,
 };
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
+use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::otel::service::management::{
     ManagementPayload, async_management_failure_hook, async_management_success_hook,
 };
@@ -37,6 +42,8 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
+use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
+use chrono::Local;
 use futures_util::FutureExt as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
@@ -45,6 +52,10 @@ use crate::management_payload::otel_span::ManagementSpanTransport;
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
+    #[error(transparent)]
+    Runtime(#[from] ProxyRuntimeError),
+    #[error(transparent)]
+    Clients(#[from] CatalogError),
     #[error("the management span normalizer could not be built: {0}")]
     Normalizer(#[source] NormalizeError),
     #[error("the legacy otel providers could not be built: {0}")]
@@ -211,4 +222,21 @@ fn exporter_client(
     OtlpClient::with_tls(tls, policy)
         .map(Arc::new)
         .map_err(TelemetryError::Client)
+}
+
+pub struct LangfuseStreamAssembler;
+
+pub(crate) fn build(inputs: &CatalogInputs) -> Result<Arc<LoggerRuntime>, TelemetryError> {
+    let settings = &inputs.config.sections.otel_settings;
+    let runtime = build_proxy_runtime(ProxyRuntimeInputs {
+        config: &inputs.config,
+        environment: Arc::clone(&inputs.env),
+        http_clients: otlp_http_clients(inputs)?,
+        callback_settings: Arc::new(attributes::AttributeSettings::from_settings(settings)),
+        configured_exclusions: settings.configured_excluded_services.clone(),
+        assembler: Arc::new(LangfuseStreamAssembler),
+        utc_offset: *Local::now().offset(),
+        sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
+    })?;
+    Ok(runtime)
 }
