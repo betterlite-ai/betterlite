@@ -1,0 +1,9 @@
+task: B10348
+deviations:
+  - what: At shutdown the /v1/messages and pass-through stream logging workers drain their queues for up to MAX_TIME_TO_CLEAR_QUEUE only, with no MAX_ITERATIONS_TO_CLEAR_QUEUE cap on the number of jobs, and a warning names how many jobs each one dropped.
+    why: The workers run jobs concurrently under the shared worker settings, so a job count says nothing about how long the drain takes; the time bound alone keeps shutdown bounded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_worker.py#L573-L650
+  - what: When the client of a native /v1/messages stream goes away, betterlite bills the chunks read so far once, with stream_teardown set, and stops reading the upstream; LiteLLM keeps draining the upstream in a detached pump and bills the whole response.
+    why: The task asks for a one-time bill of the collected chunks at drop; the detached drain and its concurrency cap belong to the relay, which this task does not build.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L610-L667
+kept_bugs: []
