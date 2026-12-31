@@ -52,6 +52,8 @@ description: >-
   The search settings routes. B8675 builds settings_api's state over Shared in crates/betterlite-server/src/app/admin/config.rs and runs before this task, so this task sets that state's SettingsReloader reconnect (betterlite-server-ops search_settings_routes/reload.rs keeps the NoReconnect default) from `shared.db_reconnect` where B8675 builds it.
 scope:
   paths:
+    - "crates/betterlite-auth/src/auth_key_lookup/tests/support.rs"
+    - "crates/betterlite-auth/src/auth_key_lookup/reader.rs"
     - "crates/betterlite-server/src/app/mcp/oauth_flows/users/tests.rs"
     - "crates/betterlite-server/src/app/mcp/oauth_flows/users.rs"
     - "crates/betterlite-server/src/app/agents/services/tests.rs"
