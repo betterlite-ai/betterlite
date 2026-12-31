@@ -83,12 +83,20 @@ class Vault:
         return FROM_MANAGER
 
 
-class OurCustom(CustomSecretManager):
+class ReadLog:
     def __init__(self) -> None:
-        super().__init__()
         self.reads: list[str] = []
         self.params: list[dict[str, JsonValue] | None] = []
 
+    def record(self, secret_name: str, optional_params: dict[str, JsonValue] | None) -> str:
+        self.reads.append(secret_name)
+        self.params.append(optional_params)
+        return FROM_MANAGER
+
+
+class OurCustom(CustomSecretManager):
+    log: ReadLog
+
     @override
     async def async_read_secret(
         self,
@@ -96,9 +104,7 @@ class OurCustom(CustomSecretManager):
         optional_params: dict[str, JsonValue] | None = None,
         timeout: RequestTimeout = None,
     ) -> str | None:
-        self.reads.append(secret_name)
-        self.params.append(optional_params)
-        return FROM_MANAGER
+        return self.log.record(secret_name, optional_params)
 
     @override
     def sync_read_secret(
@@ -107,14 +113,11 @@ class OurCustom(CustomSecretManager):
         optional_params: dict[str, JsonValue] | None = None,
         timeout: RequestTimeout = None,
     ) -> str | None:
-        self.reads.append(secret_name)
-        self.params.append(optional_params)
-        return FROM_MANAGER
+        return self.log.record(secret_name, optional_params)
 
 
 class TheirCustom(ReferenceCustomManager):
-    reads: list[str]
-    params: list[dict[str, JsonValue] | None]
+    log: ReadLog
 
     @override
     async def async_read_secret(
@@ -123,9 +126,7 @@ class TheirCustom(ReferenceCustomManager):
         optional_params: dict[str, JsonValue] | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> str | None:
-        self.reads.append(secret_name)
-        self.params.append(optional_params)
-        return FROM_MANAGER
+        return self.log.record(secret_name, optional_params)
 
     @override
     def sync_read_secret(
@@ -134,9 +135,7 @@ class TheirCustom(ReferenceCustomManager):
         optional_params: dict[str, JsonValue] | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> str | None:
-        self.reads.append(secret_name)
-        self.params.append(optional_params)
-        return FROM_MANAGER
+        return self.log.record(secret_name, optional_params)
 
 
 OurClient: TypeAlias = Vault | OurCustom | None
@@ -185,8 +184,10 @@ def _install_theirs(attributes: TheirAttributes) -> None:
 # sets the four attributes on betterlite and on litellm, and puts the values it found back
 class SecretManagers:
     def __init__(self) -> None:
-        ours: dict[str, JsonValue] = dict(inspect.getmembers(betterlite))
-        theirs: dict[str, JsonValue] = dict(inspect.getmembers(litellm))
+        our_members: list[tuple[str, JsonValue]] = inspect.getmembers(betterlite)
+        their_members: list[tuple[str, JsonValue]] = inspect.getmembers(litellm)
+        ours = dict(our_members)
+        theirs = dict(their_members)
         self.ours = OurAttributes(
             client=None,
             system=OUR_SYSTEM.validate_python(ours["_key_management_system"]),
@@ -230,7 +231,7 @@ class SecretManagers:
         _install_theirs(self.theirs)
 
 
-@pytest.fixture
+@pytest.fixture(autouse=False)
 def managers(monkeypatch: pytest.MonkeyPatch) -> Iterator[SecretManagers]:
     monkeypatch.setenv(TOOL_KEY, FROM_ENV)
     installed = SecretManagers()
@@ -292,11 +293,11 @@ def test_no_client_reads_env(managers: SecretManagers) -> None:
 
 def test_custom_reads(managers: SecretManagers) -> None:
     ours = OurCustom()
+    ours.log = ReadLog()
     theirs = TheirCustom()
-    theirs.reads = []
-    theirs.params = []
+    theirs.log = ReadLog()
     managers.install((ours, theirs), "custom", {"hosted_keys": [TOOL_KEY]})
     assert _resolved_keys() == (FROM_MANAGER, FROM_MANAGER)
-    assert ours.reads == [TOOL_KEY]
-    assert theirs.reads == [TOOL_KEY]
-    assert ours.params == theirs.params
+    assert ours.log.reads == [TOOL_KEY]
+    assert theirs.log.reads == [TOOL_KEY]
+    assert ours.log.params == theirs.log.params

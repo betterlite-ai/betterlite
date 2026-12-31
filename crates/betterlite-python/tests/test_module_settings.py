@@ -204,6 +204,7 @@ PLACEHOLDER_SETTINGS: dict[str, str] = {
 NOT_BUILT: tuple[str, ...] = ("_AGENT_EXPORTS",)
 
 MODEL_SETTINGS: tuple[str, ...] = ("_key_management_settings",)
+DUMP: Final = TypeAdapter(dict[str, JsonValue])
 
 ASSIGNMENT_GROUPS: tuple[tuple[str, ...], ...] = (
     SETTING_NAMES,
@@ -383,7 +384,8 @@ def test_model_settings_match() -> None:
     for name in MODEL_SETTINGS:
         our_model = TypeAdapter(KeyManagementSettings).validate_python(ours[name])
         their_model = TypeAdapter(LiteLLMKeyManagementSettings).validate_python(theirs[name])
-        assert our_model.model_dump() == their_model.model_dump(), name
+        ours_dumped = DUMP.validate_json(our_model.model_dump_json())
+        assert ours_dumped == DUMP.validate_json(their_model.model_dump_json()), name
 
 
 # ast-grep-ignore: no-long-names
