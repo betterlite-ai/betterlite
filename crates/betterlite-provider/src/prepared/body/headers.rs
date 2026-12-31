@@ -14,9 +14,9 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
-use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
+use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, TextHeaders};
 use http::HeaderMap;
-use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 use serde_json::Error as JsonError;
 
 pub(crate) fn insert_compatible(
@@ -59,7 +59,7 @@ pub(crate) fn seed_text(
         insert_sources(&mut map, text_sources(protected))?;
         kept.retain(|name, value| {
             let caller = protected.merged.get(name);
-            caller.is_none_or(|secret| secret.0.expose_secret() != value.as_str())
+            caller.is_none_or(|secret| *secret != HeaderSecret(SecretString::from(value.as_str())))
         });
     }
     Ok((map, kept))

@@ -42,7 +42,7 @@ struct HeaderText(#[serde(getter = "secrecy::ExposeSecret::expose_secret")] str)
 #[serde(remote = "HeaderSecret")]
 struct HeaderWire(#[serde(serialize_with = "HeaderText::serialize")] SecretString);
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ExtraHeader(#[serde(serialize_with = "HeaderWire::serialize")] HeaderSecret);
 pub type ExtraHeaders = IndexMap<String, ExtraHeader>;
 
@@ -134,18 +134,18 @@ impl TextHeaders {
         provider: &str,
         defaults: Option<&Plain>,
     ) -> Result<Self, CompletionFailure> {
-        let provided = request.extra_headers.as_ref();
+        let supplied = request.extra_headers.as_ref();
         let scoped = &request.scoped_headers;
         let merged = if let Some(headers) = defaults
             && params.contains_key("provider_affinity_header")
             && provider != "text-completion-inception"
             && scoped
-                .prepare(provided, &Params::new(), provider)?
+                .prepare(supplied, &Params::new(), provider)?
                 .is_empty()
         {
             configured(headers, params)?
         } else {
-            scoped.prepare(provided, params, provider)?
+            scoped.prepare(supplied, params, provider)?
         };
         let mut lengths = merged
             .iter()
@@ -160,7 +160,7 @@ impl TextHeaders {
                 message: String::from("the request headers exceed the size limit"),
             });
         }
-        let extra = provided
+        let extra = supplied
             .map(|values| ScopedHeaders::default().prepare(Some(values), &Params::new(), provider))
             .transpose()?;
         Ok(Self { merged, extra })
