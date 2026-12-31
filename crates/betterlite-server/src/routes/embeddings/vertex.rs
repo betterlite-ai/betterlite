@@ -27,6 +27,7 @@ use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -38,7 +39,7 @@ use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::{RowSource, provider_embedding_with};
-use crate::server::chat_setup::provider_call::embedding::{Source, checked_mock};
+use crate::server::chat_setup::provider_call::embedding::{Source, validate_without_adapter};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -81,13 +82,19 @@ async fn legacy(
     let answered = if matches!(source, Source::Startup)
         && embedding_mocks_resolve(executor, row, call.request)?
     {
-        source.checked(&call).map_err(embedding_port_failure)?;
+        validate_without_adapter(executor, &call, EmbeddingRow::default())
+            .map_err(embedding_port_failure)?;
         let (azure, regional) = (runtimes.azure, runtimes.regional);
         provider_embed(executor, row, call.request, azure, regional).await
     } else if let Some(installed) = vertex
         && matches!(&row.provider, DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/"))
     {
-        let request = &source.checked(&call).map_err(embedding_port_failure)?;
+        let options = match source {
+            Source::Startup => EmbeddingRow::default(),
+            Source::Catalog(_, _, defaults) => *defaults,
+        };
+        let request =
+            &validate_without_adapter(executor, &call, options).map_err(embedding_port_failure)?;
         let input = EmbeddingCallInput { request, ..call };
         return installed.embed(input).await;
     } else {
@@ -197,9 +204,11 @@ impl EmbeddingCall for Selected {
         let options = settings.row.options(&settings.defaults);
         let row = options.map_err(embedding_port_failure)?;
         if let Some(mock) = &settings.mock {
-            let answer = checked_mock(chat, &call.deployment, call.request, mock, row);
+            validate_without_adapter(chat, &call, row).map_err(embedding_port_failure)?;
+            let name = call.deployment.litellm_model.as_str();
+            let model = name.split_once('/').map_or(name, |(_, model)| model);
             return Ok(EmbeddingResult {
-                response: answer.map_err(embedding_port_failure)?,
+                response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
                 upstream_headers: HeaderMap::new(),
                 upstream_time: Duration::ZERO,
             });

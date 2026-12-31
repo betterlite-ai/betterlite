@@ -14,7 +14,11 @@ use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
-use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
+use betterlite_http_fixture::{
+    error::FixtureError,
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_openai::request::EmbeddingRow;
@@ -156,7 +160,8 @@ fn operation(
 ) -> Result<OperationRequest, CallError<EmbeddingError>> {
     let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
     let row = EmbeddingRow::default();
-    embedding_operation(&executor.deployments[0], inputs, &request, row, false)
+    let slug = Provider::slug(&executor.deployments[0]);
+    embedding_operation(slug, inputs, &request, row, false)
         .map(|(sent, _)| OperationRequest::Embedding(Box::new(sent)))
 }
 
@@ -238,14 +243,10 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
     let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{NEWER}"));
     let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","authorization":"Bearer caller-secret"},"default_headers":{"x-default":"1"}}"#;
     let request: EmbeddingRequest = serde_json::from_str(body).unwrap();
-    let deployment = &executor.deployments[0];
-    let Ok((checked, transport)) = embedding_operation(
-        deployment,
-        &inputs,
-        &request,
-        EmbeddingRow::default(),
-        false,
-    ) else {
+    let slug = Provider::slug(&executor.deployments[0]);
+    let Ok((checked, transport)) =
+        embedding_operation(slug, &inputs, &request, EmbeddingRow::default(), false)
+    else {
         panic!("the request passes the parameter check");
     };
     let printed = format!("{checked:?}");
@@ -280,6 +281,14 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
 }
 
 const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+fn json_server(body: &str) -> Serving {
+    serve(
+        reply("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
 
 async fn posted(list: &str, routed: bool, body: &str) -> Response {
     posted_with("", list, routed, body).await
@@ -328,12 +337,7 @@ async fn post_to(
 async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
     #[case] routed: bool,
 ) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        AZURE_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(AZURE_ANSWER);
     let list = format!(
         "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token, default_headers: {{x-default: '1', x-base: default}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
@@ -365,12 +369,7 @@ const BASE64_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","e
 #[case::catalog(true)]
 #[tokio::test]
 async fn an_openai_row_sends_its_own_dimensions_format_and_headers(#[case] routed: bool) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        BASE64_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(BASE64_ANSWER);
     let list = format!(
         "- model_name: emb\n  litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: sk-test, dimensions: 8, encoding_format: base64, user: row-user, extra_body: {{custom: 1}}, headers: {{x-base: '1', x-shared: base}}, extra_headers: {{x-row: '1', x-shared: extra}}}}\n",
         upstream.address
@@ -445,12 +444,7 @@ fn older_row(address: SocketAddr, extra: &str) -> String {
 async fn a_call_with_dimensions_on_an_older_model_gets_the_full_refusal(
     #[values(false, true)] routed: bool,
 ) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        AZURE_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(AZURE_ANSWER);
     let list = older_row(upstream.address, "");
     let body = r#"{"model":"emb","input":"hello","dimensions":8}"#;
     let response = posted(&list, routed, body).await;
@@ -500,12 +494,7 @@ async fn allowed_or_dropped_dimensions_reach_the_provider_as_the_policy_says(
     #[case] kept: bool,
     #[values(false, true)] routed: bool,
 ) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        AZURE_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(AZURE_ANSWER);
     let list = older_row(upstream.address, extra);
     let response = posted(&list, routed, body).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -521,12 +510,7 @@ async fn allowed_or_dropped_dimensions_reach_the_provider_as_the_policy_says(
 async fn the_global_drop_flag_drops_dimensions_before_the_provider_call(
     #[values(false, true)] routed: bool,
 ) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        AZURE_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(AZURE_ANSWER);
     let list = older_row(upstream.address, "");
     let settings = "litellm_settings:\n  drop_params: true\n";
     let body = r#"{"model":"emb","input":"hello","dimensions":8}"#;
@@ -666,6 +650,31 @@ async fn deployment_dimensions_permission_yields_to_an_explicit_empty_call_list(
 
 const COHERE_ANSWER: &str =
     r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{"input_tokens":2}}}"#;
+
+#[rstest]
+#[case::bedrock("cohere.embed-english-v3", StatusCode::OK)]
+#[case::cohere("embed-english-v3.0", StatusCode::OK)]
+#[case::titan_v1("amazon.titan-embed-text-v1", StatusCode::BAD_REQUEST)]
+#[case::declared("watsonx/cohere.embed-english-v3", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn mock_checks_dimensions_against_the_inferred_provider(
+    #[case] model: &str,
+    #[case] expected: StatusCode,
+    #[values(false, true)] routed: bool,
+) {
+    let list =
+        format!("- model_name: emb\n  litellm_params: {{model: {model}, mock_response: [0.1]}}\n");
+    let body = r#"{"model":"emb","input":"a","dimensions":8}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), expected);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    if expected == StatusCode::OK {
+        assert!(text.contains(r#""embedding":[0.1]"#), "{text}");
+    } else {
+        assert!(text.contains("dimensions"), "{text}");
+    }
+}
 
 #[rstest]
 #[case::unsupported("", StatusCode::BAD_REQUEST)]
@@ -872,15 +881,7 @@ async fn cohere_maps_only_the_remaining_params(
     #[case] kept: bool,
     #[values(false, true)] routed: bool,
 ) {
-    let upstream = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            COHERE_ANSWER,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = json_server(COHERE_ANSWER);
     let list = cohere_row(upstream.address, "");
     let body = format!(r#"{{"model":"emb","input":"hello","user":"u","dimensions":8,{policy}}}"#);
     assert_eq!(posted(&list, routed, &body).await.status(), StatusCode::OK);
@@ -933,12 +934,7 @@ async fn a_client_format_text_reaches_the_openai_format_resolution(
 
 // one row served under LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT=base64; answers the lowercased head and the body the upstream received
 async fn sent_under_a_base64_default(params: &str, body: &str) -> (String, String) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        BASE64_ANSWER,
-    );
-    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let upstream = json_server(BASE64_ANSWER);
     let source = format!(
         "model_list:\n- model_name: emb\n  litellm_params: {{{params}, api_base: 'http://{}/v1'}}\n",
         upstream.address

@@ -5,7 +5,6 @@ use axum::http::HeaderMap;
 use betterlite_config::sections::deployment_request_params::{
     DeploymentRequestParams, EmbeddingDefaults,
 };
-use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::types::Config;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::operation::embedding::EmbeddingCallInput;
@@ -13,7 +12,8 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Extra;
 use betterlite_models::params::ParameterError;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_models::resolution::{CatalogTables, ProviderIdentity, inferred::inferred_provider};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::request::EmbeddingRow;
@@ -108,19 +108,6 @@ pub(crate) enum Source<'client> {
 }
 
 impl<'client> Source<'client> {
-    pub(crate) fn checked(
-        self,
-        call: &EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
-        let row = match self {
-            Self::Startup => EmbeddingRow::default(),
-            Self::Catalog(_, _, row) => *row,
-        };
-        let inputs = Deployment::from_chat(&call.deployment);
-        embedding_operation(&call.deployment, &inputs, call.request, row, true)
-            .map(|(sent, _)| sent.request)
-    }
-
     fn inputs(
         self,
         base: &'client ProxiedClient,
@@ -159,7 +146,8 @@ pub(crate) async fn provider_embedding_with(
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    let (checked, transport) = embedding_operation(deployment, &inputs, request, row, false)?;
+    let slug = Provider::slug(deployment);
+    let (checked, transport) = embedding_operation(slug, &inputs, request, row, false)?;
     let operation = OperationRequest::Embedding(Box::new(checked));
     let prepared = transport
         .prepare(&provider, &operation, &mut inputs, &executor.catalog)
@@ -182,13 +170,12 @@ pub(crate) async fn provider_embedding_with(
 }
 
 fn embedding_operation(
-    deployment: &ChatDeployment,
+    slug: &str,
     inputs: &Deployment,
     request: &EmbeddingRequest,
     row: EmbeddingRow,
     bypasses_adapter: bool,
 ) -> Result<(EmbeddingOperation, Transport), CallError<EmbeddingError>> {
-    let slug = Provider::slug(deployment);
     let (sent, transport) = if Supported::should_check(slug, &inputs.model, bypasses_adapter) {
         let (merged, beside) = merged_request(request, row).map_err(embedding_error)?;
         let checked = checked_request(&merged, slug, inputs).map_err(embedding_error)?;
@@ -203,20 +190,27 @@ fn embedding_operation(
     Ok((operation, transport))
 }
 
-// main.py checks the optional params before it answers with a mock, which carries the model without its provider
-pub(crate) fn checked_mock(
+// Mocks and the installed Vertex handler bypass the live adapter's validation.
+pub(crate) fn validate_without_adapter(
     executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-    mock: &MockResponse,
+    call: &EmbeddingCallInput<'_>,
     row: EmbeddingRow,
-) -> Result<EmbeddingResponse, CallError<EmbeddingError>> {
+) -> Result<EmbeddingRequest, CallError<EmbeddingError>> {
+    let deployment = &call.deployment;
+    // Adapter::select resolves a bare name against the current catalog before choosing a family.
+    let inferred = match &deployment.provider {
+        DeploymentProvider::Unsupported { model } if !model.contains('/') => {
+            let catalog = &executor.model_cost;
+            let tables = CatalogTables::new(Arc::clone(catalog));
+            inferred_provider(model, &tables.context(&catalog.load()))
+        }
+        DeploymentProvider::OpenAi { .. } | DeploymentProvider::Unsupported { .. } => None,
+    };
+    let slug = inferred
+        .as_ref()
+        .map_or_else(|| Provider::slug(deployment), ProviderIdentity::slug);
     let inputs = Deployment::from_chat(deployment);
-    embedding_operation(deployment, &inputs, request, row, true)?;
-    let name = deployment.litellm_model.as_str();
-    let model = name.split_once('/').map_or(name, |(_, model)| model);
-    (executor.mock_embedding)(Some(mock), model)
-        .map_err(|error| CallError::Route(EmbeddingError::from(error)))
+    embedding_operation(slug, &inputs, call.request, row, true).map(|(sent, _)| sent.request)
 }
 
 #[derive(Default)]
