@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -18,6 +19,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::messages_call::outcome::MessagesRouting;
 use crate::messages_call::plan::{MessagesRoute, MessagesRouteInput, plan_messages_route};
 use crate::messages_call::team_model;
@@ -36,6 +38,27 @@ struct VectorCalls {
     call_types: Arc<RouterCallTypes>,
     batch: Arc<RouterBatchCalls>,
     routing: Arc<dyn MessagesRouting>,
+}
+
+// _route_user_config_request's Router(**config): the call runs on the user router's own calls and catalog
+pub(crate) async fn user_vector_stores(
+    users: &UserRouterSource,
+    user_config: Json,
+) -> Result<Arc<dyn VectorStoreRouter>, UserConfigRefusal> {
+    let user = users.build_for_call(user_config).await?;
+    let calls = VectorCalls {
+        call_types: Arc::clone(&user.calls.call_types),
+        batch: Arc::clone(&user.calls.batch),
+        routing: router_routing(
+            SEARCH,
+            Arc::clone(&user.router),
+            Arc::clone(&user.calls.generic),
+        ),
+    };
+    Ok(Arc::new(RouterVectorStores {
+        calls: Ok(calls),
+        router: user.router,
+    }))
 }
 
 pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorStoreRouter> {
@@ -58,7 +81,7 @@ impl VectorStoreRouter for RouterVectorStores {
     async fn search(
         &self,
         data: Object,
-        input: &MessagesRouteInput,
+        input: Option<&MessagesRouteInput>,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
         let (calls, args) = match self.prepare(SEARCH, data, input) {
@@ -73,7 +96,7 @@ impl VectorStoreRouter for RouterVectorStores {
     async fn create(
         &self,
         data: Object,
-        input: &MessagesRouteInput,
+        input: Option<&MessagesRouteInput>,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
         let (calls, mut args) = match self.prepare(CREATE, data, input) {
@@ -101,7 +124,7 @@ impl RouterVectorStores {
         &self,
         route: &str,
         data: Object,
-        input: &MessagesRouteInput,
+        input: Option<&MessagesRouteInput>,
     ) -> Result<(&VectorCalls, RequestMap), GenericError> {
         let calls = self
             .calls
@@ -109,6 +132,9 @@ impl RouterVectorStores {
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let routing = calls.routing.as_ref();
         let mut args: RequestMap = converted(data)?;
+        let Some(input) = input else {
+            return Ok((calls, args));
+        };
         match plan_messages_route(input, Some(routing)) {
             MessagesRoute::Blocked => {
                 return Err(GenericError::from(blocked_model(input.model.as_deref())));

@@ -684,7 +684,7 @@ async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
     );
     let data = serde_json::from_str(&body).unwrap();
     let input = route_input("avector_store_search", &data, false, None);
-    let result = router.search(data, &input).await.unwrap().unwrap();
+    let result = router.search(data, Some(&input)).await.unwrap().unwrap();
     assert_eq!(result, Json::Bool(direct));
 }
 
@@ -943,7 +943,11 @@ async fn vector_rejects_user_config() {
     )
     .unwrap();
     let lookup = route_input("avector_store_search", &search, false, None);
-    let search_error = router.search(search, &lookup).await.unwrap().unwrap_err();
+    let search_error = router
+        .search(search, Some(&lookup))
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(class_status(&search_error.class()), Some(400));
     assert_eq!(
         search_error.to_string(),
@@ -951,7 +955,11 @@ async fn vector_rejects_user_config() {
     );
     let create = serde_json::from_str(r#"{"name":"notes","user_config":{}}"#).unwrap();
     let insert = route_input("avector_store_create", &create, false, None);
-    let create_error = router.create(create, &insert).await.unwrap().unwrap_err();
+    let create_error = router
+        .create(create, Some(&insert))
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(class_status(&create_error.class()), Some(400));
     assert_eq!(
         create_error.to_string(),
@@ -975,8 +983,8 @@ async fn vector_empty_router() {
     let create = serde_json::from_str(r#"{"name":"notes"}"#).unwrap();
     let lookup = route_input("avector_store_search", &search, false, None);
     let insert = route_input("avector_store_create", &create, false, None);
-    router.search(search, &lookup).await.unwrap().unwrap();
-    router.create(create, &insert).await.unwrap().unwrap();
+    router.search(search, Some(&lookup)).await.unwrap().unwrap();
+    router.create(create, Some(&insert)).await.unwrap().unwrap();
     assert_vector_calls(direct, "sk-direct");
 }
 
