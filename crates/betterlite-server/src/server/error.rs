@@ -1,3 +1,4 @@
+use crate::proxy_logging::failure_ports::json::text as reported_text;
 use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::chat_setup::provider_call::CallError;
 use betterlite_core::operation::chat::ChatFailure;
@@ -192,14 +193,6 @@ pub(crate) fn reported_status(code: &Json) -> Option<u16> {
         Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => return None,
     };
     (400..=599).contains(&status).then_some(status)
-}
-
-fn reported_text(field: Option<&Json>) -> Option<String> {
-    match field {
-        Some(Json::Text(text)) => Some(text.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
 }
 
 // openai.APIError reads the body with .get, so an absent and a null field both reach the mapper as None

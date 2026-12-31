@@ -1,10 +1,14 @@
 #![cfg(test)]
 
 use std::error::Error as _;
+use std::future::pending;
 use std::io;
+use std::time::Duration;
 
 use betterlite_error::envelope::WireField;
 use rstest::rstest;
+use tokio::time::error::Elapsed;
+use tokio::time::timeout;
 
 use super::{FailureMapping, HttpError, ProviderFailure, StreamReadError};
 use crate::proxy::transport_error::TransportError;
@@ -35,8 +39,12 @@ fn stream_read_error_status_is_the_provider_status(
     assert_eq!(error.status(), expected);
 }
 
-#[test]
-fn read_sources_stay_typed() {
+#[tokio::test]
+async fn read_sources_stay_typed() {
+    let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let late = StreamReadError::Timeout(elapsed);
+    assert_eq!(late.status(), None);
+    assert!(late.source().unwrap().is::<Elapsed>());
     let read = StreamReadError::from(HttpError::TooLarge { limit: 47 });
     let source = read.source().unwrap().downcast_ref::<HttpError>();
     assert!(matches!(source, Some(HttpError::TooLarge { limit: 47 })));

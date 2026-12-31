@@ -48,10 +48,14 @@ impl StreamReadError {
     // only the provider's own answer carries a status; a broken read has none
     #[must_use]
     pub fn status(&self) -> Option<u16> {
-        if let Self::Provider(failure) = self {
-            failure.status
-        } else {
-            None
+        match self {
+            Self::Provider(failure) => failure.status,
+            Self::Transport(_)
+            | Self::Timeout(_)
+            | Self::Connection(_)
+            | Self::Encode(_)
+            | Self::Local(_)
+            | Self::Unsupported(_) => None,
         }
     }
 }
