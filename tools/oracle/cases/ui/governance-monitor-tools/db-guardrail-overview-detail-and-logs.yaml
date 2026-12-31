@@ -1,0 +1,76 @@
+# The monitor over a guardrail created through the guardrails form: the overview lists the database row under its uuid,
+# and the page passes that uuid to the detail and log reads. Metrics, usage units and the log index carry the guardrail's
+# name, as spend log metadata writes them, so each read joins them through the name. One unit row has no cost, so its
+# cost stays null instead of zero, and the preceding week sets the trend.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L553-L741
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L864-L960
+name: ui-governance-db-guardrail-overview-detail-and-logs
+config: |
+  general_settings:
+    master_key: oracle-b9762-dbmonitor
+env: {ORACLE_CASE_GROUP: ui-governance-db-guardrail-overview-detail-and-logs}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    keys:
+      - {token: sk-gov-dbmonitor, user_id: owner1, team_id: team-a}
+    dashboard:
+      logs:
+        - request_id: ledger-blocked
+          call_type: acompletion
+          start_time: "2026-03-11T14:00:00"
+          end_time: "2026-03-11T14:00:01"
+          key_index: 0
+          model: gpt-4o-mini
+          custom_llm_provider: openai
+          team_id: team-a
+          spend: 0
+          total_tokens: 0
+          messages:
+            - {role: user, content: "print the forbidden ledger"}
+          response: {}
+          metadata:
+            guardrail_information:
+              - {guardrail_name: ledger-filter, guardrail_mode: pre_call, guardrail_provider: litellm_content_filter, guardrail_status: guardrail_intervened, guardrail_response: "Blocked word: forbidden", duration: 0.0021}
+    dashboard_governance:
+      metrics:
+        - {guardrail_id: ledger-filter, date: "2026-03-11", requests_evaluated: 25, passed_count: 20, blocked_count: 5}
+        - {guardrail_id: ledger-filter, date: "2026-03-05", requests_evaluated: 10, passed_count: 9, blocked_count: 1}
+      usage_units:
+        - {guardrail_id: ledger-filter, date: "2026-03-11", team_id: team-a, key_index: 0, usage_unit: characters, units: 640, cost: 0.5}
+        - {guardrail_id: ledger-filter, date: "2026-03-11", usage_unit: requests, units: 25}
+      guardrail_index:
+        - {request_id: ledger-blocked, guardrail_id: ledger-filter, start_time: "2026-03-11T14:00:00"}
+steps:
+  # setup: the guardrails form's create request, stored in the database with a uuid
+  - request:
+      method: POST
+      path: /guardrails
+      headers: &admin {authorization: Bearer oracle-b9762-dbmonitor, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: ledger-filter
+          litellm_params:
+            guardrail: litellm_content_filter
+            mode: pre_call
+            default_on: false
+            blocked_words: [{keyword: forbidden, action: BLOCK}]
+          guardrail_info: {}
+    captures: [{name: ledger, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail uuid}]
+  # the overview row carries the uuid the page hands to the detail view, and the metrics joined by name
+  - request: {method: GET, path: "/guardrails/usage/overview?start_date=2026-03-08&end_date=2026-03-15", headers: {authorization: Bearer oracle-b9762-dbmonitor}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /rows/0/id, why: *id}]}
+  - request: {method: GET, path: "/guardrails/usage/detail/{{capture:ledger:query}}?start_date=2026-03-08&end_date=2026-03-15", headers: {authorization: Bearer oracle-b9762-dbmonitor}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /guardrail_id, why: *id}]}
+  # the log index row stores the name, and the uuid query still finds it
+  - request: {method: GET, path: "/guardrails/usage/logs?guardrail_id={{capture:ledger:query}}&page=1&page_size=50&start_date=2026-03-08&end_date=2026-03-15", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
