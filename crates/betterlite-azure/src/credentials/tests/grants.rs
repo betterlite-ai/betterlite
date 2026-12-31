@@ -6,7 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_default_chain::AzureCredentialType;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use crate::azure_default_chain::environment::ChainEnvironment;
 use crate::azure_default_chain::grant::{
     CertificateRecord, ChainToken, ClientSecretRecord, Grant, GrantError, Grants, LinkError,
@@ -129,8 +129,8 @@ impl Clock for FixedClock {
 
 struct FixedResolver;
 
-impl SecretResolver for FixedResolver {
-    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
+impl SecretValues for FixedResolver {
+    fn value(&self, _reference: &str) -> Option<SecretString> {
         Some(SecretString::from("assertion"))
     }
 }

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroUsize;
 
+use crate::azure_urls::AuthEnvironment;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use thiserror::Error;
@@ -110,8 +112,55 @@ impl ClientSecretError {
     }
 }
 
-pub trait SecretResolver {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString>;
+pub trait SecretResolver: Sync {
+    fn get_secret_str(&self, reference: &str) -> impl Future<Output = Option<SecretString>> + Send;
+}
+
+// The SDK reads only prepared values while holding its synchronous provider cache.
+#[derive(Default)]
+pub struct SecretSnapshot(BTreeMap<String, SecretString>);
+
+impl SecretSnapshot {
+    pub async fn prepare(
+        resolver: &impl SecretResolver,
+        client: Option<&AuthEnvironment>,
+        token: Option<&SecretString>,
+    ) -> Self {
+        let mut values = Self::default();
+        if let Some(auth) = client
+            && let (Some(tenant), Some(id), Some(secret)) =
+                (&auth.tenant_id, &auth.client_id, &auth.client_secret)
+        {
+            let fields = [tenant.as_str(), id.as_str(), secret.expose_secret()];
+            if fields.iter().all(|field| !field.is_empty()) {
+                for name in fields {
+                    if name.starts_with(OS_ENVIRON_PREFIX) {
+                        let Some(value) = resolver.get_secret_str(name).await else {
+                            return values;
+                        };
+                        values.0.insert(name.to_owned(), value);
+                    }
+                }
+            }
+        }
+        if let Some(name) = token.map(|value| value.expose_secret())
+            && name.starts_with("oidc/")
+            && let Some(value) = resolver.get_secret_str(name).await
+        {
+            values.0.insert(name.to_owned(), value);
+        }
+        values
+    }
+}
+
+impl SecretValues for SecretSnapshot {
+    fn value(&self, reference: &str) -> Option<SecretString> {
+        self.0.get(reference).cloned()
+    }
+}
+
+pub trait SecretValues {
+    fn value(&self, reference: &str) -> Option<SecretString>;
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,7 +182,7 @@ pub struct ResolvedCredentials {
 
 pub fn resolve_client_secret(
     input: &ClientSecretInput,
-    resolver: &dyn SecretResolver,
+    resolver: &dyn SecretValues,
 ) -> Result<ResolvedCredentials, ClientSecretError> {
     let tenant_id =
         resolve_text(&input.tenant_id, resolver).ok_or(ClientSecretError::MissingCredentials)?;
@@ -152,19 +201,19 @@ pub fn resolve_client_secret(
     })
 }
 
-fn resolve_text(value: &str, resolver: &dyn SecretResolver) -> Option<String> {
+fn resolve_text(value: &str, resolver: &dyn SecretValues) -> Option<String> {
     if value.starts_with(OS_ENVIRON_PREFIX) {
         resolver
-            .get_secret_str(value)
+            .value(value)
             .map(|secret| secret.expose_secret().to_owned())
     } else {
         Some(value.to_owned())
     }
 }
 
-fn resolve_secret(value: &SecretString, resolver: &dyn SecretResolver) -> Option<SecretString> {
+fn resolve_secret(value: &SecretString, resolver: &dyn SecretValues) -> Option<SecretString> {
     if value.expose_secret().starts_with(OS_ENVIRON_PREFIX) {
-        resolver.get_secret_str(value.expose_secret())
+        resolver.value(value.expose_secret())
     } else {
         Some(value.clone())
     }

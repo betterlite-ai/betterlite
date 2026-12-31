@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_client_secret::SecretValues;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
@@ -55,8 +55,8 @@ struct FixedResolver {
     assertion: SecretString,
 }
 
-impl SecretResolver for FixedResolver {
-    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
+impl SecretValues for FixedResolver {
+    fn value(&self, _reference: &str) -> Option<SecretString> {
         if self.assertion.expose_secret().is_empty() {
             return None;
         }

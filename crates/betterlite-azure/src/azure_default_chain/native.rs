@@ -8,7 +8,7 @@ use crate::azure_certificate::assertion::IdSource;
 use crate::azure_certificate::credential::{CertificateCredential, CertificateInput, FileReader};
 use crate::azure_client_secret::provider::{ClientSecretProvider, ProviderCache};
 use crate::azure_client_secret::transport::{Clock, Transport};
-use crate::azure_client_secret::{ClientSecretInput, SecretResolver};
+use crate::azure_client_secret::{ClientSecretInput, SecretValues};
 use crate::azure_hosted_identity::request::HostedIo;
 use crate::azure_managed_identity::environment::ManagedIdentityEnvironment;
 use crate::azure_managed_identity::runtime::{ImdsIo, TokenFiles};
@@ -32,8 +32,8 @@ use workload::WorkloadGrant;
 // every value was resolved from the environment before a record was built
 pub struct ResolvedValues;
 
-impl SecretResolver for ResolvedValues {
-    fn get_secret_str(&self, _reference: &str) -> Option<SecretString> {
+impl SecretValues for ResolvedValues {
+    fn value(&self, _reference: &str) -> Option<SecretString> {
         None
     }
 }

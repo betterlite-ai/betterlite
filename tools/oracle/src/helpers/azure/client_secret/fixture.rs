@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use betterlite_azure::azure_client_secret::transport::{
     Clock, HttpMethod, HttpReply, HttpRequest, Transport,
 };
-use betterlite_azure::azure_client_secret::{ClientSecretInput, SecretResolver};
+use betterlite_azure::azure_client_secret::{ClientSecretInput, SecretValues};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,8 +100,8 @@ impl From<&super::steps::Step> for FixtureResolver {
 }
 
 // the B8500 read a resolved reference gets: an os.environ/ name reads the map, and true/false read back as unset
-impl SecretResolver for FixtureResolver {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+impl SecretValues for FixtureResolver {
+    fn value(&self, reference: &str) -> Option<SecretString> {
         let name = reference.replace("os.environ/", "");
         let text = self.environment.get(&name)?;
         let lowered = text.trim().to_lowercase();

@@ -10,7 +10,7 @@ use super::{
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
 use axum::http::StatusCode;
-use betterlite_azure::azure_client_secret::SecretResolver as _;
+use betterlite_azure::azure_client_secret::{SecretResolver as _, SecretSnapshot};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
@@ -151,15 +151,16 @@ async fn oidc_source_exchange() {
     .unwrap();
     let server = state_in(&config, environment);
     let grants = grants_for(&server);
-    let sources = test_sources(&server, &grants);
+    let mut sources = test_sources(&server, &grants);
     let token = sources.get_secret_str("ASSERTION").await.unwrap();
     assert_eq!(token.expose_secret(), "identity");
     assert!(sources.get_secret_str("ABSENT").await.is_none());
+    let assertion = SecretString::from("oidc/env/ASSERTION");
+    sources.values = SecretSnapshot::prepare(&sources, None, Some(&assertion)).await;
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || {
-        let sources = test_sources(&server, &grants);
         let input = OidcExchangeInput {
-            azure_ad_token: SecretString::from("ASSERTION"),
+            azure_ad_token: assertion,
             azure_tenant_id: Some("tenant".to_owned()),
             azure_client_id: Some("client".to_owned()),
             scope: None,
@@ -205,14 +206,12 @@ fn grants_for(server: &ServerState) -> Arc<Grants> {
     Grants::new(server, http, Arc::new(ProductionClock)).unwrap()
 }
 
-fn test_sources<'fixture>(
-    server: &'fixture ServerState,
-    grants: &'fixture Grants,
-) -> Sources<'fixture> {
+fn test_sources(server: &Arc<ServerState>, grants: &Arc<Grants>) -> Sources {
     let identity = client_identity(None, true, &LiteLlmParams::default(), None);
     Sources {
-        server,
-        grants,
+        server: Arc::clone(server),
+        grants: Arc::clone(grants),
+        values: SecretSnapshot::default(),
         key: (identity, None, None),
     }
 }

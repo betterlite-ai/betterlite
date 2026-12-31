@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_client_secret::{SecretResolver, SecretSnapshot};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
 use betterlite_azure::credentials::source::{
@@ -49,12 +48,19 @@ impl AzureTokenSource for Azure {
         let source = self
             .slot
             .map_or(OcrInputSource::Environment, |_| OcrInputSource::Deployment);
+        let mut sources = Sources {
+            server,
+            environment,
+            values: SecretSnapshot::default(),
+        };
+        if params.client_id.as_ref().is_some_and(|id| !id.is_empty())
+            && params.tenant_id.as_ref().is_some_and(|id| !id.is_empty())
+        {
+            sources.values =
+                SecretSnapshot::prepare(&sources, None, params.azure_ad_token.as_ref()).await;
+        }
         let mut tasks = JoinSet::new();
         tasks.spawn_blocking(move || {
-            let sources = Sources {
-                server,
-                environment,
-            };
             get_azure_ad_token(&AzureCredentialRequest {
                 params: &params,
                 refresh_enabled,
@@ -73,20 +79,19 @@ impl AzureTokenSource for Azure {
 }
 
 pub(super) struct Sources {
+    pub(super) values: SecretSnapshot,
     pub(super) server: Arc<ServerState>,
     pub(super) environment: BTreeMap<String, String>,
 }
 
 impl SecretResolver for Sources {
-    fn get_secret_str<'borrowed>(
-        &'borrowed self,
-        reference: &'borrowed str,
-    ) -> Pin<Box<dyn Future<Output = Option<SecretString>> + Send + 'borrowed>> {
-        Box::pin(async move {
-            let lookup = &self.server.shared.live_secrets.lookup;
-            let read = lookup.get_secret_str(&self.environment, reference, None);
-            read.await.ok().flatten()
-        })
+    async fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+        let lookup = &self.server.shared.live_secrets.lookup;
+        lookup
+            .get_secret_str(&self.environment, reference, None)
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -179,7 +184,7 @@ impl CredentialSources for Sources {
             Arc::new(http),
             Arc::new(ProductionClock),
         )
-        .and_then(|exchange| exchange.token(input, self))
+        .and_then(|exchange| exchange.token(input, &self.values))
         .map_err(|error| SourceFailure {
             class: "AzureOpenAIError".to_owned(),
             status: error.status_code(),

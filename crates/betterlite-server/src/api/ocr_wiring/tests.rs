@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_azure::azure_client_secret::SecretResolver as _;
+use betterlite_azure::azure_client_secret::{SecretResolver as _, SecretSnapshot};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::CredentialSources as _;
 use betterlite_azure::oidc_exchange::OidcExchangeInput;
@@ -193,6 +193,7 @@ async fn azure_secret_and_exchange() {
     let mut environment = server.shared.live_secrets.environment.lock().await.clone();
     environment.insert("TOKEN".to_owned(), "assertion".to_owned());
     let sources = Sources {
+        values: SecretSnapshot::default(),
         server,
         environment,
     };
@@ -224,6 +225,7 @@ async fn azure_providers_use_sdk() {
     let mut environment = server.shared.live_secrets.environment.lock().await.clone();
     environment.insert("AZURE_TOKEN_CREDENTIALS".to_owned(), "dev".to_owned());
     let sources = Sources {
+        values: SecretSnapshot::default(),
         server,
         environment,
     };
@@ -264,6 +266,7 @@ async fn azure_grants_are_isolated() {
     let server = state();
     let environment = server.shared.live_secrets.environment.lock().await.clone();
     let sources = Sources {
+        values: SecretSnapshot::default(),
         server,
         environment,
     };
@@ -305,6 +308,7 @@ async fn azure_refresh_preserves_chain() {
         "ManagedIdentityCredential".to_owned(),
     );
     let sources = Sources {
+        values: SecretSnapshot::default(),
         server,
         environment,
     };

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_azure::azure_client_secret::SecretResolver;
+use betterlite_azure::azure_client_secret::SecretValues;
 use betterlite_azure::oidc_exchange::transport::{Clock, HttpReply, Transport};
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeInput};
 use betterlite_config::loader::ConfigLoader;
@@ -133,8 +133,8 @@ struct FixtureResolver {
     environment: BTreeMap<String, String>,
 }
 
-impl SecretResolver for FixtureResolver {
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+impl SecretValues for FixtureResolver {
+    fn value(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("os.environ/")?;
         self.environment
             .get(name)

@@ -4,11 +4,13 @@ use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionCl
 use crate::shared_ports::secrets::azure::{EntraTokens, ProductionAzureTokens};
 use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_client_secret::transport::{Clock, Transport};
-use betterlite_azure::azure_client_secret::{self, ClientSecretInput, SecretResolver};
+use betterlite_azure::azure_client_secret::{
+    self, ClientSecretInput, SecretResolver, SecretSnapshot,
+};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_files::client::{ClientSettings, Connection, Opened};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
-use betterlite_azure::azure_urls::AuthParams;
+use betterlite_azure::azure_urls::{AuthParams, resolve_auth_environment};
 use betterlite_azure::azure_username_password::UsernamePasswordInput;
 use betterlite_azure::azure_username_password::provider::UsernamePasswordProvider;
 use betterlite_azure::azure_username_password::transport::Transport as PasswordTransport;
@@ -24,7 +26,6 @@ use betterlite_openai::files::records::FileDeleted;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::{runtime::Handle, task::JoinSet};
 
@@ -45,16 +46,26 @@ pub(super) async fn delete(
     });
     let grants = Arc::clone(init.await.map_err(|error| refused(500, &error))?);
     let auth = authentication(&params);
+    let identity = client_identity(call.api_key.as_ref(), true, &auth, None);
+    let mut sources = Sources {
+        server,
+        grants,
+        key: (identity, call.api_base.clone(), call.api_version.clone()),
+        values: SecretSnapshot::default(),
+    };
+    let auth_environment = call
+        .api_key
+        .as_ref()
+        .is_none_or(|key| key.expose_secret().is_empty())
+        .then(|| resolve_auth_environment(auth.auth.clone(), &sources.server.shared.environment));
+    sources.values = SecretSnapshot::prepare(
+        &sources,
+        auth_environment.as_ref(),
+        auth.azure_ad_token.as_ref(),
+    )
+    .await;
     let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || {
-        let identity = client_identity(call.api_key.as_ref(), true, &auth, None);
-        let sources = Sources {
-            server: &server,
-            grants: &grants,
-            key: (identity, call.api_base.clone(), call.api_version.clone()),
-        };
-        open(&server, call, auth, &sources).map_err(open_error)
-    });
+    tasks.spawn_blocking(move || open(&sources.server, call, auth, &sources).map_err(open_error));
     let joined = tasks.join_next().await;
     let opened = joined.ok_or_else(|| refused(500, &"Azure client missing"))?;
     let client = opened.map_err(|error| refused(500, &error))??;
@@ -155,9 +166,10 @@ impl Grants {
     }
 }
 
-struct Sources<'call> {
-    server: &'call ServerState,
-    grants: &'call Grants,
+struct Sources {
+    server: Arc<ServerState>,
+    grants: Arc<Grants>,
+    values: SecretSnapshot,
     key: ClientKey,
 }
 
@@ -176,7 +188,7 @@ impl<F: Fn() -> Result<SecretString, E> + Send + Sync, E: Error> Provider for Gr
     }
 }
 
-impl Sources<'_> {
+impl Sources {
     fn provider(&self, requested: &str, fallback: bool) -> Token<'static> {
         let mut environment = self.server.shared.environment.clone();
         if fallback {
@@ -189,21 +201,19 @@ impl Sources<'_> {
     }
 }
 
-impl SecretResolver for Sources<'_> {
-    fn get_secret_str<'borrowed>(
-        &'borrowed self,
-        reference: &'borrowed str,
-    ) -> Pin<Box<dyn Future<Output = Option<SecretString>> + Send + 'borrowed>> {
-        Box::pin(async move {
-            let shared = &self.server.shared;
-            let lookup = &shared.live_secrets.lookup;
-            let result = lookup.get_secret_str(&shared.environment, reference, None);
-            result.await.ok().flatten()
-        })
+impl SecretResolver for Sources {
+    async fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+        let shared = &self.server.shared;
+        let lookup = &shared.live_secrets.lookup;
+        lookup
+            .get_secret_str(&shared.environment, reference, None)
+            .await
+            .ok()
+            .flatten()
     }
 }
 
-impl CredentialSources for Sources<'_> {
+impl CredentialSources for Sources {
     fn client_secret(&self, record: &ClientSecretRecord) -> Source<'_> {
         let input = ClientSecretInput {
             tenant_id: record.tenant_id.clone(),
@@ -213,7 +223,9 @@ impl CredentialSources for Sources<'_> {
         };
         let mut cache = self.grants.clients.lock().map_err(invalid)?;
         let host = Some(self.grants.host.as_str());
-        let client = cache.provider(&input, self, host).map_err(invalid)?;
+        let client = cache
+            .provider(&input, &self.values, host)
+            .map_err(invalid)?;
         let grant = Grant(move || client.token().map(|reply| reply.token));
         Ok(Arc::new(grant))
     }
@@ -225,7 +237,7 @@ impl CredentialSources for Sources<'_> {
             password: record.password.clone(),
             scope: Some(record.scope.clone()),
         };
-        let grants = self.grants;
+        let grants = &self.grants;
         let mut users = grants.users.lock().map_err(invalid)?;
         let cached = users.try_get_or_insert(self.key.clone(), || {
             let http = Arc::clone(&grants.password_transport);
@@ -246,7 +258,7 @@ impl CredentialSources for Sources<'_> {
     }
 
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
-        let token = self.grants.exchange.token(input, self);
+        let token = self.grants.exchange.token(input, &self.values);
         token.map_err(|error| SourceFailure {
             class: "AzureOpenAIError".to_owned(),
             status: error.status_code(),

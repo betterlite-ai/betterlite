@@ -18,7 +18,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Builder;
 use uuid::Uuid;
 
-use crate::azure_client_secret::SecretResolver;
+use crate::azure_client_secret::SecretValues;
 use crate::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use crate::azure_stream_errors::error::{AzureStreamFailure, Raised, Reported, StreamingError};
 use crate::azure_stream_errors::records::{
@@ -253,9 +253,9 @@ struct FixedResolver {
     environment: BTreeMap<String, SecretString>,
 }
 
-impl SecretResolver for FixedResolver {
+impl SecretValues for FixedResolver {
     // LiteLLM's get_secret_str resolves an oidc/env/<name> reference through os.getenv(<name>)
-    fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
+    fn value(&self, reference: &str) -> Option<SecretString> {
         let name = reference.strip_prefix("oidc/env/")?;
         self.environment.get(name).cloned()
     }
