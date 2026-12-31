@@ -186,9 +186,12 @@ impl MessagesPipeline {
     async fn run_pre_call(
         self: Arc<Self>,
         parts: Parts,
-        key: MessagesKey,
+        mut key: MessagesKey,
         data: JsonMap,
     ) -> (Parts, MessagesKey, Result<PreCallOutput, MessagesFailure>) {
+        // The anonymous key has no route. The proxy uses it to recognize pre-call failures.
+        key.request_route
+            .get_or_insert_with(|| parts.uri.path().to_owned());
         let input = PreCallInput {
             data,
             request: &parts,

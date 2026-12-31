@@ -164,12 +164,9 @@ async fn messages_failure_log_a_pre_call_guardrail_keeps_the_client_call_id(#[ca
     install_guardrail(&state).await;
     let seen = record_failures(&state);
     let exchange = exchanged(app, posted(MESSAGES_PATH, ROUTED), upstream).await;
-    assert!(
-        capture(guardrail)
-            .await
-            .unwrap()
-            .body
-            .contains("anthropic_messages")
+    assert_eq!(
+        capture(guardrail).await.unwrap().line,
+        "POST /beta/litellm_basic_guardrail_api HTTP/1.1"
     );
     assert_eq!(
         exchange.status,
@@ -186,7 +183,9 @@ async fn messages_failure_log_a_pre_call_guardrail_keeps_the_client_call_id(#[ca
         assert!(seen.call_ids().is_empty());
         let handed = test.hooks.failure_logging();
         assert_eq!(handed.len(), 1);
-        assert!(handed[0].details().standard_logging_object.is_none());
+        let details = handed[0].details();
+        assert!(details.first_api_call_start_time.is_none());
+        assert!(details.standard_logging_object.is_none());
     }
 }
 
