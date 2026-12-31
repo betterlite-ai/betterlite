@@ -225,7 +225,7 @@ fn mcp_hub_returns_no_servers_when_none_are_public() {
         r#"{"server_id":"open","name":"Open","transport":"http","available_on_public_internet":true}"#,
     )];
     let registry = ServerRegistry::new(settings(&[], true), servers, Vec::new());
-    let entries = public_mcp_servers(&registry, None).expect("the entries build");
+    let entries = public_mcp_servers(&registry, &[]).expect("the entries build");
     assert!(entries.is_empty());
 }
 
@@ -237,7 +237,7 @@ fn mcp_hub_lists_allowlisted_servers_and_marks_them_explicit() {
     ];
     let registry = ServerRegistry::new(settings(&["listed"], true), servers, Vec::new());
     let explicit = listed_ids(&["listed"]);
-    let entries = public_mcp_servers(&registry, Some(&explicit)).expect("the entries build");
+    let entries = public_mcp_servers(&registry, &explicit).expect("the entries build");
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].server_id, "listed");
     assert_eq!(
@@ -256,7 +256,7 @@ fn mcp_hub_marks_unlisted_public_internet_servers_implicit() {
         r#"{"server_id":"open","name":"Open","transport":"http","available_on_public_internet":true}"#,
     )];
     let registry = ServerRegistry::new(settings(&[], false), servers, Vec::new());
-    let entries = public_mcp_servers(&registry, Some(&[])).expect("the entries build");
+    let entries = public_mcp_servers(&registry, &[]).expect("the entries build");
     assert_eq!(entries.len(), 1);
     let body = encoded(&entries[0]);
     assert!(body.contains(r#""is_public_explicit":false"#), "{body}");
@@ -270,7 +270,7 @@ fn mcp_hub_merges_stored_mcp_info_and_overrides_the_flags() {
     )];
     let registry = ServerRegistry::new(settings(&["listed"], true), servers, Vec::new());
     let explicit = listed_ids(&["listed"]);
-    let entries = public_mcp_servers(&registry, Some(&explicit)).expect("the entries build");
+    let entries = public_mcp_servers(&registry, &explicit).expect("the entries build");
     let body = encoded(&entries[0]);
     assert!(
         body.contains(r#""protocol_version":"2025-03-26""#),
@@ -289,7 +289,7 @@ fn mcp_hub_serializes_nullable_fields_as_null() {
     )];
     let registry = ServerRegistry::new(settings(&["listed"], true), servers, Vec::new());
     let explicit = listed_ids(&["listed"]);
-    let entries = public_mcp_servers(&registry, Some(&explicit)).expect("the entries build");
+    let entries = public_mcp_servers(&registry, &explicit).expect("the entries build");
     let body = encoded(&entries[0]);
     assert!(body.contains(r#""alias":null"#), "{body}");
     assert!(body.contains(r#""server_name":null"#), "{body}");
