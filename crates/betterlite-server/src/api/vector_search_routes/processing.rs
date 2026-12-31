@@ -146,13 +146,13 @@ fn take_user_config(data: &mut Object) -> Option<JsonValue> {
 }
 
 // a refused user_config answers as _handle_llm_api_exception does, with the field it names as param
-fn refused(reply: &FailureReply<'_>, request: &Parts, refusal: UserConfigRefusal) -> Box<Response> {
+fn refused(reply: &FailureReply<'_>, request: &Parts, refusal: UserConfigRefusal) -> Response {
     let mut failure = ProviderFailure::status(refusal.status(), refusal.to_string());
     if let UserConfigRefusal::Invalid { param, .. } = refusal {
         failure.param = param.map_or(WireField::Null, WireField::Text);
     }
     let fields = ErrorFields::new();
-    Box::new(error_response(reply, request, &failure, None, fields))
+    error_response(reply, request, &failure, None, fields)
 }
 
 // route_request's user_config branch, then its llm_router branch; None while neither runs, so the route calls the SDK itself
@@ -172,7 +172,7 @@ async fn route_call(
     let router = if let Some(config) = user_config {
         user_vector_stores(&reply.state.server, config, reply.key)
             .await
-            .map_err(|refusal| refused(reply, request, refusal))?
+            .map_err(|refusal| Box::new(refused(reply, request, refusal)))?
     } else if let Some(proxy) = &reply.state.router {
         Arc::clone(proxy)
     } else {

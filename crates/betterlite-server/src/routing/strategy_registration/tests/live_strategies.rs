@@ -467,11 +467,14 @@ fn observe_late_placement(entry: &AdaptiveEntry) -> StateSnapshot {
 }
 
 #[rstest]
-#[case::partial(Some(7.0_f64))]
-#[case::empty(None)]
-#[case::zero_delta(Some(0.0_f64))]
+#[case::partial(Some(7.0_f64), Some(12.0_f64))]
+#[case::empty(None, None)]
+#[case::zero_delta(Some(0.0_f64), Some(5.0_f64))]
 #[tokio::test]
-async fn late_partial_load_keeps_unmatched_observations(#[case] persisted: Option<f64>) {
+async fn late_partial_load_keeps_unmatched_observations(
+    #[case] persisted: Option<f64>,
+    #[case] expected_alpha: Option<f64>,
+) {
     let database = Database::start().await;
     if let Some(alpha) = persisted {
         database.seed("late", alpha, 0.0_f64).await;
@@ -488,15 +491,19 @@ async fn late_partial_load_keeps_unmatched_observations(#[case] persisted: Optio
     let before = observe_late_placement(&entry);
     transaction.commit().await.unwrap();
     drained(live(&state)).await;
-    assert_partial_merge(&before, &entry.snapshot().unwrap(), persisted);
+    assert_partial_merge(&before, &entry.snapshot().unwrap(), expected_alpha);
     drop(entry);
     drop(client);
     drop(state);
     database.close().await;
 }
 
-fn assert_partial_merge(before: &StateSnapshot, after: &StateSnapshot, persisted: Option<f64>) {
-    let Some(delta) = persisted else {
+fn assert_partial_merge(
+    before: &StateSnapshot,
+    after: &StateSnapshot,
+    expected_alpha: Option<f64>,
+) {
+    let Some(alpha) = expected_alpha else {
         assert_eq!(after.cells, before.cells);
         return;
     };
@@ -510,10 +517,7 @@ fn assert_partial_merge(before: &StateSnapshot, after: &StateSnapshot, persisted
             .eq(before.cells.iter().filter(unmatched))
     );
     let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
-    assert_eq!(
-        general_small(after).alpha.to_bits(),
-        (prior.alpha + delta).to_bits()
-    );
+    assert_eq!(general_small(after).alpha.to_bits(), alpha.to_bits());
     assert_eq!(general_small(after).beta.to_bits(), prior.beta.to_bits());
 }
 
@@ -612,11 +616,7 @@ async fn timeout_keeps_flusher() {
     database.close().await;
 }
 
-#[tokio::test]
-async fn tagged_service_survives() {
-    let database = Database::start().await;
-    let state = started(&database.settings()).await;
-    let slot = state.shared.strategies.get().unwrap();
+fn tagged_catalog() -> DeploymentCatalog {
     let mut catalog = DeploymentCatalog::default();
     catalog.push(bandit("shared", &["small"]));
     let mut sibling = bandit("shared", &["middle"]);
@@ -628,6 +628,15 @@ async fn tagged_service_survives() {
         .model_info
         .insert("id".to_owned(), Json::Text("other".to_owned()));
     catalog.push(sibling);
+    catalog
+}
+
+#[tokio::test]
+async fn tagged_service_survives() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    let slot = state.shared.strategies.get().unwrap();
+    let catalog = tagged_catalog();
     Admission::default().finalize(slot, &catalog).unwrap();
     drained(slot).await;
     let surviving = {

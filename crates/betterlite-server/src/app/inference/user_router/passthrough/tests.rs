@@ -16,9 +16,9 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use rstest::rstest;
-use tokio::task::spawn_blocking;
 
 use super::CallerRouters;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
 use crate::auth_context::testing::master_caller;
@@ -94,10 +94,7 @@ async fn passthrough_port_reaches_the_users_row() {
     let port = port_for(&source, USER_ROW).await.unwrap();
     let reply = port.call(args("vllm-group")).await.unwrap();
     assert_eq!(reply.status, 200);
-    let sent = spawn_blocking(move || user.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = capture(user).await.unwrap();
     assert!(
         sent.line.starts_with("POST /v1/chat/completions"),
         "{}",
@@ -106,10 +103,7 @@ async fn passthrough_port_reaches_the_users_row() {
     let head = sent.head.to_ascii_lowercase();
     assert!(head.contains("authorization: bearer sk-user"), "{head}");
     assert!(sent.body.contains("user-model"), "{}", sent.body);
-    assert!(matches!(
-        spawn_blocking(move || proxy.finish()).await.unwrap(),
-        Err(FixtureError::NoRequest)
-    ));
+    assert!(matches!(capture(proxy).await, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -124,20 +118,14 @@ async fn passthrough_port_sends_an_unlisted_model_once() {
         "the user router knows allm_passthrough_route"
     );
     assert_eq!(answer.unwrap().status, 200);
-    let sent = spawn_blocking(move || user.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = capture(user).await.unwrap();
     assert!(
         sent.line.starts_with("POST /v1/chat/completions"),
         "{}",
         sent.line
     );
     assert!(sent.body.contains("direct-model"), "{}", sent.body);
-    assert!(matches!(
-        spawn_blocking(move || proxy.finish()).await.unwrap(),
-        Err(FixtureError::NoRequest)
-    ));
+    assert!(matches!(capture(proxy).await, Err(FixtureError::NoRequest)));
 }
 
 #[rstest]
@@ -173,12 +161,6 @@ async fn passthrough_port_refuses_a_bad_config(#[case] document: &str, #[case] n
         panic!("a bad user_config is the caller's fault");
     };
     assert_eq!(param.as_deref(), Some(named));
-    assert!(matches!(
-        spawn_blocking(move || user.finish()).await.unwrap(),
-        Err(FixtureError::NoRequest)
-    ));
-    assert!(matches!(
-        spawn_blocking(move || proxy.finish()).await.unwrap(),
-        Err(FixtureError::NoRequest)
-    ));
+    assert!(matches!(capture(user).await, Err(FixtureError::NoRequest)));
+    assert!(matches!(capture(proxy).await, Err(FixtureError::NoRequest)));
 }

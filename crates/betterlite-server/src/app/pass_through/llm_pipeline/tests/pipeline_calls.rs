@@ -17,7 +17,6 @@ use betterlite_server_passthrough::passthrough_processor::{
 };
 use indexmap::IndexMap;
 use rstest::rstest;
-use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
 use super::support::{
@@ -25,6 +24,7 @@ use super::support::{
     two_deployments, upstream,
 };
 use crate::api::llm_api_exception::LlmApiFailure;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::executors::passthrough_ports;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::state_from;
@@ -273,11 +273,10 @@ async fn pipeline_user_config_refusal_reaches_no_upstream() {
     };
     assert_eq!(plain.status, Some(400));
     assert_eq!(plain.param.as_deref(), Some("user_config"));
-    let answered = spawn_blocking(move || (primary.finish(), backup.finish()))
-        .await
-        .unwrap();
-    assert!(matches!(answered.0, Err(FixtureError::NoRequest)));
-    assert!(matches!(answered.1, Err(FixtureError::NoRequest)));
+    let first = capture(primary).await;
+    let second = capture(backup).await;
+    assert!(matches!(first, Err(FixtureError::NoRequest)));
+    assert!(matches!(second, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -390,9 +389,8 @@ async fn gigachat_protects_fallback(
         .0
         .unwrap();
     let result = processed_for(&built, &gigachat_record(), None, &caller).await;
-    let (first, second) = spawn_blocking(move || (primary.finish(), backup.finish()))
-        .await
-        .unwrap();
+    let first = capture(primary).await;
+    let second = capture(backup).await;
     assert_public_config(&first.unwrap().body);
     if allowed {
         assert!(matches!(result, Ok(ProcessedReply::Upstream(_))));
