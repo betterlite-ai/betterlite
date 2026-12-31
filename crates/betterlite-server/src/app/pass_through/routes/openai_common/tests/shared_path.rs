@@ -425,28 +425,19 @@ async fn other_methods_on_the_native_paths_reach_the_pass_through(
     assert_eq!(calls[0].custom_llm_provider.as_deref(), provider);
 }
 
-// LiteLLM's HTTP files and batches routes never match a WebSocket scope, so an upgrade reaches the /openai/{endpoint} socket route
+// OpenAI serves no WebSocket on its files and batches APIs, so an upgrade on these paths stays with the native GET and never takes a session from the socket port
 #[rstest]
-#[case::file("/openai/v1/files/file-1")]
-#[case::files("/openai/v1/files")]
-#[case::batches("/openai/v1/batches")]
-#[case::batch("/openai/v1/batches/batch-1")]
-#[tokio::test]
-async fn an_upgrade_on_a_files_or_batches_path_reaches_the_websocket_route(#[case] path: &str) {
-    let serve = recording(path, "");
-    let recorded = Arc::new(RecordingRoutes::default());
-    let request = sent(Method::GET, path, &UPGRADE, Some(user_key()));
-    send(native_app(&serve, &recorded), request).await;
-    assert_eq!(*serve.keyed.lock().unwrap(), vec![true]);
-    assert!(recorded.calls.lock().unwrap().is_empty());
-}
-
-// only the /openai pass-through has a WebSocket route, so an upgrade elsewhere stays with the native GET
-#[rstest]
+#[case::openai_file("/openai/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"openai_file": "file-1", "provider": "openai", "rest": "file-1"}"#)]
+#[case::openai_files("/openai/v1/files", r#"/{provider}/v1/files {"provider": "openai"}"#)]
+#[case::openai_batches(
+    "/openai/v1/batches",
+    r#"/{provider}/v1/batches {"provider": "openai"}"#
+)]
+#[case::openai_batch("/openai/v1/batches/batch-1", r#"/{provider}/v1/batches/{*batch_id} {"batch_id": "batch-1", "openai_batch": "batch-1", "provider": "openai"}"#)]
 #[case::cohere_files("/cohere/v1/files", r#"/{provider}/v1/files {"provider": "cohere"}"#)]
 #[case::gemini_file("/gemini/v1/files/file-1", r#"/{provider}/v1/files/{*rest} {"gemini_file": "file-1", "provider": "gemini", "rest": "file-1"}"#)]
 #[tokio::test]
-async fn an_upgrade_on_another_providers_path_reaches_the_native_router(
+async fn an_upgrade_on_a_files_or_batches_path_reaches_the_native_router(
     #[case] path: &str,
     #[case] answer: &str,
 ) {

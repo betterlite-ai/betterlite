@@ -6,7 +6,6 @@ use axum::http::Method;
 use axum::response::Response;
 use axum::routing::{MethodFilter, MethodRouter, on};
 use betterlite_auth::route_match::canonical::decoded_route_path;
-use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use tower::ServiceExt as _;
 
 const READ_OR_WRITE: MethodFilter = MethodFilter::GET.or(MethodFilter::POST);
@@ -45,7 +44,6 @@ pub struct Fallthroughs {
 struct Fallthrough {
     native: Arc<Router>,
     relay: Arc<Router>,
-    upgrades: bool,
 }
 
 // the key auth stack a router of the native files and batches paths sits in: the application's, with the native routes, or a public one, with the provider relays
@@ -106,7 +104,6 @@ where
                     Some(owner) => on(served, native_first).with_state(Arc::new(Fallthrough {
                         native: Arc::clone(native),
                         relay: Arc::clone(owner),
-                        upgrades: prefix == "openai",
                     })),
                     None => on(served, forward).with_state(Arc::clone(native)),
                 },
@@ -179,7 +176,7 @@ fn native_paths(prefix: &str) -> [NativePath; 4] {
 }
 
 async fn native_first(State(routes): State<Arc<Fallthrough>>, request: Request) -> Response {
-    let target = if is_native(&request, routes.upgrades) {
+    let target = if is_native(&request) {
         &routes.native
     } else {
         &routes.relay
@@ -194,13 +191,9 @@ async fn forward(State(target): State<Arc<Router>>, mut request: Request) -> Res
     response
 }
 
-// only the native methods reach here; an upgrade never matches an HTTP route, and LiteLLM's batches router takes a POST on {batch_id} only as {batch_id}/cancel of the decoded path
-fn is_native(request: &Request, upgrades: bool) -> bool {
-    let method = request.method();
-    if *method == Method::GET {
-        return !(upgrades && is_websocket_upgrade(request));
-    }
-    if *method != Method::POST {
+// only the native methods reach here, an upgrade included since OpenAI serves no WebSocket on files or batches, and LiteLLM's batches router takes a POST on {batch_id} only as {batch_id}/cancel of the decoded path
+fn is_native(request: &Request) -> bool {
+    if request.method() != Method::POST {
         return true;
     }
     let Some(route) = decoded_route_path(request.uri().path()) else {
