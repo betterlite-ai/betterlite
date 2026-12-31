@@ -232,7 +232,7 @@ async fn prepare(
         let live = executor.model_cost.load();
         let flags = Capabilities {
             catalog: &live.catalog,
-            source: &live.cost_map,
+            source: Some(&live.cost_map),
             index: calls.azure_keys.get(&live, |_, _| Mutex::default()),
         };
         let input =

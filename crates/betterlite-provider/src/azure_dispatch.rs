@@ -139,7 +139,7 @@ fn call_request(
 ) -> Result<call::Request, OperationError> {
     let catalog = deployment.anthropic.as_ref().map(|runtime| Capabilities {
         catalog: &runtime.catalog,
-        source: &runtime.map,
+        source: None,
         index: Arc::default(),
     });
     match request.kind() {

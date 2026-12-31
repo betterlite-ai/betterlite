@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,9 +8,13 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
+use tokio_util::task::TaskTracker;
 
 use super::{AZURE_SETTINGS, HOSTED_CHAT_REPLY, exchange, sent_json, text_exchange};
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::completions::tests::config;
+use crate::routes::tests::{executor_and_shared, snapshot_over};
+use crate::server::application;
 
 #[tokio::test]
 async fn azure_metadata_stays_with_the_proxy() {
@@ -526,22 +531,28 @@ async fn foundry_text_api_version(
 }
 
 #[rstest]
-#[case::provider("azure/", "gpt-5-Adapter", false)]
-#[case::bare("", "gpt-5-Adapter", false)]
-#[case::exact("azure/", "gpt-5-adapter", true)]
-#[case::unicode_alias("azure/", "gpt-5-\u{e9}TuDe", true)]
+#[case::provider("azure/", "gpt-5-Adapter", "azure", false)]
+#[case::bare("", "gpt-5-Adapter", "azure", false)]
+#[case::exact("azure/", "gpt-5-adapter", "azure", true)]
+#[case::bare_exact("", "gpt-5-adapter", "azure", true)]
+#[case::unicode_alias("azure/", "gpt-5-\u{e9}TuDe", "azure", true)]
+#[case::mixed_provider("", "gpt-5-Adapter", "openai", false)]
+#[case::mismatched_prefix("azure/", "gpt-5-Adapter", "openai", false)]
 #[tokio::test]
 async fn azure_effort_catalog_order(
     #[case] prefix: &str,
     #[case] model: &str,
+    #[case] provider: &str,
     #[case] enabled: bool,
 ) {
+    let first = provider == "azure";
     let source = format!(
         r#"{{
-            "{prefix}gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":true,
+            "{prefix}gpt-5-adapter":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":{first},
                 "aliases":["azure/gpt-5-\u00c9tude"]}},
-            "{prefix}gpt-5-ADAPTER":{{"litellm_provider":"azure","supports_xhigh_reasoning_effort":false}}
-        }}"#
+            "{prefix}gpt-5-ADAPTER":{{"litellm_provider":"{provider}","supports_xhigh_reasoning_effort":{}}}
+        }}"#,
+        !first
     );
     let response = reply(
         "200 OK",
@@ -566,4 +577,33 @@ async fn azure_effort_catalog_order(
         payload.get("reasoning_effort"),
         enabled.then(|| JsonValue::from("xhigh")).as_ref()
     );
+}
+
+#[tokio::test]
+async fn azure_chat_uses_the_startup_catalog() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_CHAT_REPLY,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let settings = config(&format!(
+        "model_list:\n  - model_name: routed\n    litellm_params:\n      model: azure/gpt-5-Adapter\n      api_key: sk-test\n      api_base: http://{}/v1\n{AZURE_SETTINGS}",
+        served.address
+    ));
+    let (executor, shared) = executor_and_shared(&settings, BTreeMap::new(), None);
+    executor.model_cost.store(snapshot_over(
+        r#"{"azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true}}"#,
+    ));
+    let tasks = TaskTracker::new();
+    let (app, _state) = application(&settings, executor, Arc::new(shared), &tasks)
+        .await
+        .unwrap();
+    let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh","drop_params":true}"#;
+    let sent = exchange(app, posted("/v1/chat/completions", body), served)
+        .await
+        .unwrap();
+    assert!(sent.line.contains("/deployments/gpt-5-Adapter/"));
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(payload["reasoning_effort"], "xhigh");
 }

@@ -17,7 +17,7 @@ fn azure<'catalog>(
         model,
         Capabilities {
             catalog,
-            source,
+            source: Some(source),
             index: Arc::default(),
         },
     )
@@ -141,4 +141,34 @@ fn ordinary_deployments_skip_reasoning_mapping() {
     let mut flags = &azure("o3-mini", &catalog, &source).unwrap().flags;
     assert!(!flags.catalogue_declares_default());
     assert_eq!(flags.resolve_provider("o3-mini"), None);
+}
+
+#[rstest]
+#[case::wildcard("azure/gpt-5-unconstrained", true)]
+#[case::mismatch("azure/gpt-5-other", false)]
+#[case::missing_field("azure/gpt-5-missing", true)]
+#[case::bare_azure("azure/gpt-5-bare", true)]
+#[tokio::test]
+async fn azure_requires_a_compatible_primary_entry(#[case] model: &str, #[case] enabled: bool) {
+    let data = br#"{
+        "azure/gpt-5-unconstrained": {"supports_xhigh_reasoning_effort":true},
+        "gpt-5-other": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":true},
+        "azure/gpt-5-missing": {"litellm_provider":"azure"},
+        "gpt-5-missing": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":true},
+        "azure/gpt-5-bare": {"litellm_provider":"openai","supports_xhigh_reasoning_effort":false},
+        "gpt-5-bare": {"litellm_provider":"azure","supports_xhigh_reasoning_effort":true}
+    }"#;
+    let source = ModelCostMap::parse(data).unwrap();
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    let mut flags = &azure(model, &catalog, &source).unwrap().flags;
+    let request = CapabilityRequest {
+        model,
+        custom_llm_provider: Some("azure"),
+    };
+    assert_eq!(
+        flags
+            .supports_factory(&request, "supports_xhigh_reasoning_effort")
+            .await,
+        enabled
+    );
 }

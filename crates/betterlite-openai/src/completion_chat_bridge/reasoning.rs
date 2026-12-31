@@ -1,4 +1,3 @@
-use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::chat_config_selection::azure::is_o_series_model;
@@ -20,7 +19,7 @@ use crate::text_completion_execution::catalog::CompletionCatalog;
 
 pub struct Capabilities<'catalog> {
     pub catalog: &'catalog ModelCatalog,
-    pub source: &'catalog ModelCostMap,
+    pub source: Option<&'catalog ModelCostMap>,
     pub index: Arc<Mutex<Option<OrderedKeys>>>,
 }
 
@@ -120,14 +119,15 @@ impl<'call> Reasoning<'call> {
 impl<'catalog> Capabilities<'catalog> {
     fn ordered(&self) -> OrderedKeys {
         // LiteLLM appends aliases after the canonical rows, preserving declaration order in both.
-        let rows = &self.source.entries;
-        let mut names: IndexMap<_, _> = rows.keys().map(|name| (name.clone(), ())).collect();
-        for row in rows.values() {
-            if let Ok(Aliases { aliases }) = serde_json::from_str(row.get()) {
-                names.extend(aliases.into_iter().map(|alias| (alias, ())));
+        let mut names = IndexMap::new();
+        if let Some(source) = self.source.filter(|source| !source.entries.is_empty()) {
+            names.extend(source.entries.keys().map(|name| (name.clone(), ())));
+            for row in source.entries.values() {
+                if let Ok(Aliases { aliases }) = serde_json::from_str(row.get()) {
+                    names.extend(aliases.into_iter().map(|alias| (alias, ())));
+                }
             }
-        }
-        if rows.is_empty() {
+        } else {
             names.extend(self.catalog.lookup.keys().map(|name| (name.clone(), ())));
         }
         OrderedKeys {
@@ -151,26 +151,32 @@ impl<'catalog> Capabilities<'catalog> {
     where
         Read: Fn(&CatalogEntry) -> Option<Value>,
     {
-        self.entry(model)
-            .and_then(&read)
-            .or_else(|| self.entry(model.strip_prefix("azure/")?).and_then(read))
+        let Some(name) = model.strip_prefix("azure/") else {
+            return read(self.entry(model)?);
+        };
+        let bare = self.entry(name);
+        // Only a compatible primary entry may inherit a missing flag from the bare name.
+        let primary = self.entry(model).into_iter().chain(bare).find(|entry| {
+            let provider = &entry.fields.metadata.litellm_provider;
+            provider.is_empty() || provider == "azure"
+        })?;
+        read(primary).or_else(|| bare.and_then(read))
     }
 
     fn flag(&self, model: &str, key: &str) -> Option<bool> {
         self.declared(model, |entry| {
-            let flags = &entry.fields.capabilities;
+            let reasoning = &entry.fields.capabilities.reasoning;
+            let tools = &entry.fields.capabilities.tooling;
             match key {
-                "supports_reasoning" => flags.reasoning.supports_reasoning,
-                "supports_none_reasoning_effort" => flags.reasoning.supports_none_reasoning_effort,
-                "supports_minimal_reasoning_effort" => {
-                    flags.reasoning.supports_min_reasoning_effort
-                }
-                "supports_low_reasoning_effort" => flags.reasoning.supports_low_reasoning_effort,
-                "supports_xhigh_reasoning_effort" => flags.reasoning.supports_xhigh_reason_effort,
-                "supports_function_calling" => flags.tooling.supports_function_calling,
-                "supports_parallel_function_calling" => flags.tooling.supports_parallel_calls,
-                "supports_tool_choice" => flags.tooling.supports_tool_choice,
-                "supports_response_schema" => flags.tooling.supports_response_schema,
+                "supports_reasoning" => reasoning.supports_reasoning,
+                "supports_none_reasoning_effort" => reasoning.supports_none_reasoning_effort,
+                "supports_minimal_reasoning_effort" => reasoning.supports_min_reasoning_effort,
+                "supports_low_reasoning_effort" => reasoning.supports_low_reasoning_effort,
+                "supports_xhigh_reasoning_effort" => reasoning.supports_xhigh_reason_effort,
+                "supports_function_calling" => tools.supports_function_calling,
+                "supports_parallel_function_calling" => tools.supports_parallel_calls,
+                "supports_tool_choice" => tools.supports_tool_choice,
+                "supports_response_schema" => tools.supports_response_schema,
                 _ => None,
             }
         })
@@ -188,42 +194,33 @@ impl ProviderResolution for &Capabilities<'_> {
 }
 
 impl ReasoningCapabilities for &Capabilities<'_> {
-    fn supports_factory(
-        &mut self,
-        request: &CapabilityRequest<'_>,
-        key: &str,
-    ) -> impl Future<Output = bool> + Send {
-        ready(self.flag(request.model, key) == Some(true))
+    async fn supports_factory(&mut self, request: &CapabilityRequest<'_>, key: &str) -> bool {
+        self.flag(request.model, key) == Some(true)
     }
 
-    fn declared_value_factory(
+    async fn declared_value_factory(
         &mut self,
         request: &CapabilityRequest<'_>,
         key: &str,
-    ) -> impl Future<Output = Option<String>> + Send {
-        let effort = self.declared(request.model, |entry| {
+    ) -> Option<String> {
+        self.declared(request.model, |entry| {
             entry.fields.metadata.default_reasoning_effort
-        });
-        ready(
-            effort
-                .filter(|_| key == "default_reasoning_effort")
-                .map(|level| effort_wire_name(level).to_owned()),
-        )
+        })
+        .filter(|_| key == "default_reasoning_effort")
+        .map(|level| effort_wire_name(level).to_owned())
     }
 
-    fn is_explicitly_disabled_factory(
+    async fn is_explicitly_disabled_factory(
         &mut self,
         request: &CapabilityRequest<'_>,
         key: &str,
-    ) -> impl Future<Output = bool> + Send {
-        ready(self.flag(request.model, key) == Some(false))
+    ) -> bool {
+        self.flag(request.model, key) == Some(false)
     }
 
-    fn supports_response_schema(
-        &mut self,
-        request: &CapabilityRequest<'_>,
-    ) -> impl Future<Output = bool> + Send {
+    async fn supports_response_schema(&mut self, request: &CapabilityRequest<'_>) -> bool {
         self.supports_factory(request, "supports_response_schema")
+            .await
     }
 
     fn catalogue_declares_default(&mut self) -> bool {
