@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_core::api::image_edit_call::send::ImageEditProvider as _;
@@ -27,7 +27,7 @@ async fn openrouter_edit_configs_answer_their_params() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: OnceLock::new(),
+        outcome: Mutex::new(None),
     };
     let model = "google/gemini-2.5-flash-image";
     assert_eq!(
@@ -56,24 +56,31 @@ async fn openrouter_keeps_typed_causes() {
     let (route, _reader) = recorded(&loaded(OPENROUTER_MODEL, None, None), &[]);
     let provider = OpenRouterEdits {
         calls: &route,
-        outcome: OnceLock::new(),
+        outcome: Mutex::new(None),
     };
     let source = SecretLookupError::EnvironmentVariableMissing {
         name: String::from("OPENROUTER_API_KEY"),
     };
     let _mapped = provider.failed(EditFailure::Secret(source));
     assert!(matches!(
-        provider.outcome.get(),
+        provider.outcome.lock().unwrap().as_ref(),
         Some(Err(EditFailure::Secret(SecretLookupError::EnvironmentVariableMissing { name }))) if name == "OPENROUTER_API_KEY"
     ));
 
+    let failure = provider.metadata(None).unwrap_err();
+    assert_eq!(failure.status, 500);
+    assert_eq!(
+        failure.message,
+        "the OpenRouter credentials could not be resolved"
+    );
+
     let missing = OpenRouterEdits {
         calls: &route,
-        outcome: OnceLock::new(),
+        outcome: Mutex::new(None),
     };
     let _error = missing.failed(EditFailure::Config(ImageConfigError::MissingApiKey));
     assert!(matches!(
-        missing.outcome.get(),
+        missing.outcome.lock().unwrap().as_ref(),
         Some(Err(EditFailure::Config(ImageConfigError::MissingApiKey)))
     ));
 }

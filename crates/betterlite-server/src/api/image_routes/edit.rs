@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Extension, Request};
 use axum::http::header::CONTENT_TYPE;
@@ -6,10 +6,9 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
 use betterlite_core::operation::Operation;
-use betterlite_core::operation::image_edit::{
-    ImageEditCall as EditPort, ImageEditRequest as DispatchEditRequest,
-};
+use betterlite_core::operation::image_edit::ImageEditRequest as DispatchEditRequest;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
@@ -21,8 +20,11 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::request_form::decode_request_form;
 
-use super::success::{Answer, deployment_or_failure, execute, failure_response, optional_fields};
-use super::{ImageCalls, ImageState, Incoming, error, read};
+use super::edit_outbound::EditCall;
+use super::success::{
+    Answer, deployment_or_failure, execute_edit, failure_response, optional_fields,
+};
+use super::{ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
 const IMAGE_ARRAY_FIELD: &str = "image[]";
@@ -121,7 +123,10 @@ async fn finish(
         Ok(deployment) => deployment,
         Err(response) => return *response,
     };
-    let calls: Arc<dyn EditPort> = Arc::<ImageCalls>::clone(&state.calls);
+    let calls = Arc::new(EditCall {
+        calls: Arc::clone(&state.calls),
+        headers: Mutex::new(AdditionalHeaders::new()),
+    });
     let operation = Operation::ImageEdit(DispatchEditRequest {
         call_id: incoming.call_id.clone(),
         model_id: deployment.model_id.clone(),
@@ -133,7 +138,7 @@ async fn finish(
         mask: (!files.mask.is_empty()).then_some(files.mask.clone()),
         options: optional_fields(&data),
         dispatch: Arc::clone(&state.dispatch),
-        calls,
+        calls: Arc::<EditCall>::clone(&calls),
     });
     let answer = Answer {
         incoming: &incoming,
@@ -142,7 +147,7 @@ async fn finish(
         call_id: incoming.call_id.as_str(),
         entry: "image_edit",
     };
-    execute(state, operation, &answer).await
+    execute_edit(state, operation, &answer, &calls).await
 }
 
 fn upload_field(name: &str) -> Option<&'static str> {

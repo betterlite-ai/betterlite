@@ -1,3 +1,5 @@
+use std::mem;
+use std::sync::PoisonError;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -9,6 +11,7 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Operation};
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
@@ -21,6 +24,7 @@ use crate::api::response_tail::header_input;
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::routing::simple_shuffle::pick_deployment;
 
+use super::edit_outbound::EditCall;
 use super::{ImageState, Incoming, error};
 
 // B8399 owns the proxy's hook and status services; the route keeps their four effects behind this port
@@ -58,43 +62,65 @@ pub(super) async fn execute(
     operation: Operation,
     answer: &Answer<'_>,
 ) -> Response {
+    let result = dispatch(state, operation).await.and_then(|call| {
+        let CallResult::ImageGeneration(mut generated) = call else {
+            return Err(DispatchError::NotBuilt {
+                entry: answer.entry,
+            });
+        };
+        let headers = provider_headers(&mut generated.body);
+        Ok((generated.body, reported_cost(&headers)))
+    });
+    // image_generation gives get_custom_headers only the cost, never the provider's additional headers.
+    respond(state, answer, result, &AdditionalHeaders::new()).await
+}
+
+pub(super) async fn execute_edit(
+    state: &ImageState,
+    operation: Operation,
+    answer: &Answer<'_>,
+    calls: &EditCall,
+) -> Response {
+    let dispatched = dispatch(state, operation).await;
+    let headers = mem::take(&mut *calls.headers.lock().unwrap_or_else(PoisonError::into_inner));
+    let result = dispatched.and_then(|call| {
+        let CallResult::ImageEdit(mut edited) = call else {
+            return Err(DispatchError::NotBuilt {
+                entry: answer.entry,
+            });
+        };
+        // OpenAI-compatible replies can carry arbitrary fields. Only the edit port can supply headers.
+        if let Json::Object(body) = &mut edited.body {
+            body.shift_remove("_hidden_params");
+        }
+        Ok((edited.body, reported_cost(&headers)))
+    });
+    respond(state, answer, result, &headers).await
+}
+
+async fn dispatch(state: &ImageState, operation: Operation) -> Result<CallResult, DispatchError> {
     let context = CallContext::start(CallInputs {
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });
-    let executed = match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::ImageGeneration(mut generated)) => {
-            let headers = provider_headers(&mut generated.body);
-            // image_generation hands get_custom_headers no additional_headers, only the cost they report
-            Ok((generated.body, reported_cost(&headers), IndexMap::new()))
-        }
-        Ok(CallResult::ImageEdit(mut edited)) => {
-            let headers = provider_headers(&mut edited.body);
-            Ok((edited.body, reported_cost(&headers), headers))
-        }
-        Ok(_other) => Err(DispatchError::NotBuilt {
-            entry: answer.entry,
-        }),
-        Err(source) => Err(source),
-    };
-    match executed {
-        Ok((reply, cost, headers)) => complete(state, answer, reply, cost, &headers).await,
-        Err(source) => {
-            let failure = error::dispatch_failure(&source);
-            failure_response(state, &answer.data, &failure, answer.call_id).await
-        }
-    }
+    state.dispatch.execute(operation, &context).await
 }
 
-async fn complete(
+async fn respond(
     state: &ImageState,
     answer: &Answer<'_>,
-    reply: Json,
-    cost: Option<JsonValue>,
-    provider: &IndexMap<String, Json>,
+    executed: Result<(Json, Option<JsonValue>), DispatchError>,
+    headers: &AdditionalHeaders,
 ) -> Response {
+    let (reply, cost) = match executed {
+        Ok(outputs) => outputs,
+        Err(source) => {
+            let failure = error::dispatch_failure(&source);
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
+        }
+    };
     let hooks = state.hooks.as_ref();
     hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));
     let final_body = match hooks.post_success(&answer.data, reply).await {
@@ -103,9 +129,15 @@ async fn complete(
             return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
-    let mut headers = route_headers(state, answer, cost, provider);
-    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
-    (StatusCode::OK, headers, AxumJson(final_body)).into_response()
+    let mut response_headers = match route_headers(state, answer, cost, headers) {
+        Ok(values) => values,
+        Err(source) => {
+            let failure = error::provider_failure(500, source.to_string());
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
+        }
+    };
+    response_headers.extend(hooks.response_headers(&answer.data, &final_body).await);
+    (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
 }
 
 pub(super) async fn deployment_or_failure<'state>(
@@ -139,18 +171,18 @@ pub(super) async fn failure_response(
     error::render(failure, call_id, state.include_call_id)
 }
 
-// Only the internal provider response carries _hidden_params. Remove it before the hooks and public body.
-fn provider_headers(reply: &mut Json) -> IndexMap<String, Json> {
+// Generation still carries its metadata in the body. Remove it before the hooks and public reply.
+fn provider_headers(reply: &mut Json) -> AdditionalHeaders {
     if let Json::Object(body) = reply
         && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
         && let Some(Json::Object(headers)) = hidden.shift_remove("additional_headers")
     {
         return headers;
     }
-    IndexMap::new()
+    AdditionalHeaders::new()
 }
 
-fn reported_cost(headers: &IndexMap<String, Json>) -> Option<JsonValue> {
+fn reported_cost(headers: &AdditionalHeaders) -> Option<JsonValue> {
     if let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER) {
         return Some(JsonValue::Number(cost.clone()));
     }
@@ -162,8 +194,8 @@ fn route_headers(
     state: &ImageState,
     answer: &Answer<'_>,
     cost: Option<JsonValue>,
-    provider: &IndexMap<String, Json>,
-) -> HeaderMap {
+    provider: &AdditionalHeaders,
+) -> Result<HeaderMap, serde_json::Error> {
     let mut hidden = JsonMap::new();
     hidden.insert(
         String::from("model_id"),
@@ -173,16 +205,14 @@ fn route_headers(
         String::from("api_base"),
         JsonValue::String(answer.deployment.api_base.clone()),
     );
+    hidden.insert(
+        String::from("additional_headers"),
+        serde_json::to_value(provider)?,
+    );
     let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
     let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
-    // base_process_llm_request spreads the provider's additional_headers into get_custom_headers
-    for (name, value) in provider {
-        if let Ok(text) = serde_json::to_value(value) {
-            input.extra.push((name.clone(), text));
-        }
-    }
-    custom_headers(&input, state.detailed_timing)
+    Ok(custom_headers(&input, state.detailed_timing))
 }
 
 // the trusted call id, model, prompt and messages are route fields; everything else reaches the SDK as optional params

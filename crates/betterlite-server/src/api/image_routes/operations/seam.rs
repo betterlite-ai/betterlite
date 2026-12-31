@@ -95,10 +95,7 @@ impl RouteImageOperations<'_> {
 }
 
 // the route reads the cost header from _hidden_params and takes them off before the hooks and the public body
-pub(in crate::api::image_routes) fn with_hidden_params(
-    mut result: ImageGenerationResult,
-    params: Json,
-) -> ImageGenerationResult {
+fn with_hidden_params(mut result: ImageGenerationResult, params: Json) -> ImageGenerationResult {
     if let Json::Object(body) = &mut result.body {
         body.insert("_hidden_params".to_owned(), params);
     }

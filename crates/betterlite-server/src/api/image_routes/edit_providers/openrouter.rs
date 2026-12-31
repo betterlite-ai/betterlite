@@ -3,15 +3,15 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
-use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
+use betterlite_core::api::image_edit_call::error::{
+    ImageEditError, ImageEditException, ProviderFailure,
+};
 use betterlite_core::api::image_edit_call::send::{ImageEditProvider, ImageEditSendRequest};
 use betterlite_core::api::image_input_options::options::ImageEditOptionalRequestParams;
 use betterlite_core::api::image_input_options::selection::{
-    ImageEditProviderConfig, ImageInputOptionsError, OptionalParamsPolicy,
-    optional_params_image_edit,
+    ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
-use betterlite_core::operation::image_edit::ImageEditResult;
-use betterlite_core::operation::image_generation::ImageGenerationResult;
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_models::call_helpers::headers::set_provider_response_headers;
 use betterlite_openai::api::image_contracts::records::{
     ImageFiles, ImageHeaders, ImageParams, ImageResponse,
@@ -20,7 +20,9 @@ use betterlite_openai::openrouter_chat::error::OpenRouterError;
 use betterlite_openai::openrouter_image::edit::{
     SourceImage, complete_url, request_body, transform_response, validate_environment,
 };
-use betterlite_openai::openrouter_image::shared::{ImageConfigError, SUPPORTED_PARAMS};
+use betterlite_openai::openrouter_image::shared::{
+    ImageConfigError, ImageHiddenParams, SUPPORTED_PARAMS,
+};
 use betterlite_provider::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
 };
@@ -32,15 +34,14 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::ImageCalls;
-use super::super::operations::answer::generated;
-use super::super::operations::seam::{openrouter_secrets, with_hidden_params};
+use super::super::operations::seam::openrouter_secrets;
+use super::super::{ImageCalls, error};
 use super::handler::{OwnedEdit, handled};
 
 // OpenRouterImageEditConfig through B2451's handler: one JSON chat request carrying every upload, its reply's cost kept for the route
 pub(super) struct OpenRouterEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
+    pub(super) outcome: Mutex<Option<Result<ImageHiddenParams, EditFailure>>>,
 }
 
 impl ImageEditProvider for OpenRouterEdits<'_> {
@@ -58,8 +59,7 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
         model: &str,
         policy: &OptionalParamsPolicy,
     ) -> Result<ImageParams, ImageEditError> {
-        optional_params_image_edit(&OpenRouterOptions, model, options, policy)
-            .map_err(ImageEditError::from)
+        optional_params_image_edit(&OpenRouterOptions(self), model, options, policy)
     }
 
     // the handler carries one image, so the chat body takes every upload before the send
@@ -76,18 +76,17 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
             &mut images,
             request.optional_params,
         )
-        .map_err(|error| ImageEditError::from(OpenRouterEditError::Config(error)))?;
+        .map_err(|source| self.failed(EditFailure::Config(source)))?;
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let (auth, url) = self
                 .environment(&edit)
                 .await
-                .map_err(ImageEditError::from)?;
+                .map_err(|source| self.failed(source))?;
             let config = OpenRouterEdit {
                 body,
                 auth,
                 url,
-                kept: self.kept,
-                clock: self.calls.executor.clock,
+                provider: self,
             };
             handled(self.calls, &config, &edit).await
         })))
@@ -95,11 +94,30 @@ impl ImageEditProvider for OpenRouterEdits<'_> {
 }
 
 impl OpenRouterEdits<'_> {
+    // The SDK needs a statusless exception for classification. Only the route renders the stored cause.
+    pub(super) fn failed(&self, source: EditFailure) -> ImageEditError {
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(source));
+        ImageEditError::Raised(String::from("OpenRouter image edit failed"))
+    }
+
+    pub(super) fn metadata(
+        self,
+        exception: Option<&ImageEditException>,
+    ) -> Result<ImageHiddenParams, ImageRouteFailure> {
+        let metadata = self
+            .outcome
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .transpose()
+            .map_err(|source| {
+                let status = exception.map_or(500, |mapped| mapped.class.metadata().status_code);
+                error::provider_failure(status, source.to_string())
+            })?;
+        Ok(metadata.unwrap_or_default())
+    }
+
     // validate_environment raises without the call's key, litellm.api_key or OPENROUTER_API_KEY, before get_complete_url reads OPENROUTER_API_BASE
-    async fn environment(
-        &self,
-        edit: &OwnedEdit,
-    ) -> Result<(ImageHeaders, String), OpenRouterEditError> {
+    async fn environment(&self, edit: &OwnedEdit) -> Result<(ImageHeaders, String), EditFailure> {
         let setup = &self.calls.generation;
         let base = edit.api_base.as_deref();
         let (global_key, found) = openrouter_secrets(setup, edit.api_key.as_ref(), base).await?;
@@ -115,10 +133,10 @@ impl OpenRouterEdits<'_> {
 }
 
 // OpenRouterImageEditConfig.map_openai_params over the config the OpenRouter arm builds for the model
-struct OpenRouterOptions;
+struct OpenRouterOptions<'call>(&'call OpenRouterEdits<'call>);
 
-impl ImageEditProviderConfig for OpenRouterOptions {
-    type Error = OpenRouterEditError;
+impl ImageEditProviderConfig for OpenRouterOptions<'_> {
+    type Error = ImageEditError;
     type Mapped = ImageParams;
 
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {
@@ -130,17 +148,17 @@ impl ImageEditProviderConfig for OpenRouterOptions {
         options: &ImageEditOptionalRequestParams,
         model: &str,
         _drop_params: bool,
-    ) -> Result<ImageParams, OpenRouterEditError> {
+    ) -> Result<ImageParams, ImageEditError> {
         let tag = ImageEditConfigTag::OpenRouter(model.to_owned());
         let Some(ImageConfig::Edit(config)) = openrouter_config(&ImageTag::Edit(&tag)) else {
-            return Err(OpenRouterEditError::Edit(
-                ImageEditError::UnsupportedConfig {
-                    provider: String::from("openrouter"),
-                },
-            ));
+            return Err(ImageEditError::UnsupportedConfig {
+                provider: String::from("openrouter"),
+            });
         };
         let given: ImageParams = serde_json::to_value(options).and_then(serde_json::from_value)?;
-        Ok(config.map_params(&given)?)
+        config
+            .map_params(&given)
+            .map_err(|source| self.0.failed(EditFailure::Config(source)))
     }
 }
 
@@ -152,16 +170,16 @@ pub(super) enum OpenRouterEditError {
     Reply(#[from] OpenRouterError),
     #[error(transparent)]
     Edit(#[from] ImageEditError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum EditFailure {
     #[error("the clock's {0} seconds do not fit a timestamp")]
     Clock(u64, #[source] TryFromIntError),
-    #[error(transparent)]
+    #[error("the OpenRouter credentials could not be resolved")]
     Secret(#[from] SecretLookupError),
-    #[error(transparent)]
+    #[error("{0}")]
     Config(#[from] ImageConfigError),
-    #[error(transparent)]
-    Options(#[from] ImageInputOptionsError),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 // OpenRouterException keeps the status the transform set, a 500 for a reply it could not convert
@@ -174,13 +192,9 @@ impl From<OpenRouterEditError> for ImageEditError {
                 message: error.message,
                 status_code_is_synthesized: false,
             }),
-            OpenRouterEditError::Options(error) => Self::Options(error),
-            OpenRouterEditError::Json(error) => Self::Json(error),
-            // ImageEditError holds no source for these, so the client reads their text as str(e)
-            OpenRouterEditError::Contract(_)
-            | OpenRouterEditError::Clock(..)
-            | OpenRouterEditError::Secret(_)
-            | OpenRouterEditError::Config(_) => Self::Raised(failure.to_string()),
+            OpenRouterEditError::Contract(_) => Self::UnsupportedConfig {
+                provider: String::from("openrouter"),
+            },
         }
     }
 }
@@ -190,9 +204,7 @@ pub(super) struct OpenRouterEdit<'call> {
     pub(super) body: ImageParams,
     pub(super) auth: ImageHeaders,
     pub(super) url: String,
-    pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
-    // ChatExecutor's clock, in Unix seconds
-    pub(super) clock: fn() -> u64,
+    pub(super) provider: &'call OpenRouterEdits<'call>,
 }
 
 impl BaseImageEditConfig for OpenRouterEdit<'_> {
@@ -223,21 +235,20 @@ impl BaseImageEditConfig for OpenRouterEdit<'_> {
         &self,
         reply: ImageEditReply<'_>,
     ) -> Result<ImageResponse, OpenRouterEditError> {
-        let seconds = (self.clock)();
-        let created =
-            i64::try_from(seconds).map_err(|source| OpenRouterEditError::Clock(seconds, source))?;
+        let seconds = (self.provider.calls.executor.clock)();
+        let created = i64::try_from(seconds)
+            .map_err(|source| self.provider.failed(EditFailure::Clock(seconds, source)))?;
         let (response, mut hidden) = transform_response(reply.raw_response, created, reply.model)?;
         // async_image_edit_handler lays the reply's headers under the transform's, so the reported cost wins a collision
         let upstream: IndexMap<String, String> =
             reply.raw_response.headers.clone().into_iter().collect();
         hidden.additional_headers =
             set_provider_response_headers(&hidden.additional_headers, &upstream).additional_headers;
-        let params = serde_json::to_value(&hidden).and_then(serde_json::from_value)?;
-        let answer = generated(response.clone())
-            .map_err(|failure| ImageEditError::Raised(failure.message))?;
-        let ImageGenerationResult { reply: image, body } = with_hidden_params(answer, params);
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(ImageEditResult { reply: image, body });
+        *self
+            .provider
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Ok(hidden));
         Ok(response)
     }
 

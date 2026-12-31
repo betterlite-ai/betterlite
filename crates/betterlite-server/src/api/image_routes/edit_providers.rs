@@ -19,10 +19,11 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
+use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -37,6 +38,7 @@ use self::hosted_vllm::HostedVllmEdits;
 use self::recraft::RecraftEdits;
 use self::stability::StabilityEdits;
 use self::{openai::OpenAiEdits, openrouter::OpenRouterEdits};
+use super::edit_outbound::uploaded;
 use super::operations::{answer::generated, count, text};
 use super::{ImageCalls, error};
 
@@ -95,7 +97,10 @@ impl<'call> RouteEditProviders<'call> {
                 catalog,
             },
             bfl: BflEdits { calls },
-            openrouter: OpenRouterEdits { calls, kept },
+            openrouter: OpenRouterEdits {
+                calls,
+                outcome: Mutex::new(None),
+            },
         }
     }
 }
@@ -187,7 +192,7 @@ pub(super) async fn edit(
     prompt: Option<&str>,
     files: ImageEditFiles<'_>,
     options: &ImageParams,
-) -> Result<ImageEditResult, ImageRouteFailure> {
+) -> Result<(ImageEditResult, ImageHiddenParams), ImageRouteFailure> {
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
@@ -221,7 +226,8 @@ pub(super) async fn edit(
     };
     let answer = operation.aimage_edit(&call).await;
     let sdk = kept.lock().unwrap_or_else(PoisonError::into_inner).take();
-    finish(answer, sdk)
+    let metadata = providers.openrouter.metadata(answer.as_ref().err())?;
+    finish(answer, sdk).map(|result| (result, metadata))
 }
 
 // the declared fields leave the kwargs, and the deployment's litellm_params join them as the router hands both to aimage_edit
@@ -284,16 +290,7 @@ where
         .map_err(|source| error::provider_failure(400, format!("{name}: {source}")))
 }
 
-// a form upload as image_edit receives it: the bytes the route read, under the name the form gave
-fn uploaded(file: &ImageEditFile) -> ImageFile {
-    ImageFile {
-        filename: file.name.clone(),
-        content: file.content.clone(),
-        content_type: None,
-    }
-}
-
-// the route answers the SDK's own body when the OpenAI edit ran, and B999's response for every other provider
+// OpenAI preserves the raw SDK reply. Other providers return the transformed ImageResponse.
 fn finish(
     answer: Result<ImageResponse, ImageEditException>,
     sdk: Option<ImageEditResult>,
