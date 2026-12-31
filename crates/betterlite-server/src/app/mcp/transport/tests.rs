@@ -75,6 +75,7 @@ use tokio::{
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::api::video_content_remix_routes::tests::captured;
 use crate::app::mcp::{
     mount, mount_public, start, state::McpState, toolsets::cache::AuthToolsetCache,
 };
@@ -544,7 +545,7 @@ async fn responses_discovery(
     #[case] network: Option<&str>,
 ) {
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    let model = serve_model();
+    let model = serve_model().await;
     let (app, state) = responses_app(address, model.address, published, network).await;
     let logs = logging::record_listings(&state);
     let request = mcp_post("/responses")
@@ -562,21 +563,23 @@ async fn responses_discovery(
     let frames = text(response).await;
     verify_discovery(&frames);
     logs.assert_one_listing(&state, Some("test_srv")).await;
-    let capture = model.finish().unwrap();
-    assert_eq!(capture.line, "POST /v1/responses HTTP/1.1");
-    verify_unique_tool(&capture.body);
-    assert!(capture.body.contains("function"));
-    assert!(!capture.body.contains("server_url"));
+    let sent = captured(model).await.unwrap();
+    assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
+    verify_unique_tool(&sent.body);
+    assert!(sent.body.contains("function"));
+    assert!(!sent.body.contains("server_url"));
     tasks.shutdown().await;
 }
 
-fn serve_model() -> Serving {
+async fn serve_model() -> Serving {
     let answer = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
         MODEL_STREAM,
     );
-    serve(answer, Duration::ZERO).unwrap()
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || serve(answer, Duration::ZERO));
+    tasks.join_next().await.unwrap().unwrap().unwrap()
 }
 
 #[rstest]
@@ -593,7 +596,7 @@ async fn responses_toolset_precedence(
 ) {
     let pair = ReplicaPair::open().await;
     let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    let model = serve_model();
+    let model = serve_model().await;
     let config = responses_config(model.address, "inventory");
     let state = state_over(&config, Some(pair.stores.clone()));
     let app = router(Arc::clone(&state), Router::new(), Router::new());
@@ -612,7 +615,8 @@ async fn responses_toolset_precedence(
         "{frames}"
     );
     verify_selection(&frames, filter);
-    verify_selection(&model.finish().unwrap().body, filter);
+    let sent = captured(model).await.unwrap();
+    verify_selection(&sent.body, filter);
     logs.assert_one_listing(&state, filter).await;
     tasks.shutdown().await;
     drop(state);
