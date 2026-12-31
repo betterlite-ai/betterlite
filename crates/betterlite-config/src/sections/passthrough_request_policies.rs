@@ -63,7 +63,7 @@ impl Section for Raw {
     }
 }
 
-// LiteLLM reads a bool or a string and leaves the route open for anything else; text goes through the shared env flag parser
+// LiteLLM reads only a bool or a string here, so another type is a load error; text goes through the shared env flag parser
 fn agent_runtime_disabled<L>(value: JsonValue, lookup: &L) -> Result<bool, ConfigError>
 where
     L: EnvironmentLookup,
@@ -71,7 +71,7 @@ where
     let text = match value {
         JsonValue::Null => return Ok(false),
         JsonValue::Bool(flag) => return Ok(flag),
-        JsonValue::String(text) => text,
+        JsonValue::String(raw) => raw,
         JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
             return Err(ConfigError::InvalidScalar {
                 path: AGENT_RUNTIME_PATH.to_owned(),
