@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use tokio::sync::OnceCell;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
@@ -47,7 +46,7 @@ struct Destination {
 
 struct AgentBridge<'a> {
     route: &'a AgentRoute,
-    params: OnceCell<BTreeMap<String, Box<RawValue>>>,
+    params: OnceLock<BTreeMap<String, Box<RawValue>>>,
 }
 
 impl AgentLookup for AgentBridge<'_> {
@@ -59,8 +58,7 @@ impl AgentLookup for AgentBridge<'_> {
         found
             .map(|mut agent| {
                 self.params
-                    .get_or_init(|| async { agent.litellm_params.unwrap_or_default() })
-                    .await;
+                    .get_or_init(|| agent.litellm_params.unwrap_or_default());
                 agent.agent_card_params.retain(|name, _| name == "url");
                 transcode(&Destination {
                     agent_id: agent.agent_id,
@@ -116,7 +114,7 @@ impl AgentRoute {
         };
         let bridge = AgentBridge {
             route: self,
-            params: OnceCell::new(),
+            params: OnceLock::new(),
         };
         let error = match route_a2a_model(&bridge, self, &bridge, request).await {
             Ok(answer) => return answer,
