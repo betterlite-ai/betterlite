@@ -835,6 +835,7 @@ fn callback_assembly() -> (Assembled, RouterCaches) {
     let caches = RouterCaches::new(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let assembled = assemble(AssemblyInput {
+        pricing: Arc::default(),
         config: parsed,
         client: outbound_client(&BTreeMap::new()).unwrap(),
         caches: caches.clone(),

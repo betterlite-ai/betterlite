@@ -6,6 +6,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_core::dispatch::llm_passthrough::error::{LlmPassthroughError, ModelBlockedError};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::error::ProviderError;
@@ -120,9 +121,9 @@ impl From<LlmPassthroughError> for LlmApiFailure {
                 });
             }
             LlmPassthroughError::Call(PassthroughCallError::Routing { status, .. }) => Some(status),
-            // get_llm_provider's BadRequestError, and the user_config refusal
-            LlmPassthroughError::UserConfig
-            | LlmPassthroughError::Call(
+            LlmPassthroughError::UserConfig(refusal) => return Self::from(refusal),
+            // get_llm_provider's BadRequestError
+            LlmPassthroughError::Call(
                 PassthroughCallError::Resolution(_) | PassthroughCallError::MantleEndpoint(_),
             ) => Some(BAD_REQUEST),
             // a bare Exception and httpx's transport errors carry no status_code
@@ -132,6 +133,20 @@ impl From<LlmPassthroughError> for LlmApiFailure {
             ) => None,
         };
         Self::from(Raised { status, message })
+    }
+}
+
+// A refused user_config names the field the caller set; a Router(...) that raised while it built carries no status_code
+impl From<UserConfigRefusal> for LlmApiFailure {
+    fn from(refusal: UserConfigRefusal) -> Self {
+        let message = refusal.to_string();
+        let (status, param) = match refusal {
+            UserConfigRefusal::Invalid { param, .. } => (Some(BAD_REQUEST), param),
+            UserConfigRefusal::Build(_) => (None, None),
+        };
+        let mut plain = PlainFailure::from(Raised { status, message });
+        plain.param = param;
+        Self::Other(Box::new(plain))
     }
 }
 

@@ -1,6 +1,7 @@
 use betterlite_config::types::LiteLlmParams;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
+use betterlite_models::provider_defaults_a::policies::MODEL_SET_RENAMES;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest,
     resolve as resolve_model,
@@ -40,17 +41,13 @@ pub(super) fn resolved_provider(
         api_base: params.api_base.as_deref(),
         api_key: params.api_key.as_ref(),
     };
-    let (openai, openai_chain, dynamic_key, dynamic_base) = match resolve_model(&request, context) {
+    let (stored, openai_chain, dynamic_key, dynamic_base) = match resolve_model(&request, context) {
         Ok(resolved) => {
             let chained = matches!(
                 &resolved.provider,
                 ProviderIdentity::Known(known) if OPENAI_CHAIN.contains(known)
             );
-            let served = matches!(
-                resolved.provider,
-                ProviderIdentity::Known(ProviderId::Openai)
-            )
-            .then_some(resolved.model);
+            let served = stored_provider(&request, &resolved.provider, resolved.model);
             (served, chained, resolved.api_key, resolved.api_base)
         }
         // The Mantle endpoint is an input betterlite does not build, so only its missing adapter refuses the call.
@@ -59,16 +56,34 @@ pub(super) fn resolved_provider(
         }) => (None, false, None, None),
         Err(error) => return Err(error),
     };
-    let provider = openai.map_or_else(
-        || Provider::Unsupported {
-            model: litellm_model.to_owned(),
-        },
-        |model| Provider::OpenAi { model },
-    );
+    let provider = stored.unwrap_or_else(|| Provider::Unsupported {
+        model: litellm_model.to_owned(),
+    });
     Ok(Resolved {
         provider,
         openai_chain,
         api_key: dynamic_key.or_else(|| params.api_key.clone()),
         api_base: dynamic_base.or_else(|| params.api_base.clone()),
+    })
+}
+
+// main.py dispatches on the provider get_llm_provider returns, so the azure_ai and ai21 renames keep the slug they resolved to
+fn stored_provider(
+    request: &ResolutionRequest<'_>,
+    provider: &ProviderIdentity,
+    model: String,
+) -> Option<Provider> {
+    if *provider == ProviderIdentity::Known(ProviderId::Openai) {
+        return Some(Provider::OpenAi { model });
+    }
+    let declared = request
+        .custom_llm_provider
+        .filter(|name| !name.is_empty())
+        .or_else(|| request.model.split_once('/').map(|(prefix, _)| prefix));
+    let renamed = MODEL_SET_RENAMES.iter().any(|(from, to)| {
+        declared == Some(<&str>::from(*from)) && *provider == ProviderIdentity::Known(*to)
+    });
+    renamed.then(|| Provider::Unsupported {
+        model: format!("{}/{model}", provider.slug()),
     })
 }

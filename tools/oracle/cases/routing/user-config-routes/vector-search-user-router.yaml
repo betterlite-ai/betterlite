@@ -1,0 +1,39 @@
+kind: http_scenario
+name: vector-search-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: vs-group
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/env/v1"
+env: {}
+steps:
+  - name: openai-user-deployment
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_oracle/search
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        query: rust ownership
+        model: vs-group
+        user_config:
+          model_list:
+            - model_name: vs-group
+              litellm_params: {model: openai/text-embedding-3-small, api_key: sk-user}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          object: vector_store.search_results.page
+          search_query: [rust ownership]
+          data:
+            - file_id: file_oracle
+              filename: notes.txt
+              score: 0.9
+              attributes: {}
+              content:
+                - {type: text, text: Ownership moves values.}
+          has_more: false
+          next_page: null
+    compare: {headers: [], upstream_headers: [authorization], body: whole}

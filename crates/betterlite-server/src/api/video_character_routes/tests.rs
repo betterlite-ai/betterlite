@@ -5,11 +5,10 @@ mod startup;
 mod upstream;
 
 use self::upstream::{deployment_gateway, finish, gateway, unresolved_gateway};
-use super::{Routes, sdk};
+use super::{Routes as CharacterRoutes, sdk};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
@@ -24,6 +23,10 @@ use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
 
+use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::video_runtime::VideoRuntime;
+use crate::proxy_router::router::ProxyRouter;
+use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -34,11 +37,15 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::Serving;
+use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::encode_character_id;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use futures_util::FutureExt as _;
 use rstest::rstest;
+use std::time::Duration;
 use tower::ServiceExt as _;
 
 use super::input::{self, Resolver};
@@ -623,23 +630,17 @@ impl PreCall<UserAPIKeyAuth> for Inspect {
     }
 }
 
-fn for_test(parts: Option<RouterParts>) -> Routes {
-    let server = state_for(&empty_config());
-    Routes {
-        server,
-        pre_call: Arc::new(Inspect),
-        standby: parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap())),
-        dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
-    }
-}
-
 #[rstest]
 #[case::create(Method::POST, CREATE)]
 #[case::get(Method::GET, GET)]
 #[tokio::test]
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
-    let state = for_test(None);
-    assert!(state.catalog().unwrap().is_none());
+    let state = CharacterRoutes {
+        server: state_for(&empty_config()),
+        runtime: Ok(None),
+        pre_call: Arc::new(Inspect),
+        dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
+    };
     let app = super::mount(ready(Some(Arc::new(state))).boxed().shared());
     let mut call = request(method, path);
     call.extensions_mut().insert(master_caller());
@@ -658,139 +659,126 @@ async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
     assert_eq!(body.pointer("/error/message").unwrap(), "blocked");
 }
 
-fn routing_config() -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
-        "model_list:
-  - model_name: m1
-    litellm_params: {model: openai/sora-2}
-    model_info: {id: dep1}
-  - model_name: m2
-    litellm_params: {model: openai/sora-other}
-    model_info: {id: dep2}",
-    )
-    .unwrap()
-}
-
-#[tokio::test]
-async fn active_router_takes_priority() {
-    let construction = RouterConstruction::default();
-    let parts = RouterParts::from_config(&empty_config(), false, construction);
-    let routes = for_test(Some(parts));
-    let handle = &routes.server.shared.router;
-    assert!(
-        handle
-            .install_from_config(&routing_config(), false, RouterConstruction::default())
-            .unwrap()
-    );
-    let active = routes.catalog().unwrap().unwrap();
-    assert!(active.is_recognized_model("m1"));
-}
-
-#[tokio::test]
-async fn unavailable_standby() {
-    let mut routes = for_test(None);
-    routes.server = state_for(&routing_config());
-    let Err(response) = routes.catalog() else {
-        panic!("a failed catalog build must reject the request");
-    };
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-}
-
-#[tokio::test]
-async fn catalog_routing() {
-    let config = routing_config();
-    let server = state_for(&config);
-    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let routes = for_test(Some(parts));
-    let normal = routes.catalog().unwrap().unwrap();
-    let repeated = routes.catalog().unwrap().unwrap();
-    assert!(Arc::ptr_eq(&normal.router, &repeated.router));
-    assert!(normal.is_recognized_model("m1"));
-    assert!(!normal.is_recognized_model("m3"));
-    assert!(normal.model_names_has("m1"));
-    assert!(!normal.model_names_has("other"));
-    assert_eq!(normal.resolve("dep1").as_deref(), Some("m1"));
-    assert_eq!(normal.resolve("missing"), None);
-    assert!(normal.deployment_names_has("openai/sora-2"));
-    assert!(!normal.deployment_names_has("nobody"));
-    assert!(!normal.pass_through_all_models());
-    assert!(!normal.has_default_or_pattern());
-    assert!(
-        normal
-            .choose(&server.executor, "dep1", None, false)
-            .is_some()
-    );
-}
-
-#[tokio::test]
-async fn specific_and_blocked() {
-    let config = routing_config();
-    let server = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let other = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let normal = for_test(Some(other)).catalog().unwrap().unwrap();
-    let chosen = normal
-        .choose(&server.executor, "openai/sora-2", None, true)
-        .unwrap();
-    assert_eq!(chosen.model_id, "dep1");
-    assert!(
-        normal
-            .choose(&server.executor, "other", None, true)
-            .is_none()
-    );
-    assert!(
-        normal
-            .choose(&server.executor, "unknown", None, false)
-            .is_none()
-    );
-    parts.entries[0]
-        .model_info
-        .insert("blocked".to_owned(), Json::Bool(true));
-    let blocked = for_test(Some(parts)).catalog().unwrap().unwrap();
-    assert!(
-        blocked
-            .choose(&server.executor, "dep1", None, false)
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn team_catalog() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
-        "model_list:
-  - model_name: private
-    litellm_params: {model: openai/sora-2}
-    model_info: {id: dep1}
-  - model_name: public-*
-    litellm_params: {model: openai/sora-other}
-    model_info: {id: dep2}",
+fn character_fixture() -> (Config, Serving) {
+    let provider = serve(
+        reply("200 OK", &[("content-type", "application/json")], HERO),
+        Duration::ZERO,
     )
     .unwrap();
-    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let info = &mut parts.entries[0].model_info;
-    info.insert("team_id".to_owned(), Json::Text("t".to_owned()));
-    info.insert(
-        "team_public_model_name".to_owned(),
-        Json::Text("team".to_owned()),
+    let source = format!(
+        "router_settings: {{num_retries: 0}}
+model_list:
+  - model_name: m1
+    litellm_params: {{model: openai/sora-2, api_key: sk-upstream, api_base: 'http://{}'}}
+    model_info: {{id: dep1}}",
+        provider.address
     );
-    let catalog = for_test(Some(parts)).catalog().unwrap().unwrap();
-    assert!(catalog.has_default_or_pattern());
-    assert!(catalog.team_public_model_names_has("team"));
-    assert!(!catalog.team_public_model_names_has("no"));
-    assert_eq!(catalog.map_team_model("team", "t").as_deref(), Some("team"));
-    assert_eq!(catalog.map_team_model("team", "other"), None);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    (config, provider)
+}
+
+fn routed_character(team: Option<&str>, blocked: bool) -> (Router, Serving, VideoRuntime) {
+    let (config, provider) = character_fixture();
     let server = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let info = &mut parts.entries.first_mut().unwrap().model_info;
+    if let Some(owner) = team {
+        info.insert("team_id".to_owned(), Json::Text(owner.to_owned()));
+        info.insert(
+            "team_public_model_name".to_owned(),
+            Json::Text("public".to_owned()),
+        );
+    }
+    info.insert("blocked".to_owned(), Json::Bool(blocked));
+    let (app, runtime) = mounted_character(server, parts);
+    (app, provider, runtime)
+}
+
+fn mounted_character(server: Arc<ServerState>, parts: RouterParts) -> (Router, VideoRuntime) {
     assert!(
-        catalog
-            .choose(&server.executor, "dep1", Some("other"), false)
-            .is_none()
+        server
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
     );
+    let runtime = VideoRuntime::build(&server).unwrap().unwrap();
+    let routes = CharacterRoutes {
+        pre_call: pre_call_step(&server),
+        server,
+        runtime: Ok(Some(runtime.clone())),
+        dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
+    };
+    (
+        super::mount(ready(Some(Arc::new(routes))).boxed().shared()),
+        runtime,
+    )
+}
+
+fn character_model(model: &str) -> Request<Body> {
+    let mut call = request(Method::POST, CREATE);
+    *call.body_mut() = Body::from(form(&[("model", model), ("name", "hero")], true));
+    call
+}
+
+#[rstest]
+#[case::specific("openai/sora-2", false, StatusCode::OK)]
+#[case::id("dep1", false, StatusCode::OK)]
+#[case::blocked("dep1", true, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::group("m1", true, StatusCode::FORBIDDEN)]
+#[tokio::test]
+async fn specific_and_blocked(
+    #[case] model: &str,
+    #[case] blocked: bool,
+    #[case] expected: StatusCode,
+) {
+    let (app, upstream, runtime) = routed_character(None, blocked);
+    assert_eq!(
+        runtime.resolve_model_name("dep1").unwrap().as_deref(),
+        Some("m1")
+    );
+    assert!(runtime.view.deployment_names_has("openai/sora-2"));
+    let flag = upstream::specific_flag(&runtime, model).await;
+    assert_eq!(flag, model == "openai/sora-2");
+    let mut call = character_model(model);
+    call.extensions_mut().insert(master_caller());
+    let _answer = send(app, call, expected).await;
+    if blocked {
+        assert!(matches!(
+            finish(upstream).await,
+            Err(FixtureError::NoRequest)
+        ));
+    } else {
+        check_upstream(upstream, "POST /videos/characters", true).await;
+    }
+}
+
+#[rstest]
+#[case::owner("t", true)]
+#[case::outsider("other", false)]
+#[tokio::test]
+async fn team_catalog(#[case] team: &str, #[case] visible: bool) {
+    let (app, upstream, runtime) = routed_character(Some("t"), false);
+    assert_eq!(
+        runtime.view.map_team_model("public", team).is_some(),
+        visible
+    );
+    let mut call = character_model("public");
+    let caller = caller_through_key_stage(&format!(r#"{{"team_id":"{team}"}}"#));
+    call.extensions_mut().insert(caller);
+    let response = app.oneshot(call).await.unwrap();
+    assert_eq!(response.status().is_success(), visible);
+    if visible {
+        check_upstream(upstream, "POST /videos/characters", true).await;
+    } else {
+        assert!(matches!(
+            finish(upstream).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
 }
 
 #[rstest]
@@ -812,7 +800,9 @@ model_list:
     model_info: {id: dep1}",
     )
     .unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
+    let state = state_for(&config);
+    upstream::install(&state);
+    let app = router(state, Router::new(), Router::new());
     let mut call = request(Method::GET, GET);
     call.headers_mut()
         .insert("custom-llm-provider", provider.parse().unwrap());

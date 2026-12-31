@@ -5,19 +5,22 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::openai_base_config::Object;
+use rstest::rstest;
 
 use self::support::{
     Calls, FakeView, call_args, empty_view, failing_router_request, override_settings, ports_with,
-    request, route_input, sdk_router,
+    request, route_input, sdk_router, users,
 };
 use super::entry;
 use super::error::{LlmPassthroughError, ModelBlockedError};
 use super::route::{PassthroughRouteInput, RouteFlag};
 use crate::api::passthrough_call::config::ConfigError;
-use crate::api::passthrough_call::{PassthroughBody, PassthroughCallError};
+use crate::api::passthrough_call::{PassthroughBody, PassthroughCallArgs, PassthroughCallError};
+use crate::api::user_router_ports::UserConfigRefusal;
 use crate::dispatch::Dispatch;
 use crate::dispatch::NoRules;
 use crate::dispatch::error::DispatchError;
@@ -323,37 +326,212 @@ async fn entry_not_found_names_route() {
     assert!(calls.recorded().is_empty());
 }
 
+fn user_config_args(model: &str) -> PassthroughCallArgs {
+    let mut args = call_args(model);
+    let config = serde_json::from_str(r#"{"model_list":[{"model_name":"gpt-upstream"}]}"#).unwrap();
+    args.extra.insert(String::from("user_config"), config);
+    args.extra
+        .insert(String::from("temperature"), JsonValue::from(1_u32));
+    args
+}
+
+fn user_config_input(model: &str) -> PassthroughRouteInput {
+    PassthroughRouteInput {
+        has_user_config: RouteFlag(true),
+        ..route_input(model)
+    }
+}
+
 #[tokio::test]
-async fn entry_user_config_is_rejected() {
+async fn user_config_reaches_the_user_router_with_the_rest() {
+    let trace = Trace::default();
+    let calls = Calls::default();
+    let view = FakeView {
+        team_map: vec![("deployment-7", "team-1", "global-model")],
+        deployment_names: vec!["deployment-7"],
+        ..empty_view()
+    };
+    let ports = ports_with(Some(view), vec!["deployment-7"], &calls, &trace);
+    let input = PassthroughRouteInput {
+        team_id: Some(String::from("team-1")),
+        ..user_config_input("deployment-7")
+    };
+    let request = request(user_config_args("deployment-7"), input, &ports);
+    let reply = entry::execute(request).await.expect("user router reply");
+    assert_eq!(reply.status, 200);
+    assert_eq!(trace.steps(), ["user"]);
+    let expected: Json =
+        serde_json::from_str(r#"{"model_list":[{"model_name":"gpt-upstream"}]}"#).unwrap();
+    assert_eq!(ports.users.configs(), [expected]);
+    let recorded = calls.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].model, "deployment-7");
+    let mut rest = Object::new();
+    rest.insert(String::from("temperature"), JsonValue::from(1_u32));
+    assert_eq!(recorded[0].extra, rest);
+}
+
+#[rstest]
+#[case::unrelated_key("api_key")]
+#[case::oauth("gigachat_access_token")]
+#[case::vertex("vertex_ai_credentials")]
+#[case::aws("aws_secret_access_key")]
+#[case::azure("azure_ad_token")]
+#[case::client("client_secret")]
+#[tokio::test]
+async fn user_config_keeps_keys_local(#[case] field: &str) {
+    let calls = Calls::default();
+    let ports = ports_with(None, Vec::new(), &calls, &Trace::default());
+    let mut args = call_args("primary");
+    args.custom_llm_provider = Some("gigachat".to_owned());
+    let config = format!(
+        r#"{{
+        "model_list":[
+            {{"model_name":"primary","litellm_params":{{"model":"gigachat/GigaChat-2"}}}},
+            {{"model_name":"other","litellm_params":{{"model":"openai/other","{field}":"private"}}}}
+        ],
+        "default_litellm_params":{{"api_key":"private","temperature":1}},
+        "fallbacks":[{{"primary":[{{"model":"other","{field}":"private"}}]}}]
+    }}"#
+    );
+    args.extra.insert(
+        "user_config".to_owned(),
+        serde_json::from_str(&config).unwrap(),
+    );
+    let body = format!(r#"{{"model":"primary","user_config":{config}}}"#);
+    args.json = Some(serde_json::from_str(&body).unwrap());
+    entry::execute(request(args, user_config_input("primary"), &ports))
+        .await
+        .unwrap();
+    let original: Json = serde_json::from_str(&config).unwrap();
+    assert_eq!(ports.users.configs(), [original]);
+    let recorded = calls.recorded();
+    let forwarded = recorded[0].json.as_ref().unwrap();
+    assert!(!forwarded.to_string().contains("private"));
+    let expected = body
+        .replace(&format!(r#","{field}":"private""#), "")
+        .replace(r#""api_key":"private","#, "");
+    assert_eq!(
+        forwarded,
+        &serde_json::from_str::<JsonValue>(&expected).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn user_config_runs_without_a_proxy_router() {
+    let trace = Trace::default();
+    let calls = Calls::default();
+    let mut ports = ports_with(None, Vec::new(), &calls, &trace);
+    ports.router = None;
+    let request = request(
+        user_config_args("gpt-upstream"),
+        user_config_input("gpt-upstream"),
+        &ports,
+    );
+    entry::execute(request).await.expect("user router reply");
+    assert_eq!(trace.steps(), ["user"]);
+    assert_eq!(ports.users.configs().len(), 1);
+    assert!(!calls.recorded()[0].extra.contains_key("user_config"));
+}
+
+#[tokio::test]
+async fn user_config_loses_to_api_key() {
     let trace = Trace::default();
     let calls = Calls::default();
     let ports = ports_with(Some(FakeView::default()), Vec::new(), &calls, &trace);
     let input = PassthroughRouteInput {
-        has_user_config: RouteFlag(true),
-        ..route_input("gpt-upstream")
+        has_api_key_or_base: RouteFlag(true),
+        ..user_config_input("gpt-upstream")
     };
-    let request = request(call_args("gpt-upstream"), input, &ports);
+    let request = request(user_config_args("gpt-upstream"), input, &ports);
+    entry::execute(request).await.expect("router reply");
+    assert_eq!(trace.steps(), ["router"]);
+    assert!(ports.users.configs().is_empty());
+    assert!(calls.recorded()[0].extra.contains_key("user_config"));
+}
+
+#[tokio::test]
+async fn user_config_skips_the_override_merge() {
+    let trace = Trace::default();
+    let calls = Calls::default();
+    let ports = ports_with(Some(FakeView::default()), Vec::new(), &calls, &trace);
+    let input = PassthroughRouteInput {
+        router_settings_override: Some(override_settings()),
+        ..user_config_input("gpt-upstream")
+    };
+    let request = request(user_config_args("gpt-upstream"), input, &ports);
+    entry::execute(request).await.expect("user router reply");
+    assert_eq!(trace.steps(), ["user"]);
+    let extra = &calls.recorded()[0].extra;
+    assert_eq!(extra.len(), 1);
+    assert!(!extra.contains_key("num_retries"));
+}
+
+#[tokio::test]
+async fn user_config_absent_from_the_args_is_refused() {
+    let trace = Trace::default();
+    let calls = Calls::default();
+    let mut ports = ports_with(None, Vec::new(), &calls, &trace);
+    let refusal = UserConfigRefusal::Invalid {
+        message: String::from("user_config must be an object"),
+        param: Some(String::from("user_config")),
+    };
+    ports.users = users(&trace, &calls, Some(refusal));
+    let request = request(
+        call_args("gpt-upstream"),
+        user_config_input("gpt-upstream"),
+        &ports,
+    );
+    let Err(LlmPassthroughError::UserConfig(_)) = entry::execute(request).await else {
+        panic!("a refused config answers its refusal");
+    };
+    assert_eq!(ports.users.configs(), [Json::Null]);
+    assert!(calls.recorded().is_empty());
+}
+
+#[rstest]
+#[case::invalid(
+    UserConfigRefusal::Invalid {
+        message: String::from("user_config may not set redis_url"),
+        param: Some(String::from("redis_url")),
+    },
+    (400, "invalid_request_error", Some("redis_url"))
+)]
+#[case::build(
+    UserConfigRefusal::Build(String::from("the user router does not build")),
+    (500, "internal_server_error", None)
+)]
+#[tokio::test]
+async fn user_config_refusal_is_rejected(
+    #[case] refusal: UserConfigRefusal,
+    #[case] expected: (u16, &str, Option<&str>),
+) {
+    let trace = Trace::default();
+    let calls = Calls::default();
+    let mut ports = ports_with(Some(FakeView::default()), Vec::new(), &calls, &trace);
+    ports.users = users(&trace, &calls, Some(refusal.clone()));
+    let request = request(
+        user_config_args("gpt-upstream"),
+        user_config_input("gpt-upstream"),
+        &ports,
+    );
     let Err(error) = entry::execute(request).await else {
-        panic!("a user_config request is refused");
+        panic!("a refused config answers its refusal");
     };
-    assert!(matches!(error, LlmPassthroughError::UserConfig));
+    assert!(calls.recorded().is_empty());
     let DispatchError::Rejected {
         status,
         error_type,
+        param,
+        code,
         message,
-        ..
     } = error.rejected()
     else {
         panic!("the dispatch answer is a rejected call");
     };
-    assert_eq!(
-        (status, error_type.as_str()),
-        (400, "invalid_request_error")
-    );
-    assert_eq!(
-        message,
-        "user_config is not supported on pass-through routes"
-    );
+    assert_eq!((status, error_type.as_str(), param.as_deref()), expected);
+    assert_eq!(code, status.to_string());
+    assert_eq!(message, refusal.to_string());
 }
 
 fn rejected_parts(error: &LlmPassthroughError) -> (u16, String, String) {

@@ -1,3 +1,4 @@
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -21,7 +22,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::publication::{publish, record};
-use super::resolution::check_files;
+use super::resolution::{check_header_files, resolve};
 use crate::app::pass_through::PATHS;
 use crate::audit_events::sink::AuditEventSink;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -35,7 +36,7 @@ use crate::config_fields::validation::validate_field;
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::endpoints::passthrough_config_writes::error::PassthroughWriteError;
 use crate::endpoints::passthrough_config_writes::routes::{
-    PassThroughWriteState, decode_body, routes as writes,
+    PassThroughWriteState, routes as writes,
 };
 use crate::endpoints::passthrough_config_writes::settings_port::{
     ConfigFieldInfo, ConfigFieldUpdate, GeneralSettingsError, GeneralSettingsStore,
@@ -79,7 +80,23 @@ struct Edit {
 }
 
 impl GeneralSettingsStore for Edit {
-    async fn get_field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
+    fn get_field(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<ConfigFieldInfo, GeneralSettingsError>> + Send {
+        ready(self.field(name))
+    }
+
+    fn update_field(
+        &self,
+        update: ConfigFieldUpdate,
+    ) -> impl Future<Output = Result<(), GeneralSettingsError>> + Send {
+        ready(self.stage(update))
+    }
+}
+
+impl Edit {
+    fn field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
         require_admin(&self.caller, AdminGate::View)?;
         let admin = self.caller.user_role.as_deref() == Some(PROXY_ADMIN_ROLE);
         let value = redact_setting_value(name, &self.original, admin);
@@ -90,7 +107,7 @@ impl GeneralSettingsStore for Edit {
         })
     }
 
-    async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
+    fn stage(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
         if !self.connected {
             require_database(None)?;
         }
@@ -194,19 +211,8 @@ impl Writer {
             changed: OnceCell::new(),
             connected: self.database.is_some(),
         });
-        self.resolve(move |secrets, environment| {
-            let [root, ..] = PATHS;
-            if (request.uri().path() == root || !edit.original.is_null())
-                && let Ok(input) = decode_body(request.body())
-            {
-                if let Some(headers) = input.headers {
-                    let values = serde_json::to_value(headers)
-                        .map_err(|_invalid| ConfigFieldError::Internal)?;
-                    check_files(&values, &environment)?;
-                } else if request.uri().path() != root {
-                    check_files(&edit.original, &environment)?;
-                }
-            }
+        resolve(self, move |secrets, environment| {
+            check_header_files(&request, &edit.original, &environment)?;
             let staging = PassThroughWriteState {
                 settings: Arc::clone(&edit),
                 routes: Arc::default(),
@@ -278,7 +284,7 @@ async fn caller_writes(State(writer): State<Arc<Writer>>, mut request: Request) 
     }
     let input = Request::from_parts(parts, buffered);
     let answer = tasks.spawn(async move {
-        let result = writer.run(input, context).await;
+        let result = Box::pin(writer.run(input, context)).await;
         drop(slot);
         result
     });

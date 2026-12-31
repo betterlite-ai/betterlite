@@ -167,13 +167,15 @@ impl DeploymentPick for ChatTarget {
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let matching = if request.contains_key(STARTUP_INDEX) {
-            let selected = position(request).and_then(|index| startup.get(index));
-            selected.filter(|row| Some(row.model_id.as_str()) == wanted)
+        let index = if request.contains_key(STARTUP_INDEX) {
+            position(request)
         } else {
-            wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
+            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
         };
-        let change = self.resolution_override(request, matching);
+        let selected = index.and_then(|slot| startup.get(slot));
+        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
+        let declared = matching.and_then(|_| self.rows.declarations.get(index?)?.as_deref());
+        let change = r#override::resolution_override(self, request, matching, declared);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
             r#override::for_attempt(found, request)?
         } else {

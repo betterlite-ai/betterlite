@@ -501,7 +501,7 @@ fn the_separate_tier_model_configs_map_is_not_read() {
 }
 
 #[test]
-fn an_object_entry_fails_the_loader_until_the_baseline_view_accepts_it() {
+fn the_loader_preserves_an_object_entry_and_its_params() {
     let source = "model_list:
   - model_name: primary
     litellm_params:
@@ -511,16 +511,24 @@ fn an_object_entry_fails_the_loader_until_the_baseline_view_accepts_it() {
             model_name: small
             litellm_params: {temperature: 0.2}
 ";
-    let error = ConfigLoader {
+    let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
-    .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("a model name or a list of model names"),
-        "{error}"
+    .unwrap();
+    let tiers = config.sections.tier_definitions.deployments[0]
+        .as_ref()
+        .unwrap()
+        .tier_models
+        .as_ref()
+        .unwrap();
+    let temperature = Number::from_f64(0.2_f64).unwrap();
+    assert_eq!(
+        &tiers["SIMPLE"],
+        &TierPool::Single(entry(
+            "small",
+            &[("temperature", Json::Number(temperature))]
+        ))
     );
 }
 
