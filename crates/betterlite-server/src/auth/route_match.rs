@@ -7,7 +7,7 @@ use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::callbacks::telemetry::request::mount;
-use crate::app::mcp::server_admin;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
@@ -132,7 +132,10 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         return Box::pin(dispatch_intake(request, next, route, &method)).await;
     }
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
+        server_admin::is_admin_write(pattern, &method)
+            || pass_through::PATHS.contains(&pattern)
+            || user_routes::SERVER_PATHS.contains(&pattern)
+            || user_routes::LIST_PATHS.contains(&pattern)
     });
     dispatch_admitted(request, next, route, &method, deadline).await
 }
