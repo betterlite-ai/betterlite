@@ -31,7 +31,8 @@ const TINYFISH_METHODS: &str = "GET, POST";
 const TINYFISH_ROOT: &str = "/tinyfish/";
 
 pub fn mount(router: Router, ps: &PassThroughState) -> Router {
-    let with_saas = match &ps.routes.server.cost_service.service {
+    let with_vgw = vgw::mount(router, ps);
+    match &ps.routes.server.cost_service.service {
         Ok(service) => {
             let deps = Arc::new(saas_deps(ps, service));
             // FastAPI lists no HEAD on these routes, so axum's implicit HEAD on GET is refused like any unlisted method
@@ -39,14 +40,13 @@ pub fn mount(router: Router, ps: &PassThroughState) -> Router {
                 .merge(root_routes(deps))
                 .route_layer(from_fn(refuse_head))
                 .method_not_allowed_fallback(|uri: Uri| async move { refusal(uri.path()) });
-            router.merge(routes)
+            with_vgw.merge(routes)
         }
         Err(error) => {
             tracing::error!(%error, "the cost service did not build, so the Fal, AssemblyAI and TinyFish pass-through routes are not mounted");
-            router
+            with_vgw
         }
-    };
-    vgw::mount(with_saas, ps)
+    }
 }
 
 fn saas_deps(ps: &PassThroughState, service: &Arc<CostService<ProviderFormulas>>) -> SaasRouteDeps {

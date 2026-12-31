@@ -300,6 +300,10 @@ async fn deps_read_the_pass_through_state() {
         deps.passthrough_timeout,
         sections.passthrough_request_policies
     );
+    assert_eq!(
+        deps.passthrough_timeout.request_timeout.to_bits(),
+        30.0_f64.to_bits()
+    );
     let priced = deps.prices.raw_cost_map_entry(FAL_PRICED).unwrap();
     let expected = service.lookup.raw_cost_map_entry(FAL_PRICED).unwrap();
     assert!(!priced.is_empty());
@@ -330,6 +334,26 @@ async fn merges_beside_the_other_families() {
     assert_eq!(vllm_head.allow.as_deref(), Some(LISTED));
     let config = call(application, keyed("GET", "/config/pass_through_endpoint")).await;
     assert_eq!(config.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+// LiteLLM runs its native file and batch routes here; docs/deviations/B8609.yaml says why these stay on the provider
+#[rstest]
+#[case::fal_files("/fal_ai/v1/files", StatusCode::UNAUTHORIZED, FAL_NO_KEY)]
+#[case::fal_batch("/fal_ai/v1/batches/batch-1", StatusCode::UNAUTHORIZED, FAL_NO_KEY)]
+#[case::tinyfish_files(
+    "/tinyfish/v1/files",
+    StatusCode::FORBIDDEN,
+    "GET /v1/files is not an allowed TinyFish Agent passthrough endpoint."
+)]
+#[tokio::test]
+async fn native_file_and_batch_paths_stay_on_the_provider(
+    #[case] path: &str,
+    #[case] status: StatusCode,
+    #[case] answer: &str,
+) {
+    let reply = call(app(&plain()), keyed("GET", path)).await;
+    assert_eq!(reply.status, status);
+    assert!(detail(&reply).starts_with(answer));
 }
 
 #[rstest]
