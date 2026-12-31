@@ -278,6 +278,8 @@ pub(super) async fn exchange_on(
         )
     );
     let (head, sent) = provider_reply.unwrap();
+    assert!(!response.headers().contains_key("x-litellm-version"));
+    assert!(!response.headers().contains_key("x-litellm-response-cost"));
     let (status, forwarded) = read_json(response).await;
     Exchange {
         head,

@@ -59,6 +59,7 @@ use super::hooks::{JsonObject, PassThroughHooks};
 use super::response;
 use super::state::RouteState;
 use super::transcription;
+use super::{CLIENT_SECRETS_PATH, TRANSCRIPTION_SESSIONS_PATH};
 
 const OPEN: DecryptPolicy = DecryptPolicy {
     log: FailureLog::Debug,
@@ -310,11 +311,14 @@ async fn routing_picks_the_configured_deployment(
     assert_eq!(chosen.api_version.as_deref(), version);
 }
 
+#[rstest]
+#[case::client_secret(CLIENT_SECRETS_PATH)]
+#[case::transcription(TRANSCRIPTION_SESSIONS_PATH)]
 #[tokio::test]
-async fn router_rejects_unknown_client_secret_model() {
+async fn router_rejects_unknown_session_model(#[case] path: &str) {
     let server = state_for(&models());
     assert!(install_router(&server, false));
-    let (status, body) = request_secret(&server, "no-such-model").await;
+    let (status, body) = request_session(&server, path, "no-such-model").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
         text(at(&body, &["error", "message"]))
@@ -323,8 +327,8 @@ async fn router_rejects_unknown_client_secret_model() {
     );
 }
 
-async fn request_secret(server: &Arc<ServerState>, model: &str) -> (StatusCode, Json) {
-    let request = Request::post(super::CLIENT_SECRETS_PATH)
+async fn request_session(server: &Arc<ServerState>, path: &str, model: &str) -> (StatusCode, Json) {
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .extension(Arc::clone(server))
         .extension(caller(r#"{"user_id":"caller"}"#))
@@ -348,7 +352,7 @@ const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
 async fn router_retries_client_secret() {
     let upstream = retry_upstream("application/json", SECRET_REPLY);
     let server = configured(upstream.address);
-    let (status, body) = request_secret(&server, "voice").await;
+    let (status, body) = request_session(&server, CLIENT_SECRETS_PATH, "voice").await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
@@ -378,7 +382,7 @@ async fn router_client_secret_uses_live_credentials() {
     .unwrap();
     let server = configured("127.0.0.1:1".parse().unwrap());
     add_live(&server, upstream.address, "openai/gpt-realtime");
-    let (status, body) = request_secret(&server, "fresh").await;
+    let (status, body) = request_session(&server, CLIENT_SECRETS_PATH, "fresh").await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
