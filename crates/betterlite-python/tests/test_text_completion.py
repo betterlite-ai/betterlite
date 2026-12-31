@@ -742,9 +742,12 @@ def raw_options(kind: str, items: list[JsonValue]) -> RawCall:
 
 def raw_text_call(url: str, call: RawCall, *, asynchronous: bool) -> None:
     if asynchronous:
-        asyncio.run(atext_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call))
+        result = asyncio.run(
+            atext_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
+        )
     else:
-        text_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
+        result = text_completion("hi", TEXT_MODEL, api_key=GOOD_KEY, api_base=url, **call)
+    assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
 
 @pytest.mark.parametrize(
     "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
