@@ -47,12 +47,11 @@ impl RagCompletion {
         Ok(target)
     }
     pub(crate) async fn register_prices(&self, arguments: RequestMap) -> Result<(), CallError> {
-        self.core
-            .register_prices(CallWire {
-                arguments,
-                settings: SettingsWire::default(),
-            })
-            .await
+        let wire = CallWire {
+            arguments,
+            settings: SettingsWire::default(),
+        };
+        Box::pin(self.core.register_prices(wire)).await
     }
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
