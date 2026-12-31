@@ -26,6 +26,7 @@ use betterlite_provider::a2a_chat::reply::{ReplyInput, TokenCounter, transform_r
 use betterlite_provider::a2a_chat::request::{
     get_complete_url, map_openai_params, transform_request, validate_environment,
 };
+use betterlite_provider::oci_common::Clock;
 use betterlite_provider::ollama_chat::ids::IdSource;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
@@ -33,7 +34,6 @@ use betterlite_tokenizer::count::request::{Message as CountedMessage, TextInput,
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::Method;
-use jiff::Timestamp;
 use secrecy::SecretString;
 use serde::Serialize;
 use url::Url;
@@ -51,6 +51,7 @@ pub(crate) struct A2aCompletion {
     pub(crate) client: ProxiedClient,
     pub(crate) agents: RegistryA2aLookup,
     pub(crate) ids: Arc<dyn IdSource>,
+    pub(crate) clock: Arc<dyn Clock>,
     // A2AConfig's usage estimate is best effort, so a counter token_counting's limits refuse leaves the reply without usage
     pub(crate) counter: Option<Arc<Counter>>,
 }
@@ -136,6 +137,7 @@ impl A2aCompletion {
         sent: StreamResponse,
         name: &str,
         messages: &[Message],
+        created: u64,
     ) -> Result<ChatResponse, A2aCallError> {
         let answer = sent.buffered(self.client.limits.body_bytes).await?;
         let answer_headers: BTreeMap<String, String> = text_headers(&answer.headers);
@@ -155,7 +157,7 @@ impl A2aCompletion {
         let completed = Completed {
             reply: &reply,
             object: "chat.completion",
-            created: u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
+            created,
         };
         Ok(serde_json::from_slice(&serde_json::to_vec(&completed)?)?)
     }
@@ -224,11 +226,13 @@ impl CompletionExecutor for A2aCompletion {
             let messages: Vec<Message> =
                 serde_json::from_slice(&serde_json::to_vec(&call.request.messages)?)?;
             let (sent, streaming) = self.send(&call, name, &messages).await?;
+            let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
             if streaming && sent.response.status().is_success() {
-                let chunks = agent_chunks(sent.body_stream(), self.ids.next_id(), name);
+                let id = self.ids.next_id();
+                let chunks = agent_chunks(sent.body_stream(), id, name.to_owned(), created);
                 return Ok(CompletionOutput::Stream(chunks));
             }
-            let response = self.reply(sent, name, &messages).await?;
+            let response = self.reply(sent, name, &messages, created).await?;
             if call.request.stream {
                 return Ok(one_chunk(response));
             }

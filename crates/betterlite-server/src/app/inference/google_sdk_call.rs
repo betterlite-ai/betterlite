@@ -20,6 +20,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::oci_common::SystemClock;
 use betterlite_provider::ollama_chat::ids::RandomIds;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -87,6 +88,7 @@ impl GoogleSdkCall {
                 registry: Arc::clone(&state.shared.agents.registry),
             },
             ids: Arc::new(RandomIds),
+            clock: Arc::new(SystemClock),
             counter: counter.ok().map(Arc::new),
         };
         let session = GenaiSession::new(SessionParts {

@@ -1,14 +1,14 @@
-use std::future::ready;
-
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_provider::a2a_chat::stream::chunk_parser;
 use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream};
-use jiff::Timestamp;
+use futures_util::stream::BoxStream;
 
 const CHUNK_OBJECT: &str = "chat.completion.chunk";
+const DONE: &[u8] = b"[DONE]";
+const STOP: &str = "stop";
 
 pub(super) fn chunk(
     id: String,
@@ -46,45 +46,62 @@ pub(super) const fn delta(role: Option<String>, content: Option<String>) -> Delt
     }
 }
 
-// A2AModelResponseIterator over the SSE body: an event with text or a finish becomes one chunk, and a read or JSON-RPC error ends the stream
-pub(super) fn agent_chunks(body: BodyStream, id: String, name: &str) -> BoxStream<'static, Chunk> {
-    let created = u64::try_from(Timestamp::now().as_second()).unwrap_or(0);
-    let model = name.to_owned();
-    body.scan(SseParser::default(), |parser, read| {
-        let events = read
-            .inspect_err(|error| tracing::warn!(%error, "the A2A stream could not be read"))
-            .ok()
-            .and_then(|bytes| {
-                let pushed = parser.push(&bytes);
-                pushed
-                    .inspect_err(|error| tracing::warn!(%error, "an A2A event is too large"))
-                    .ok()
-            });
-        ready(events)
-    })
-    .flat_map(stream::iter)
-    .map(|event| chunk_parser(&event))
-    .take_while(|parsed| {
-        let failed = parsed.as_ref().err();
-        if let Some(error) = failed {
-            tracing::warn!(%error, "the A2A stream answered an error");
+// One read's events, the parser's remainder at EOF, or None once the body fails or an event outgrows the parser
+fn read_events(
+    parser: &mut SseParser,
+    read: Option<Result<Vec<u8>, HttpError>>,
+) -> Option<Vec<Vec<u8>>> {
+    match read {
+        None => Some(parser.finish()),
+        Some(Ok(bytes)) => parser
+            .push(&bytes)
+            .inspect_err(|_too_large| tracing::warn!("an A2A stream event is too large"))
+            .ok(),
+        Some(Err(_failed)) => {
+            tracing::warn!("the A2A stream could not be read");
+            None
         }
-        ready(failed.is_none())
-    })
-    .filter_map(move |parsed| {
-        let piece = parsed
-            .ok()
-            .filter(|parsed_piece| parsed_piece.is_finished || !parsed_piece.text.is_empty());
-        ready(piece.map(|kept| {
-            let finish = kept.is_finished.then_some(kept.finish_reason);
-            chunk(
-                id.clone(),
-                created,
-                model.clone(),
-                delta(None, Some(kept.text)),
-                finish,
-            )
-        }))
-    })
+    }
+}
+
+// A2AModelResponseIterator under CustomStreamWrapper: text and finish events become chunks, [DONE] or EOF adds the stop chunk the agent left out, and an error ends the stream
+pub(super) fn agent_chunks(
+    mut body: BodyStream,
+    id: String,
+    model: String,
+    created: u64,
+) -> BoxStream<'static, Chunk> {
+    async_stream::stream! {
+        let mut parser = SseParser::default();
+        let mut finished = false;
+        let mut open = true;
+        while open {
+            let read = body.next().await;
+            open = read.is_some();
+            let Some(events) = read_events(&mut parser, read) else {
+                return;
+            };
+            for event in events {
+                if event.trim_ascii() == DONE {
+                    open = false;
+                    break;
+                }
+                // the agent's error text can carry its credentials, so only the status reaches the log
+                let Ok(piece) = chunk_parser(&event).inspect_err(|error| {
+                    tracing::warn!("the A2A stream answered an error with status {}", error.status_code);
+                }) else {
+                    return;
+                };
+                if piece.is_finished || !piece.text.is_empty() {
+                    finished |= piece.is_finished;
+                    let reason = piece.is_finished.then_some(piece.finish_reason);
+                    yield chunk(id.clone(), created, model.clone(), delta(None, Some(piece.text)), reason);
+                }
+            }
+        }
+        if !finished {
+            yield chunk(id, created, model, delta(None, None), Some(STOP.to_owned()));
+        }
+    }
     .boxed()
 }

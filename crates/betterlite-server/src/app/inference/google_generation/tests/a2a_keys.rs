@@ -10,16 +10,22 @@ use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::genai::chat_call::{
+    CompletionCall, CompletionExecutor as _, CompletionOutput, ForwardedFields,
+};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::a2a_chat::auth::EntraResolver as _;
+use betterlite_provider::oci_common::Clock;
 use betterlite_provider::ollama_chat::ids::IdSource;
 use betterlite_vertex::genai::session::Entry;
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use tower::ServiceExt as _;
+use tracing::Level;
 
 use super::super::agent::NoEntra;
 use super::super::direct::DirectCall;
@@ -30,6 +36,7 @@ use super::{
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
+use crate::shared_ports::tests::support::capture_async_logs;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
@@ -193,6 +200,7 @@ async fn a2a_streaming_agent_answers_google_stream_events_until_an_error_event()
     let text = streamed(outcome).await;
     assert!(text.contains("streamed-ok"), "{text}");
     assert!(!text.contains("after-error"), "{text}");
+    assert!(!text.contains(STOP_FINISH), "{text}");
     let request: JsonValue = serde_json::from_str(&fixture.finish().unwrap().body).unwrap();
     assert_eq!(request["method"], "message/stream");
     assert!(
@@ -307,4 +315,127 @@ async fn a2a_bridge_keeps_instructions_and_uses_supplied_ids(#[case] field: &str
     let message = &request["params"]["message"];
     assert_eq!(message["messageId"], "test-1");
     assert_eq!(message["parts"][0]["text"], "system: be concise\nuser: hi");
+}
+
+const STREAMING_CARD: &str = r#"{"capabilities":{"streaming":true}}"#;
+const TEXT_EVENT: &str = concat!(
+    "data: {\"jsonrpc\":\"2.0\",\"id\":\"test-0\",\"result\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[{\"kind\":\"text\",\"text\":\"streamed-ok\"}]}}",
+    "\n\n"
+);
+const FINISHED_EVENT: &str = concat!(
+    "data: {\"jsonrpc\":\"2.0\",\"result\":{\"status\":{\"state\":\"completed\"},\"parts\":[{\"kind\":\"text\",\"text\":\"agent-finished\"}]}}",
+    "\n\n"
+);
+const AFTER_DONE: &str = concat!(
+    "data: [DONE]\n\n",
+    "data: {\"jsonrpc\":\"2.0\",\"id\":\"test-0\",\"result\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[{\"kind\":\"text\",\"text\":\"after-done\"}]}}",
+    "\n\n"
+);
+const UNTERMINATED: &str = "data: {\"jsonrpc\":\"2.0\",\"id\":\"test-0\",\"result\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[{\"kind\":\"text\",\"text\":\"tail-ok\"}]}}";
+const KEYED_ERROR: &str = concat!(
+    "data: {\"jsonrpc\":\"2.0\",\"id\":\"test-0\",\"error\":{\"code\":-32000,\"message\":\"bad key sk-live-1234567890abcdef\"}}",
+    "\n\n"
+);
+const FIXED_SECONDS: u64 = 1_700_000_000;
+const STOP_FINISH: &str = r#""finishReason":"STOP""#;
+
+// CustomStreamWrapper's finish_reason_handler: a stream that ends at [DONE] or EOF without a finish gets one stop chunk, and an agent finish gets none
+#[rstest]
+#[case::done_marker(AFTER_DONE, "streamed-ok")]
+#[case::end_of_body("", "streamed-ok")]
+#[case::last_event_without_a_blank_line(UNTERMINATED, "tail-ok")]
+#[case::agent_finished(FINISHED_EVENT, "agent-finished")]
+#[tokio::test]
+async fn a2a_stream_ends_with_exactly_one_finish(#[case] tail: &str, #[case] last: &str) {
+    let events = format!("{TEXT_EVENT}{tail}");
+    let fixture = upstream("200 OK", &SSE_HEADERS, &events);
+    let (_state, call) = agent_state(STREAMING_CARD, "{}");
+    let outcome = bridged(call, Entry::AwaitStream, &agent_url(&fixture), "")
+        .await
+        .unwrap();
+    let text = streamed(outcome).await;
+    assert!(text.contains(last), "{text}");
+    assert!(!text.contains("after-done"), "{text}");
+    assert_eq!(text.matches(STOP_FINISH).count(), 1, "{text}");
+    fixture.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a2a_stream_error_logs_its_status_without_the_agent_text() {
+    let fixture = upstream("200 OK", &SSE_HEADERS, KEYED_ERROR);
+    let (_state, call) = agent_state(STREAMING_CARD, "{}");
+    let (text, logs) = capture_async_logs(async {
+        let outcome = bridged(call, Entry::AwaitStream, &agent_url(&fixture), "")
+            .await
+            .unwrap();
+        streamed(outcome).await
+    })
+    .await;
+    assert!(!text.contains(STOP_FINISH), "{text}");
+    let warned: Vec<&str> = logs
+        .iter()
+        .filter(|line| line.level == Level::WARN)
+        .map(|line| line.message.as_str())
+        .collect();
+    assert!(
+        warned.contains(&"the A2A stream answered an error with status 500"),
+        "{warned:?}"
+    );
+    assert!(
+        logs.iter().all(|line| !line.message.contains("sk-live")),
+        "{warned:?}"
+    );
+}
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+}
+
+fn completion_call(api_base: &str, stream: bool) -> CompletionCall {
+    let request = format!(
+        r#"{{"model":"a2a/support","messages":[{{"role":"user","content":"hi"}}],"stream":{stream}}}"#
+    );
+    let params = format!(r#"{{"api_base":"{api_base}"}}"#);
+    CompletionCall {
+        request: serde_json::from_str(&request).unwrap(),
+        litellm_params: Some(serde_json::from_str(&params).unwrap()),
+        forwarded: ForwardedFields::default(),
+    }
+}
+
+#[tokio::test]
+async fn a2a_reply_takes_its_created_time_from_the_clock() {
+    let fixture = upstream("200 OK", &JSON_HEADERS, AGENT_REPLY);
+    let (_state, mut call) = agent_state(NO_CARD_PARAMS, "{}");
+    call.a2a.clock = Arc::new(FixedClock);
+    let output = call
+        .a2a
+        .acompletion(completion_call(&agent_url(&fixture), false))
+        .await
+        .unwrap();
+    let CompletionOutput::Response(response) = output else {
+        panic!("a non-streaming agent call answered a stream");
+    };
+    assert_eq!(response.created, FIXED_SECONDS);
+}
+
+#[tokio::test]
+async fn a2a_stream_chunks_take_their_created_time_from_the_clock() {
+    let fixture = upstream("200 OK", &SSE_HEADERS, TEXT_EVENT);
+    let (_state, mut call) = agent_state(STREAMING_CARD, "{}");
+    call.a2a.clock = Arc::new(FixedClock);
+    let output = call
+        .a2a
+        .acompletion(completion_call(&agent_url(&fixture), true))
+        .await
+        .unwrap();
+    let CompletionOutput::Stream(chunks) = output else {
+        panic!("a streaming agent call answered no stream");
+    };
+    let created: Vec<u64> = chunks.map(|piece| piece.created).collect().await;
+    assert_eq!(created, [FIXED_SECONDS, FIXED_SECONDS]);
 }

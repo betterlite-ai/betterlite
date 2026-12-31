@@ -18,7 +18,7 @@ deviations:
   - what: On the Google generation routes, an a2a/ agent whose registry litellm_params authenticate with Entra ID is refused with "Azure AI agent Entra ID credentials did not resolve to a token" and gets no request. LiteLLM mints the agent's Entra token and calls it.
     why: The server's Entra token minting (app/agents/a2a_backend_auth) is private to the A2A endpoints and outside this task's scope, and calling the agent without its token would send an unauthenticated request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/transformation.py#L40-L46
-  - what: On the Google generation routes, an A2A stream whose event carries a JSON-RPC error ends at that event with a logged warning, after the chunks already sent. LiteLLM raises A2AError with status 500 there.
+  - what: On the Google generation routes, an A2A stream whose event carries a JSON-RPC error ends at that event, after the chunks already sent and without a stop chunk, and logs a fixed warning with the error's status and none of the agent's text. LiteLLM raises A2AError with status 500 there.
     why: The GenAI adapter's completion stream (betterlite-core genai chat_call CompletionOutput::Stream) carries chunks only, so a mid-stream error cannot reach the Google stream from this executor, and that interface is outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/streaming_iterator.py#L59-L61
 kept_bugs: []
