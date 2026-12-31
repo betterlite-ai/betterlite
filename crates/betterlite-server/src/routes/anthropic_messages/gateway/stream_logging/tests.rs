@@ -278,6 +278,39 @@ async fn stream_logging_the_seams_answer_the_anthropic_endpoint_with_the_message
 }
 
 #[tokio::test]
+async fn stream_logging_a_sent_body_that_is_no_json_object_logs_the_streamed_model() {
+    let fixture = fixture();
+    let (runtime, recorder) = logged(&fixture.server);
+    let native = native_request(&fixture.server, "claude-sonnet-4-5-20250929");
+    let sent = native.logging.as_ref().unwrap();
+    sent.lock().unwrap().upstream_request.as_mut().unwrap().body = b"not json".to_vec();
+    let mut log = StreamLog::start(&native).unwrap();
+    log.collect(format!("{HEAD}{TAIL}").as_bytes());
+    let routed = log.logging.handle_streaming_logging(log.chunks, false);
+    assert_eq!(routed, Ok(Logged::Enqueued(Admission::Accepted)));
+    runtime.messages_worker.flush().await;
+    let (_event, call) = recorder.only_call();
+    assert_eq!(logged_response(&call)["model"], MODEL);
+}
+
+#[tokio::test]
+async fn stream_logging_a_stream_that_ends_without_chunks_runs_its_log_once() {
+    let fixture = fixture();
+    let (runtime, _recorder) = logged(&fixture.server);
+    let native = native_request(&fixture.server, MODEL);
+    let mut body = HostSseStream {
+        inner: upstream(Vec::new()),
+        log: StreamLog::start(&native),
+    };
+    assert_eq!(body.next_chunk().await.unwrap(), None);
+    drop(body);
+    runtime.messages_worker.flush().await;
+    assert_eq!(runtime.messages_worker.stats().accepted, 1);
+    let swapped = native.logging.as_ref().unwrap().lock().unwrap();
+    assert_eq!(swapped.litellm_call_id, "messages-host");
+}
+
+#[tokio::test]
 async fn stream_logging_a_server_without_the_runtime_logs_nothing() {
     let fixture = fixture();
     let native = native_request(&fixture.server, MODEL);
