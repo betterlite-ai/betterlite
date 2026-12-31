@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::time::{Duration, Instant};
+
 use betterlite_http::proxy::UpstreamResponse;
 use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
@@ -239,4 +241,29 @@ fn vertex_masks_invalid_bom_json(#[case] body: &[u8]) {
 fn vertex_keeps_the_prefix_of_non_secret_binary_content() {
     let text = b"\xef\xbb\xbf\xc2\xa0unavailable \xff";
     assert_eq!(masked_content(text), text);
+}
+
+#[rstest]
+#[case::decoded_slash(b"/callback#https://user:private&part%2Fx&more@login.example/")]
+#[case::decoded_backslash(b"/callback#https://user:private&part%5Cx&more@login.example/")]
+#[case::decoded_query(b"/callback#https://user:private&part%3Fx&more@login.example/")]
+#[case::decoded_at_sign(b"/callback#https://user:private&part%40x&more@login.example/")]
+fn vertex_keeps_masking_a_password_with_a_decoded_boundary_between_ampersands(#[case] text: &[u8]) {
+    let masked = masked_content(text);
+    assert!(!String::from_utf8(masked).unwrap().contains("private"));
+}
+
+#[test]
+fn vertex_keeps_independently_encoded_fields() {
+    let text = b"/errors?next=https%3A%2F%2Flogin.example&owner=alice%40example.org&retry=1";
+    assert_eq!(masked_content(text), text);
+}
+
+#[test]
+fn vertex_scans_repeated_backslash_fields_once() {
+    let text = format!("/errors?{}", r"next=\\host&".repeat(100_000));
+    let started = Instant::now();
+    let masked = masked_content(text.as_bytes());
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(masked, text.as_bytes());
 }

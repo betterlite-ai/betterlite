@@ -6,6 +6,7 @@ use percent_encoding::percent_decode_str;
 use super::mask_location;
 
 pub(super) const DECODE_LIMIT: usize = 4;
+const BOUNDARIES: [char; 4] = ['/', '\\', '?', '#'];
 
 // Inspect every layer because decoding a slash in a password can turn it into a path separator.
 pub(super) fn layers(value: &str) -> impl Iterator<Item = Cow<'_, str>> {
@@ -54,24 +55,22 @@ pub(super) fn safe_assignment(name: &str, value: &str) -> bool {
         && !layers(name).any(|part| in_authority(&part) || has_userinfo(&part))
 }
 
-// A literal ampersand may also belong to a nested password. Look only up to the next URL boundary.
+// A literal ampersand may also belong to a nested password. Look only up to the next literal URL boundary.
 fn password_field<'text>(input: &'text str, rest: &str) -> Option<(&'text str, &'text str)> {
     let mut end = input.len().checked_sub(rest.len())?;
     for piece in rest.split('&') {
         end = end.checked_add(piece.len())?;
-        let mut reached_boundary = false;
-        for part in layers(piece) {
-            let authority = if let Some((head, _)) = part.split_once(['/', '?', '#']) {
-                reached_boundary = true;
-                head
-            } else {
-                part.as_ref()
-            };
-            if authority.contains('@') {
-                return input.split_at_checked(end);
-            }
+        // An encoded separator in a later field may still be the end of the user information.
+        if layers(piece).any(|part| {
+            part.split(BOUNDARIES)
+                .next()
+                .unwrap_or_default()
+                .contains('@')
+        }) {
+            return input.split_at_checked(end);
         }
-        if reached_boundary {
+        // Only a literal boundary ends the password. A decoded one belongs to it.
+        if piece.contains(BOUNDARIES) {
             return None;
         }
         end = end.checked_add(1)?;
@@ -89,7 +88,8 @@ impl<'text> Iterator for QueryFields<'text> {
         let Some((first, rest)) = input.split_once('&') else {
             return Some(input);
         };
-        if layers(first).any(|part| in_authority(&part))
+        // A password's ampersand is only literal in an unencoded URL. An encoded URL ends at its field.
+        if in_authority(first)
             && let Some((field, suffix)) = password_field(input, rest)
         {
             self.0 = suffix.strip_prefix('&');
