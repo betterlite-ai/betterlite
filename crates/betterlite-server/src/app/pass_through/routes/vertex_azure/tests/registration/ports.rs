@@ -49,27 +49,28 @@ fn object(value: JsonValue) -> JsonObject {
     serde_json::from_value(value).unwrap()
 }
 
-fn posted(body: &str) -> Request {
-    Request::builder()
+// auth_read is the body the auth stage buffered into RequestBodyInput, as it does for LLM API routes
+fn posted(body: &str, auth_read: Option<&str>) -> Request {
+    let mut request = Request::builder()
         .method("POST")
         .uri("/milvus/v2/vectordb/entities/search")
         .header("content-type", "application/json")
         .header(CONTENT_LENGTH, body.len())
         .body(Body::from(body.to_owned()))
-        .unwrap()
-}
-
-fn buffered(body: &str) -> RequestBodyInput {
-    RequestBodyInput {
-        method: "POST".to_owned(),
-        route_path: "/milvus/v2/vectordb/entities/search".to_owned(),
-        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
-        query_params: BTreeMap::new(),
-        body: body.as_bytes().to_vec(),
-        client_requested_model: None,
-        cached_body: None,
-        form_fields: None,
+        .unwrap();
+    if let Some(read) = auth_read {
+        request.extensions_mut().insert(RequestBodyInput {
+            method: "POST".to_owned(),
+            route_path: "/milvus/v2/vectordb/entities/search".to_owned(),
+            headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+            query_params: BTreeMap::new(),
+            body: read.as_bytes().to_vec(),
+            client_requested_model: None,
+            cached_body: None,
+            form_fields: None,
+        });
     }
+    request
 }
 
 fn stored() -> StoredBody {
@@ -143,7 +144,7 @@ async fn handler_route_calls_the_factory_and_answers_what_it_raises() {
         is_streaming_request: true,
         custom_llm_provider: Some("azure".to_owned()),
     };
-    let mut request = posted("{}");
+    let mut request = posted("{}", None);
     let call = RouteCall {
         request: &mut request,
         response: Response::new(Body::empty()),
@@ -171,7 +172,7 @@ async fn stored_body_reads_a_body_the_auth_stage_left_unbuffered(
     #[case] body: &str,
     #[case] expected: Result<JsonObject, BodyError>,
 ) {
-    let mut request = posted(body);
+    let mut request = posted(body, None);
     assert_eq!(stored().request_body(&mut request).await, expected);
     let left = to_bytes(request.into_body(), usize::MAX).await.unwrap();
     assert_eq!(left, body.as_bytes());
@@ -179,10 +180,7 @@ async fn stored_body_reads_a_body_the_auth_stage_left_unbuffered(
 
 #[tokio::test]
 async fn stored_body_reads_the_body_the_auth_stage_buffered() {
-    let mut request = posted("");
-    request
-        .extensions_mut()
-        .insert(buffered(r#"{"model": "oracle-group"}"#));
+    let mut request = posted("", Some(r#"{"model": "oracle-group"}"#));
     let read = stored().request_body(&mut request).await;
     assert_eq!(read, Ok(object(json!({"model": "oracle-group"}))));
 }
@@ -193,10 +191,7 @@ async fn stored_body_reads_the_body_the_auth_stage_buffered() {
 #[tokio::test]
 async fn stored_body_puts_the_rewritten_body_where_the_handler_reads_it(#[case] auth_read: bool) {
     let original = r#"{"collectionName": "oracle-index"}"#;
-    let mut request = posted(original);
-    if auth_read {
-        request.extensions_mut().insert(buffered(original));
-    }
+    let mut request = posted(original, auth_read.then_some(original));
     let rewritten = object(json!({"collectionName": "provider-index"}));
     stored().set_parsed_body(&mut request, &rewritten);
     let expected = br#"{"collectionName":"provider-index"}"#;
