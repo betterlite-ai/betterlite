@@ -282,14 +282,18 @@ async fn stream_policy_failure_resumes_the_policy_chain(
     assert_eq!(request.body.contains("interrupted mid-stream"), continued);
 }
 
+#[rstest]
+#[case::ordinary("[DONE]", "fallbacks")]
+#[case::policy(POLICY, "content_policy_fallbacks")]
 #[tokio::test]
-async fn stream_forwards_a_complete_backup_response() {
-    let primary = serve(reply("200 OK", &[SSE], "data: [DONE]\n\n"), Duration::ZERO).unwrap();
+async fn stream_forwards_a_complete_backup_response(#[case] event: &str, #[case] chain: &str) {
+    let data = format!("data: {event}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &data), Duration::ZERO).unwrap();
     let backup = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
     let config = router_config(
         primary.address,
         Some(backup.address),
-        "num_retries: 0, fallbacks: [{primary: [{model: backup, stream: false}]}]",
+        &format!("num_retries: 0, {chain}: [{{primary: [{{model: backup, stream: false}}]}}]"),
     );
     let response = streamed(state_for(&config)).await;
     assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
@@ -297,6 +301,7 @@ async fn stream_forwards_a_complete_backup_response() {
     let body = content(response).await;
     assert!(body.contains("response.completed"), "{body}");
     assert!(body.contains("hello"));
+    assert!(!body.contains("_hidden_params"));
     primary.finish().unwrap();
     let request = backup.finish().unwrap();
     assert!(request.head.contains("Bearer sk-backup"));
@@ -321,4 +326,38 @@ async fn response_backed_rejection_keeps_the_422_envelope() {
     let expected=serde_json::from_str::<Json>(r#"{"error":{"message":"OpenAIException - unprocessable","type":"invalid_request_error","param":null,"code":"422"}}"#).unwrap();
     assert_eq!(actual, expected);
     upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn policy_recovery_resumes_from_the_current_group() {
+    let rejected = format!("data: {POLICY}\n\n");
+    let primary = serve(reply("200 OK", &[SSE], &rejected), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[SSE], &rejected), Duration::ZERO).unwrap();
+    let events = estimate_stream("response.completed", None, RESPONSE);
+    let final_host = serve(reply("200 OK", &[SSE], &events), Duration::ZERO).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String,String>::new(),
+    }.load(&format!(
+        "general_settings: {{master_key: sk-test-master}}
+model_list:
+  - model_name: primary
+    model_info: {{id: primary-id}}
+    litellm_params: {{model: openai/gpt-4o, api_base: http://{}/v1, api_key: sk-primary}}
+  - model_name: backup
+    model_info: {{id: backup-id}}
+    litellm_params: {{model: openai/gpt-4o-mini, api_base: http://{}/v1, api_key: sk-backup}}
+  - model_name: last
+    model_info: {{id: last-id}}
+    litellm_params: {{model: openai/gpt-4o, api_base: http://{}/v1, api_key: sk-last}}
+router_settings: {{num_retries: 0, max_fallbacks: 2, content_policy_fallbacks: [{{primary: [backup]}}, {{backup: [last]}}]}}",
+        primary.address, backup.address, final_host.address
+    )).unwrap();
+    let response = streamed(state_for(&config)).await;
+    assert_eq!(response.headers()["x-litellm-model-id"], "last-id");
+    assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "2");
+    let body = content(response).await;
+    assert!(body.contains("response.completed"), "{body}");
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+    assert!(final_host.finish().unwrap().head.contains("Bearer sk-last"));
 }
