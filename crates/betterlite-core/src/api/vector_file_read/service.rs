@@ -130,7 +130,7 @@ pub(super) struct HandlerCall<'call> {
 }
 
 // After the wrapper flag: the credential overlay, GenericLiteLLMParams, the provider's config, the log and B2481's read
-pub(super) async fn read_attachment<S, Log: ReadLog>(
+pub(super) async fn read_attachment<S, Log>(
     ctx: &mut ReadSession<'_, '_, S, Log>,
     operation: Operation,
     mode: ClientKind,
@@ -138,6 +138,7 @@ pub(super) async fn read_attachment<S, Log: ReadLog>(
 ) -> Result<Json, VectorFileReadError>
 where
     S: ClientSource<Client: ReadTransport>,
+    Log: ReadLog,
 {
     let mut kwargs = ctx.call.kwargs.clone();
     kwargs.shift_remove(flag);
@@ -199,7 +200,7 @@ pub(super) fn handler_call<'call>(
     }
 }
 
-async fn read_send<S, Log: ReadLog>(
+async fn read_send<S, Log>(
     deps: &SdkDeps<'_, S>,
     log: &mut Log,
     provider: String,
@@ -208,6 +209,7 @@ async fn read_send<S, Log: ReadLog>(
 ) -> Result<Json, VectorFileReadError>
 where
     S: ClientSource<Client: ReadTransport>,
+    Log: ReadLog,
 {
     let target = ReadTarget {
         vector_store_id: handler.vector_store_id,
