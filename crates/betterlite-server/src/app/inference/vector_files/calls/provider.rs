@@ -31,7 +31,7 @@ pub(super) struct Clients {
 }
 
 struct Alternate {
-    policy: Result<TlsPolicy, TlsPolicyError>,
+    policy: Result<TlsPolicy, Arc<TlsPolicyError>>,
     slots: Arc<Semaphore>,
     client: OnceCell<ProxiedClient>,
 }
@@ -39,7 +39,7 @@ struct Alternate {
 #[derive(Debug, Error)]
 pub(super) enum SetupError {
     #[error("the alternate TLS policy is invalid: {0}")]
-    Policy(String),
+    Policy(#[source] Arc<TlsPolicyError>),
     #[error(transparent)]
     Tls(#[from] TlsError),
     #[error(transparent)]
@@ -63,7 +63,7 @@ impl Clients {
                 return None;
             }
             Some(Alternate {
-                policy,
+                policy: policy.map_err(Arc::new),
                 slots: Arc::clone(&slots),
                 client: OnceCell::new(),
             })
@@ -81,7 +81,7 @@ impl Alternate {
         let tls = self
             .policy
             .as_ref()
-            .map_err(|error| SetupError::Policy(error.to_string()))?
+            .map_err(|error| SetupError::Policy(Arc::clone(error)))?
             .clone();
         let policy = Arc::clone(&base.policy);
         let limits = base.limits;

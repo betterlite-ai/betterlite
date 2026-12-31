@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource as _;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_http_fixture::reply::reply;
@@ -20,7 +22,7 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::failure::provider_message;
-use super::provider::Source;
+use super::provider::{SetupError, Source};
 use super::{FileRoute, VectorFileCalls};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::tests::state_from;
@@ -220,6 +222,17 @@ fn replays_the_vector_file_error_corpus(#[files("fuzz/corpus/vector_file_error/*
         "malformed" | "plain" => assert_eq!(message, input),
         _ => {}
     }
+}
+
+#[test]
+fn alternate_policy_preserves_the_original_error() {
+    let policy = Arc::new(TlsPolicyError::SecurityLevel);
+    let error = SetupError::Policy(Arc::clone(&policy));
+    assert_eq!(error.source().unwrap().to_string(), policy.to_string());
+    let SetupError::Policy(cause) = error else {
+        panic!("lost the policy failure");
+    };
+    assert!(Arc::ptr_eq(&cause, &policy));
 }
 
 #[tokio::test]
