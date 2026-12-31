@@ -12,7 +12,6 @@ use betterlite_openai::edenai_embedding;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::request::HeaderEntries;
 use http::{HeaderMap, HeaderValue, Method};
-use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use serde_json::Error as JsonError;
 use url::Url;
@@ -31,7 +30,7 @@ use crate::provider::credentials::{Passed, read_failure};
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use crate::transform_retry::TransformRetry;
 
-use super::context::first_secret;
+use super::context::EdenLookup;
 
 pub(crate) mod stream;
 
@@ -43,29 +42,32 @@ impl Adapter for EdenAi {
 
     async fn credentials<'call>(
         &'call self,
-        _request: &'call OperationRequest,
+        request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
         let Some(runtime) = &deployment.regional else {
             return Ok(());
         };
-        let key = first_secret([deployment.api_key.as_ref(), runtime.keys.api_key.as_ref()]);
-        deployment.api_key = match key {
-            Some(found) => Some(found),
-            None => runtime
-                .secrets
-                .secret_text("EDENAI_API_KEY")
-                .await
-                .map_err(read_failure)?,
+        let lookup = match request.kind() {
+            RequestKind::Chat(_) | RequestKind::Stream(_) => EdenLookup::Chat,
+            RequestKind::Embedding(_) => EdenLookup::Authenticated,
+            RequestKind::Other => return Ok(()),
         };
-        if deployment.api_base.is_empty()
-            && let Some(base) = runtime
-                .secrets
-                .secret_text("EDENAI_API_BASE")
-                .await
-                .map_err(read_failure)?
-        {
-            base.expose_secret().clone_into(&mut deployment.api_base);
+        let passed = Passed::from(&*deployment);
+        let env = lookup
+            .environment(
+                &runtime.secrets,
+                passed.api_key,
+                runtime.keys.api_key.as_ref(),
+                passed.api_base,
+            )
+            .await
+            .map_err(read_failure)?;
+        if passed.api_key.is_none() {
+            deployment.api_key = env.global_api_key.or(env.api_key);
+        }
+        if let Some(base) = env.api_base {
+            deployment.api_base = base;
         }
         Ok(())
     }
