@@ -19,6 +19,7 @@ description: 'Compose B362 registry selection and B366 ComplexityDecision with t
   In the server module crates/betterlite-server/src/routing/automatic_router_pipeline, construct the production CacheRoutingHost from the shared router, ProxyLogging''s cache, the limiter and the request context, and inject B3124''s CacheAlternatives through B337''s CachedModelChooser. B337 leaves that construction to the server. B10634 owns the live strategy registration (Shared.strategies, filled at server start); the request path reads the registries it publishes and never builds a registration of its own.'
 scope:
   paths:
+  - "crates/betterlite-server/src/proxy_logging/adapters/prompt_cache.rs"
   - "crates/betterlite-server/src/routing/cache_alternatives/host.rs"
   - "crates/betterlite-server/src/app/admin/config/settings/prompts*"
   - crates/betterlite-router/src/automatic_router_pipeline.rs
