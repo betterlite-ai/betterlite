@@ -11,11 +11,14 @@ use axum::routing::get;
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_core::api::model_credentials::{ROW_SLOT, trusted_snapshot};
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve as answer_once};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
@@ -32,6 +35,7 @@ use super::super::production::catalog::{ConfigCatalog, ConfigGrants};
 use super::super::production::{server_sdk, state};
 use super::super::{V1_FILE_PATH, serve};
 use super::support::caller;
+use crate::api::file_content_route::catalog::file_pins;
 use crate::routes::tests::executor_and_shared;
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::ServerState;
@@ -294,8 +298,8 @@ async fn finish(server: Serving) -> Result<Captured, FixtureError> {
 #[tokio::test]
 async fn live_file_active_openai() {
     let file = r#"{"id":"file-abc","object":"file","bytes":1,"created_at":1,"filename":"a.jsonl","purpose":"batch"}"#;
-    let inactive = serve(reply("200 OK", &[], file), Duration::ZERO).unwrap();
-    let active = serve(reply("200 OK", &[], file), Duration::ZERO).unwrap();
+    let inactive = answer_once(reply("200 OK", &[], file), Duration::ZERO).unwrap();
+    let active = answer_once(reply("200 OK", &[], file), Duration::ZERO).unwrap();
     // an inactive OpenAI row of the same name sits before the active one, so only the selected row's id picks the transport
     let rows = format!(
         "  - {{model_name: east, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-east-dev}}, model_info: {{supported_environments: [development]}}}}\n  - {{model_name: east, litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-east}}}}\n",
@@ -317,4 +321,23 @@ async fn live_file_active_openai() {
         finish(inactive).await,
         Err(FixtureError::NoRequest)
     ));
+}
+
+#[tokio::test]
+async fn live_file_stale_pin() {
+    let Mounted { server, .. } = mount(CONFIG);
+    let router = install(&server, CONFIG);
+    let live = router.catalog_snapshot();
+    let other = live.models.iter().position(|row| row.id() != Some("1"));
+    // a pinned position whose row carries another id never answers for the pinned one
+    let mut fields = JsonObject::new();
+    fields.insert(SLOT.to_owned(), Json::Text("1".to_owned()));
+    fields.insert(ROW_SLOT.to_owned(), Json::Text(other.unwrap().to_string()));
+    let mut pins = trusted_snapshot(&fields);
+    let error = file_pins(&server.shared, &mut pins).unwrap_err();
+    assert!(
+        error.message.contains("no longer active"),
+        "{}",
+        error.message
+    );
 }
