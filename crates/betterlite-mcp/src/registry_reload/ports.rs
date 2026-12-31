@@ -10,8 +10,9 @@ use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use thiserror::Error;
 
-use super::cleanup::Registrations;
+use super::cleanup::{ConfigOrigin, Registrations};
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::servers::SharedRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_record::MCPServer;
 use crate::tool_registry::handler::LocalTool;
@@ -37,6 +38,8 @@ pub trait ToolRegistrySink: Send + Sync {
     ) -> Arc<LocalTool>;
     fn registrations(&self) -> &SharedRegistrations;
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners);
+    // The definition a config load installed last for this ID, compared by identity.
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>>;
 }
 
 pub type ServerTools = IndexMap<String, Arc<LocalTool>>;
@@ -56,11 +59,19 @@ pub struct ServerNames {
 pub type StagedTools = IndexMap<String, ServerTools>;
 
 pub enum ToolChange {
-    RetireConfig(String),
     Configure(StagedTools, ServerNames),
+    Stage(StagedTools),
+    Names(ServerNames),
     Reload(StagedTools, ServerNames),
     Install(String, ServerTools, ServerNames),
     Remove { id: String, names: BTreeSet<String> },
+}
+
+// Merges a stored DCR client into the live config entry, as both config loads and reloads do.
+pub struct LiveHydration<'dcr, H, T> {
+    pub inner: &'dcr H,
+    pub generations: &'dcr T,
+    pub registry: SharedRegistry,
 }
 
 pub trait CacheInvalidator: Send + Sync {
