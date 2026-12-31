@@ -253,6 +253,8 @@ async fn registration_an_unlisted_method_is_refused(
 #[case::batch_list("/vllm/v1/batches?limit=101")]
 #[case::file_list("/gigachat/v1/files?limit=bad")]
 #[case::batch_item("/watsonx/v1/batches/job/cancel")]
+#[case::encoded_cancel("/vllm/v1/batches/job%2Fcancel")]
+#[case::encoded_collection("/gigachat/v1%2Ffiles")]
 #[tokio::test]
 async fn registration_each_path_needs_a_key(
     #[case] path: &str,
@@ -268,8 +270,9 @@ async fn registration_each_path_needs_a_key(
 }
 
 #[rstest]
-#[case::list("GET", "batches?limit=101", "limit")]
-#[case::create("POST", "batches", "input_file_id")]
+#[case::list("GET", "v1/batches?limit=101", "limit")]
+#[case::create("POST", "v1/batches", "input_file_id")]
+#[case::encoded_list("GET", "v1%2F%62atches?limit=101", "limit")]
 #[tokio::test]
 async fn registration_native_batch_validation(
     #[case] method: &str,
@@ -278,7 +281,7 @@ async fn registration_native_batch_validation(
     #[values("vllm", "gigachat", "watsonx")] provider: &str,
 ) {
     let app = booted();
-    let path = format!("/{provider}/v1/{endpoint}");
+    let path = format!("/{provider}/{endpoint}");
     let reply = call(app, keyed(method, &path)).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let parsed: Failure = serde_json::from_slice(&reply.body).unwrap();
@@ -291,6 +294,8 @@ async fn registration_native_batch_validation(
 #[case::list("GET", "files?limit=bad", ["query", "limit"])]
 #[case::upload("POST", "files", ["body", "file"])]
 #[case::retrieve("GET", "files/folder/id?limit=bad", ["query", "limit"])]
+#[case::encoded_list("GET", "%66iles?limit=bad", ["query", "limit"])]
+#[case::encoded_retrieve("GET", "files/folder%2Fid?limit=bad", ["query", "limit"])]
 #[tokio::test]
 async fn registration_native_file_validation(
     #[case] method: &str,
@@ -310,6 +315,9 @@ async fn registration_native_file_validation(
 #[case::batch("GET", "batches/group/job")]
 #[case::cancel("POST", "batches/group/job/cancel")]
 #[case::delete("DELETE", "files/folder/id")]
+#[case::encoded_batch("GET", "%62atches/job")]
+#[case::encoded_cancel("POST", "batches/job%2Fcancel")]
+#[case::encoded_delete("DELETE", "files/folder%2Fid")]
 #[tokio::test]
 async fn registration_native_items_keep_the_provider(
     #[case] method: &str,
@@ -347,8 +355,8 @@ async fn registration_native_file_content_keeps_the_whole_id() {
 #[case::cancel_suffix("POST", "batches/job/cancelled")]
 #[case::file_prefix("GET", "files-extra/id")]
 #[case::nested_files("GET", "other/v1/files/id")]
-#[case::empty_file_id("GET", "files/")]
-#[case::empty_batch_id("GET", "batches/")]
+#[case::double_encoded_cancel("POST", "batches/job%252Fcancel")]
+#[case::encoded_collection_update("PUT", "%62atches")]
 #[tokio::test]
 async fn registration_other_operations_still_pass_through(
     #[case] method: &str,
@@ -367,6 +375,11 @@ async fn registration_other_operations_still_pass_through(
 #[case::files("/gigachat/v1/files", "POST")]
 #[case::file("/watsonx/v1/files/id", "GET")]
 #[case::cancel("/vllm/v1/batches/job/cancel", "GET")]
+#[case::empty_file_id("/vllm/v1/files/", "GET")]
+#[case::empty_batch_id("/gigachat/v1/batches/", "GET")]
+#[case::encoded_collection("/watsonx/v1%2Fbatches", "POST")]
+#[case::encoded_item("/vllm/v1/%66iles/id", "GET")]
+#[case::encoded_cancel("/vllm/v1/batches/job%2Fcancel", "GET")]
 #[tokio::test]
 async fn registration_method_mismatch_uses_first_matching_route(
     #[case] path: &str,

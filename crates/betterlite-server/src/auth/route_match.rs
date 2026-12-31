@@ -91,7 +91,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if let Some(response) = search_method_error(&route, request.method())
         .or_else(|| credential_routes::method_error(&route, request.method()))
-        .or_else(|| vgw::method_error(&request))
+        .or_else(|| vgw::method_error(&route, &request))
     {
         return response;
     }

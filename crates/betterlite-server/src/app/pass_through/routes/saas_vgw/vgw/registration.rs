@@ -4,12 +4,21 @@ use axum::http::{Method, Uri, header::ALLOW};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodFilter, on};
+use betterlite_auth::route_match::canonical::decoded_route_path;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use tower::ServiceExt as _;
 
 use crate::api::vector_file_routes::failure::detail_response;
 
 const ROOTS: [&str; 3] = ["/vllm/", "/gigachat/", "/watsonx/"];
 const LISTED_METHODS: &str = "GET, POST, PUT, DELETE, PATCH";
+// axum decodes a capture once, so everything but the path's own separators stays escaped
+const ROUTE_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 pub(super) fn merge(native: Router, providers: Router) -> Router {
     // Both create handlers extract a single provider, so collection paths must not capture an endpoint too.
@@ -27,7 +36,9 @@ pub(super) fn merge(native: Router, providers: Router) -> Router {
             .route(&format!("{root}v1/files"), collection.clone());
     }
     // Keep the edge's generic method fallback from advertising axum's implicit HEAD.
-    native.merge(routes.method_not_allowed_fallback(|uri: Uri| async move { refusal(uri.path()) }))
+    native.merge(routes.method_not_allowed_fallback(|uri: Uri| async move {
+        refusal(&decoded_route_path(uri.path()).unwrap_or_default())
+    }))
 }
 
 async fn dispatch(State(router): State<Router>, mut request: Request) -> Response {
@@ -37,40 +48,60 @@ async fn dispatch(State(router): State<Router>, mut request: Request) -> Respons
     response
 }
 
-enum Overlap<'path> {
+#[derive(Clone, Copy)]
+enum Overlap<'route> {
     Collection,
-    File,
-    Batch(&'path str),
+    File(&'route str),
+    Batch(&'route str),
 }
 
-fn overlap(path: &str) -> Option<Overlap<'_>> {
-    let endpoint = ROOTS.iter().find_map(|root| path.strip_prefix(root))?;
+// Starlette matches the decoded path, so an escaped name or separator still reaches the native route.
+fn overlap(route: &str) -> Option<Overlap<'_>> {
+    let endpoint = ROOTS.iter().find_map(|root| route.strip_prefix(root))?;
     let resource = endpoint.strip_prefix("v1/")?;
     match resource.split_once('/') {
         None if matches!(resource, "files" | "batches") => Some(Overlap::Collection),
-        Some(("files", id)) if !id.is_empty() => Some(Overlap::File),
-        Some(("batches", id)) if !id.is_empty() => Some(Overlap::Batch(id)),
+        Some(("files", id)) => Some(Overlap::File(id)),
+        Some(("batches", id)) => Some(Overlap::Batch(id)),
         Some(_) | None => None,
     }
 }
 
-async fn native_items(state: State<Router>, request: Request, next: Next) -> Response {
-    let serves = match overlap(request.uri().path()) {
-        Some(Overlap::File) => matches!(*request.method(), Method::GET | Method::DELETE),
-        Some(Overlap::Batch(id)) => {
-            request.method() == Method::GET
-                || (request.method() == Method::POST && id.ends_with("/cancel"))
+fn native_serves(found: Overlap<'_>, method: &Method) -> bool {
+    match found {
+        // A create handler would read the catch-all's endpoint capture as a second provider.
+        Overlap::Collection => *method == Method::GET,
+        // The native catch-alls capture no empty id.
+        Overlap::File(id) => !id.is_empty() && matches!(*method, Method::GET | Method::DELETE),
+        Overlap::Batch(id) => {
+            !id.is_empty()
+                && (*method == Method::GET || (*method == Method::POST && id.ends_with("/cancel")))
         }
-        Some(Overlap::Collection) | None => false,
-    };
-    if serves {
-        return dispatch(state, request).await;
     }
-    next.run(request).await
+}
+
+async fn native_items(state: State<Router>, mut request: Request, next: Next) -> Response {
+    let target = decoded_route_path(request.uri().path())
+        .filter(|route| overlap(route).is_some_and(|found| native_serves(found, request.method())))
+        .and_then(|route| native_uri(&route, request.uri().query()));
+    let Some(uri) = target else {
+        return next.run(request).await;
+    };
+    *request.uri_mut() = uri;
+    dispatch(state, request).await
+}
+
+fn native_uri(route: &str, query: Option<&str>) -> Option<Uri> {
+    let mut target: String = utf8_percent_encode(route, ROUTE_ESCAPES).collect();
+    if let Some(query) = query {
+        target.push('?');
+        target.push_str(query);
+    }
+    Uri::try_from(target).ok()
 }
 
 // FastAPI checks the method before resolving the route's key dependency.
-pub(crate) fn method_error(request: &Request) -> Option<Response> {
+pub(crate) fn method_error(route: &str, request: &Request) -> Option<Response> {
     if matches!(
         *request.method(),
         Method::GET | Method::POST | Method::PUT | Method::DELETE | Method::PATCH
@@ -81,14 +112,14 @@ pub(crate) fn method_error(request: &Request) -> Option<Response> {
     ROOTS
         .iter()
         .any(|root| pattern.starts_with(root))
-        .then(|| refusal(request.uri().path()))
+        .then(|| refusal(route))
 }
 
-fn refusal(path: &str) -> Response {
+fn refusal(route: &str) -> Response {
     // Starlette reports the first partial match, even when later routes accept other methods.
-    let allow = match overlap(path) {
+    let allow = match overlap(route) {
         Some(Overlap::Collection) => "POST",
-        Some(Overlap::Batch(_) | Overlap::File) => "GET",
+        Some(Overlap::Batch(_) | Overlap::File(_)) => "GET",
         None => LISTED_METHODS,
     };
     ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response()
