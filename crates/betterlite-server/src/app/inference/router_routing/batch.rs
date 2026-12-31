@@ -1,20 +1,20 @@
+mod failed;
 mod tests;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::envelope::WireField;
-use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::response_retrieval::PolicyRouterView as _;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::BatchAnswers as RouterAnswers;
 
+use self::failed::failed_item;
 use super::completion::router_answer;
 use super::failure::{class_failure, generic_failure, router_failure};
 use crate::app::inference::google_sdk_call::converted;
@@ -29,10 +29,10 @@ const MODEL_ID: &str = "model_id";
 const ADDITIONAL_HEADERS: &str = "additional_headers";
 const MODEL_GROUP: &str = "x-litellm-model-group";
 
-// The router's two batch calls for one request; abatch_completion has no logging parameter, so only the fastest call gets the handle
+// The router's two batch calls for one request, each attempt with the request's logging object and key
 pub struct RouterBatch {
     pub calls: Arc<RouterCalls>,
-    pub logging: Option<LoggingHandle>,
+    pub scope: AttemptScope,
     pub views: Arc<RouterViews>,
 }
 
@@ -40,10 +40,12 @@ pub struct RouterBatch {
 impl BatchRouting for RouterBatch {
     async fn fastest_response(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
-        let fastest =
-            self.calls
-                .completion
-                .batch_fastest_response(&request, self.logging.as_ref(), None);
+        let scope = &self.scope;
+        let fastest = self.calls.completion.batch_fastest_response(
+            &request,
+            scope.logging.as_ref(),
+            scope.caller.as_deref(),
+        );
         let answer = Box::pin(fastest).await.map_err(router_failure)?;
         let mut outcome = router_answer(answer).await?;
         let (MessagesOutcome::Message { hidden, .. } | MessagesOutcome::Stream { hidden, .. }) =
@@ -64,7 +66,7 @@ impl BatchRouting for RouterBatch {
         let batch = self
             .calls
             .single
-            .abatch_completion(&models, messages, &request);
+            .abatch_completion(&models, messages, &request, &self.scope);
         match Box::pin(batch).await.map_err(generic_failure)? {
             RouterAnswers::Single(items) => Ok(BatchAnswers::Single(batch_items(items).await?)),
             RouterAnswers::Grouped(lists) => {
@@ -103,68 +105,12 @@ async fn batch_items(
     for item in items {
         let answer = match item {
             Ok(answered) => BatchAnswer::Answer(router_answer(answered).await?),
-            Err(error) => BatchAnswer::Failed(failed_item(&error)),
+            Err(error) => BatchAnswer::Failed(
+                failed_item(&error)
+                    .map_err(|source| class_failure(&plain_error(&source.to_string())))?,
+            ),
         };
         answers.push(answer);
     }
     Ok(answers)
-}
-
-// jsonable_encoder's vars() of the exception: LiteLLM's and openai's APIError attributes, without httpx's response and request objects
-fn failed_item(error: &GenericError) -> JsonMap {
-    let class = error.class();
-    let metadata = class.metadata();
-    let retry = metadata.retry;
-    let fields = [
-        ("status_code", JsonValue::from(metadata.status_code)),
-        ("message", JsonValue::String(class_message(&class))),
-        (
-            "model",
-            metadata.model.map_or(JsonValue::Null, JsonValue::String),
-        ),
-        (
-            "llm_provider",
-            metadata.provider.map_or(JsonValue::Null, JsonValue::String),
-        ),
-        ("litellm_debug_info", JsonValue::Null),
-        (
-            "max_retries",
-            retry.max_retries.map_or(JsonValue::Null, JsonValue::from),
-        ),
-        (
-            "num_retries",
-            retry.num_retries.map_or(JsonValue::Null, JsonValue::from),
-        ),
-        ("body", JsonValue::Null),
-        (
-            "code",
-            metadata
-                .openai_code
-                .map_or(JsonValue::Null, JsonValue::String),
-        ),
-        ("request_id", JsonValue::Null),
-    ];
-    let mut item: JsonMap = fields
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect();
-    for (name, field) in [("param", metadata.param), ("type", metadata.error_type)] {
-        let value = match field {
-            WireField::Text(text) => JsonValue::String(text),
-            WireField::Null => JsonValue::Null,
-            // an attribute the exception never set is no key of vars()
-            WireField::Missing(_) => continue,
-        };
-        item.insert(name.to_owned(), value);
-    }
-    // the router stamps the deployment it picked on the exception it raises
-    if let GenericError::Failed(failure) = error
-        && let Some(deployment) = &failure.failed_deployment_id
-    {
-        item.insert(
-            "failed_deployment_id".to_owned(),
-            JsonValue::String(deployment.clone()),
-        );
-    }
-    item
 }

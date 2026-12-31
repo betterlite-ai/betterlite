@@ -16,11 +16,14 @@ mod tokens_counting;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
+use betterlite_error::envelope::WireField;
+use betterlite_error::error::class_message;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_redact::secret::Redactor;
 use http::{HeaderMap, HeaderName, HeaderValue};
+use rstest::rstest;
 
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
@@ -158,6 +161,39 @@ fn provider_headers_join_a_repeated_name_as_httpx_does() {
     raw.append(name.clone(), first);
     raw.append(name, second);
     assert_eq!(ResponseHeaders::from(&raw).get("x-trace"), Some("one, two"));
+}
+
+const BAD_TEMPERATURE: &str = r#"{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"}"#;
+
+#[rstest]
+#[case::wrapped(format!(r#"{{"error":{BAD_TEMPERATURE}}}"#), true)]
+#[case::flat(BAD_TEMPERATURE.to_owned(), true)]
+#[case::not_json("upstream down".to_owned(), false)]
+#[case::error_text(r#"{"error":"bad temperature"}"#.to_owned(), false)]
+fn a_provider_400_keeps_the_body_type_param_and_code(#[case] body: String, #[case] kept: bool) {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: 400,
+                headers: HeaderMap::new(),
+                body: body.into_bytes(),
+            }),
+        }),
+    });
+    let class = mapped(&routed).class;
+    let metadata = class.metadata();
+    let (param, code) = if kept {
+        (
+            WireField::Text("temperature".to_owned()),
+            Some("invalid_value"),
+        )
+    } else {
+        (WireField::Null, None)
+    };
+    assert_eq!(metadata.param, param);
+    assert_eq!(metadata.openai_code.as_deref(), code);
+    // the message stays betterlite's own, so the provider's text never replaces it
+    assert!(!class_message(&class).contains("bad temperature"));
 }
 
 #[test]

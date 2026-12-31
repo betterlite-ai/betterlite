@@ -1,13 +1,17 @@
 #![cfg(test)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::error::details::RateLimitDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
@@ -17,21 +21,23 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, NoDeploymentFacts, RouterError, RouterStream,
+    AsyncAnswer, AttemptScope, NoDeploymentFacts, RouterError, RouterStream,
 };
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::super::completion::router_answer;
-use super::super::failure::router_failure;
-use super::{RouterBatch, failed_item, stamp_group};
+use super::super::failure::{router_failure, router_stream_failure};
+use super::failed::failed_item;
+use super::{RouterBatch, stamp_group};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::batch::{BatchAnswer, BatchAnswers, BatchRouting as _};
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routing::cooldown_policy::tests::listener::routed_state;
+use crate::sse_data_generator::types::{FailureParam, FailureType};
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
@@ -53,7 +59,7 @@ fn unreachable_groups() -> Arc<ServerState> {
 fn batch_over(state: &Arc<ServerState>) -> RouterBatch {
     RouterBatch {
         calls: Arc::new(router_calls(state).unwrap()),
-        logging: None,
+        scope: AttemptScope::default(),
         views: Arc::clone(&state.shared.router_views),
     }
 }
@@ -83,7 +89,10 @@ async fn a_fastest_call_naming_an_unknown_group_answers_the_other_group_stamped(
     let state = two_groups(upstream.address);
     let handle = logging(0.0_f64);
     let batch = RouterBatch {
-        logging: Some(handle.clone()),
+        scope: AttemptScope {
+            logging: Some(handle.clone()),
+            caller: None,
+        },
         ..batch_over(&state)
     };
     let outcome = batch
@@ -226,6 +235,137 @@ async fn a_list_of_message_lists_answers_one_list_per_message_list() {
     assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
+// primary fails at its upstream and falls back to backup, which the caller may or may not reach
+fn fallback_groups(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> {
+    routed_state(&format!(
+        "model_list:\n  - model_name: primary\n    model_info: {{id: primary-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{primary}/v1', api_key: oracle-key}}\n  - model_name: backup\n    model_info: {{id: backup-one}}\n    litellm_params: {{model: openai/oracle-model, api_base: 'http://{backup}/v1', api_key: oracle-key}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{primary: [backup]}}]\ngeneral_settings: {{enforce_fallback_model_access: true, enforce_fallback_budget: true}}\n"
+    ))
+}
+
+fn caller_scope(key: &str) -> AttemptScope {
+    let fields = serde_json::from_str(key).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    AttemptScope {
+        logging: None,
+        caller: Some(Arc::new(caller)),
+    }
+}
+
+#[rstest]
+#[case::denied(r#"{"token":"narrow","models":["primary"]}"#, false)]
+#[case::over_budget(
+    r#"{"token":"spent","models":["primary","backup"],"max_budget":1,"spend":2}"#,
+    false
+)]
+#[case::allowed(r#"{"token":"wide","models":["primary","backup"]}"#, true)]
+#[tokio::test]
+async fn both_batch_calls_check_each_fallback_against_the_caller(
+    #[case] key: &str,
+    #[case] allowed: bool,
+    #[values(false, true)] fastest: bool,
+) {
+    let down = r#"{"error":{"message":"down"}}"#;
+    let primary = serve(
+        reply("500 Internal Server Error", &JSON_HEADERS, down),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = serve(reply("200 OK", &JSON_HEADERS, ANSWER), Duration::ZERO).unwrap();
+    let state = fallback_groups(primary.address, backup.address);
+    let batch = RouterBatch {
+        scope: caller_scope(key),
+        ..batch_over(&state)
+    };
+    let answered = if fastest {
+        let winner = batch.fastest_response(data(Some("primary,nope"), HELLO));
+        winner.await.is_ok()
+    } else {
+        let listed = batch.batch_completion(vec!["primary".to_owned()], data(None, HELLO));
+        let answers = listed.await.unwrap();
+        matches!(answers, BatchAnswers::Single(items) if matches!(items.as_slice(), [BatchAnswer::Answer(_)]))
+    };
+    assert_eq!(answered, allowed);
+    // a fallback refused to the caller never reaches its upstream
+    assert_eq!(backup.finish().is_ok(), allowed);
+    primary.finish().unwrap();
+}
+
+const LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
+const INVALID: &str = r#"{"error":{"message":"bad temperature","type":"invalid_request_error","param":"temperature","code":"invalid_value"}}"#;
+
+#[rstest]
+#[case::rate_limited(
+    "429 Too Many Requests",
+    LIMITED,
+    r#"{"status_code":429,"llm_provider":"openai","body":{"type":"requests","param":null,"code":"rate_limit_exceeded"},"code":"429","param":null,"type":"throttling_error","request_id":null,"category":"vendor_rate_limit","rate_limit_type":null,"headers":null}"#
+)]
+#[case::bad_request(
+    "400 Bad Request",
+    INVALID,
+    r#"{"status_code":400,"llm_provider":"openai","body":{"type":"invalid_request_error","param":"temperature","code":"invalid_value"},"code":"invalid_value","param":"temperature","type":"invalid_request_error","request_id":null}"#
+)]
+#[tokio::test]
+async fn a_provider_failure_keeps_its_class_attributes_and_logs_on_the_request(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    let upstream = serve(reply(status, &JSON_HEADERS, body), Duration::ZERO).unwrap();
+    let state = two_groups(upstream.address);
+    let handle = logging(0.0_f64);
+    let batch = RouterBatch {
+        scope: AttemptScope {
+            logging: Some(handle.clone()),
+            caller: None,
+        },
+        ..batch_over(&state)
+    };
+    let listed = batch.batch_completion(vec!["alpha".to_owned()], data(None, HELLO));
+    let BatchAnswers::Single(items) = listed.await.unwrap() else {
+        panic!("one message list answers one item per model");
+    };
+    let [BatchAnswer::Failed(item)] = items.as_slice() else {
+        panic!("the provider failure stays in its slot");
+    };
+    let wanted: JsonMap = serde_json::from_str(expected).unwrap();
+    let picked: JsonMap = wanted
+        .keys()
+        .filter_map(|name| Some((name.clone(), item.get(name)?.clone())))
+        .collect();
+    assert_eq!(picked, wanted);
+    // a RateLimitError's detail is its message, and no other class sets one
+    assert!(
+        item.get("detail")
+            .is_none_or(|detail| item.get("message") == Some(detail))
+    );
+    assert_eq!(item.contains_key("detail"), item.contains_key("category"));
+    assert_eq!(
+        item.get("failed_deployment_id"),
+        Some(&JsonValue::from("alpha-one"))
+    );
+    let answered = item.get("litellm_response_headers");
+    assert_eq!(
+        answered.and_then(|headers| headers.get("content-type")),
+        Some(&JsonValue::from("application/json"))
+    );
+    // the request's logging object records the deployment and the failed attempt on it
+    let logged = handle.state.lock().unwrap();
+    let Some(Json::Object(model_info)) = logged.litellm_params.get("model_info") else {
+        panic!("the list call records the deployment it ran on");
+    };
+    assert_eq!(
+        model_info.get("id"),
+        Some(&Json::Text("alpha-one".to_owned()))
+    );
+    assert!(
+        logged
+            .model_call_details
+            .contains_key("standard_logging_object")
+    );
+    drop(logged);
+    upstream.finish().unwrap();
+}
+
 #[test]
 fn a_failed_item_names_the_deployment_and_leaves_out_the_attributes_it_never_set() {
     let error = GenericError::Failed(Box::new(GenericFailure {
@@ -234,7 +374,7 @@ fn a_failed_item_names_the_deployment_and_leaves_out_the_attributes_it_never_set
         retry_skip_deployment_id: None,
         response_headers: None,
     }));
-    let item = failed_item(&error);
+    let item = failed_item(&error).unwrap();
     assert_eq!(
         item.get("failed_deployment_id"),
         Some(&JsonValue::from("dep-1"))
@@ -360,6 +500,38 @@ async fn a_router_stream_ends_on_a_bad_chunk_and_closes(
     let (items, _hidden) = streamed(answer).await;
     assert_eq!(items, vec![Err(message.to_owned())]);
     assert!(closed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_router_stream_failure_keeps_the_status_type_and_param_of_its_class() {
+    let class = ErrorClass::RateLimit(Box::new(RateLimitDetails {
+        context: ErrorContext {
+            message: "slow down".to_owned(),
+            model: Some("oracle-model".to_owned()),
+            provider: Some("openai".to_owned()),
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        },
+        category: RateLimitCategory::VendorRateLimit,
+        dimension: None,
+        headers: BTreeMap::new(),
+    }));
+    let limited = router_stream_failure(&RouterError::from(class));
+    assert_eq!(limited.status_code, Some(429));
+    assert_eq!(
+        limited.error_type,
+        FailureType::Text("throttling_error".to_owned())
+    );
+    assert_eq!(limited.param, FailureParam::Null);
+    // a plain error never set either attribute, so the frame reads both as absent
+    let plain = router_stream_failure(&RouterError::from("read failed"));
+    assert_eq!(plain.message, "read failed");
+    assert_eq!(plain.status_code, Some(500));
+    assert_eq!(plain.error_type, FailureType::Missing);
+    assert_eq!(plain.param, FailureParam::Missing);
 }
 
 #[tokio::test]

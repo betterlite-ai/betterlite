@@ -9,8 +9,9 @@ use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
@@ -94,12 +95,45 @@ pub fn into_call_error(
     } else {
         (status_of(error), error.to_string())
     };
-    let mut call_error = classify(model, provider, message, status, redactor);
-    call_error.response_headers = provider_headers(error);
+    let response = provider_response(error);
+    let raw = RawException {
+        model: model.to_owned(),
+        custom_llm_provider: provider.to_owned(),
+        error_str: message.clone(),
+        status_code: status,
+        status_code_is_synthesized: status.is_none(),
+        message: Some(message),
+        body: response.and_then(|answer| provider_body(&answer.body)),
+        exception_type: String::new(),
+    };
+    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
+    let mut call_error = CallError::from(class);
+    // exception_type's litellm_response_headers
+    call_error.response_headers =
+        response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
     call_error
 }
-// exception_type's litellm_response_headers: only a provider answer carries headers, reached directly or through the MCP loop
-fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>> {
+// the openai SDK's e.body: the error object, or the whole body without one
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ProviderBody {
+    Wrapped { error: RawExceptionBody },
+    Flat(RawExceptionBody),
+}
+// the type, param and code openai.APIError reads off the body; the message stays betterlite's own, as B015 lists
+fn provider_body(bytes: &[u8]) -> Option<RawExceptionBody> {
+    let (ProviderBody::Wrapped { error: body } | ProviderBody::Flat(body)) =
+        serde_json::from_slice(bytes).ok()?;
+    Some(RawExceptionBody {
+        kind: body.kind,
+        param: body.param,
+        code: body.code,
+        message: None,
+        error: None,
+    })
+}
+// only a provider answer carries a status body and headers, reached directly or through the MCP loop
+fn provider_response(error: &CompletionCallError) -> Option<&UpstreamResponse> {
     let chat = if let CompletionCallError::Dispatch(DispatchError::Chat {
         source: ChatFailure::Route(chat),
     }) = error
@@ -115,7 +149,7 @@ fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>>
     let ChatError::Provider { response } = chat else {
         return None;
     };
-    Some(Box::new(ResponseHeaders::from(&response.headers)))
+    Some(response.as_ref())
 }
 fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
     let status = match error {
@@ -199,23 +233,4 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::Call(_)
         | CompletionCallError::UnexpectedResult { .. } => None,
     }
-}
-fn classify(
-    model: &str,
-    provider: &str,
-    message: String,
-    status: Option<u16>,
-    redactor: &Redactor,
-) -> CallError {
-    let raw = RawException {
-        model: model.to_owned(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: message.clone(),
-        status_code: status,
-        status_code_is_synthesized: status.is_none(),
-        message: Some(message),
-        body: None,
-        exception_type: String::new(),
-    };
-    CallError::from(dispatch(&DispatchInput::Raw(Box::new(raw)), redactor))
 }

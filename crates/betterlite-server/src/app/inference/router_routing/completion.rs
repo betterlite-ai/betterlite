@@ -4,7 +4,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use super::failure::{class_failure, stream_failure};
+use super::failure::{class_failure, router_stream_failure, stream_failure};
 use super::{routed, take_hidden_params};
 use crate::app::inference::google_sdk_call::converted;
 use crate::messages_call::MessagesCallError;
@@ -76,7 +76,7 @@ async fn next_item(source: &mut dyn RouterStream) -> Option<Result<StreamItem, S
                 return Some(Err(stream_failure(NOT_AN_OBJECT.to_owned())));
             }
             Ok(None) => return None,
-            Err(error) => return Some(Err(stream_failure(error.to_string()))),
+            Err(error) => return Some(Err(router_stream_failure(&error))),
         }
     }
 }

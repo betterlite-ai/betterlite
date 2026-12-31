@@ -95,6 +95,25 @@ pub fn router_failure(error: RouterError) -> MessagesCallError {
     answer
 }
 
+// What a router stream raised: the generator's frame reads status_code, type and param off the exception, each absent, null or text
+#[must_use]
+pub fn router_stream_failure(error: &RouterError) -> StreamFailure {
+    let metadata = error.class.metadata();
+    let mut failure = stream_failure(error.to_string());
+    failure.status_code = Some(metadata.status_code);
+    failure.error_type = match metadata.error_type {
+        WireField::Missing(_) => FailureType::Missing,
+        WireField::Null => FailureType::Null,
+        WireField::Text(text) => FailureType::Text(text),
+    };
+    failure.param = match metadata.param {
+        WireField::Missing(_) => FailureParam::Missing,
+        WireField::Null => FailureParam::Null,
+        WireField::Text(text) => FailureParam::Text(text),
+    };
+    failure
+}
+
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
 #[must_use]
 pub const fn stream_failure(message: String) -> StreamFailure {
