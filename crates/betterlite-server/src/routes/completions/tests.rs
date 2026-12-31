@@ -12,7 +12,6 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_http::error::HttpError;
 use betterlite_openai::stream::SseParser;
 use futures_util::stream::{self, StreamExt as _};
 use rand::SeedableRng as _;
@@ -69,7 +68,7 @@ fn config(source: &str) -> Config {
     .expect("config")
 }
 
-fn state(base: &str) -> Arc<ServerState> {
+pub(super) fn state(base: &str) -> Arc<ServerState> {
     let source = format!(
         "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: '{base}', api_key: oracle-key}}\n"
     );
@@ -932,8 +931,8 @@ async fn unknown_model_redacts_a_key_like_model() {
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes() {
     let frame: &[u8] = b"data: {\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n";
-    let first: Result<Vec<u8>, HttpError> = Ok(frame.to_vec());
-    let second: Result<Vec<u8>, HttpError> = Ok(frame.to_vec());
+    let first = Ok(frame.to_vec());
+    let second = Ok(frame.to_vec());
     let mut chunks = ChatChunks {
         bytes: stream::iter([first, second]).boxed(),
         parser: SseParser::default(),
