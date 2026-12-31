@@ -7,6 +7,7 @@ use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo
 use betterlite_core::decisions::{DecisionsArgs, DecisionsEntryError};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -21,6 +22,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::ANSWER;
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::decisions::server_decisions;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::router_completion;
@@ -202,55 +204,141 @@ fn model_set_rows() {
 }
 
 #[rstest]
-#[case::before_reload("azure_ai/later-model", false, None, None)]
-#[case::new_member("azure_ai/later-model", true, None, Some("later-model"))]
+#[case::before_reload("azure_ai/later-model", "azure_ai", false, None, None)]
+#[case::new_member("azure_ai/later-model", "azure_ai", true, None, Some("later-model"))]
 #[case::caller_selects_azure(
     "azure_ai/later-model",
+    "azure_ai",
     true,
     Some("azure"),
     Some("azure_ai/later-model")
 )]
-#[case::already_renamed("azure_ai/gpt-4o", false, Some("azure"), Some("azure_ai/gpt-4o"))]
-#[case::caller_selects_azure_ai("openai/gpt-4o", false, Some("azure_ai"), Some("openai/gpt-4o"))]
+#[case::already_renamed(
+    "azure_ai/gpt-4o",
+    "azure",
+    false,
+    Some("azure"),
+    Some("azure_ai/gpt-4o")
+)]
+#[case::caller_selects_azure_ai(
+    "openai/gpt-4o",
+    "openai",
+    false,
+    Some("azure_ai"),
+    Some("openai/gpt-4o")
+)]
 #[tokio::test]
 async fn fixed_row_rechecks_the_merged_provider(
     #[case] backend: &str,
+    #[case] startup: &str,
     #[case] reload: bool,
     #[case] provider: Option<&str>,
     #[case] deployment: Option<&str>,
 ) {
-    let headers = [("content-type", "application/json")];
-    let upstream = serve(reply("200 OK", &headers, ANSWER), Duration::ZERO).unwrap();
-    let source = format!(
-        "litellm_settings: {{api_version: '2024-06-01'}}
-model_list:
-  - model_name: chat
-    litellm_params: {{model: '{backend}', api_base: 'http://{}', api_key: trusted}}",
-        upstream.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
-    if reload {
-        assert_eq!(Dispatch::slug(&state.executor.deployments[0]), "azure_ai");
-        let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
-        state.shared.model_cost.store(snapshot_over(later));
-    }
-    let mut request = chat_request();
-    if let Some(name) = provider {
-        request.insert(
-            "custom_llm_provider".to_owned(),
-            Json::Text(name.to_owned()),
-        );
-    }
-    router.acompletion(request, None, None).await.unwrap();
-    let line = upstream.finish().unwrap().line;
+    let change = provider.map(|name| ("custom_llm_provider", name));
+    let params = format!("model: {backend}, api_key: trusted");
+    let (sent, _) = fixed_row_sent(&params, startup, reload, change).await;
+    let line = sent.line;
     if let Some(model) = deployment {
         let expected = format!("POST /openai/deployments/{model}/chat/completions");
         assert!(line.starts_with(&expected), "{line}");
     } else {
         assert!(!line.contains("/openai/deployments/"), "{line}");
     }
+}
+
+#[rstest]
+#[case::azure_ai("gpt-4o", "azure_ai", "azure")]
+#[case::ai21("jamba-1.5-mini", "ai21", "ai21_chat")]
+#[tokio::test]
+async fn caller_overrides_a_renamed_bare_row(
+    #[case] model: &str,
+    #[case] provider: &str,
+    #[case] startup: &str,
+) {
+    let params = format!("model: {model}, custom_llm_provider: {provider}, api_key: trusted");
+    let change = Some(("custom_llm_provider", "openai"));
+    let (sent, selected) = fixed_row_sent(&params, startup, false, change).await;
+    assert_eq!(selected.as_deref(), Some("openai"));
+    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer trusted")
+    );
+    assert!(sent.body.contains(&format!(r#""model":"{model}""#)));
+}
+
+#[tokio::test]
+async fn deployment_id_replaces_a_renamed_fixed_model() {
+    let change = Some(("deployment_id", "production"));
+    let (sent, selected) = fixed_row_sent(
+        "model: azure_ai/gpt-4o, api_key: trusted",
+        "azure",
+        false,
+        change,
+    )
+    .await;
+    assert_eq!(selected.as_deref(), Some("azure"));
+    let expected = "POST /openai/deployments/production/chat/completions";
+    assert!(sent.line.starts_with(expected), "{}", sent.line);
+}
+
+#[rstest]
+#[case::original_provider(None, "ai-key")]
+#[case::explicit_azure(Some("azure"), "azure-key")]
+#[tokio::test]
+async fn bare_row_uses_the_selected_providers_key(
+    #[case] provider: Option<&str>,
+    #[case] key: &str,
+) {
+    let params = "model: gpt-4o, custom_llm_provider: azure_ai";
+    let change = provider.map(|name| ("custom_llm_provider", name));
+    let (sent, _) = fixed_row_sent(params, "azure", false, change).await;
+    let expected = "POST /openai/deployments/gpt-4o/chat/completions";
+    assert!(sent.line.starts_with(expected), "{}", sent.line);
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains(&format!("api-key: {key}"))
+    );
+}
+
+async fn fixed_row_sent(
+    params: &str,
+    startup: &str,
+    reload: bool,
+    change: Option<(&str, &str)>,
+) -> (Request, Option<String>) {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, ANSWER), Duration::ZERO).unwrap();
+    let source = format!(
+        "litellm_settings: {{api_version: '2024-06-01', azure_key: azure-key}}
+model_list:
+  - model_name: chat
+    litellm_params: {{{params}, api_base: 'http://{}'}}",
+        upstream.address
+    );
+    let env = BTreeMap::from([(String::from("AZURE_AI_API_KEY"), String::from("ai-key"))]);
+    let state = state_from(&source, &env);
+    assert_eq!(Dispatch::slug(&state.executor.deployments[0]), startup);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    if reload {
+        let later = r#"{"later-model":{"litellm_provider":"openai","mode":"chat"}}"#;
+        state.shared.model_cost.store(snapshot_over(later));
+    }
+    let mut request = chat_request();
+    if let Some((field, value)) = change {
+        request.insert(field.to_owned(), Json::Text(value.to_owned()));
+    }
+    let handle = logging(0.0);
+    router
+        .acompletion(request, Some(&handle), None)
+        .await
+        .unwrap();
+    let selected = handle.state.lock().unwrap().custom_llm_provider.clone();
+    (upstream.finish().unwrap(), selected)
 }
 
 const ROUTED: &str = "litellm_settings: {api_version: '2024-06-01'}

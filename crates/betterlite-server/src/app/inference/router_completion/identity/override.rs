@@ -58,9 +58,7 @@ fn reusable(row: &ChatDeployment, slug: &str, qualified: bool) -> bool {
     }
     match &row.provider {
         DeploymentProvider::OpenAi { .. } => true,
-        DeploymentProvider::Unsupported { model } => {
-            qualified || model.split_once('/') == Some((slug, row.litellm_model.as_str()))
-        }
+        DeploymentProvider::Unsupported { model } => qualified || model != &row.litellm_model,
     }
 }
 
@@ -85,17 +83,15 @@ fn arguments(request: &JsonObject, slug: Option<&str>, row: Option<&ChatDeployme
 fn override_request<'call>(
     request: &'call JsonObject,
     startup: Option<&'call ChatDeployment>,
+    declared: Option<&'call str>,
     deployment: Option<&'call str>,
 ) -> Option<ResolutionRequest<'call>> {
-    let model = deployment.or_else(|| text(request, "model"))?;
     let explicit = text(request, "custom_llm_provider");
-    let prefix = model.split_once('/').map(|(slug, _)| slug);
-    let sources = [startup.map(Provider::slug), prefix, explicit];
-    let renaming = sources.into_iter().flatten().find(|slug| {
-        MODEL_SET_RENAMES
-            .iter()
-            .any(|(from, _)| <&str>::from(*from) == *slug)
-    });
+    let model = text(request, "model");
+    let expanded = model.and_then(|name| name.split_once('/').map(|(slug, _)| slug));
+    let sources = [declared, expanded, explicit];
+    let names = MODEL_SET_RENAMES.map(|(from, _)| <&str>::from(from));
+    let renaming = sources.into_iter().flatten().find(|id| names.contains(id));
     let fixed = startup.is_some_and(|row| !wildcard(row, request));
     let fallback = if fixed { Some(renaming?) } else { None };
     let custom_llm_provider =
@@ -107,7 +103,7 @@ fn override_request<'call>(
             explicit.or(fallback)
         };
     Some(ResolutionRequest {
-        model,
+        model: deployment.or(model)?,
         custom_llm_provider,
         api_base: text(request, "api_base"),
         api_key: None,
@@ -119,9 +115,12 @@ pub(in crate::app::inference::router_completion) fn resolution_override(
     target: &ChatTarget,
     request: &JsonObject,
     startup: Option<&ChatDeployment>,
+    configured: Option<&str>,
 ) -> Option<(String, JsonObject)> {
     let deployment = text(request, "deployment_id");
-    let asked = override_request(request, startup, deployment)?;
+    let declared =
+        configured.or_else(|| startup?.litellm_model.split_once('/').map(|(slug, _)| slug));
+    let asked = override_request(request, startup, declared, deployment)?;
     let model = asked.model;
     let provider = asked.custom_llm_provider;
     let outcome = target.rows.with_context(|context| resolve(&asked, context));
@@ -143,7 +142,7 @@ pub(in crate::app::inference::router_completion) fn resolution_override(
     let name = if qualified { model } else { normalized };
     let same = startup.map_or_else(
         || text(request, "custom_llm_provider") == Some(slug),
-        |row| reusable(row, slug, qualified),
+        |row| declared.is_none_or(|origin| origin == slug) && reusable(row, slug, qualified),
     );
     if deployment.is_none() && name == model && same {
         return None;

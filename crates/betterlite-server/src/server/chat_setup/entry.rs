@@ -167,6 +167,7 @@ pub(super) fn resolve_entry(
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
     pub(crate) mocks: Mocks,
+    pub(crate) declarations: Vec<Option<String>>,
     pub(crate) verification: Vec<Option<bool>>,
     pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
     pub(crate) pool: Arc<ClientPool>,
@@ -192,6 +193,7 @@ impl RowInputs {
             .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
         Self {
             mocks: config.sections.mock_response.clone(),
+            declarations: config.sections.provider_resolution.deployments.clone(),
             verification: config
                 .model_list
                 .iter()
