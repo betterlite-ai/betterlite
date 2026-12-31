@@ -50,6 +50,7 @@ description: >-
   server/chat_setup/vertex_embedding/tests.rs.
 scope:
   paths:
+    - "crates/betterlite-provider/src/xai_mistral/body.rs"
     - "crates/betterlite-models/src/source.rs"
     - "crates/betterlite-provider/src/self_hosted_dispatch/gateway.rs"
     - "crates/betterlite-server/src/state/shared.rs"
