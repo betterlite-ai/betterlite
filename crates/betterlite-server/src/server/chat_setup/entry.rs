@@ -17,27 +17,26 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_openai::chat::deployment::openai_chain::DeploymentContext;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
-use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::provider::Provider;
-use secrecy::ExposeSecret as _;
+use betterlite_sdk::call_wrapper::error::CallError;
 use serde::Serialize;
 use thiserror::Error;
-use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
-use super::{custom_providers, openai_defaults};
+use super::{apply_aiohttp_defaults, custom_providers, openai_defaults};
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
-pub(crate) struct EntryInputs<'inputs> {
+pub(crate) struct EntryInputs<'inputs, C> {
     pub(crate) defaults: &'inputs OpenAiDefaults,
-    pub(crate) resolution: &'inputs ResolutionContext<'inputs>,
+    pub(crate) resolution: &'inputs C,
     pub(crate) azure: &'inputs Arc<Composition>,
     pub(crate) bases: &'inputs AnthropicBases,
     // the load-time anthropic section an Anthropic row's startup endpoint resolves with
@@ -45,12 +44,13 @@ pub(crate) struct EntryInputs<'inputs> {
 }
 
 // the config sections keep these settings by model_list index
-pub(super) struct EntrySections {
-    custom_llm_provider: Option<String>,
+#[derive(Clone)]
+pub(crate) struct EntrySections {
+    pub(crate) custom_llm_provider: Option<String>,
     drop_policy: DeploymentDropPolicy,
     request_params: DeploymentRequestParams,
     base_model: Option<Json>,
-    use_xai_oauth: bool,
+    pub(crate) use_xai_oauth: bool,
 }
 
 #[derive(Debug, Error)]
@@ -106,7 +106,7 @@ impl EntrySections {
     }
 
     // a row outside config.model_list (the database sync, the read-through) has no index into those sections
-    fn of_row(
+    pub(crate) fn of_row(
         litellm_params: &JsonObject,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, RowError> {
@@ -131,11 +131,14 @@ impl EntrySections {
 }
 
 // get_llm_provider runs once per deployment, with the custom_llm_provider its entry declares
-pub(super) fn resolve_entry(
-    inputs: &EntryInputs<'_>,
+pub(super) fn resolve_entry<C>(
+    inputs: &EntryInputs<'_, C>,
     deployment: &ModelDeployment,
     sections: EntrySections,
-) -> Result<ChatDeployment, ChatSetupError> {
+) -> Result<ChatDeployment, ChatSetupError>
+where
+    C: DeploymentContext,
+{
     let custom_llm_provider = sections.custom_llm_provider.as_deref();
     let mut chat = ChatDeployment::resolve_with(
         deployment,
@@ -158,17 +161,20 @@ pub(super) fn resolve_entry(
         )?;
     }
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
-        apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
+        let environment = inputs.resolution.environment();
+        apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults, environment)?;
     }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
 }
 
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
+#[derive(Clone)]
 pub(crate) struct RowInputs {
-    pub(crate) mocks: Mocks,
-    pub(crate) declarations: Vec<Option<String>>,
-    pub(crate) verification: Vec<Option<bool>>,
+    pub(crate) startup: Arc<[(ModelDeployment, EntrySections)]>,
+    pub(crate) prepared: Option<Result<ChatDeployment, CallError>>,
+    pub(crate) mocks: Arc<Mocks>,
+    pub(crate) verification: Arc<[Option<bool>]>,
     pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
     pub(crate) pool: Arc<ClientPool>,
     pub(crate) defaults: OpenAiDefaults,
@@ -176,10 +182,10 @@ pub(crate) struct RowInputs {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) model_cost: Arc<CatalogStore>,
     providers: BTreeSet<String>,
-    registry: JSONProviderRegistry,
+    registry: Arc<JSONProviderRegistry>,
     azure: Arc<Composition>,
-    bases: AnthropicBases,
-    credentials: Credentials,
+    bases: Arc<AnthropicBases>,
+    credentials: Arc<Credentials>,
 }
 
 impl RowInputs {
@@ -191,9 +197,13 @@ impl RowInputs {
     ) -> Self {
         let overrides = [false, true]
             .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
+        let rows = config.model_list.iter().cloned().enumerate();
         Self {
-            mocks: config.sections.mock_response.clone(),
-            declarations: config.sections.provider_resolution.deployments.clone(),
+            startup: rows
+                .map(|(index, row)| (row, EntrySections::of_config(config, index)))
+                .collect(),
+            prepared: None,
+            mocks: Arc::new(config.sections.mock_response.clone()),
             verification: config
                 .model_list
                 .iter()
@@ -206,10 +216,10 @@ impl RowInputs {
             environment,
             model_cost,
             providers: custom_providers(config),
-            registry: JSONProviderRegistry::load(),
+            registry: Arc::new(JSONProviderRegistry::load()),
             azure,
-            bases: AnthropicBases::new(config),
-            credentials: config.sections.anthropic_credentials.clone(),
+            bases: Arc::new(AnthropicBases::new(config)),
+            credentials: Arc::new(config.sections.anthropic_credentials.clone()),
         }
     }
 
@@ -218,15 +228,28 @@ impl RowInputs {
         F: FnOnce(&ResolutionContext<'_>) -> T,
     {
         let snapshot = self.model_cost.load();
-        lookup(&ResolutionContext {
+        let names = BTreeSet::new();
+        lookup(&self.context(&snapshot, &names, &self.environment))
+    }
+
+    pub(crate) fn context<'call, E>(
+        &'call self,
+        snapshot: &'call Arc<CatalogSnapshot>,
+        names: &'call BTreeSet<String>,
+        environment: &'call E,
+    ) -> ResolutionContext<'call, E>
+    where
+        E: ?Sized,
+    {
+        ResolutionContext {
             catalog: &snapshot.catalog,
-            known_model_names: &BTreeSet::new(),
+            known_model_names: names,
             custom_providers: &self.providers,
-            environment: &self.environment,
-            registry: self.registry.clone(),
-            policies: ProviderPolicies::from(self.model_cost.model_sets(&snapshot)),
+            environment,
+            registry: self.registry.as_ref().clone(),
+            policies: ProviderPolicies::from(self.model_cost.model_sets(snapshot)),
             globals: self.globals.clone(),
-        })
+        }
     }
 
     pub(crate) fn resolve(
@@ -234,17 +257,29 @@ impl RowInputs {
         deployment: &ModelDeployment,
         litellm_params: &JsonObject,
     ) -> Result<ChatDeployment, RowError> {
-        let sections = EntrySections::of_row(litellm_params, &self.environment)?;
-        self.with_context(|resolution| {
-            let inputs = EntryInputs {
-                defaults: &self.defaults,
-                resolution,
-                azure: &self.azure,
-                bases: &self.bases,
-                credentials: &self.credentials,
-            };
-            Ok(resolve_entry(&inputs, deployment, sections)?)
+        self.with_context(|context| {
+            let sections = EntrySections::of_row(litellm_params, &self.environment)?;
+            self.resolve_sections(deployment, sections, context)
         })
+    }
+
+    pub(crate) fn resolve_sections<C>(
+        &self,
+        deployment: &ModelDeployment,
+        sections: EntrySections,
+        resolution: &C,
+    ) -> Result<ChatDeployment, RowError>
+    where
+        C: DeploymentContext,
+    {
+        let inputs = EntryInputs {
+            defaults: &self.defaults,
+            resolution,
+            azure: &self.azure,
+            bases: &self.bases,
+            credentials: &self.credentials,
+        };
+        Ok(resolve_entry(&inputs, deployment, sections)?)
     }
 }
 
@@ -258,43 +293,4 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
     {
         *model = format!("{slug}/{model}");
     }
-}
-
-// _complete_aiohttp_openai: the deployment's base, litellm.api_base, OPENAI_BASE_URL, OPENAI_API_BASE, then the /v1 host, and the key in OpenAiDefaults' order; the organization stays unset
-fn apply_aiohttp_defaults(
-    resolved: &mut ChatDeployment,
-    deployment: &ModelDeployment,
-    defaults: &OpenAiDefaults,
-) -> Result<(), ChatSetupError> {
-    let params = &deployment.litellm_params;
-    let fallback = defaults
-        .api_bases
-        .iter()
-        .map(String::as_str)
-        .find(|base| !base.is_empty());
-    let base = params
-        .api_base
-        .as_deref()
-        .filter(|base| !base.is_empty())
-        .or(fallback)
-        .unwrap_or(DISPATCH_AIOHTTP_BASE);
-    resolved.endpoint =
-        Url::parse(&complete_url(base)).map_err(|source| ChatSetupError::AiohttpBase {
-            model_name: resolved.model_group.clone(),
-            source,
-        })?;
-    base.clone_into(&mut resolved.api_base);
-    let own_key = params
-        .api_key
-        .as_ref()
-        .filter(|key| !key.expose_secret().is_empty());
-    resolved.api_key = own_key
-        .or_else(|| {
-            defaults
-                .api_keys
-                .iter()
-                .find(|key| !key.expose_secret().is_empty())
-        })
-        .cloned();
-    Ok(())
 }

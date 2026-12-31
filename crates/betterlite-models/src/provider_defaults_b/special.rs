@@ -1,11 +1,14 @@
+use secrecy::SecretString;
+
 use crate::identity::provider_id::ProviderId;
 use crate::provider_defaults_b::environment::EnvironmentLookup;
 use crate::provider_defaults_b::error::ProviderDefaultsError;
 use crate::provider_defaults_b::globals::GlobalCredentials;
+use crate::provider_defaults_b::model::{ProviderDefaultsRequest, ResolvedProvider};
 
 fn chain<E>(explicit: Option<&str>, global: Option<&str>, env_var: &str, env: &E) -> Option<String>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     explicit
         .map(ToOwned::to_owned)
@@ -77,13 +80,13 @@ pub const SPECIAL_TABLE: &[(ProviderId, SpecialDefaults)] = &[
 
 pub fn resolve_special<E>(
     api_base: Option<&str>,
-    api_key: Option<&str>,
+    api_key: Option<SecretString>,
     defaults: &SpecialDefaults,
     globals: &GlobalCredentials,
     env: &E,
-) -> (Option<String>, Option<String>)
+) -> (Option<String>, Option<SecretString>)
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
     let base = Some(
         chain(api_base, None, defaults.base_env_var, env)
@@ -92,15 +95,12 @@ where
     let key_allowed = !defaults.guard_key_on_base || api_base.is_none() || api_key.is_some();
     let key = key_allowed
         .then(|| {
-            chain(
-                api_key,
-                (defaults.global_key)(globals),
-                defaults.key_env_var,
-                env,
-            )
+            api_key
+                .or_else(|| (defaults.global_key)(globals).map(SecretString::from))
+                .or_else(|| env.secret(defaults.key_env_var))
         })
         .flatten()
-        .or_else(|| defaults.default_key.map(ToOwned::to_owned));
+        .or_else(|| defaults.default_key.map(SecretString::from));
     (base, key)
 }
 
@@ -120,27 +120,27 @@ fn validate_ragflow_model(model: &str) -> Result<(), ProviderDefaultsError> {
 }
 
 pub fn resolve_ragflow<E>(
-    model: &str,
-    api_base: Option<&str>,
-    api_key: Option<&str>,
+    request: ProviderDefaultsRequest,
     globals: &GlobalCredentials,
     env: &E,
-) -> Result<(String, Option<String>, Option<String>), ProviderDefaultsError>
+) -> Result<ResolvedProvider, ProviderDefaultsError>
 where
-    E: EnvironmentLookup,
+    E: EnvironmentLookup + ?Sized,
 {
-    let rewritten = format!("ragflow/{model}");
+    let rewritten = format!("ragflow/{}", request.model);
     validate_ragflow_model(&rewritten)?;
     let base = chain(
-        api_base,
+        request.api_base.as_deref(),
         globals.api_base.as_deref(),
         "RAGFLOW_API_BASE",
         env,
     );
-    let global_key = globals
-        .api_key
-        .as_ref()
-        .map(|key| secrecy::ExposeSecret::expose_secret(key).to_owned());
-    let key = chain(api_key, global_key.as_deref(), "RAGFLOW_API_KEY", env);
-    Ok((rewritten, base, key))
+    Ok(ResolvedProvider {
+        model: rewritten,
+        api_base: base,
+        api_key: request
+            .api_key
+            .or_else(|| globals.api_key.clone())
+            .or_else(|| env.secret("RAGFLOW_API_KEY")),
+    })
 }
