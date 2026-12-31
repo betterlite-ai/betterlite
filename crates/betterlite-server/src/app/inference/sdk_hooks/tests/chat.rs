@@ -2,12 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::{
-    Router,
-    body::to_bytes,
-    http::{StatusCode as Status, header::CONTENT_TYPE},
-    routing::post,
-};
+use axum::http::{StatusCode as Status, header::CONTENT_TYPE};
+use axum::{Router, body::to_bytes, routing::post};
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
@@ -16,10 +12,8 @@ use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
-use betterlite_sdk::call_setup::{
-    RequestMap,
-    hooks::{DeploymentHook, HookError},
-};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::hooks::{DeploymentHook, HookError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use rstest::rstest;
 use tokio::net::TcpListener;
