@@ -76,7 +76,7 @@ pub struct Slot {
     pub(crate) grants: OnceCell<Arc<EmbeddingGrants>>,
     pub(crate) capacity: Arc<Semaphore>,
     pub(crate) sources: Option<Arc<dyn CredentialSources + Send + Sync>>,
-    pub composition: Arc<Composition>,
+    pub(crate) composition: Arc<Composition>,
 }
 
 impl Slot {

@@ -176,7 +176,7 @@ pub(super) struct Settings {
     pub verify: Option<bool>,
     pub configured: Configured,
     pub mock: Option<MockResponse>,
-    credentials: Credentials,
+    pub credentials: Credentials,
     pub defaults: EmbeddingDefaults,
 }
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
