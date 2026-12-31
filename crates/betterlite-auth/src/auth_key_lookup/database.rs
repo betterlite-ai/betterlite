@@ -22,6 +22,7 @@ use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::tool_spend::TokioPause;
 use chrono::{DateTime, Utc};
+use futures_util::future::BoxFuture;
 use opentelemetry::trace::SpanContext;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
@@ -47,6 +48,23 @@ struct KeyQueries<'db> {
     driver: Mutex<Option<Arc<DriverError>>>,
 }
 
+impl KeyQueries<'_> {
+    async fn query<Read, Output>(&self, hash: &KeyHash, read: Read) -> Output
+    where
+        Read: for<'db> FnOnce(&'db dyn KeyReadDatabase, &'db KeyHash) -> BoxFuture<'db, Output>,
+    {
+        // A plan repair can mark the replica unavailable between the query and its retry.
+        let routing = self
+            .stores
+            .client()
+            .routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]);
+        let database = PostgresKeyDatabase {
+            database: Some(WriterPinnedClient::Routed(&routing)),
+        };
+        read(&database, hash).await
+    }
+}
+
 impl KeyReadDatabase for KeyQueries<'_> {
     fn read_row<'lookup>(
         &'lookup self,
@@ -54,12 +72,9 @@ impl KeyReadDatabase for KeyQueries<'_> {
         use_writer: bool,
     ) -> RowFuture<'lookup> {
         Box::pin(async move {
-            // A plan repair can mark the replica unavailable between the query and its retry.
-            let routing = self.stores.client().routing(&[QUERY_FIRST_METHOD]);
-            let database = PostgresKeyDatabase {
-                database: Some(WriterPinnedClient::Routed(&routing)),
-            };
-            let result = database.read_row(hash, use_writer).await;
+            let result = self
+                .query(hash, |database, token| database.read_row(token, use_writer))
+                .await;
             let last = if let Err(DatabaseFailure::Driver(error)) = &result {
                 Some(Arc::clone(error))
             } else {
@@ -76,13 +91,9 @@ impl KeyReadDatabase for KeyQueries<'_> {
         now: DateTime<Utc>,
         use_writer: bool,
     ) -> DeprecatedFuture<'lookup> {
-        Box::pin(async move {
-            let routing = self.stores.client().routing(&[DEPRECATED_TOKEN_TABLE]);
-            let database = PostgresKeyDatabase {
-                database: Some(WriterPinnedClient::Routed(&routing)),
-            };
-            database.deprecated_row(hash, now, use_writer).await
-        })
+        Box::pin(self.query(hash, move |database, token| {
+            database.deprecated_row(token, now, use_writer)
+        }))
     }
 }
 
