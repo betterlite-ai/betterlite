@@ -11,7 +11,6 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_db::budget_permission_rows::JsonData;
 use serde::Deserialize as _;
-use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::config::{FileEndpoints, file_endpoints};
@@ -62,11 +61,11 @@ async fn install(writer: &Writer, snapshot: &Snapshot) -> Result<(), ConfigField
     let files = FileEndpoints {
         entries: file_endpoints(&shared.proxy_config),
     };
-    let (staged, visible) = resolve(writer, move |secrets, env| {
+    let (staged, visible) = resolve(writer, move |secrets, env| async move {
         let staged = SharedPassThroughRoutes::default();
         let visible = beside_file(&input.endpoints, &files, &env)?;
         let install = initialize(&input, &staged, &files, &secrets, &env);
-        Handle::current().block_on(install).map_err(|error| {
+        install.await.map_err(|error| {
             tracing::error!(%error, "could not install committed pass-through routes");
             ConfigFieldError::Internal
         })?;

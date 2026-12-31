@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -250,10 +248,9 @@ impl PassThroughRoutes for CountCalls {
 }
 
 struct SlowManager {
-    runtime_thread: ThreadId,
     reads: AtomicUsize,
     started: Notify,
-    resume: Mutex<Receiver<()>>,
+    resume: Notify,
 }
 
 impl SlowManager {
@@ -271,15 +268,10 @@ impl ManagerSecretReader for SlowManager {
         secret_name: &'borrowed str,
     ) -> ReaderFuture<'borrowed> {
         Box::pin(async move {
-            assert_ne!(thread::current().id(), self.runtime_thread);
             self.reads.fetch_add(1, Ordering::SeqCst);
             if matches!(secret_name, "LANGFUSE_PUBLIC_KEY" | "pk") {
                 self.started.notify_one();
-                self.resume
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap();
+                self.resume.notified().await;
                 return Some(SecretString::from("pk-env"));
             }
             Some(SecretString::from("sk-env"))
@@ -287,28 +279,17 @@ impl ManagerSecretReader for SlowManager {
     }
 }
 
-fn stall_public_key(
-    ps: &mut PassThroughState,
-    forwards: Arc<AtomicUsize>,
-) -> (Arc<SlowManager>, SyncSender<()>) {
+fn stall_public_key(ps: &mut PassThroughState, forwards: Arc<AtomicUsize>) -> Arc<SlowManager> {
     ps.ports.relay = Arc::new(RelayAdapter {
         routes: Arc::new(CountCalls(forwards)),
     });
-    let (release, resume) = sync_channel(1);
     let manager = Arc::new(SlowManager {
-        runtime_thread: thread::current().id(),
         reads: AtomicUsize::new(0),
         started: Notify::new(),
-        resume: Mutex::new(resume),
+        resume: Notify::new(),
     });
     install_manager(&ps.secrets, Arc::<SlowManager>::clone(&manager));
-    (manager, release)
-}
-
-async fn finish_worker(release: &SyncSender<()>, tasks: &TaskTracker) {
-    release.send(()).unwrap();
-    tasks.close();
-    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    manager
 }
 
 enum Finish {
@@ -333,18 +314,20 @@ const HOST_REFERENCE: &str = "    - team_id: red
 #[case::team_disconnect(Finish::Disconnect, TEAM)]
 #[case::team_deadline(Finish::BeforePoll(1), TEAM)]
 #[tokio::test(start_paused = true)]
-async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
+async fn a_pending_manager_holds_a_slot_and_cannot_forward_after_cancellation(
     #[case] finish: Finish,
     #[case] principal: &'static str,
 ) {
     let mut ps = state(HOST_REFERENCE, PROXY_TARGET, None);
     let forwards = Arc::new(AtomicUsize::new(0));
-    let (manager, release) = stall_public_key(&mut ps, Arc::clone(&forwards));
+    let manager = stall_public_key(&mut ps, Arc::clone(&forwards));
     let tasks = TaskTracker::new();
     let (app, dns) = mounted(&ps, Arc::new(Auth(principal)), tasks.clone());
     let mut pending = Box::pin(app.clone().oneshot(sdk_request()));
     assert!(pending.as_mut().now_or_never().is_none());
     manager.wait_until_stalled().await;
+    let busy = app.oneshot(sdk_request()).await.unwrap();
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     advance(Duration::from_secs(3)).await;
     assert!(pending.as_mut().now_or_never().is_none());
     let late = match finish {
@@ -362,9 +345,9 @@ async fn timed_out_manager_keeps_its_slot_until_the_read_finishes(
             Some(pending)
         }
     };
-    let busy = app.oneshot(sdk_request()).await.unwrap();
-    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-    finish_worker(&release, &tasks).await;
+    manager.resume.notify_one();
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
     if let Some(response) = late {
         let status = response.await.unwrap().status();
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);

@@ -9,8 +9,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, Either, select};
-use opentelemetry::Context;
-use tokio::runtime::Handle;
+use opentelemetry::{Context, context::FutureExt as _};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
@@ -24,21 +23,23 @@ pub(super) struct Workers {
     pub(super) slots: Arc<Semaphore>,
 }
 
-// B8292 calls both secret ports synchronously in the blocking worker's request context.
+// Bind the deadline to each poll so both secret ports can reject late results.
 pub(super) struct CredentialBudget {
     deadline: Instant,
     stop: CancellationToken,
 }
 
 impl CredentialBudget {
-    fn drive(self, worker: &Phases, route: Route) -> Option<ControlFlow<Response, Route>> {
+    async fn drive(self, worker: &Phases, route: Route) -> Option<ControlFlow<Response, Route>> {
         let stop = self.stop.clone();
-        let _scope = Context::current_with_value(self).attach();
+        let deadline = self.deadline;
         worker.credentials.resume.notify_one();
-        let result =
-            Handle::current().block_on(stop.run_until_cancelled(worker.relay.drive(route)));
+        let result = stop
+            .run_until_cancelled(worker.relay.drive(route))
+            .with_context(Context::current_with_value(self))
+            .await;
         // A ready worker can win timeout_at even after the deadline if the caller was busy.
-        if Self::expired() {
+        if Instant::now() >= deadline {
             return None;
         }
         result
@@ -51,7 +52,7 @@ impl CredentialBudget {
     }
 }
 
-// Only the synchronous credential work between authentication and relay needs a blocking thread.
+// The credential deadline and concurrency limit apply between authentication and relay.
 #[derive(Default)]
 pub(super) struct Phases {
     pub(super) credentials: Boundary,
@@ -115,9 +116,11 @@ async fn resolve(workers: Workers, phases: Arc<Phases>, route: Route) -> Respons
     let now = Instant::now();
     let deadline = now.checked_add(Duration::from_secs(4)).unwrap_or(now);
     let worker = Arc::clone(&phases);
-    let work = workers.tasks.spawn_blocking(move || {
+    let work = workers.tasks.spawn(async move {
         let _slot = slot;
-        CredentialBudget { deadline, stop }.drive(&worker, route)
+        CredentialBudget { deadline, stop }
+            .drive(&worker, route)
+            .await
     });
     match timeout_at(deadline, work).await {
         Ok(Ok(Some(ControlFlow::Continue(pending)))) => {

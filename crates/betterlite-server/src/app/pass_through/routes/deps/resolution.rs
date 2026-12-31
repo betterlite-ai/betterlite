@@ -42,11 +42,14 @@ impl OidcHttp for Deadline {
     }
 }
 
-pub(super) async fn resolve<T, Work>(writer: &Writer, work: Work) -> Result<T, ConfigFieldError>
+pub(super) async fn resolve<T, Work, Read>(
+    writer: &Writer,
+    work: Work,
+) -> Result<T, ConfigFieldError>
 where
     T: Send + 'static,
-    Work:
-        FnOnce(Arc<SecretLookup>, Arc<Environment>) -> Result<T, ConfigFieldError> + Send + 'static,
+    Work: FnOnce(Arc<SecretLookup>, Arc<Environment>) -> Read + Send,
+    Read: Future<Output = Result<T, ConfigFieldError>> + Send,
 {
     let live = &writer.state.shared.live_secrets;
     let slot = Arc::clone(&writer.lookups)
@@ -57,14 +60,14 @@ where
     let end = Instant::now()
         .checked_add(writer.lookup_wait)
         .ok_or(ConfigFieldError::Internal)?;
-    let job = writer.tasks.spawn_blocking(move || {
+    let job = writer.tasks.track_future(async move {
         let mut lookup = source.as_ref().clone();
         lookup.oidc_http = Arc::new(Deadline {
             source: Arc::clone(&source.oidc_http),
             end,
         });
         let scoped = Arc::new(lookup);
-        let result = work(Arc::clone(&scoped), env);
+        let result = work(Arc::clone(&scoped), env).await;
         if let Some(finished) = Arc::into_inner(scoped) {
             remember(&source.oidc_cache, finished.oidc_cache);
         }
@@ -74,7 +77,6 @@ where
     timeout(writer.lookup_wait, job)
         .await
         .map_err(|_elapsed| ConfigFieldError::Internal)?
-        .map_err(|_join| ConfigFieldError::Internal)?
 }
 
 fn remember(source: &OidcTokenCache, finished: OidcTokenCache) {

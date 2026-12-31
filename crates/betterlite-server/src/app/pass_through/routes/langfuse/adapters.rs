@@ -188,7 +188,6 @@ pub struct SecretAdapter {
 }
 
 #[async_trait]
-#[async_trait]
 impl SecretPort for SecretAdapter {
     async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         if CredentialBudget::expired() {
