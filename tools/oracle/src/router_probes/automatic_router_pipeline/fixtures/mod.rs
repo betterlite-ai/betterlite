@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,11 +15,15 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::shared_state::shared_from_startup;
 use betterlite_server::state::ServerState;
+use betterlite_server_management::model_reload::cache::ReconcileOutcome;
+use betterlite_server_ops::deployment_sync_port::bounded_reload;
 use rand::{SeedableRng as _, rngs::StdRng};
 use serde_json::json;
 use std::future::pending;
 use std::sync::{Mutex, PoisonError};
+use tokio::runtime::Builder;
 use tokio::sync::Barrier;
+use tokio::time::sleep;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
@@ -172,4 +176,20 @@ impl DeploymentHealth for Provider {
         deployments_for_request(router, probe.model_group, caller)
             .map_err(|error| RouterError::from(error.to_string()))
     }
+}
+
+pub(super) fn reload_completed(delay_ms: u32) -> Result<bool, OperationError> {
+    let runtime = Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .map_err(invalid)?;
+    let result = runtime.block_on(bounded_reload(async {
+        sleep(Duration::from_millis(u64::from(delay_ms))).await;
+        ReconcileOutcome {
+            still_desired: None,
+            live_after: Some(BTreeSet::new()),
+        }
+    }));
+    Ok(result.live_after.is_some())
 }

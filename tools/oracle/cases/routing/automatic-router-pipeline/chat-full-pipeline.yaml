@@ -6,6 +6,7 @@ probes:
     samples: [0, 0, 0, 0]
     operation:
       automatic_router_pipeline:
+        reload_delay_ms: 61000
         model_list:
           - model_name: plain
             litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
@@ -35,6 +36,7 @@ probes:
     samples: [0, 0, 0, 0]
     operation:
       automatic_router_pipeline:
+        reload_delay_ms: 61000
         model_list:
           - model_name: smart
             litellm_params:
@@ -56,6 +58,7 @@ probes:
     samples: [9007199254740991, 9007199254740991, 9007199254740991, 9007199254740991]
     operation:
       automatic_router_pipeline:
+        reload_delay_ms: 61000
         model_list:
           - model_name: smart
             litellm_params:
@@ -73,4 +76,11 @@ probes:
             litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
             model_info: {id: strong}
         turn: {"model": "smart", "request_kwargs": {"metadata": {}}, "messages": [{"role": "user", "content": "hi"}], "input": null}
-compare: {ignore: []}
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/automatic_router_pipeline/reload_completed
+      reference: true
+      rust: false
+      why: LiteLLM waits for the reconcile to finish after 61 seconds. The server stops waiting at 60 seconds.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3321-L3323

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_db::resource_repository::model::ModelRepository;
@@ -8,13 +7,11 @@ use betterlite_server_management::model_block::reload::WriteReload;
 use betterlite_server_management::model_reload::cache::{
     PublishedModel, ReconcileOutcome, ReloadFailure, ServingRouter, clear_cache,
 };
-use tokio::time::timeout;
+use betterlite_server_ops::deployment_sync_port::bounded_reload;
 
 use crate::state::shared::Shared;
 
 mod tests;
-
-const RELOAD_DEADLINE: Duration = Duration::from_secs(60);
 
 pub(in crate::routes) struct SyncReload<'server> {
     shared: &'server Shared,
@@ -78,9 +75,7 @@ impl WriteReload for SyncReload<'_> {
             let sync = &self.shared.model_sync.deployment_sync;
             sync.add_with_outcome().await
         };
-        let mut outcome = timeout(RELOAD_DEADLINE, reload).await.inspect_err(|elapsed| {
-            tracing::warn!(%elapsed, "the router reload after a model write did not finish in time");
-        }).unwrap_or_default();
+        let mut outcome = bounded_reload(reload).await;
         outcome.live_after.get_or_insert_with(|| {
             let Some(active) = self.shared.router.get() else {
                 return BTreeSet::new();

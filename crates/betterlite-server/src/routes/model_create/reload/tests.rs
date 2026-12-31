@@ -23,9 +23,10 @@ use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use rstest::rstest;
 use tokio::time::Instant;
 
-use super::{RELOAD_DEADLINE, SyncReload};
+use super::SyncReload;
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
+use betterlite_server_ops::deployment_sync_port::RELOAD_DEADLINE;
 
 struct CountingSync {
     gate: ModelReconcileLock,

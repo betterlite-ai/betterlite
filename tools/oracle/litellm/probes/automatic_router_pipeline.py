@@ -1,9 +1,14 @@
 import asyncio
 import json
+import logging
+import sys
 from functools import partial
+from types import SimpleNamespace
 from typing import TypedDict
 from unittest.mock import patch
 
+from litellm.proxy._types import ReconcileOutcome
+from litellm.proxy.management_endpoints.model_management_endpoints import clear_cache
 from litellm.router import Router
 from litellm.router_utils import add_retry_fallback_headers as headers
 from litellm.types.router import PreRoutingStrategy
@@ -33,6 +38,7 @@ class Output(Strict):
     model: str | None
     messages_kept: bool | None
     status: int
+    reload_completed: bool
     code: str | None = None
     headers: dict[str, str]
     request_kwargs: dict[str, JsonValue]
@@ -41,15 +47,17 @@ class Output(Strict):
 class AutomaticRouterPipeline(Operation):
     model_list: list[dict[str, JsonValue]]
     turn: Turn
+    reload_delay_ms: int
 
     @override
     def run(self) -> Output:
         router = Router(model_list=self.model_list)
         provider = ScriptedProvider([Reply(tier="SIMPLE")])
         with patch.object(router, "acompletion", partial(provider.answer, "acompletion")):
-            return self.route(router)
+            completed = asyncio.run(reload_completed(router, self.reload_delay_ms))
+            return self.route(router, completed=completed)
 
-    def route(self, hook: PreRoutingStrategy) -> Output:
+    def route(self, hook: PreRoutingStrategy, *, completed: bool) -> Output:
         turn = self.turn
         kwargs = turn.request_kwargs.copy()
         status = 200
@@ -66,6 +74,37 @@ class AutomaticRouterPipeline(Operation):
             model=routed["model"] if routed else None,
             messages_kept=routed["messages"] == turn.messages if routed else None,
             status=status,
+            reload_completed=completed,
             headers=TypeAdapter(dict[str, str]).validate_python(additional),
             request_kwargs=TypeAdapter(dict[str, JsonValue]).validate_json(json.dumps(kwargs)),
         )
+
+
+async def reload_completed(router: Router, delay_ms: int) -> bool:
+    release = asyncio.Event()
+    logger = logging.getLogger("LiteLLM")
+
+    async def reconcile(*, prisma_client: logging.Logger, proxy_logging_obj: logging.Logger) -> ReconcileOutcome:
+        del prisma_client, proxy_logging_obj
+        await release.wait()
+        return ReconcileOutcome(still_desired=None, live_after=frozenset())
+
+    proxy = SimpleNamespace(
+        MODEL_RECONCILE_LOCK=asyncio.Lock(),
+        llm_router=router,
+        proxy_config=SimpleNamespace(_add_deployment_locked=reconcile),
+        prisma_client=logger,
+        proxy_logging_obj=logger,
+        verbose_proxy_logger=logger,
+    )
+    loop = asyncio.get_running_loop()
+    now = 0.0
+    with patch.object(loop, "time", lambda: now), patch.dict(sys.modules, {"litellm.proxy.proxy_server": proxy}):
+        pending = asyncio.create_task(clear_cache())
+        await asyncio.sleep(0)
+        now += delay_ms / 1000
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        release.set()
+        result = await pending
+        return result.live_after is not None

@@ -32,6 +32,7 @@ use super::random::InjectedRandom;
 pub struct Input {
     model_list: Vec<Json>,
     turn: Box<Turn>,
+    reload_delay_ms: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +82,8 @@ struct Outcome {
     messages_kept: Option<bool>,
     status: Option<u16>,
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reload_completed: Option<bool>,
     headers: BTreeMap<String, String>,
     request_kwargs: JsonMap,
 }
@@ -97,9 +100,10 @@ pub(crate) fn run(
         mode: Mode::Sequential,
         surface: Surface::Chat,
     };
-    let Some(result) = execute(&script, random)?.outcomes.pop() else {
+    let Some(mut result) = execute(&script, random)?.outcomes.pop() else {
         return Err(invalid("missing turn"));
     };
+    result.0.reload_completed = Some(fixtures::reload_completed(input.reload_delay_ms)?);
     Ok(ProbeOutput::AutomaticRouterPipeline(result))
 }
 
@@ -205,6 +209,7 @@ async fn attempt(
         model: None,
         messages_kept: None,
         code: None,
+        reload_completed: None,
     };
     match result.transpose() {
         Ok(Some(Some(answer))) => {
