@@ -340,7 +340,7 @@ async fn live_batch_target_routes() {
 
 #[tokio::test]
 async fn live_batch_targets_concurrent() {
-    let slow = serve(page("slow-project", "831"), Duration::from_millis(1500)).unwrap();
+    let slow = serve(page("slow-project", "831"), Duration::from_millis(3000)).unwrap();
     let quick = serve(page("quick-project", "832"), Duration::ZERO).unwrap();
     let impostor = serve(page("impostor-project", "833"), Duration::ZERO).unwrap();
     let config = account(CREDENTIALS, "NAMED", "named");
@@ -374,7 +374,7 @@ async fn live_batch_targets_concurrent() {
         "vertex_project: impostor-project, vertex_credentials: 'IMPOSTOR'",
     );
     let swap = async {
-        sleep(Duration::from_millis(300)).await;
+        sleep(Duration::from_millis(1000)).await;
         // the catalog changes while the slow row still waits, and the quick row already had its request
         replace_after_startup(&server, &config, &account(&swapped, "IMPOSTOR", "impostor"));
         upstream(quick).await
