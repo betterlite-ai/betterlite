@@ -4,14 +4,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_db::mcp::table_access;
 use betterlite_db::mcp::table_access::rows::{KeyValues, server_id_of};
 use betterlite_db::mcp::table_access::server_reads::get_mcp_server;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::{MCPSubmissionsSummary, McpTableError};
 use betterlite_db::mcp::table_access::user_tables::db_find_user_credential_rows;
-use betterlite_db::mcp::table_access::{self, db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_server_mcp::mcp::catalog_views::ports::CatalogDatabase;
 use betterlite_server_mcp::mcp::server_writes::{CreatedServer, ServerWriteError};
@@ -39,8 +39,25 @@ impl Catalog {
 #[async_trait]
 impl CatalogDatabase for Catalog {
     async fn server_tables(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        let rows = db_find_mcp_server_rows(&self.table()?, None).await?;
-        readable_mcp_servers(rows, &self.mcp.tokens.credentials.cipher)
+        // The group listing needs only the groups and the two required server fields.
+        // Never fetch or decrypt credentials for this projection.
+        let client = self.table()?.reader().session().await?;
+        let rows = client
+            .query(
+                r#"SELECT row_to_json(projected)::text FROM (
+                    SELECT server_id, transport, COALESCE(mcp_access_groups, '{}') AS mcp_access_groups
+                    FROM "LiteLLM_MCPServerTable"
+                ) AS projected"#,
+                &[],
+            )
+            .await
+            .map_err(backend)?;
+        let mut servers = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let projected: &str = row.try_get(0).map_err(backend)?;
+            servers.push(serde_json::from_str(projected).map_err(McpTableError::Json)?);
+        }
+        Ok(servers)
     }
     async fn server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError> {
         get_mcp_server(

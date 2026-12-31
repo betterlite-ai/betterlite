@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
+use axum::routing::get_service;
 use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
@@ -27,6 +28,7 @@ use crate::app::callbacks::catalog::prometheus::teams::team_lookup;
 use crate::app::mcp::identity::Callers;
 use crate::app::mcp::state::McpState;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::end_user_identity::ResolverSettings;
 
@@ -43,11 +45,7 @@ pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>)
         lookup: team_lookup(config, &state.shared, &settings),
         catalog: Arc::clone(&catalog),
     };
-    let auth = AuthSettings {
-        master_key: config.general_settings.master_key.clone(),
-        routes: sections.auth_route_patterns.clone(),
-    };
-    catalog_views::routes(CatalogViews {
+    let views = catalog_views::routes(CatalogViews {
         registry: Arc::clone(&mcp.core.registry.servers),
         health: Arc::<Catalog>::clone(&catalog),
         database: state.shared.db.as_ref().map(|_| store),
@@ -64,9 +62,23 @@ pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>)
         gateway_name: mcp.core.settings.server_name.clone(),
         gateway_description: mcp.core.settings.server_description.clone(),
         discovery: DiscoveryCatalog::default(),
-    })
-    .route_layer(from_fn_with_state(auth, authorize))
-    .layer(Extension(Arc::clone(state)))
+    });
+    protect(views, state)
+}
+
+fn protect(views: Router, state: &Arc<ServerState>) -> Router {
+    let auth = AuthSettings {
+        master_key: state.config.general_settings.master_key.clone(),
+        routes: state.config.sections.auth_route_patterns.clone(),
+    };
+    // Dispatch GET through the detail route even when a POST has the same literal path.
+    let routes = views
+        .clone()
+        .route("/v1/mcp/server/register", get_service(views.clone()))
+        .route("/v1/mcp/server/import", get_service(views))
+        .route_layer(from_fn_with_state(auth, authorize))
+        .layer(Extension(Arc::clone(state)));
+    with_request_timeout(routes)
 }
 
 async fn authorize(settings: State<AuthSettings>, request: Request, next: Next) -> Response {

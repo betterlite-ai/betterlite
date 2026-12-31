@@ -50,6 +50,14 @@ mod tests;
 
 const DATABASE_MESSAGE: &str = "Database not connected. Connect a database to your proxy";
 
+pub const REVIEW_PATHS: [&str; 5] = [
+    REGISTER_PATH,
+    SUBMISSIONS_PATH,
+    PIN_PATH,
+    APPROVE_PATH,
+    REJECT_PATH,
+];
+
 // B4711's reads and writes, plus the create the register route needs; B8625 implements each over the stored call
 #[async_trait]
 pub trait DbReads: Send + Sync {

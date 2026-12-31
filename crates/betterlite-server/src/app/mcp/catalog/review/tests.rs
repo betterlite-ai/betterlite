@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes, to_bytes};
@@ -34,6 +36,9 @@ use betterlite_server_mcp::mcp::submission_review::{
 };
 use betterlite_server_mcp::mcp_toolsets_and_sessions::RequestParentSpan;
 use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::{ManagementSpanHooks, SpanHookKind};
+use futures_util::stream;
+use rstest::rstest;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{Tracing, fetch_failure, routes, with_parent};
@@ -113,16 +118,106 @@ async fn submissions_require_a_key_before_database_validation() {
 
 fn database_state(db: &AgentDatabase) -> Arc<ServerState> {
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    state_over(&master_key_config(), Some(stores))
+    let state = state_over(&master_key_config(), Some(stores.clone()));
+    state.shared.mcp_registry.attach_database(stores).unwrap();
+    state
 }
 
-async fn review(app: &Router, method: &str, suffix: &str, body: &'static str) -> Bytes {
+#[rstest]
+#[case::catalog("GET", "")]
+#[case::register("POST", "/register")]
+#[case::reject("PUT", "/docs/reject")]
+#[case::approve("PUT", "/docs/approve")]
+#[case::submissions("GET", "/submissions")]
+#[case::pin("POST", "/docs/pin")]
+#[case::unpin("DELETE", "/docs/pin")]
+#[case::literal_delete("DELETE", "/health")]
+#[tokio::test(start_paused = true)]
+async fn stalled_bodies_expire_before_auth_finishes(#[case] method: &str, #[case] suffix: &str) {
+    let app = router(
+        state_for(&master_key_config()),
+        Router::new(),
+        Router::new(),
+    );
     let request = Request::builder()
         .method(method)
         .uri(format!("/v1/mcp/server{suffix}"))
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
+        .body(Body::from_stream(stream::pending::<
+            Result<Bytes, Infallible>,
+        >()))
+        .unwrap();
+    let response = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+#[rstest]
+#[case::get_register("GET", "register")]
+#[case::get_import("GET", "import")]
+#[case::delete_register("DELETE", "register")]
+#[case::delete_submissions("DELETE", "submissions")]
+#[case::delete_health("DELETE", "health")]
+#[tokio::test]
+async fn literal_routes_preserve_server_ids(#[case] method: &str, #[case] id: &str) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let catalog = services(&state, &McpState::shared(&state));
+    let app = router(state, Router::new(), Router::new());
+    let payload = DOCS
+        .replace("docs", id)
+        .replace("https://mcp.example.test", "http://127.0.0.1:9");
+    review(&app, "POST", "", &payload).await;
+    assert!(catalog.server(id).await.unwrap().is_some());
+    let unauthenticated = Request::builder()
+        .method(method)
+        .uri(format!("/v1/mcp/server/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(unauthenticated).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = review(&app, method, &format!("/{id}"), "").await;
+    if method == "GET" {
+        let row: McpServerTable = serde_json::from_slice(&body).unwrap();
+        assert_eq!(row.server_id, id);
+    } else {
+        assert!(catalog.server(id).await.unwrap().is_none());
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn access_groups_do_not_depend_on_secret_decryption() {
+    let db = AgentDatabase::start().await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_MCPServerTable"
+           (server_id, server_name, url, mcp_access_groups, static_headers)
+           VALUES ('one', 'one', 'https://one.test', ARRAY['public'], '{}'),
+                  ('two', 'two', 'https://two.test', ARRAY['staff'], '"unreadable-ciphertext"')"#,
+    )
+    .await;
+    let app = router(database_state(&db), Router::new(), Router::new());
+    let request = Request::get("/v1/mcp/access_groups")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&*body, br#"{"access_groups":["public","staff"]}"#);
+    db.close().await;
+}
+
+async fn review(app: &Router, method: &str, suffix: &str, body: &str) -> Bytes {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("/v1/mcp/server{suffix}"))
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -131,7 +226,7 @@ async fn review(app: &Router, method: &str, suffix: &str, body: &'static str) ->
     bytes
 }
 
-async fn reject(app: &Router, body: &'static str) -> McpServerTable {
+async fn reject(app: &Router, body: &str) -> McpServerTable {
     let response = review(app, "PUT", "/docs/reject", body).await;
     let row: McpServerTable = serde_json::from_slice(&response).unwrap();
     assert_eq!(row.approval_status.as_deref(), Some("rejected"));
