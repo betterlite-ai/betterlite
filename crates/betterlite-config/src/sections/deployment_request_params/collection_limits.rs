@@ -44,7 +44,7 @@ enum Place {
 }
 
 impl Place {
-    fn field(self, key: &[u8]) -> Self {
+    const fn field(self, key: &[u8]) -> Self {
         match (self, key) {
             (Request, b"additional_drop_params") => Names(Collection::Drops),
             (Request, b"allowed_openai_params") => Names(Collection::Allowed),
