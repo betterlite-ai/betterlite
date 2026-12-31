@@ -34,7 +34,7 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     for _report in &reports {
         let entry = remaining.next().unwrap();
         assert_eq!(entry.methods, ["GET"]);
-        assert!(entry.name.starts_with("get_"));
+        assert!(entry.name.as_deref().unwrap().starts_with("get_"));
         assert!(!entry.endpoint.is_empty());
         assert!(paths.insert(entry.path.as_str()));
     }
@@ -47,6 +47,7 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     assert_group(&mut remaining, &[("GET", "/routes", "get_routes")]);
     assert_group(&mut remaining, OUTSIDE_GATE);
     assert_group(&mut remaining, MCP_PUBLIC);
+    assert_mcp(&mut remaining);
     assert_group(&mut remaining, INFERENCE_PUBLIC);
     assert_group(&mut remaining, AGENTS_PUBLIC);
     assert_group(&mut remaining, SPEND_PUBLIC);
@@ -64,10 +65,55 @@ fn assert_group(entries: &mut Iter<'_, Entry>, registrations: &[(&str, &str, &st
         if path == "/memory-usage" {
             continue;
         }
+        assert_named_route(entries.next().unwrap(), path, &[method], endpoint);
+    }
+}
+
+fn assert_named_route(entry: &Entry, path: &str, methods: &[&str], name: &str) {
+    assert_eq!(entry.path, path);
+    assert_eq!(entry.methods, methods, "{path}");
+    assert_eq!(entry.name.as_deref(), Some(name), "{path}");
+    assert_eq!(entry.endpoint, name, "{path}");
+}
+
+fn assert_mcp(entries: &mut Iter<'_, Entry>) {
+    for (path, name) in [
+        ("/mcp/proxy", "proxy_mcp_route"),
+        ("/mcp", "aggregate_mcp_route"),
+        ("/toolset/{toolset_name}/mcp", "toolset_mcp_route"),
+        ("/{mcp_server_name}/mcp", "dynamic_mcp_route"),
+    ] {
         let entry = entries.next().unwrap();
-        assert_eq!(entry.path, path);
-        assert_eq!(entry.methods, [method], "{path}");
-        assert_eq!(entry.name, endpoint, "{path}");
-        assert_eq!(entry.endpoint, endpoint, "{path}");
+        assert_named_route(
+            entry,
+            path,
+            &["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"],
+            name,
+        );
+        assert_eq!(entry.mounted_app, None);
+    }
+    assert_mcp_app(entries);
+}
+
+pub(super) fn assert_mcp_app(entries: &mut Iter<'_, Entry>) {
+    let legacy = "_LegacySseEndpoint";
+    for (path, methods, name) in [
+        ("/mcp/enabled", &["GET"][..], "get_mcp_server_enabled"),
+        ("/mcp/sse", &["GET", "HEAD"][..], legacy),
+        ("/mcp/sse/", &["GET", "HEAD"][..], legacy),
+        ("/mcp/sse/messages", &["POST"][..], legacy),
+        ("/mcp/sse/messages/", &["POST"][..], legacy),
+    ] {
+        let entry = entries.next().unwrap();
+        assert_named_route(entry, path, methods, name);
+        assert_eq!(entry.mounted_app, Some(true));
+    }
+    for path in ["/mcp", "/mcp/mcp", "/mcp/{mcp_server_name}/mcp"] {
+        let route = entries.next().unwrap();
+        assert_eq!(route.path, path);
+        assert_eq!(route.methods, ["GET", "POST"]);
+        assert_eq!(route.name, None);
+        assert_eq!(route.endpoint, "handle_streamable_http_mcp");
+        assert_eq!(route.mounted_app, Some(true));
     }
 }

@@ -25,6 +25,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{
     identity::access::{LiveAccessibleSources, Snapshot},
     llm_tools::listing::ListingError,
+    transport::scope::LiveScope,
     upstream::McpUpstream,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -38,6 +39,7 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
+use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -45,8 +47,9 @@ use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::guard::GuardrailHook;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
+use betterlite_server_mcp::mcp::ops_listing::{backend::Backend, credentials::Credentials};
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
-use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
+use betterlite_server_mcp::mcp::tool_listing::{alerts::CatalogAlerts, catalog::CatalogLogging};
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
     ops_execution::{
@@ -66,6 +69,7 @@ use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
+use uuid::Uuid;
 
 pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
@@ -75,13 +79,20 @@ pub(in crate::app::mcp) struct Ports {
     pub(in crate::app::mcp) state: Arc<ServerState>,
     pub(in crate::app::mcp) mcp: Arc<McpState>,
     pub(in crate::app::mcp) upstream: Arc<McpUpstream>,
-    sources: Arc<LiveAccessibleSources>,
+    pub(in crate::app::mcp) sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
     alerts: Arc<CatalogAlerts>,
     pub(in crate::app::mcp) hooks: Arc<ProxyLoggingHooks>,
+    pub(in crate::app::mcp) call_id: fn() -> Uuid,
     limits: Arc<CallLimits>,
 }
 impl Ports {
+    pub(in crate::app::mcp) fn group_rows(&self) -> Option<McpTableStore<'_>> {
+        tokens::rows(self)
+            .inspect_err(|error| tracing::warn!(%error, "MCP group database unavailable"))
+            .ok()
+            .flatten()
+    }
     pub(in crate::app::mcp) async fn model_call(
         &self,
         request: ManagedCall<'_>,
@@ -94,6 +105,7 @@ impl Ports {
         let managed = execution::Managed {
             ports: self,
             hooks: &hooks,
+            sink: None,
         };
         managed.call(request).await
     }
@@ -125,15 +137,7 @@ impl Ports {
         let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path);
-        let operations = Operations {
-            source: catalog.source,
-            credentials: catalog.credentials,
-            access: catalog.access,
-            log,
-            prefixes: catalog.prefixes,
-            timeout: catalog.timeout,
-        };
+        let operations = scoped_catalog(self, db.as_ref(), Some(&logging), request.root_path, log);
         Ok(Box::pin(operations.get_tools(request)).await?.tools)
     }
     pub(in crate::app::mcp) async fn model_post_call(
@@ -202,6 +206,7 @@ impl Ports {
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
             discovery: Self::shared_discovery(mcp, state, upstream)?,
+            call_id: mcp.id,
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),
@@ -215,6 +220,23 @@ impl Ports {
                 premium_user: state.shared.proxy_logging.premium_user(),
             }),
         })
+    }
+}
+fn scoped_catalog<'request, L>(
+    ports: &'request Ports,
+    db: Option<&'request tokens::Database<'request>>,
+    logging: Option<&'request dyn CatalogLogging>,
+    root: &'request str,
+    log: L,
+) -> Operations<impl Backend + 'request, impl Credentials + 'request, LiveScope<'request>, L> {
+    let catalog = catalog::catalog(ports, db, logging, root);
+    Operations {
+        source: catalog.source,
+        credentials: catalog.credentials,
+        access: LiveScope(ports),
+        log,
+        prefixes: catalog.prefixes,
+        timeout: catalog.timeout,
     }
 }
 pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
@@ -237,7 +259,7 @@ pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
     }
 }
 pub(super) fn router(services: Ports) -> Router {
-    let ports = Arc::new(services);
+    let ports = services.share();
     let state = &ports.state;
     let registry = &state.shared.mcp_registry;
     if Handle::try_current().is_ok() {
