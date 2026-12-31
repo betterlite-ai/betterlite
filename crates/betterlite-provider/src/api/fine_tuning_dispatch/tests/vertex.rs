@@ -42,6 +42,7 @@ use url::Url;
 
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
 use super::super::provider_error::{masked_content, provider_error, response_headers};
+use super::super::requests::{WireCall, request_for};
 use super::super::transport::HopClient;
 use super::dispatch::{client, request_header};
 use super::{body_of, data, field, openai_create, openai_timeout};
@@ -704,4 +705,64 @@ fn vertex_shared_error_capture_masks_signed_location_headers() {
         response_headers(&headers).get("location").unwrap(),
         "/error?sig=*****&next=1"
     );
+}
+
+#[test]
+fn vertex_shared_transport_takes_configured_sdk_basic_auth_out_of_the_url() {
+    let mut call = openai_create();
+    call.api_base = "https://u%73er:p%61ss@provider.test/v1".to_owned();
+    let (request, _) = request_for(WireCall::OpenAiCreate(&call), None).unwrap();
+    let authorization = request.headers.get("authorization").unwrap();
+    assert!(authorization.is_sensitive());
+    assert_eq!(authorization, "Basic dXNlcjpwYXNz");
+    assert_eq!(
+        request.url.as_str(),
+        "https://provider.test/v1/fine_tuning/jobs"
+    );
+    assert!(!format!("{request:?}").contains("dXNlcjpwYXNz"));
+}
+
+#[test]
+fn vertex_shared_transport_rejects_invalid_configured_credentials() {
+    let mut call = openai_create();
+    call.api_base = "https://user:%FF@provider.test/v1".to_owned();
+    let error = request_for(WireCall::OpenAiCreate(&call), None).unwrap_err();
+    assert!(!format!("{error:?}").contains("%FF"));
+    assert!(matches!(dispatch_view(&error), FailureView::ValueError(_)));
+}
+
+#[tokio::test]
+async fn vertex_shared_transport_follows_relative_sdk_redirects_with_basic_auth() {
+    let upstream = serve_each(vec![
+        reply("303 See Other", &[("location", "/errors/provider")], ""),
+        reply("403 Forbidden", &[], "denied"),
+    ])
+    .unwrap();
+    let dispatch = CreateDispatch {
+        inner: WireDispatch { client: client() },
+        vertex: tuning(None),
+        integrations: None,
+    };
+    let base = format!("http://user:pass@{}/v1", upstream.address);
+    let error = sdk_rejection(&dispatch, base).await;
+    assert!(!format!("{error:?}").contains("user:pass"));
+    let FineTuningDispatchError::Provider {
+        status: 403, wire, ..
+    } = error
+    else {
+        panic!("a relative redirect must reach the provider");
+    };
+    assert_eq!(
+        wire.url,
+        format!("http://{}/errors/provider", upstream.address)
+    );
+    assert_eq!(wire.method, "GET");
+    let requests = upstream.finish().unwrap();
+    let [first, last] = requests.as_slice() else {
+        panic!("expected one redirect");
+    };
+    let basic = Some("Basic dXNlcjpwYXNz");
+    assert_eq!(request_header(first, "authorization"), basic);
+    assert_eq!(request_header(last, "authorization"), basic);
+    assert_eq!(last.line, "GET /errors/provider HTTP/1.1");
 }

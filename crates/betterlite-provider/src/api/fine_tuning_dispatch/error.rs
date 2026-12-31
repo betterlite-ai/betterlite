@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::vertex_credential_sources::credential_source::CredentialDecodeError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::url_policy::error::UrlPolicyError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::error::FineTuneError;
 use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
@@ -41,6 +42,8 @@ pub enum FineTuningDispatchError {
         #[source]
         source: FineTuneError,
     },
+    #[error(transparent)]
+    Base(#[from] UrlPolicyError),
     #[error("the provider request URL is not valid: {source}")]
     Url {
         #[source]

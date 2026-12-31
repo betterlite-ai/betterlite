@@ -172,7 +172,9 @@ pub fn dispatch_view(error: &FineTuningDispatchError) -> FailureView {
         FineTuningDispatchError::MissingAzureKey => plain(EXCEPTION, AZURE_KEY_MESSAGE.to_owned()),
         FineTuningDispatchError::Transport { .. } => plain("APIConnectionError", error.to_string()),
         FineTuningDispatchError::Decode { .. } => plain(RESPONSE_VALIDATION, error.to_string()),
-        FineTuningDispatchError::JobId(_) => FailureView::ValueError(error.to_string()),
+        FineTuningDispatchError::JobId(_) | FineTuningDispatchError::Base(_) => {
+            FailureView::ValueError(error.to_string())
+        }
         FineTuningDispatchError::Body { .. }
         | FineTuningDispatchError::Encode { .. }
         | FineTuningDispatchError::Url { .. }
