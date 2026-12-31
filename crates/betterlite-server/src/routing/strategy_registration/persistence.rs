@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use super::{AdaptiveObservations, LiveStrategies};
 use crate::app::spend::cli_writer_store;
 use crate::routing::adaptive_persistence::PostgresAdaptiveStore;
+use crate::routing::automatic_router_pipeline::feedback;
 use crate::state::ServerState;
 use crate::state::adaptive_persistence::Installed;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
@@ -31,6 +32,7 @@ enum Work {
 #[derive(Default)]
 pub(super) struct Persistence {
     work: Mutex<Work>,
+    logger: OnceLock<()>,
     pub(super) entries: Mutex<BTreeMap<StrategyKey, Binding>>,
 }
 
@@ -204,6 +206,9 @@ impl LiveStrategies {
         } else {
             None
         };
+        self.persistence
+            .logger
+            .get_or_init(|| feedback::register(state));
         let binding = Binding {
             instance: Arc::downgrade(strategy),
             feedback: AdaptiveFeedback::new(key.model_name.clone())

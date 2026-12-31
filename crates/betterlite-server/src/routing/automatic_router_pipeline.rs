@@ -2,6 +2,7 @@ pub mod cache_host;
 mod complexity;
 mod compression;
 pub mod error;
+pub(super) mod feedback;
 mod messages;
 pub(super) mod resources;
 

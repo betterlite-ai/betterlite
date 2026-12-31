@@ -239,6 +239,27 @@ async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
     start_with_classifier(&state, Arc::<Judge>::clone(&judge), None)
         .await
         .unwrap();
+    let input = agent_task(current);
+    let answer = route(
+        &state,
+        Surface::Responses,
+        None,
+        Some(&input),
+        &Health(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.model, "fast");
+    let Json::List(items) = input else {
+        panic!("missing items")
+    };
+    assert_eq!(
+        *judge.0.lock().unwrap(),
+        [current.then(|| items[0].clone())]
+    );
+}
+
+fn agent_task(current: bool) -> Json {
     let encrypted: Json = serde_json::from_str(
         r#"{"type":"agent_message","content":[
         {"type":"input_text","text":"Investigate this issue."},
@@ -246,23 +267,13 @@ async fn only_current_encrypted_task_goes_native(#[case] current: bool) {
     ]}"#,
     )
     .unwrap();
-    let mut items = vec![encrypted.clone()];
+    let mut items = vec![encrypted];
     if !current {
         items.push(
             serde_json::from_str(r#"{"role":"user","content":"Explain the answer."}"#).unwrap(),
         );
     }
-    let input = Json::List(items);
-    let reply = route(
-        &state,
-        Surface::Responses,
-        None,
-        Some(&input),
-        &Health(false),
-    );
-    let answer = reply.await.unwrap();
-    assert_eq!(answer.model, "fast");
-    assert_eq!(*judge.0.lock().unwrap(), [current.then_some(encrypted)]);
+    Json::List(items)
 }
 
 #[tokio::test]
@@ -307,4 +318,129 @@ async fn keyword_indexes_follow_tagged_instances() {
     let refreshed = &replacement.complexity.entries["smart"];
     assert!(Arc::ptr_eq(&sibling, &slot(live, &refreshed[0].strategy)));
     assert!(!Arc::ptr_eq(&first, &slot(live, &refreshed[1].strategy)));
+}
+
+async fn routed_adaptive_event(state: &Arc<ServerState>) -> Arc<LoggerEvent> {
+    let router = state.shared.router.get().unwrap();
+    let service = ServerHook {
+        state,
+        router: &router,
+        caller: None,
+        eligibility: &Health(false),
+        surface: Surface::Chat,
+        compaction: None,
+        model_hop_armed: false,
+        deadline: Instant::now() + Duration::from_secs(2),
+    };
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"How do I build a bicycle?"}]"#).unwrap();
+    let mut request = Request::default();
+    request.tags.push("blue".to_owned());
+    let mut kwargs = JsonMap::new();
+    let call = HookCall {
+        model: "smart",
+        messages: Some(&messages),
+        request: &request,
+        request_kwargs: &mut kwargs,
+        input: None,
+        specific_deployment: false,
+    };
+    let selected = service
+        .hook(call, None, &mut StdRng::seed_from_u64(42))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.model, "fast");
+    let Json::Object(metadata) = kwargs.shift_remove("metadata").unwrap() else {
+        panic!("no routing stamp")
+    };
+    final_event(&messages, metadata)
+}
+
+fn final_event(messages: &[Message], metadata: JsonMap) -> Arc<LoggerEvent> {
+    use crate::routing::prompt_affinity::tests::{event, payload};
+    use betterlite_core::api::response_id_traversal::response_id::transcode;
+    let mut log = payload();
+    log.session_id = "session-blue".to_owned();
+    log.messages = Some(transcode(messages).unwrap());
+    log.response = Some(
+        serde_json::from_str(
+            r#"{"choices":[{"message":{"content":"Start with the wheels and the frame."}}]}"#,
+        )
+        .unwrap(),
+    );
+    let mut final_call = event(log);
+    Arc::make_mut(&mut final_call).litellm_metadata = Arc::new(metadata);
+    final_call
+}
+
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::phases::CallbackPhase;
+
+async fn notify_final(state: &Arc<ServerState>, phase: CallbackPhase) {
+    let event = routed_adaptive_event(state).await;
+    let loggers = state.shared.callbacks.read().unwrap().loggers(phase);
+    let hooks: Vec<_> = loggers
+        .iter()
+        .filter(|logger| logger.callback_name() == "AdaptiveRouterPostCallHook")
+        .collect();
+    let [hook] = hooks.as_slice() else {
+        panic!("expected exactly one adaptive callback")
+    };
+    match phase {
+        CallbackPhase::Success => hook.async_log_success_event(event).await.unwrap(),
+        CallbackPhase::Failure => hook.async_log_failure_event(event).await.unwrap(),
+        CallbackPhase::Input | CallbackPhase::Stream | CallbackPhase::Service => {
+            panic!("a final event is required")
+        }
+    }
+}
+
+#[rstest]
+#[case::success(CallbackPhase::Success)]
+#[case::failure(CallbackPhase::Failure)]
+#[tokio::test]
+async fn registered_final_calls_update_only_the_selected_router(#[case] phase: CallbackPhase) {
+    use crate::app::admin::models::mount_models;
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::Request as HttpRequest,
+    };
+    use betterlite_openapi::docs_settings::DocsUrls;
+    use betterlite_server_base::auth_context::testing::master_caller;
+    use betterlite_server_ops::root_routes::ADAPTIVE_ROUTER_STATE_PATH;
+    use tower::ServiceExt as _;
+
+    let state = state_for(&empty_config());
+    let entries = serde_json::from_str(r#"[
+      {"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini"}},
+      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["red"],"adaptive_router_config":{"available_models":["fast"]}}},
+      {"model_name":"smart","litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],"adaptive_router_config":{"available_models":["fast"]}}}
+    ]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    start(&state).await.unwrap();
+    notify_final(&state, phase).await;
+    notify_final(&state, CallbackPhase::Success).await;
+    let mut request = HttpRequest::builder()
+        .uri(ADAPTIVE_ROUTER_STATE_PATH)
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(master_caller());
+    let app = mount_models(Router::new(), &state, &DocsUrls::default());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let reply: super::RoutersReply = serde_json::from_slice(&body).unwrap();
+    let [red, blue] = reply.routers.as_slice() else {
+        panic!("missing tagged routers")
+    };
+    assert_eq!(red.feedback_contexts_live, 0);
+    assert_eq!(blue.feedback_contexts_live, 1);
+    assert_eq!(blue.response_signal_updates_total, 1);
 }
