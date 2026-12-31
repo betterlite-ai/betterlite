@@ -745,7 +745,7 @@ async fn stream_logging_follows_hooks() {
 #[case::chat_failure(CallType::Acompletion, Status::BAD_REQUEST)]
 #[tokio::test]
 async fn messages_skills_followup(#[case] kind: CallType, #[case] status: Status) {
-    let test = fixture(status).await;
+    let test = fixture(status, false).await;
     let deployment = SkillsDeployment {
         hook: test.state.shared.proxy_logging.skills_hook().unwrap(),
     };
