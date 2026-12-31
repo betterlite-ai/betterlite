@@ -107,7 +107,7 @@ impl RouteServices for RouterServices {
 
     // a router without the strategy's selector has no state to read, so its arm picks as a cold router does
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
-        self.strategies.as_ref()?.least_busy.clone()
+        self.in_flight.as_ref().map(Arc::clone)
     }
 
     fn latency(&self) -> Option<&LatencyObservations> {

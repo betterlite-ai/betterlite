@@ -9,7 +9,6 @@ use betterlite_router::cost_routing::service::CostRouter;
 use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::latency_observations::LatencyObservations;
-use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::router_observations::logged::deployment_usage;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
@@ -23,7 +22,6 @@ use betterlite_router_ports::router_caches::RouterCaches;
 
 use super::rpm::Clock;
 use crate::routing::latency_observations::latency_settings;
-use crate::routing::least_busy;
 use crate::routing::routing_value_store::wall_clock;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::routing::usage_v2_accounting::resolve;
@@ -32,13 +30,14 @@ mod tests;
 
 // The selectors routing_strategy_init and _init_routing_groups build: one per strategy kind, since every selector keys Router.cache by model group
 pub struct StrategyState {
-    pub least_busy: Option<Arc<LeastBusy>>,
+    // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
+    pub least_busy: bool,
     pub latency: Option<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
     pub usage: bool,
     pub usage_v2: Option<Arc<UsageV2Accounting<RoutingStateStore>>>,
     pub cost: Option<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
-    // a routing group's selector is built with register_callbacks=False, so only the router's own v2 strategy checks before a call
+    // _replace_routing_groups registers a group's selector in litellm.callbacks too, and the class-name dedup keeps one v2 check
     pub pre_call: Option<Arc<UsageV2PreCall>>,
 }
 
@@ -56,20 +55,14 @@ impl StrategyState {
         let usage_v2 = kinds
             .contains(&RoutingStrategy::UsageBasedRoutingV2)
             .then(|| usage_v2_accounting(config, caches, remote));
-        let pre_call = usage_v2
-            .as_ref()
-            .filter(|_accounting| configured == RoutingStrategy::UsageBasedRoutingV2)
-            .map(|accounting| {
-                Arc::new(UsageV2PreCall {
-                    accounting: Arc::clone(accounting),
-                    clock: Arc::clone(&clock),
-                })
-            });
+        let pre_call = usage_v2.as_ref().map(|accounting| {
+            Arc::new(UsageV2PreCall {
+                accounting: Arc::clone(accounting),
+                clock: Arc::clone(&clock),
+            })
+        });
         Self {
-            least_busy: kinds
-                .contains(&RoutingStrategy::LeastBusy)
-                .then(|| least_busy::build(config))
-                .flatten(),
+            least_busy: kinds.contains(&RoutingStrategy::LeastBusy),
             latency: kinds
                 .contains(&RoutingStrategy::LatencyBasedRouting)
                 .then(|| latency_observations(config))
@@ -83,7 +76,7 @@ impl StrategyState {
         }
     }
 
-    // routing_strategy_pre_call_checks: the checks the router's own strategy registered, which run before the optional ones
+    // routing_strategy_pre_call_checks: the checks the registered strategy selectors run, before the optional ones
     #[must_use]
     pub fn pre_call_checks(&self) -> Vec<Arc<dyn DeploymentPreCallCheck>> {
         let mut checks: Vec<Arc<dyn DeploymentPreCallCheck>> = Vec::new();

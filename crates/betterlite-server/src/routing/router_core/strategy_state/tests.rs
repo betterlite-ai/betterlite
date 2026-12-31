@@ -68,7 +68,7 @@ fn state(config: &Config) -> StrategyState {
 // which selector states a config built: least-busy, latency, usage, usage v2 and cost
 fn built(state: &StrategyState) -> [bool; 5] {
     [
-        state.least_busy.is_some(),
+        state.least_busy,
         state.latency.is_some(),
         state.usage,
         state.usage_v2.is_some(),
@@ -157,9 +157,10 @@ async fn the_router_services_read_the_runtimes_one_state() {
     let first = startup_services(&server, &server.config, routing, &cache).unwrap();
     let second = startup_services(&server, &server.config, routing, &cache).unwrap();
     let strategies = &routing.unwrap().strategies;
-    let counted = strategies.least_busy.as_ref().unwrap();
-    assert!(Arc::ptr_eq(&first.least_busy().unwrap(), counted));
-    assert!(Arc::ptr_eq(&second.least_busy().unwrap(), counted));
+    // pass-through selection reads the RoutingState's in-flight store, so a completion's count steers its pick too
+    let counted = server.routing.services().least_busy().unwrap();
+    assert!(Arc::ptr_eq(&first.least_busy().unwrap(), &counted));
+    assert!(Arc::ptr_eq(&second.least_busy().unwrap(), &counted));
     let latency = strategies.latency.as_deref().unwrap();
     assert!(ptr::eq(first.latency().unwrap(), latency));
     let usage = strategies.usage_v2.as_deref().unwrap();
@@ -195,6 +196,8 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
     let cache = Arc::clone(&server.shared.cache);
     let routing = server.token_limits.as_ref();
     let services = startup_services(&server, &server.config, routing, &cache).unwrap();
+    // no strategy kind is least-busy, so the router counts no in-flight calls
+    assert!(services.least_busy().is_none());
     let windows = services.usage().unwrap();
     let mut counts = Counts::new();
     counts.insert("dep-a".to_owned(), 3);
@@ -239,21 +242,27 @@ async fn v2_pre_call_async_check_refuses_a_deployment_at_its_rpm_limit() {
     );
 }
 
+// LiteLLM registers the router's and every group's selector in litellm.callbacks, and its dedup keeps one v2 logger
 #[rstest]
-#[case::simple_shuffle("simple-shuffle", "")]
-#[case::least_busy("least-busy", "")]
-#[case::v2_only_on_a_group("simple-shuffle", "v2")]
-fn v2_pre_call_list_is_empty_without_the_router_strategy(
+#[case::simple_shuffle("simple-shuffle", &[], 0)]
+#[case::least_busy("least-busy", &[], 0)]
+#[case::v2_on_a_group_only("simple-shuffle", &["usage-based-routing-v2"], 1)]
+#[case::v2_on_the_router_and_a_group("usage-based-routing-v2", &["usage-based-routing-v2"], 1)]
+fn v2_pre_call_is_one_check_when_the_router_or_a_group_names_v2(
     #[case] strategy: &str,
-    #[case] group: &str,
+    #[case] group_strategies: &[&str],
+    #[case] expected: usize,
 ) {
-    let settings = if group.is_empty() {
+    let settings = if group_strategies.is_empty() {
         String::new()
     } else {
-        groups(&["usage-based-routing-v2"])
+        groups(group_strategies)
     };
     let strategies = state(&strategy_config(strategy, &settings));
-    assert!(strategies.pre_call_checks().is_empty());
-    assert!(strategies.pre_call.is_none());
-    assert_eq!(strategies.usage_v2.is_some(), !group.is_empty());
+    assert_eq!(strategies.pre_call_checks().len(), expected);
+    assert_eq!(strategies.pre_call.is_some(), expected == 1);
+    if let Some(registered) = &strategies.pre_call {
+        let accounting = strategies.usage_v2.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&registered.accounting, accounting));
+    }
 }

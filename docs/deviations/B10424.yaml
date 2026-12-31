@@ -1,8 +1,8 @@
 task: B10424
 deviations:
-  - what: A routing group whose strategy is least-busy gets the router's in-flight counter service, so every attempt the router makes counts against it, even when the router's own strategy is another one.
-    why: LiteLLM builds a group's selector with register_callbacks=False, so a group-only least-busy selector never counts a call and always reads zeros. The attempt stage counts whenever the router holds the service, and a least-busy group that never sees a count is a strategy no setup can rely on.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1505-L1514
+  - what: A pass-through selection under latency, usage, usage v2 or cost routing still reads cold state. Only least-busy reads the same in-flight counts the completions write.
+    why: The pass-through lookup builds its route services from the server's RoutingState, which holds the one in-flight store and none of the other selectors' state. That lookup is outside this task's scope. LiteLLM asks the same selector the completions use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13523-L13531
   - what: The usage-based-routing-v2 strategy reads its minute counters from the router counters' in-memory tier; the shared Redis values reach that tier through the counters' sync loop instead of a read through on a missing key.
     why: The arm runs inside the synchronous selection step and the counters expose only their local read; the v2 counters start their sync loop with the routing runtime, so a multi-instance router converges on the same counts.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm_v2.py#L494-L496
