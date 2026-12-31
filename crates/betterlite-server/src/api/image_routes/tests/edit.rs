@@ -1,8 +1,11 @@
+use axum::Extension;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 
 use super::*;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn image_edit_form() {
@@ -336,28 +339,49 @@ fn assert_openrouter_headers(headers: &HeaderMap, edit: bool, price: &str) {
     }
 }
 
-#[rstest]
-#[case::generation(false)]
-#[case::edit(true)]
-#[tokio::test]
-async fn unpriced_image_uses_model_rate(#[case] edit: bool) {
-    let headers = [("content-type", "application/json")];
-    let reply = http_reply("200 OK", &headers, HEADER_PRICED);
-    let serving = serve(reply, Duration::ZERO).unwrap();
-    let base = format!("http://{}/api/v1", serving.address);
+fn priced_router(base: &str, params: &str, info: &str) -> Router {
     let config = load(&format!(
         r#"model_list:
   - model_name: other-image
-    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-other}}
-    model_info: {{id: other, output_cost_per_image: 0.53}}
+    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-other, output_cost_per_image: 0.53}}
+    model_info: {{id: other}}
   - model_name: openrouter-image
-    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-upstream}}
-    model_info: {{id: selected, output_cost_per_image: 0.16}}
+    litellm_params: {{model: openrouter/google/gemini-2.5-flash-image, api_base: "{base}", api_key: sk-upstream{params}}}
+    model_info: {{id: selected{info}}}
 general_settings: {{master_key: sk-test}}
 router_settings: {{num_retries: 0}}
 "#
     ));
-    let fixture = Fixture::new(&config, executor(&config));
+    let calls = executor(&config);
+    let services = shared(
+        Arc::clone(&calls.model_cost),
+        calls.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let fixture = Fixture::new(&config, Arc::clone(&calls));
+    let server = ServerState::new(&config, calls, Arc::new(services));
+    fixture.router.layer(Extension(Arc::new(server)))
+}
+
+const IMAGE_RATE: &str = ", output_cost_per_image: 0.16";
+
+#[rstest]
+#[case::generation(false, "", IMAGE_RATE)]
+#[case::edit(true, "", IMAGE_RATE)]
+#[case::generation_params(false, IMAGE_RATE, "")]
+#[case::edit_params(true, IMAGE_RATE, "")]
+#[tokio::test]
+async fn unpriced_image_uses_model_rate(
+    #[case] edit: bool,
+    #[case] params: &str,
+    #[case] info: &str,
+) {
+    let headers = [("content-type", "application/json")];
+    let reply = http_reply("200 OK", &headers, HEADER_PRICED);
+    let serving = serve(reply, Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let router = priced_router(&base, params, info);
     let request = if edit {
         let parts = [
             ("model", None, "openrouter-image"),
@@ -371,7 +395,7 @@ router_settings: {{num_retries: 0}}
             r#"{"model":"openrouter-image","prompt":"paint"}"#,
         )
     };
-    let answered = answer(fixture.router.oneshot(request).await.unwrap()).await;
+    let answered = answer(router.oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 200);
     serving.finish().unwrap();
     assert_eq!(answered.headers["x-litellm-model-id"], "selected");

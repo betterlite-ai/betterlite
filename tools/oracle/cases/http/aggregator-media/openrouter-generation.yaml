@@ -7,6 +7,7 @@ config: |-
         model: openrouter/google/gemini-2.5-flash-image
         api_base: "{{upstream}}/api/v1"
         api_key: oracle-openrouter-key
+        output_cost_per_image: 0.16
       model_info: {id: openrouter-image-id}
     # a base that already ends in /chat/completions is used as it is
     - model_name: openrouter-image-chat-url
@@ -150,4 +151,33 @@ steps:
       body: {model: openrouter-defaults, prompt: a lighthouse, "n": 1}
     upstream: *generation_reply
     capture: [{name: override_count_image, pointer: /body/data/0/b64_json}]
+    compare: *generation_compare
+  - name: generation-uses-deployment-price-without-provider-cost
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image, prompt: an island lighthouse}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-unpriced
+          object: chat.completion
+          created: 1700001000
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: The lighthouse on the island.
+                images:
+                  - {type: image_url, index: 0, image_url: {url: "data:image/png;base64,aXNsYW5k"}}
+          usage:
+            prompt_tokens: 9
+            completion_tokens: 1293
+            total_tokens: 1302
+            completion_tokens_details: {image_tokens: 1290}
+    capture: [{name: deployment_price_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
