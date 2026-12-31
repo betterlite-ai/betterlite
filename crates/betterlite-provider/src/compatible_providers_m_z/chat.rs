@@ -93,14 +93,7 @@ pub(super) fn prepare<'chat>(
     let protected = TextHeaders::current().filter(|text| {
         supplied.is_none() && provider != ProviderId::Maritalk && !text.merged.is_empty()
     });
-    let headers = match (supplied, &protected) {
-        (Some(fields), _) => context_headers(&context, Some(fields)),
-        (None, Some(text)) => TextHeaders::public_values(&text.merged),
-        (None, None) => context_headers(
-            &context,
-            chat.request.supplied_headers().map_err(supplied_error)?,
-        ),
-    };
+    let headers = resolved_headers(&context, supplied, protected.as_deref())?;
     let request = build(&context, headers.clone(), stream, protected.as_deref())?;
     Ok(Prepared {
         messages: &chat.request.messages,
@@ -108,6 +101,25 @@ pub(super) fn prepare<'chat>(
         headers,
         request,
     })
+}
+
+fn resolved_headers(
+    context: &Context<'_>,
+    supplied: Option<Headers>,
+    protected: Option<&TextHeaders>,
+) -> Result<Headers, OperationError> {
+    if let Some(text) = protected {
+        return Ok(TextHeaders::public_values(&text.merged));
+    }
+    let explicit = match supplied {
+        Some(headers) => Some(headers),
+        None => context
+            .chat
+            .request
+            .supplied_headers()
+            .map_err(supplied_error)?,
+    };
+    Ok(context_headers(context, explicit))
 }
 
 fn build(
