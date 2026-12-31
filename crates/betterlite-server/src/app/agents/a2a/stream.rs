@@ -110,7 +110,6 @@ pub(super) fn raised(error: EntryError) -> StreamError {
     match error {
         SendEntryError::Call(call) => StreamError::Agent(Box::new(call)),
         SendEntryError::Bridge(bridge) => {
-            tracing::error!(error = ?bridge, "the A2A completion bridge stream failed");
             let failed = A2AError::Base {
                 message: bridge.to_string(),
                 model: None,

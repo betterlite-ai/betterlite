@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
 use std::str::from_utf8;
 use std::sync::Arc;
 
@@ -12,7 +13,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
+use tempfile::NamedTempFile;
+use tokio::net::TcpListener;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
 use super::{
     MASTER_KEY, PARAMS, RecordingProxyHooks, agent, empty_config, install_hooks_service, json, key,
@@ -191,6 +195,53 @@ async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
     );
     assert!(frames.next().await.is_none());
     assert_eq!(hooks.calls().failures, 1);
+}
+
+#[tokio::test]
+async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_frames() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let secret = "sk-url-credential-7";
+    let state = keyed_state();
+    let configured = format!(
+        r#"{{"agent_id":"bridge","agent_name":"bridged","agent_card_params":{{"name":"bridged","url":"http://{address}/agent?api_key={secret}"}},"litellm_params":{{"custom_llm_provider":"pydantic_ai_agents"}}}}"#
+    );
+    state
+        .shared
+        .agents
+        .registry
+        .register_agent(agent(&configured));
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let guard = set_default(subscriber);
+    let request = Request::post("/a2a/bridge")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(format!(
+            r#"{{"jsonrpc":"2.0","id":"leak-id","method":"message/stream","params":{PARAMS}}}"#
+        )))
+        .unwrap();
+    let response = with_key_auth(routes(&state), &state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    let frames: Vec<_> = response.into_body().into_data_stream().collect().await;
+    drop(guard);
+    let [Ok(frame)] = frames.as_slice() else {
+        panic!("a failed bridge connection answers one frame");
+    };
+    let text = from_utf8(frame).unwrap();
+    let answer = json(text.strip_prefix("data: ").unwrap());
+    assert_eq!(answer["error"]["code"], -32_603_i64);
+    assert!(!text.contains(secret));
+    let logged = read_to_string(log.path()).unwrap();
+    assert!(logged.contains("Exception occurred"));
+    assert!(!logged.contains(secret));
 }
 
 #[rstest]
