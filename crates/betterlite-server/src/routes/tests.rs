@@ -15,11 +15,17 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
-use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
-use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
+use betterlite_db::auth_reconnect::serving::{
+    ReaderRecreate, ReaderRecreateFailure, ServingEngine, ServingReconnect,
+};
+use betterlite_db::database_refresh::handle::{
+    PoolFuture, PoolHandle as _, PoolProvider as _, PoolTransport,
+};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
@@ -141,10 +147,20 @@ impl ServingDatabase {
     // The test may have seeded a different writer from the URL advertised in its proxy settings.
     pub(crate) fn new(config: &Config, pool: Arc<NativePool>, url: &SecretString) -> Self {
         let stores = RoutedStores::writer_only(Arc::new(pool.store()));
+        Self::routed(config, pool, stores, None, url)
+    }
+
+    fn routed(
+        config: &Config,
+        pool: Arc<NativePool>,
+        stores: RoutedStores,
+        reader: Option<Arc<dyn ReaderRecreate>>,
+        url: &SecretString,
+    ) -> Self {
         let engine = ServingEngine {
             pool,
             availability: Arc::clone(&stores.availability),
-            reader: None,
+            reader,
         };
         let reconnect = ServingReconnect::new(
             engine,
@@ -240,6 +256,29 @@ async fn configured_authentication_fixture_does_not_require_a_master_key() {
 }
 
 #[tokio::test]
+async fn replica_pair_reconnect_recreates_the_pools_behind_its_stores() {
+    let pair = ReplicaPair::open().await;
+    pair.degrade();
+    let database = pair.serving(&empty_config());
+    assert!(Arc::ptr_eq(
+        &database.stores.availability,
+        &pair.stores.availability
+    ));
+    assert!(
+        database
+            .reconnect
+            .force_recreate("replica pair", None)
+            .await
+    );
+    assert_eq!(pair.writer_pool.observe().generation, 1);
+    assert_eq!(pair.reader_pool.observe().generation, 1);
+    let flags = &pair.stores.availability;
+    assert!(!flags.reader_unavailable.load(Ordering::SeqCst));
+    drop(database);
+    pair.close().await;
+}
+
+#[tokio::test]
 async fn a_url_alone_does_not_replace_an_in_memory_fixture_with_a_serving_pool() {
     let mut config = empty_config();
     config.sections.database_urls.config_url =
@@ -260,7 +299,27 @@ struct Environment {
 pub(crate) struct ReplicaPair {
     pub(crate) writer: PostgresFixture,
     pub(crate) reader: PostgresFixture,
+    writer_pool: Arc<NativePool>,
+    reader_pool: Arc<NativePool>,
     pub(crate) stores: RoutedStores,
+}
+
+// The lifespan's reader refresh recreates the replica pool after the writer; here that is the pair's own replica pool.
+struct ReplicaRecreate(Arc<NativePool>);
+
+impl ReaderRecreate for ReplicaRecreate {
+    fn recreate(&self) -> PoolFuture<'_, (), ReaderRecreateFailure> {
+        Box::pin(async move {
+            let hold = self.0.acquire_recreate_gate(None).await;
+            let recreated = self.0.recreate_locked(None).await;
+            drop(hold);
+            recreated
+                .map(|_replaced| ())
+                .map_err(|error| ReaderRecreateFailure {
+                    source: Arc::new(error),
+                })
+        })
+    }
 }
 
 async fn catalog_database() -> PostgresFixture {
@@ -330,14 +389,22 @@ impl ReplicaPair {
     pub(crate) async fn open() -> Self {
         let writer = catalog_database().await;
         let reader = catalog_database().await;
+        let writer_pool = NativePoolProvider
+            .build(&writer.options.url, None)
+            .expect("the writer pool builds");
+        let reader_pool = NativePoolProvider
+            .build(&reader.options.url, None)
+            .expect("the replica pool builds");
         let stores = RoutedStores {
-            writer: store_over(&writer),
-            reader: store_over(&reader),
+            writer: Arc::new(writer_pool.store()),
+            reader: Arc::new(reader_pool.store()),
             availability: Arc::new(Availability::default()),
         };
         Self {
             writer,
             reader,
+            writer_pool: Arc::new(writer_pool),
+            reader_pool: Arc::new(reader_pool),
             stores,
         }
     }
@@ -357,15 +424,17 @@ impl ReplicaPair {
         }
     }
 
-    // The pair's own stores, so key auth installs; the reconnect's recreate never reaches their pools.
+    // the pair's stores with a reconnect over the same pools and availability flags
     pub(crate) fn serving(&self, config: &Config) -> ServingDatabase {
-        let url = &self.writer.options.url;
-        let pool = NativePoolProvider
-            .build(url, None)
-            .expect("the writer pool builds");
-        let mut database = ServingDatabase::new(config, Arc::new(pool), url);
-        database.stores = self.stores.clone();
-        database
+        let replica: Arc<dyn ReaderRecreate> =
+            Arc::new(ReplicaRecreate(Arc::clone(&self.reader_pool)));
+        ServingDatabase::routed(
+            config,
+            Arc::clone(&self.writer_pool),
+            self.stores.clone(),
+            Some(replica),
+            &self.writer.options.url,
+        )
     }
 
     // what the replica probe records when the reader stops answering
