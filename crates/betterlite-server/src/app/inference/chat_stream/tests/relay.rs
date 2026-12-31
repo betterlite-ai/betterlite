@@ -1,9 +1,7 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::reply::reply;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
@@ -19,13 +17,12 @@ use tokio_util::task::TaskTracker;
 
 use super::relay_fixture::{
     EARLY, STOP, UPDATE, assert_fallback_details, assert_visible, last_chunk, logged_end,
-    source_for,
+    model_stream, source_for,
 };
 use super::{
     ChunkLog, DONE, FIRST, LAST, WITH_USAGE, booted, config, item_source, priced_items, sse,
 };
-use crate::routes::chat::call_hooks::tests::{exchanged, posted};
-use crate::routes::chat::chat_routes_with_call_id;
+use crate::routes::chat::call_hooks::tests::posted;
 use crate::routes::chat::streaming::items::upstream_items;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::stream_chunks::StreamItem;
@@ -139,35 +136,14 @@ async fn chat_frame_models(
             ),
         ),
     };
-    let body = model_stream(bare, deployment, group, request, tail).await;
-    let (ordinary, rebuilt) = expected;
-    // streaming_handler.py:2196 synthesizes a stop only when the provider supplied none.
-    let stop = if tail.0.is_empty() { rebuilt } else { ordinary };
-    assert_frame_models(&body, ordinary, rebuilt, stop);
-}
-
-async fn model_stream(
-    bare: bool,
-    deployment: &str,
-    group: &str,
-    request: Request<Body>,
-    (stop, end): (&str, &str),
-) -> String {
+    let (stop, end) = tail;
     let frames = format!("{FIRST}{EARLY}{stop}{end}").replace(MINI, "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let yaml = config(&upstream.address.to_string(), "")
-        .replace("model_name: chat", &format!("model_name: {group}"))
-        .replace(OPENAI, deployment);
-    let (app, state) = booted(&yaml).await;
-    let router = if bare {
-        chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap()
-    } else {
-        app
-    };
-    let response = exchanged(router, request, upstream).await;
-    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    response.body
+    let body = model_stream(bare, deployment, group, request, answer).await;
+    let (ordinary, rebuilt) = expected;
+    // streaming_handler.py:2196 synthesizes a stop only when the provider supplied none.
+    let expected_stop = if stop.is_empty() { rebuilt } else { ordinary };
+    assert_frame_models(&body, ordinary, rebuilt, expected_stop);
 }
 
 fn assert_frame_models(body: &str, original: &str, rebuilt: &str, stop: &str) {

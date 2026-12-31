@@ -742,6 +742,8 @@ fn configured_body_limit_counts_successive_events() {
 #[rstest]
 #[case::openai(Provider::OpenAi { model: "gpt-3.5-turbo".to_owned() }, "gpt-3.5-turbo")]
 #[case::azure(Provider::Unsupported { model: "azure/production".to_owned() }, "up")]
+#[case::invoke(Provider::Unsupported { model: "bedrock/invoke/amazon.titan-text-lite-v1".to_owned() }, "amazon.titan-text-lite-v1")]
+#[case::chat_completions(Provider::Unsupported { model: "bedrock/chat_completions/test".to_owned() }, "test")]
 fn private_usage_keeps_the_assembly_model(#[case] provider: Provider, #[case] expected: &str) {
     let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, Some(provider));
     let report = event("[]", r#"{"cost":0.01}"#);

@@ -37,10 +37,11 @@ use crate::app::inference::chat_stream::{
         DONE, WITH_USAGE, booted, config,
         relay_fixture::{
             EARLY, STOP, UPDATE, assert_fallback_details, assert_visible, last_chunk, logged_end,
-            source_for,
+            model_stream, source_for,
         },
     },
 };
+use crate::routes::chat::call_hooks::tests::posted;
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
@@ -640,8 +641,15 @@ async fn priced_annotation_reaches_the_client() {
 }
 
 // A Converse message, its stop and then metadata with both guardrail trace and usage.
+#[rstest]
+#[case::alias("gateway-model", "gateway-model")]
+#[case::model_router("model-router", "anthropic.claude-3-sonnet-20240229-v1:0")]
 #[tokio::test]
-async fn converse_trace_follows_stop_before_usage() {
+async fn converse_trace_follows_stop_before_usage(
+    #[case] group: &str,
+    #[case] model: &str,
+    #[values(false, true)] bare: bool,
+) {
     let events = STANDARD.decode("AAAAdgAAAFKW1freCzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsicm9sZSI6ImFzc2lzdGFudCJ9bzw4ZAAAAJUAAABXicuzXgs6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja0RlbHRhDTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjAsImRlbHRhIjp7InRleHQiOiJ5ZXMifX1foPMdAAAAegAAAFHKLEZlCzpldmVudC10eXBlBwALbWVzc2FnZVN0b3ANOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoiZW5kX3R1cm4ifWENQ0YAAADCAAAATmeTCEULOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InVzYWdlIjp7ImlucHV0VG9rZW5zIjozLCJvdXRwdXRUb2tlbnMiOjIsInRvdGFsVG9rZW5zIjo1fSwidHJhY2UiOnsiZ3VhcmRyYWlsIjp7ImFjdGlvbiI6Ik5PTkUifX19OOsDOw==").unwrap();
     let mut response = reply(
         "200 OK",
@@ -650,32 +658,25 @@ async fn converse_trace_follows_stop_before_usage() {
     );
     response.truncate(response.len().saturating_sub(events.len()));
     response.extend(events);
-    let (status, _, text, _) = bedrock_exchange(
-        "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0",
-        GATEWAY_REQUEST,
-        response,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert_converse_trace_order(&text);
+    let deployment = "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0";
+    let request = posted("/v1/chat/completions", &WITH_USAGE.replace("chat", group));
+    let text = model_stream(bare, deployment, group, request, response).await;
+    assert_converse_trace_order(&text, model);
 }
 
-fn assert_converse_trace_order(text: &str) {
+fn assert_converse_trace_order(text: &str, model: &str) {
     let frames: Vec<_> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: ").filter(|body| *body != "[DONE]"))
         .map(|body| {
             let frame: JsonObject = serde_json::from_str(body).unwrap();
+            assert_eq!(frame["model"], Json::Text(model.to_owned()));
             serde_json::to_value(frame).unwrap()
         })
         .collect();
     let stop = frames
         .iter()
-        .position(|frame| {
-            frame
-                .pointer("/choices/0/finish_reason")
-                .is_some_and(|reason| reason == "stop")
-        })
+        .position(|frame| frame["choices"][0]["finish_reason"] == "stop")
         .unwrap();
     let trace = &frames[stop.saturating_add(1)];
     assert_eq!(trace.pointer("/trace/guardrail/action").unwrap(), "NONE");
@@ -897,10 +898,8 @@ fn function_events() -> Vec<u8> {
     let name = r#""function_call":{"name":"weather"}"#;
     let open = r#""function_call":{"arguments":"{"}"#;
     let close = r#""function_call":{"arguments":"}"}"#;
-    let deltas = [name, open, close].map(delta_event);
-    [deltas.concat(), STOP.to_owned(), DONE.to_owned()]
-        .concat()
-        .into_bytes()
+    let deltas = [name, open, close].map(delta_event).concat();
+    format!("{deltas}{STOP}{DONE}").into_bytes()
 }
 
 #[rstest]
@@ -926,17 +925,20 @@ async fn name_only_function_delta_joins_arguments_on_both_routes(#[case] priced:
         .unwrap();
     assert_eq!(frames.len(), 6);
     let initial: JsonObject = serde_json::from_slice(&frames[0][6..]).unwrap();
-    assert_eq!(&initial, &last_chunk(&items[..1]).body);
-    let path = "/choices/0/delta/function_call/arguments";
-    let first = serde_json::to_value(initial).unwrap();
-    assert_eq!(first.pointer(path).unwrap(), "");
+    let bare = serde_json::to_value(initial).unwrap();
+    let input = serde_json::to_value(&last_chunk(&items[..1]).body).unwrap();
+    assert_eq!(input["model"], "gpt-4o-mini");
+    assert_eq!(bare["model"], "chat");
+    let path = "/choices/0/delta/function_call";
+    let call = bare.pointer(path).unwrap();
+    assert_eq!(input.pointer(path).unwrap(), call);
+    assert_eq!(call["name"], "weather");
+    assert_eq!(call["arguments"], "");
     let estimated: Closing = serde_json::from_slice(&frames[4][6..]).unwrap();
     let usage = serde_json::to_value(&last_chunk(&items).body).unwrap();
-    assert!(estimated.usage.completion_tokens > 1);
-    assert_eq!(
-        usage.pointer("/usage/completion_tokens").unwrap(),
-        estimated.usage.completion_tokens
-    );
+    let count = estimated.usage.completion_tokens;
+    assert!(count > 1);
+    assert_eq!(usage.pointer("/usage/completion_tokens").unwrap(), count);
     let locked = state.lock().unwrap();
     let response =
         serde_json::to_value(&locked.parked.assembled.as_ref().unwrap().response).unwrap();

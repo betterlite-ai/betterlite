@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
@@ -15,10 +18,12 @@ use futures_util::{StreamExt as _, stream};
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
-use super::logging_state;
+use super::{booted, config, logging_state};
 use crate::app::inference::chat_stream::{
     end_of_stream::StreamEnd, logged_request, logging::ChatRequestLogging, snapshot::ChunkLog,
 };
+use crate::routes::chat::call_hooks::tests::exchanged;
+use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::streaming::items::UpstreamItems;
 use crate::state::ServerState;
 use crate::stream_chunks::{StreamChunk, StreamItem};
@@ -53,6 +58,33 @@ impl StreamLogging for Calculator {
     fn response_cost(&self, _: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
         Ok(Some(Decimal::ONE))
     }
+}
+
+pub(crate) async fn model_stream(
+    bare: bool,
+    deployment: &str,
+    group: &str,
+    request: Request<Body>,
+    answer: Vec<u8>,
+) -> String {
+    let extra = if deployment.starts_with("bedrock/") {
+        "      aws_region_name: us-east-1\n"
+    } else {
+        ""
+    };
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let yaml = config(&upstream.address.to_string(), extra)
+        .replace("model_name: chat", &format!("model_name: {group}"))
+        .replace("openai/gpt-4o-mini", deployment);
+    let (app, state) = booted(&yaml).await;
+    let router = if bare {
+        chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap()
+    } else {
+        app
+    };
+    let response = exchanged(router, request, upstream).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    response.body
 }
 
 pub(crate) fn assert_visible(events: &[String], cost: Option<&str>) {

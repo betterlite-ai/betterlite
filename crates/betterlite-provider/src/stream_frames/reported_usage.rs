@@ -1,5 +1,6 @@
 use std::mem;
 
+use betterlite_context::bedrock_model::strip_bedrock_routing_prefix;
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
 use betterlite_openai::chat::deployment::Provider;
@@ -39,7 +40,7 @@ pub enum ClosingError {
 type ClosingFrames = Result<Vec<JsonObject>, ClosingError>;
 
 pub struct Accumulator {
-    provider: Option<Provider>,
+    wrapper: Option<(String, bool)>,
     chunks: Option<Vec<StreamRecord>>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
@@ -59,19 +60,23 @@ impl Default for Accumulator {
 
 impl Accumulator {
     #[must_use]
-    pub fn new<M>(
+    pub fn new<M: Serialize>(
         include_usage: bool,
         messages: &M,
         header: Option<Decimal>,
         limit: usize,
         provider: Option<Provider>,
-    ) -> Self
-    where
-        M: Serialize,
-    {
+    ) -> Self {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
-            provider,
+            wrapper: provider.map(|source| match source {
+                Provider::OpenAi { model } => (model, false),
+                Provider::Unsupported { model } => match model.split_once('/') {
+                    Some(("bedrock", _)) => (strip_bedrock_routing_prefix(&model), false),
+                    Some((slug, name)) => (name.to_owned(), matches!(slug, "azure" | "azure_ai")),
+                    None => (model, false),
+                },
+            }),
             messages: decoded.ok(),
             chunks: include_usage.then(Vec::new),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
@@ -86,14 +91,8 @@ impl Accumulator {
     // Azure changes the live model on provider chunks, but the wrapper caches its initial name.
     #[must_use]
     pub fn frame_model(&self, rebuilt: bool) -> Option<&str> {
-        match self.provider.as_ref()? {
-            Provider::OpenAi { model } => Some(model),
-            Provider::Unsupported { model } => match model.split_once('/') {
-                Some(("azure" | "azure_ai", _)) if !rebuilt => None,
-                Some((_, name)) => Some(name),
-                None => Some(model),
-            },
-        }
+        let (model, azure) = self.wrapper.as_ref()?;
+        (rebuilt || !azure).then_some(model)
     }
 
     pub fn push(
