@@ -12,17 +12,17 @@ use super::{MASTER, config, names, point_config, state_for, write_error, writer_
 use crate::app::agents::api::group_writer::{GroupWriteError, checked_yaml};
 use crate::app::agents::api::public_groups::PublicAgentGroups;
 
+// serde_saphyr writes a long string as a block scalar, so measure the overhead at the limit's length.
 fn padded(extra: usize) -> ConfigMap {
+    let limit = usize::try_from(MAX_CONFIG_BYTES).unwrap();
     let mut values = ConfigMap::new();
-    values.insert("padding".to_owned(), JsonValue::String("x".to_owned()));
-    let size = serde_saphyr::to_string(&values).unwrap().len();
-    let fill = usize::try_from(MAX_CONFIG_BYTES)
-        .unwrap()
-        .checked_sub(size)
+    values.insert("padding".to_owned(), JsonValue::String("x".repeat(limit)));
+    let written = serde_saphyr::to_string(&values).unwrap().len();
+    let fill = limit
+        .checked_sub(written.checked_sub(limit).unwrap())
         .and_then(|room| room.checked_add(extra))
         .unwrap();
-    let padding = format!("x{}", "x".repeat(fill));
-    values.insert("padding".to_owned(), JsonValue::String(padding));
+    values.insert("padding".to_owned(), JsonValue::String("x".repeat(fill)));
     values
 }
 
