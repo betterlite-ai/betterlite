@@ -7,8 +7,8 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use crate::deployment_sync::ports::DeploymentRouter as _;
 
 use super::{
-    apply_ok, assert_groups_error, build, deployment, groups_ok, json, lar1_error, latency_error,
-    router, strategy_args_ok, strategy_ok, target_error, update, usage_error,
+    assert_groups_error, build, deployment, groups_ok, json, lar1_error, latency_error, router,
+    strategy_args_refused, strategy_ok, target_error, update, usage_error,
 };
 
 #[test]
@@ -100,18 +100,11 @@ fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
 }
 
 #[test]
-fn routing_strategy_accepts_every_known_strategy_and_null() {
+fn routing_strategy_accepts_simple_shuffle_and_null() {
     let (_handle, port) = router();
     port.build(build(Vec::new()));
 
     strategy_ok(&port, r#""simple-shuffle""#);
-    strategy_ok(&port, r#""lar1""#);
-    strategy_ok(&port, r#""least-busy""#);
-    strategy_ok(&port, r#""latency-based-routing""#);
-    strategy_ok(&port, r#""cost-based-routing""#);
-    strategy_ok(&port, r#""usage-based-routing-v2""#);
-    strategy_ok(&port, r#""usage-based-routing""#);
-    strategy_ok(&port, r#""provider-budget-routing""#);
     strategy_ok(&port, "null");
 }
 
@@ -138,26 +131,16 @@ fn routing_strategy_rejects_unknown_and_non_string_values() {
 }
 
 #[test]
-fn usage_strategy_accepts_ttl_forms() {
+fn usage_strategy_ttl_forms_reach_the_accept_rule() {
     let (_handle, port) = router();
     port.build(build(Vec::new()));
 
-    strategy_args_ok(&port, "usage-based-routing", "null");
-    let runtime = apply_ok(
-        &port,
-        &[
-            ("routing_strategy", r#""usage-based-routing-v2""#),
-            ("routing_strategy_args", "{}"),
-        ],
-    );
-    assert_eq!(
-        runtime.values.get("routing_strategy"),
-        Some(&json(r#""usage-based-routing-v2""#))
-    );
-    strategy_args_ok(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
-    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
-    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": -5}"#);
-    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": null}"#);
+    strategy_args_refused(&port, "usage-based-routing", "null");
+    strategy_args_refused(&port, "usage-based-routing-v2", "{}");
+    strategy_args_refused(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
+    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
+    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": -5}"#);
+    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": null}"#);
 }
 
 #[test]
@@ -211,23 +194,23 @@ fn usage_strategy_rejects_non_object_arguments() {
 }
 
 #[test]
-fn latency_strategy_accepts_defaults_and_valid_arguments() {
+fn latency_strategy_defaults_and_valid_arguments_reach_the_accept_rule() {
     let (_handle, port) = router();
     port.build(build(Vec::new()));
 
-    strategy_args_ok(&port, "latency-based-routing", "null");
-    strategy_args_ok(&port, "latency-based-routing", "{}");
-    strategy_args_ok(
+    strategy_args_refused(&port, "latency-based-routing", "null");
+    strategy_args_refused(&port, "latency-based-routing", "{}");
+    strategy_args_refused(
         &port,
         "latency-based-routing",
         r#"{"ttl": 1.5, "lowest_latency_buffer": 0.1, "max_latency_list_size": 5, "ttft_percentile": 0.5}"#,
     );
-    strategy_args_ok(
+    strategy_args_refused(
         &port,
         "latency-based-routing",
         r#"{"ttl": null, "lowest_latency_buffer": null, "max_latency_list_size": null, "ttft_percentile": null}"#,
     );
-    strategy_args_ok(&port, "latency-based-routing", r#"{"ttft_percentile": 1}"#);
+    strategy_args_refused(&port, "latency-based-routing", r#"{"ttft_percentile": 1}"#);
 }
 
 #[test]
@@ -312,26 +295,25 @@ fn latency_strategy_rejects_non_object_arguments() {
 }
 
 #[test]
-fn lar1_accepts_defaults_and_ordered_thresholds() {
+fn lar1_defaults_and_ordered_thresholds_reach_the_accept_rule() {
     let (_handle, port) = router();
     port.build(build(Vec::new()));
 
-    apply_ok(&port, &[("routing_strategy", r#""lar1""#)]);
-    strategy_args_ok(&port, "lar1", "null");
-    strategy_args_ok(
+    strategy_args_refused(&port, "lar1", "null");
+    strategy_args_refused(
         &port,
         "lar1",
         r#"{"confidence_threshold_low": 0.1, "confidence_threshold_medium": 0.2, "confidence_threshold_high": 0.3}"#,
     );
-    strategy_args_ok(&port, "lar1", r#"{"confidence_threshold_high": 0.9}"#);
+    strategy_args_refused(&port, "lar1", r#"{"confidence_threshold_high": 0.9}"#);
 }
 
 #[test]
-fn lar1_ignores_non_number_thresholds_as_defaults() {
+fn lar1_non_number_thresholds_reach_the_accept_rule_as_defaults() {
     let (_handle, port) = router();
     port.build(build(Vec::new()));
 
-    strategy_args_ok(
+    strategy_args_refused(
         &port,
         "lar1",
         r#"{"confidence_threshold_low": "bad", "confidence_threshold_medium": null, "confidence_threshold_high": true}"#,

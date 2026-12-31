@@ -2,12 +2,16 @@ use std::collections::BTreeMap;
 use std::iter::once;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::deployment_affinity::CheckNames;
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::fallback_plans::one_group_entries;
 use betterlite_config::sections::retry_policy::{RawPolicy, group_policies};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::sections::{Section, deployment_catalog, tag_routing, weighted_failover};
+use betterlite_config::sections::{
+    Section, deployment_catalog, latency_observations, tag_routing, usage_routing,
+    usage_v2_accounting, weighted_failover,
+};
 use indexmap::IndexMap;
 
 use crate::cooldown_decisions::failure::Seconds;
@@ -17,6 +21,10 @@ use crate::router_runtime_settings::error::{AppliedValueError, RouterSettingsErr
 use crate::routing_timeouts::plan::RouterTimeouts;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use crate::static_eligibility::optional::OptionalPreCallCheck;
+use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
+use crate::strategy_dispatch::strategy::RoutingStrategy;
+
+const ROUTING_STRATEGY: &str = "routing_strategy";
 
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,6 +44,15 @@ pub struct AppliedSettings {
     pub context_window_fallbacks: Option<Vec<FallbackChainEntry>>,
     // set_optional_pre_call_checks reads no Router attribute, so the running router reconciles its checks from this list
     pub optional_pre_call_checks: Option<Vec<OptionalPreCallCheck>>,
+    // update_settings re-inits the selectors from the stored strategy and its arguments
+    pub strategy: Option<AppliedStrategy>,
+}
+
+// the inputs routing_strategy_init builds a selector from; None arguments take the strategy's defaults
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedStrategy {
+    pub strategy: RoutingStrategy,
+    pub args: Option<SelectorArgs>,
 }
 
 // The applied values of the router a reader serves, taken again on every decision
@@ -55,6 +72,7 @@ impl AppliedSettings {
                     message: error.to_string(),
                 })?;
         }
+        applied.strategy = applied_strategy(values)?;
         Ok(applied)
     }
 
@@ -82,19 +100,19 @@ impl AppliedSettings {
             }
             "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
             "model_group_alias" => {
-                let aliases = section::<deployment_catalog::Raw>(key, value)?;
+                let aliases = section::<deployment_catalog::Raw>(&[(key, value)])?;
                 self.model_group_alias = Some(aliases.model_group_alias);
             }
             "enable_weighted_failover" => {
-                let failover = section::<weighted_failover::Raw>(key, value)?;
+                let failover = section::<weighted_failover::Raw>(&[(key, value)])?;
                 self.enable_weighted_failover = Some(failover.enabled);
             }
             "enable_tag_filtering" => {
-                let parsed = section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
+                let parsed = section::<tag_routing::Raw>(&[(key, value)])?.enable_tag_filtering;
                 self.enable_tag_filtering = Some(parsed.unwrap_or(false));
             }
             "tag_routing_prefix" => {
-                let parsed = section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
+                let parsed = section::<tag_routing::Raw>(&[(key, value)])?.tag_routing_prefix;
                 self.tag_routing_prefix = Some(parsed.unwrap_or_default());
             }
             _ => {}
@@ -199,13 +217,82 @@ fn pre_call_checks(
         .map(OptionalPreCallCheck::listed))
 }
 
-// A single saved value takes the same typed path as its entry under router_settings at startup.
-fn section<S>(key: &str, value: &JsonValue) -> Result<S::Settings, AppliedValueError>
+// Saved values take the same typed path as their entries under router_settings at startup.
+fn section<S>(entries: &[(&str, &JsonValue)]) -> Result<S::Settings, AppliedValueError>
 where
     S: Section,
 {
-    let entry = JsonValue::from_iter(once((key, value.clone())));
+    let entry = JsonValue::from_iter(entries.iter().map(|&(key, value)| (key, value.clone())));
     let root = JsonValue::from_iter(once(("router_settings", entry)));
     let raw = serde_json::from_value::<S>(root)?;
     Ok(raw.convert(&BTreeMap::<String, String>::new())?)
+}
+
+// read from the stored values alone, so a router the sync rebuilds gets the same strategy on the next publish
+fn applied_strategy(
+    values: &BTreeMap<String, JsonValue>,
+) -> Result<Option<AppliedStrategy>, RouterSettingsError> {
+    let failed = |message: String| RouterSettingsError::Target {
+        name: ROUTING_STRATEGY.to_owned(),
+        message,
+    };
+    let (stored, name) = match values.get(ROUTING_STRATEGY) {
+        None | Some(JsonValue::Null) => return Ok(None),
+        Some(text @ JsonValue::String(given)) => (text, given),
+        Some(other) => return Err(failed(format!("{other} is not a routing strategy name"))),
+    };
+    let strategy = RoutingStrategy::parse(name).map_err(|error| failed(error.to_string()))?;
+    let null = JsonValue::Null;
+    let stored_args = values.get("routing_strategy_args").unwrap_or(&null);
+    let entries = [
+        (ROUTING_STRATEGY, stored),
+        ("routing_strategy_args", stored_args),
+    ];
+    let args = selector_args(strategy, &entries).map_err(|error| failed(error.to_string()))?;
+    Ok(Some(AppliedStrategy { strategy, args }))
+}
+
+// the RoutingArgs each selector reads, parsed the way the config sections parse them at startup
+fn selector_args(
+    strategy: RoutingStrategy,
+    entries: &[(&str, &JsonValue)],
+) -> Result<Option<SelectorArgs>, AppliedValueError> {
+    match strategy {
+        RoutingStrategy::UsageBasedRouting => {
+            let ttl = section::<usage_routing::Raw>(entries)?.ttl_seconds;
+            Ok(ttl.map(|ttl_seconds| SelectorArgs::Usage(UsageArgs { ttl_seconds })))
+        }
+        RoutingStrategy::UsageBasedRoutingV2 => {
+            let ttl = section::<usage_v2_accounting::Raw>(entries)?.ttl.as_secs();
+            // a window past i64::MAX seconds never ends either way
+            let ttl_seconds = i64::try_from(ttl).unwrap_or(i64::MAX);
+            Ok(Some(SelectorArgs::Usage(UsageArgs { ttl_seconds })))
+        }
+        RoutingStrategy::LatencyBasedRouting => latency_args(entries).map(Some),
+        RoutingStrategy::SimpleShuffle
+        | RoutingStrategy::Lar1
+        | RoutingStrategy::LeastBusy
+        | RoutingStrategy::CostBasedRouting
+        | RoutingStrategy::ProviderBudgetRouting => Ok(None),
+    }
+}
+
+fn latency_args(entries: &[(&str, &JsonValue)]) -> Result<SelectorArgs, AppliedValueError> {
+    let parsed = section::<latency_observations::Raw>(entries)?;
+    let defaults = LatencyArgs::default();
+    let max_latency_list_size = match parsed.max_latency_list_size {
+        None => defaults.max_latency_list_size,
+        Some(size) => u32::try_from(size).map_err(|_out_of_range| ConfigError::InvalidScalar {
+            path: "router_settings.routing_strategy_args.max_latency_list_size".to_owned(),
+            value: false,
+        })?,
+    };
+    Ok(SelectorArgs::Latency(LatencyArgs {
+        ttl_seconds: parsed.ttl_seconds.unwrap_or(defaults.ttl_seconds),
+        lowest_latency_buffer: parsed
+            .lowest_latency_buffer
+            .unwrap_or(defaults.lowest_latency_buffer),
+        max_latency_list_size,
+        ttft_percentile: parsed.ttft_percentile,
+    }))
 }

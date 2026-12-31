@@ -184,10 +184,10 @@ fn usage_error(port: &HandleRouter, args: &str) -> (String, String) {
 }
 
 #[rustfmt::skip]
-fn strategy_args_ok(port: &HandleRouter, strategy: &str, args: &str) {
+fn strategy_args_refused(port: &HandleRouter, strategy: &str, args: &str) {
     let quoted = serde_json::to_string(strategy).unwrap();
     let entries = [("routing_strategy", quoted.as_str()), ("routing_strategy_args", args)];
-    apply_ok(port, &entries);
+    assert!(target_error(update(port, &mut RouterRuntimeSettings::default(), &entries)).1.ends_with("is not supported, only simple-shuffle is"));
 }
 
 fn latency_error(port: &HandleRouter, args: &str) -> (String, String) {

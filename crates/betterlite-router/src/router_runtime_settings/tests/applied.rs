@@ -7,10 +7,12 @@ use serde_json::json;
 use super::{Recorder, object, pairs};
 use crate::cooldown_decisions::failure::{FailureClass, Seconds};
 use crate::router_runtime_settings::RouterRuntimeSettings;
-use crate::router_runtime_settings::applied::AppliedSettings;
+use crate::router_runtime_settings::applied::{AppliedSettings, AppliedStrategy};
 use crate::router_runtime_settings::error::RouterSettingsError;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use crate::static_eligibility::optional::OptionalPreCallCheck;
+use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
+use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 fn values(entries: Vec<(&str, JsonValue)>) -> BTreeMap<String, JsonValue> {
     pairs(entries).into_iter().collect()
@@ -335,4 +337,108 @@ fn applied_flags_reject_invalid_values(#[case] key: &str, #[case] value: JsonVal
     let bad = values(vec![(key, value)]);
     let error = AppliedSettings::from_values(&bad).unwrap_err();
     assert!(matches!(error, RouterSettingsError::Target { name, .. } if name == key));
+}
+
+fn applied(strategy: RoutingStrategy, args: Option<SelectorArgs>) -> Option<AppliedStrategy> {
+    Some(AppliedStrategy { strategy, args })
+}
+
+fn usage(ttl_seconds: i64) -> Option<SelectorArgs> {
+    Some(SelectorArgs::Usage(UsageArgs { ttl_seconds }))
+}
+
+fn ttl(seconds: JsonValue) -> JsonValue {
+    object(vec![("ttl", seconds)])
+}
+
+fn latency_args() -> JsonValue {
+    object(vec![
+        ("ttl", json!(1.5_f64)),
+        ("lowest_latency_buffer", json!(0.1_f64)),
+        ("max_latency_list_size", json!(5_i64)),
+        ("ttft_percentile", json!(0.5_f64)),
+    ])
+}
+
+#[rstest]
+#[case::absent(vec![], None)]
+#[case::null(vec![("routing_strategy", JsonValue::Null)], None)]
+#[case::shuffle_ignores_args(
+    vec![("routing_strategy", json!("simple-shuffle")), ("routing_strategy_args", ttl(json!(5_i64)))],
+    applied(RoutingStrategy::SimpleShuffle, None)
+)]
+#[case::least_busy(vec![("routing_strategy", json!("least-busy"))], applied(RoutingStrategy::LeastBusy, None))]
+#[case::usage_default(
+    vec![("routing_strategy", json!("usage-based-routing"))],
+    applied(RoutingStrategy::UsageBasedRouting, None)
+)]
+#[case::usage_ttl(
+    vec![("routing_strategy", json!("usage-based-routing")), ("routing_strategy_args", ttl(json!(30_i64)))],
+    applied(RoutingStrategy::UsageBasedRouting, usage(30_i64))
+)]
+#[case::usage_v2_default(
+    vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", JsonValue::Null)],
+    applied(RoutingStrategy::UsageBasedRoutingV2, usage(60_i64))
+)]
+#[case::usage_v2_ttl(
+    vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(30_i64)))],
+    applied(RoutingStrategy::UsageBasedRoutingV2, usage(30_i64))
+)]
+#[case::usage_v2_past_i64(
+    vec![("routing_strategy", json!("usage-based-routing-v2")), ("routing_strategy_args", ttl(json!(u64::MAX)))],
+    applied(RoutingStrategy::UsageBasedRoutingV2, usage(i64::MAX))
+)]
+#[case::latency_default(
+    vec![("routing_strategy", json!("latency-based-routing"))],
+    applied(RoutingStrategy::LatencyBasedRouting, Some(SelectorArgs::Latency(LatencyArgs::default())))
+)]
+#[case::latency_args(
+    vec![("routing_strategy", json!("latency-based-routing")), ("routing_strategy_args", latency_args())],
+    applied(
+        RoutingStrategy::LatencyBasedRouting,
+        Some(SelectorArgs::Latency(LatencyArgs {
+            ttl_seconds: 1.5_f64,
+            lowest_latency_buffer: 0.1_f64,
+            max_latency_list_size: 5_u32,
+            ttft_percentile: Some(0.5_f64),
+        }))
+    )
+)]
+fn applied_strategy_reads_the_stored_strategy_and_its_args(
+    #[case] stored: Vec<(&str, JsonValue)>,
+    #[case] expected: Option<AppliedStrategy>,
+) {
+    let applied = AppliedSettings::from_values(&values(stored)).unwrap();
+    assert_eq!(applied.strategy, expected);
+}
+
+#[rstest]
+#[case::not_text(json!(7_i64), JsonValue::Null, "7 is not a routing strategy name")]
+#[case::unknown(json!("bogus"), JsonValue::Null, "Invalid routing_strategy: 'bogus'")]
+#[case::text_ttl(json!("usage-based-routing"), ttl(json!("fast")), "routing_strategy_args.ttl")]
+#[case::negative_list_size(
+    json!("latency-based-routing"),
+    object(vec![("max_latency_list_size", json!(-1_i64))]),
+    "routing_strategy_args.max_latency_list_size"
+)]
+#[case::list_size_past_u32(
+    json!("latency-based-routing"),
+    object(vec![("max_latency_list_size", json!(4_294_967_296_i64))]),
+    "routing_strategy_args.max_latency_list_size"
+)]
+fn applied_strategy_names_a_strategy_that_does_not_parse(
+    #[case] strategy: JsonValue,
+    #[case] args: JsonValue,
+    #[case] expected: &str,
+) {
+    let stored = values(vec![
+        ("routing_strategy", strategy),
+        ("routing_strategy_args", args),
+    ]);
+    let Err(RouterSettingsError::Target { name, message }) = AppliedSettings::from_values(&stored)
+    else {
+        panic!("the strategy parses");
+    };
+    assert_eq!(name, "routing_strategy");
+    assert!(message.contains(expected), "{message}");
 }
