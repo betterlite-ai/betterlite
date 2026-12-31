@@ -13,6 +13,7 @@ use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_fa
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
@@ -24,6 +25,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
+use super::identity::{STARTUP_INDEX, r#override, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -166,6 +168,40 @@ impl DeploymentPick for ChatTarget {
             return result.clone();
         }
         self.pick_with(request, None)
+    }
+}
+
+impl ChatTarget {
+    fn pick_with(
+        &self,
+        request: &RequestMap,
+        environment: Option<&dyn EnvironmentLookup>,
+    ) -> Result<ChatDeployment, CallError> {
+        let wanted = model_info_id(request);
+        let startup = &self.client.calls.executor.deployments;
+        let index = if request.contains_key(STARTUP_INDEX) {
+            position(request)
+        } else {
+            wanted.and_then(|id| startup.iter().position(|row| row.model_id == id))
+        };
+        let selected = index.and_then(|slot| startup.get(slot));
+        let matching = selected.filter(|row| Some(row.model_id.as_str()) == wanted);
+        let original = matching.and_then(|_| self.rows.startup.get(index?));
+        let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
+        let change = r#override::resolution_override(self, request, matching, declared);
+        let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
+            let mut copy = r#override::for_attempt(found, request)?;
+            if let (Some(lookup), Some(inputs)) = (environment, original) {
+                self.refresh(&mut copy, inputs, request, lookup)?;
+            }
+            copy
+        } else {
+            self.rebuild(request, change, matching, environment)?
+        };
+        if wanted.is_some() {
+            sdk::apply_timeout(request, &mut picked)?;
+        }
+        Ok(picked)
     }
 }
 

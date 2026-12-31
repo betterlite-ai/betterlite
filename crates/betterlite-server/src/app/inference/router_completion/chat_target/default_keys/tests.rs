@@ -7,16 +7,23 @@ use std::time::Duration;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup as _;
+use betterlite_provider::provider::Provider;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::ManagedEnvironment;
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::completion_target::Client;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::proxy_router::handle::chat_params;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 const RESPONSE: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
@@ -77,49 +84,33 @@ fn assert_header(head: &str, expected: &str) {
 }
 
 #[rstest]
-#[case::manager_only(&[], KEYS, "", "managed", &["OPENAI_API_KEY"])]
-#[case::wins_over_environment(&[("OPENAI_API_KEY", "startup")], KEYS, "", "managed", &["OPENAI_API_KEY"])]
-#[case::outside_hosted_keys(&[("OPENAI_API_KEY", "local")], &["GROQ_API_KEY"], "", "local", &[])]
-#[case::explicit_row(&[], KEYS, ", api_key: own", "own", &[])]
+#[case::groq(&[], KEYS, "groq/llama-3.1-8b-instant", "groq-key", &["GROQ_API_KEY"])]
+#[case::manager_only(&[], KEYS, "openai/gpt-4o", "managed", &["OPENAI_API_KEY"])]
+#[case::wins_over_environment(&[("OPENAI_API_KEY", "startup")], KEYS, "openai/gpt-4o", "managed", &["OPENAI_API_KEY"])]
+#[case::outside_hosted_keys(&[("OPENAI_API_KEY", "local")], &["GROQ_API_KEY"], "openai/gpt-4o", "local", &[])]
+#[case::explicit_row(&[], KEYS, "openai/gpt-4o, api_key: own", "own", &[])]
 #[tokio::test]
-async fn default_key_openai(
+async fn default_key_provider_credentials(
     #[case] variables: &[(&str, &str)],
     #[case] hosted: &[&str],
-    #[case] key: &str,
+    #[case] model: &str,
     #[case] expected: &str,
     #[case] reads: &[&str],
 ) {
     let mock = upstream();
-    let params = format!(
-        "model: openai/gpt-4o, api_base: 'http://{}/v1'{key}",
-        mock.address
-    );
+    let params = format!("model: {model}, api_base: 'http://{}/v1'", mock.address);
     let state = server(&params, variables);
-    let reader = install(&state, Some(hosted), &[("OPENAI_API_KEY", "managed")]);
+    let reader = install(
+        &state,
+        Some(hosted),
+        &[("OPENAI_API_KEY", "managed"), ("GROQ_API_KEY", "groq-key")],
+    );
     let router = router_completion(&state).unwrap().completion;
     send(&router).await;
     let sent = mock.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert_header(&sent.head, &format!("Authorization: Bearer {expected}"));
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
-}
-
-#[tokio::test]
-async fn default_key_groq_uses_its_own_name() {
-    let mock = upstream();
-    let params = format!(
-        "model: groq/llama-3.1-8b-instant, api_base: 'http://{}/v1'",
-        mock.address
-    );
-    let state = server(&params, &[]);
-    let reader = install(&state, Some(KEYS), &[("GROQ_API_KEY", "groq-key")]);
-    let router = router_completion(&state).unwrap().completion;
-    send(&router).await;
-    assert_header(
-        &mock.finish().unwrap().head,
-        "Authorization: Bearer groq-key",
-    );
-    assert_eq!(*reader.reads.lock().unwrap(), ["GROQ_API_KEY"]);
 }
 
 #[rstest]
@@ -154,7 +145,7 @@ async fn default_key_rotation(#[case] key: &str, #[case] name: &str, #[case] hea
 async fn default_key_new_manager_changes_the_destination() {
     let first = upstream();
     let next = upstream();
-    let base = format!("http://{}/v1", first.address);
+    let base = format!("http://user:old@{}/v1", first.address);
     let state = server(
         "model: openai/gpt-4o, api_key: own",
         &[("OPENAI_BASE_URL", &base)],
@@ -178,6 +169,7 @@ async fn default_key_new_manager_changes_the_destination() {
     let sent = next.finish().unwrap();
     assert_eq!(sent.line, "POST /private/chat/completions HTTP/1.1");
     assert_header(&sent.head, "OpenAI-Organization: new");
+    assert_header(&sent.head, "Authorization: Bearer own");
     assert_eq!(
         *reader.reads.lock().unwrap(),
         ["OPENAI_BASE_URL", "OPENAI_ORGANIZATION"]
@@ -235,14 +227,33 @@ async fn default_key_direct_attempt_respects_access(
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
+#[rstest]
+#[case::startup("startup", r#""api_key":"override","#, "override", &[])]
+#[case::added("added", "", "fresh", &["OPENAI_API_KEY"])]
 #[tokio::test]
-async fn default_key_retry_resolves_a_new_row() {
+async fn default_key_retry_resolves_a_new_row(
+    #[case] id: &str,
+    #[case] key: &str,
+    #[case] expected: &str,
+    #[case] reads: &[&str],
+) {
     let mock = upstream();
-    let state = server("model: openai/gpt-4o, api_key: startup", &[]);
-    let reader = install(&state, Some(KEYS), &[("OPENAI_API_KEY", "fresh")]);
+    let params = format!(
+        "model: openai/gpt-4o, api_key: startup, api_base: 'http://{}/v1'",
+        mock.address
+    );
+    let state = server(&params, &[]);
+    let reader = install(
+        &state,
+        None,
+        &[
+            ("OPENAI_API_KEY", "fresh"),
+            ("OPENAI_ORGANIZATION", "team-b"),
+        ],
+    );
     let router = router_completion(&state).unwrap().completion;
     let request = serde_json::from_str(&format!(
-        r#"{{"model":"openai/gpt-4o","model_info":{{"id":"added"}},"api_base":"http://{}/v1","messages":[{{"role":"user","content":"hi"}}]}}"#,
+        r#"{{"model":"openai/gpt-4o","model_info":{{"id":"{id}"}},{key}"organization":"team-a","api_base":"http://{}/v1","messages":[{{"role":"user","content":"hi"}}]}}"#,
         mock.address
     )).unwrap();
     router
@@ -251,18 +262,26 @@ async fn default_key_retry_resolves_a_new_row() {
         .retry(request, None)
         .await
         .unwrap();
-    assert_header(&mock.finish().unwrap().head, "Authorization: Bearer fresh");
-    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);
+    let sent = mock.finish().unwrap();
+    assert_header(&sent.head, &format!("Authorization: Bearer {expected}"));
+    assert_header(&sent.head, "OpenAI-Organization: team-a");
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
 #[rstest]
-#[case::primary("api_key: primary,", "primary")]
-#[case::secondary("", "secondary")]
+#[case::primary("api_key: primary,", "primary", "", "team")]
+#[case::row("", "secondary", ", organization: row", "row")]
+#[case::secondary("", "secondary", "", "team")]
 #[tokio::test]
-async fn default_key_settings_precede_the_manager(#[case] primary: &str, #[case] expected: &str) {
+async fn default_key_settings_precede_the_manager(
+    #[case] primary: &str,
+    #[case] expected: &str,
+    #[case] row: &str,
+    #[case] org: &str,
+) {
     let mock = upstream();
     let source = format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o}}\nlitellm_settings: {{{primary} openai_key: secondary, api_base: 'http://{}/v1', organization: team}}",
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o{row}}}\nlitellm_settings: {{{primary} openai_key: secondary, api_base: 'http://{}/v1', organization: team}}",
         mock.address
     );
     let state = state_from(&source, &BTreeMap::new());
@@ -272,7 +291,7 @@ async fn default_key_settings_precede_the_manager(#[case] primary: &str, #[case]
     send(&router).await;
     let sent = mock.finish().unwrap();
     assert_header(&sent.head, &format!("Authorization: Bearer {expected}"));
-    assert_header(&sent.head, "OpenAI-Organization: team");
+    assert_header(&sent.head, &format!("OpenAI-Organization: {org}"));
     assert!(reader.reads.lock().unwrap().is_empty());
 }
 
@@ -293,42 +312,96 @@ fn default_key_lookup_discards_empty_and_boolean_secrets() {
 }
 
 #[tokio::test]
-async fn default_key_managed_base_replaces_stale_basic_auth() {
+async fn default_key_managed_base_selects_azure_openai() {
     let mock = upstream();
-    let startup = format!("http://user:old@{}/v1", mock.address);
-    let managed = format!("http://{}/v1", mock.address);
     let state = server(
-        "model: openai/gpt-4o, api_key: own",
-        &[("OPENAI_BASE_URL", &startup)],
+        "model: azure_ai/gpt-4o, api_key: own, api_version: '2024-06-01'",
+        &[],
     );
+    let base = format!("http://{}", mock.address);
+    let reader = install(&state, None, &[("AZURE_AI_API_BASE", &base)]);
+    let router = router_completion(&state).unwrap().completion;
+    send(&router).await;
+    let sent = mock.finish().unwrap();
+    assert!(
+        sent.line
+            .starts_with("POST /openai/deployments/gpt-4o/chat/completions")
+    );
+    assert_header(&sent.head, "api-key: own");
+    assert_eq!(*reader.reads.lock().unwrap(), ["AZURE_AI_API_BASE"]);
+}
+
+#[rstest]
+#[case::direct("")]
+#[case::routed(r#""model_info":{"id":"startup"},"#)]
+#[tokio::test]
+async fn default_key_bridge_sees_managed_base(#[case] info: &str) {
+    let mock = upstream();
+    let base = format!("http://{}/private", mock.address);
+    let state = server("model: openai/gpt-5.4", &[]);
     let reader = install(
         &state,
         Some(&["OPENAI_BASE_URL"]),
-        &[("OPENAI_BASE_URL", &managed)],
+        &[("OPENAI_BASE_URL", &base)],
     );
     let router = router_completion(&state).unwrap().completion;
-    send(&router).await;
-    assert_header(&mock.finish().unwrap().head, "Authorization: Bearer own");
+    let request = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-5.4",{info}"api_key":"own","messages":[{{"role":"user","content":"hi"}}],"tools":[{{"type":"function","function":{{"name":"search"}}}}]}}"#
+    )).unwrap();
+    router.parts.async_target.call(request, None).await.unwrap();
+    assert_eq!(
+        mock.finish().unwrap().line,
+        "POST /private/chat/completions HTTP/1.1"
+    );
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_BASE_URL"]);
 }
 
+#[rstest]
+#[case::endpoint("user-model", ", api_base: 'https://api.groq.com/openai/v1'", "groq", &["GROQ_API_KEY"])]
+#[case::openai("openai/m", "", "openai", &["OPENAI_BASE_URL", "OPENAI_API_KEY"])]
+#[case::aiohttp("aiohttp_openai/m", "", "aiohttp_openai", &["OPENAI_BASE_URL", "OPENAI_API_KEY"])]
 #[tokio::test]
-async fn default_key_merged_key_overrides_the_startup_default() {
-    let mock = upstream();
-    let params = format!(
-        "model: openai/gpt-4o, api_base: 'http://{}/v1'",
-        mock.address
+async fn default_key_picked_provider_and_redaction(
+    #[case] model: &str,
+    #[case] params: &str,
+    #[case] slug: &str,
+    #[case] reads: &[&str],
+) {
+    let state = server(&format!("model: {model}{params}"), &[]);
+    let base = "https://user:password@host/v1?token=query-token";
+    let reader = install(
+        &state,
+        Some(reads),
+        &[
+            ("OPENAI_BASE_URL", base),
+            ("OPENAI_API_KEY", "managed-key"),
+            ("GROQ_API_KEY", "managed-key"),
+        ],
     );
-    let state = server(&params, &[("OPENAI_API_KEY", "startup")]);
-    let reader = install(&state, Some(KEYS), &[("OPENAI_API_KEY", "manager")]);
-    let router = router_completion(&state).unwrap().completion;
-    let request = serde_json::from_str(
-        r#"{"model":"openai/gpt-4o","model_info":{"id":"startup"},"api_key":"override","messages":[{"role":"user","content":"hi"}]}"#,
-    ).unwrap();
-    router.parts.async_target.call(request, None).await.unwrap();
-    assert_header(
-        &mock.finish().unwrap().head,
-        "Authorization: Bearer override",
-    );
-    assert!(reader.reads.lock().unwrap().is_empty());
+    let calls = proxy_seam(&state).unwrap().calls;
+    let picker = ChatTarget {
+        client: Arc::new(Client::over_calls(&state, calls)),
+        rows: Arc::new(RowInputs::new(
+            &state.config,
+            state.shared.environment.clone(),
+            Arc::clone(&state.executor.model_cost),
+            Arc::clone(&state.azure_runtime.composition),
+        )),
+        leg: Leg::Async,
+    };
+    let mut request = chat_params(&state.config, 0).unwrap();
+    let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
+    request.insert("model_info".to_owned(), info);
+    let (ready, arguments) = picker.prepare(request).await.unwrap();
+    let picked = ready.pick(&arguments).unwrap();
+    assert_eq!(Provider::slug(&picked), slug);
+    Provider::from_deployment(&picked, &state.azure_runtime.composition).unwrap();
+    let key = picked.api_key.as_ref().unwrap();
+    assert_eq!(key.expose_secret(), "managed-key");
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
+    let debug = format!("{picked:?}");
+    assert!(debug.contains("ChatDeployment"));
+    assert!(!debug.contains("password"));
+    assert!(!debug.contains("query-token"));
+    assert!(!debug.contains("managed-key"));
 }
