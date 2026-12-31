@@ -52,7 +52,6 @@ impl CredentialBudget {
     }
 }
 
-// The credential deadline and concurrency limit apply between authentication and relay.
 #[derive(Default)]
 pub(super) struct Phases {
     pub(super) credentials: Boundary,
