@@ -144,10 +144,10 @@ fn after_deadline(state: &Arc<ServerState>) -> RouterCompletion {
     router
 }
 
-async fn intake_request(state: &ServerState, header: bool) -> RequestMap {
+async fn intake_request(state: &ServerState, header: Option<&str>) -> RequestMap {
     let mut builder = Request::post("/v1/chat/completions");
-    if header {
-        builder = builder.header("x-litellm-timeout", "3600");
+    if let Some(value) = header {
+        builder = builder.header("x-litellm-timeout", value);
     }
     let (mut parts, ()) = builder.body(()).unwrap().into_parts();
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
@@ -157,7 +157,7 @@ async fn intake_request(state: &ServerState, header: bool) -> RequestMap {
     // Intake strips a caller's attempt to set this internal flag directly.
     body.insert("client_side_timeout".to_owned(), Json::Bool(true));
     let intake = request_intake::run(state, &caller, &serde_json::to_vec(&body).unwrap()).unwrap();
-    assert_eq!(intake.backend.client_side_timeout, header);
+    assert_eq!(intake.backend.client_side_timeout, header.is_some());
     intake.data
 }
 
@@ -174,12 +174,12 @@ fn assert_deadline(handle: &LoggingHandle, header: bool, before: DateTime<Utc>) 
 }
 
 #[rstest]
-#[case::caller_deadline(true, true, 0)]
-#[case::early_provider_timeout(true, false, 1)]
-#[case::router_deadline(false, true, 1)]
+#[case::caller_deadline(Some("3600"), true, 0)]
+#[case::early_provider_timeout(Some("3600"), false, 1)]
+#[case::router_deadline(None, true, 1)]
 #[tokio::test]
 async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_408(
-    #[case] header: bool,
+    #[case] header: Option<&str>,
     #[case] elapsed: bool,
     #[case] expected: i64,
 ) {
@@ -218,5 +218,5 @@ async fn fallback_cooldown_distinguishes_the_callers_deadline_from_a_provider_40
     let ids = [String::from("dep-backup")];
     let cooling = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
     assert_eq!(cooling.is_empty(), expected == 0);
-    assert_deadline(&handle, header, before);
+    assert_deadline(&handle, header.is_some(), before);
 }
