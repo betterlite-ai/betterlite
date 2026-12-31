@@ -161,8 +161,9 @@ impl FakeLogging {
     }
 }
 
+#[async_trait]
 impl LoggingSettingsPort for FakeLogging {
-    fn callback_vars(&self, _key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
+    async fn callback_vars(&self, _key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
         self.vars.lock().expect("the callback vars lock").clone()
     }
 }
@@ -197,8 +198,9 @@ impl FakeSecrets {
     }
 }
 
+#[async_trait]
 impl SecretPort for FakeSecrets {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         self.lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

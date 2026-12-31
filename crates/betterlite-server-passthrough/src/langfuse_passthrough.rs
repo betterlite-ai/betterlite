@@ -29,13 +29,15 @@ pub trait KeyAuthPort: Send + Sync {
 }
 
 // _get_dynamic_logging_metadata reduced to the callback_vars the route reads
+#[async_trait]
 pub trait LoggingSettingsPort: Send + Sync {
-    fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>>;
+    async fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>>;
 }
 
 // litellm.utils.get_secret, whose lookup error must reach the caller instead of reading as None
+#[async_trait]
 pub trait SecretPort: Send + Sync {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError>;
+    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError>;
 }
 
 // validate_url under user_url_validation: the URL to call and its Host header, or B5082's typed refusal

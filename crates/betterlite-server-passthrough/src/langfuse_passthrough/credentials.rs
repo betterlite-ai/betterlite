@@ -63,7 +63,7 @@ pub fn base_url(dynamic_host: Option<&str>, environment: &dyn EnvironmentLookup)
 }
 
 // _get_langfuse_proxy_credentials
-pub fn get_credentials(
+pub async fn get_credentials(
     dynamic_host_supplied: bool,
     dynamic: &DynamicSettings,
     secrets: &dyn SecretPort,
@@ -85,24 +85,26 @@ pub fn get_credentials(
         });
     }
     Ok(LangfuseCredentials {
-        public_key: secret_or_dynamic(dynamic.public_key.as_deref(), PUBLIC_KEY_SECRET, secrets)?,
+        public_key: secret_or_dynamic(dynamic.public_key.as_deref(), PUBLIC_KEY_SECRET, secrets)
+            .await?,
         secret_key: secret_or_dynamic(
             dynamic.secret_key.as_ref().map(ExposeSecret::expose_secret),
             SECRET_KEY_SECRET,
             secrets,
-        )?
+        )
+        .await?
         .map(SecretString::from),
     })
 }
 
 // a dynamic key is used when it is non-empty, and a missing secret stays None for the Basic header to write as None
-fn secret_or_dynamic(
+async fn secret_or_dynamic(
     dynamic: Option<&str>,
     secret_name: &str,
     secrets: &dyn SecretPort,
 ) -> Result<Option<String>, CredentialsError> {
     let Some(key) = dynamic.filter(|key| !key.is_empty()) else {
-        return Ok(secrets.get_secret(secret_name)?);
+        return Ok(secrets.get_secret(secret_name).await?);
     };
     Ok(Some(key.to_owned()))
 }

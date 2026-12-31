@@ -55,7 +55,7 @@ async fn handle(
     request: &mut Request,
 ) -> Result<Response, LangfuseError> {
     let auth = authenticate(deps, request).await?;
-    let settings = request_settings(deps, &auth)?;
+    let settings = request_settings(deps, &auth).await?;
     let built = target_with_headers(deps, endpoint, &settings).await?;
     let query = query_params(request.uri().query());
     deps.relay
@@ -92,14 +92,16 @@ struct RequestSettings {
 }
 
 // the dynamic host and keys the callback vars carry, the base host, and the chosen credentials
-fn request_settings(
+async fn request_settings(
     deps: &LangfuseDeps,
     auth: &UserAPIKeyAuth,
 ) -> Result<RequestSettings, LangfuseError> {
-    let dynamic = credentials::dynamic_settings(deps.logging_settings.callback_vars(auth).as_ref());
+    let dynamic =
+        credentials::dynamic_settings(deps.logging_settings.callback_vars(auth).await.as_ref());
     let base = credentials::base_url(dynamic.host.as_deref(), deps.environment.as_ref());
     let dynamic_host_supplied = dynamic.host.is_some();
     let keys = credentials::get_credentials(dynamic_host_supplied, &dynamic, deps.secrets.as_ref())
+        .await
         .map_err(|error| LangfuseError::Credentials(Box::new(error)))?;
     Ok(RequestSettings {
         base,

@@ -40,8 +40,9 @@ fn auth(data: &str) -> UserAPIKeyAuth {
 
 struct FakeLogging(Option<CallbackSettings>);
 
+#[async_trait]
 impl LoggingSettings for FakeLogging {
-    fn settings(
+    async fn settings(
         &self,
         principal: &PrincipalFacts,
     ) -> Result<Option<CallbackSettings>, CallbackError> {
@@ -70,14 +71,15 @@ fn configured() -> CallbackSettings {
     ("langfuse_host".to_owned(), "https://team.example".to_owned()),
     ("langfuse_secret_key".to_owned(), "sk-team".to_owned()),
 ])))]
-fn callback_vars_follow_the_authenticated_key(
+#[tokio::test]
+async fn callback_vars_follow_the_authenticated_key(
     #[case] settings: Option<CallbackSettings>,
     #[case] expected: Option<HashMap<String, String>>,
 ) {
     let adapter = CallbackVarsAdapter {
         source: FakeLogging(settings),
     };
-    assert_eq!(adapter.callback_vars(&auth(TEAM_KEY)), expected);
+    assert_eq!(adapter.callback_vars(&auth(TEAM_KEY)).await, expected);
 }
 
 const TEAMS: &str = "
@@ -114,12 +116,13 @@ litellm_settings:
     r#"{"team_id":"blue","budget_reset_at":"2026-01-02T03:04:05"}"#,
     Some("pk-blue")
 )]
-fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
+#[tokio::test]
+async fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>) {
     let env = BTreeMap::from([("BLUE_KEY".to_owned(), "pk-blue".to_owned())]);
     let mut secrets = secret_adapter();
     secrets.environment = Arc::new(env);
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secrets));
-    let vars = adapter.callback_vars(&auth(data));
+    let vars = adapter.callback_vars(&auth(data)).await;
 
     assert_eq!(
         vars,
@@ -127,8 +130,8 @@ fn callback_source_precedence(#[case] data: &str, #[case] expected: Option<&str>
     );
 }
 
-#[test]
-fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
+#[tokio::test]
+async fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
     let config = loaded("general_settings: {master_key: sk-langfuse-master}");
     let cipher = DbCipher {
         settings: config.general_settings.cipher.clone(),
@@ -149,7 +152,7 @@ fn stored_callback_credentials_are_decrypted_with_the_config_cipher() {
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secret_adapter()));
 
     assert_eq!(
-        adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"],
         "sk-stored"
     );
 }
@@ -171,8 +174,8 @@ impl AuthServiceSink for Events {
     }
 }
 
-#[test]
-fn opaque_span_does_not_hide_team_metadata() {
+#[tokio::test]
+async fn opaque_span_does_not_hide_team_metadata() {
     let fields = r#"{"team_metadata":{"callback_settings":{"callback_vars":{"langfuse_secret_key":"sk-blue"}}}}"#;
     let input = AssembleInput {
         user: None,
@@ -186,7 +189,7 @@ fn opaque_span_does_not_hide_team_metadata() {
     let key = assemble(input, &Events, &Events).unwrap();
     let adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
     assert_eq!(
-        adapter.callback_vars(&key).unwrap()["langfuse_secret_key"],
+        adapter.callback_vars(&key).await.unwrap()["langfuse_secret_key"],
         "sk-blue"
     );
 }
@@ -202,7 +205,8 @@ fn opaque_span_does_not_hide_team_metadata() {
 #[case::leading_digit("1BLUE_KEY", None, 0)]
 #[case::path("oidc/circleci/project", None, 0)]
 #[case::empty("", None, 0)]
-fn team_secret_uses_the_configured_manager(
+#[tokio::test]
+async fn team_secret_uses_the_configured_manager(
     #[case] value: &str,
     #[case] environment: Option<&str>,
     #[case] reads: usize,
@@ -221,7 +225,7 @@ fn team_secret_uses_the_configured_manager(
     let vault = Arc::new(TeamVault::default());
     install_manager(&secrets.secrets, Arc::<TeamVault>::clone(&vault));
     let adapter = CallbackVarsAdapter::from_config(&config, Arc::new(secrets));
-    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert_eq!(vault.0.load(Ordering::SeqCst), reads);
     let expected = if reads == 0 { value } else { "pk-blue" };
     assert_eq!(vars["langfuse_secret_key"], expected);
@@ -259,7 +263,7 @@ async fn manager_miss_keeps_literal_team_credentials_out_of_traces() {
         .finish();
     let probe = {
         let _traced = set_default(subscriber);
-        let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+        let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
         assert_eq!(vars["langfuse_public_key"], "pk-blue");
         assert_eq!(vars["langfuse_secret_key"], literal);
         secrets.get_secret("PROBE").await.unwrap()
@@ -284,6 +288,7 @@ fn unknown_callback_fields_are_named_even_for_null() {
 struct FailedLookup;
 
 #[async_trait]
+#[async_trait]
 impl SecretPort for FailedLookup {
     async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         assert_eq!(name, "BLUE_KEY");
@@ -293,11 +298,11 @@ impl SecretPort for FailedLookup {
     }
 }
 
-#[test]
-fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
+#[tokio::test]
+async fn failed_team_secret_cannot_be_forwarded_as_a_literal() {
     let mut adapter = CallbackVarsAdapter::from_config(&loaded(TEAMS), Arc::new(secret_adapter()));
     adapter.source.secrets = Arc::new(FailedLookup);
-    let vars = adapter.callback_vars(&auth(TEAM_KEY)).unwrap();
+    let vars = adapter.callback_vars(&auth(TEAM_KEY)).await.unwrap();
     assert_eq!(
         vars,
         HashMap::from([("langfuse_host".to_owned(), String::new())])

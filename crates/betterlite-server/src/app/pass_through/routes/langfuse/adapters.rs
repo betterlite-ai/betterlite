@@ -86,8 +86,9 @@ impl LangfuseRelay for RelayAdapter {
     }
 }
 
+#[async_trait]
 pub(super) trait LoggingSettings: Send + Sync {
-    fn settings(
+    async fn settings(
         &self,
         principal: &PrincipalFacts,
     ) -> Result<Option<CallbackSettings>, CallbackError>;
@@ -161,9 +162,10 @@ fn callback_principal(key: &UserAPIKeyAuth) -> PrincipalFacts {
     }
 }
 
+#[async_trait]
 impl<S: LoggingSettings> LoggingSettingsPort for CallbackVarsAdapter<S> {
-    fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
-        let variables = match self.source.settings(&callback_principal(key)) {
+    async fn callback_vars(&self, key: &UserAPIKeyAuth) -> Option<HashMap<String, String>> {
+        let variables = match self.source.settings(&callback_principal(key)).await {
             Ok(found) => found?.callback_vars,
             Err(error) => incomplete_destination(&error),
         };
@@ -185,6 +187,7 @@ pub struct SecretAdapter {
     pub environment: Arc<BTreeMap<String, String>>,
 }
 
+#[async_trait]
 #[async_trait]
 impl SecretPort for SecretAdapter {
     async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {

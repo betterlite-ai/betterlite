@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -44,8 +45,9 @@ impl FakeSecrets {
     }
 }
 
+#[async_trait]
 impl SecretPort for FakeSecrets {
-    fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
+    async fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         self.lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -124,15 +126,17 @@ fn dynamic_settings_without_vars_reads_nothing() {
     assert!(dynamic.host.is_none());
 }
 
-#[test]
-fn get_credentials_uses_the_dynamic_pair_for_a_dynamic_host() {
+#[tokio::test]
+async fn get_credentials_uses_the_dynamic_pair_for_a_dynamic_host() {
     let secrets = FakeSecrets::default();
     let dynamic = DynamicSettings {
         public_key: Some("dpk".to_owned()),
         secret_key: Some(SecretString::from("dsk".to_owned())),
         host: Some("https://dynamic.langfuse".to_owned()),
     };
-    let credentials = get_credentials(true, &dynamic, &secrets).expect("the credentials resolve");
+    let credentials = get_credentials(true, &dynamic, &secrets)
+        .await
+        .expect("the credentials resolve");
     assert_eq!(credentials.public_key.as_deref(), Some("dpk"));
     assert_eq!(
         credentials
@@ -150,7 +154,8 @@ fn get_credentials_uses_the_dynamic_pair_for_a_dynamic_host() {
 #[case::missing_public(None, Some("dsk"))]
 #[case::empty_public(Some(""), Some("dsk"))]
 #[case::empty_secret(Some("dpk"), Some(""))]
-fn get_credentials_requires_both_dynamic_keys_for_a_dynamic_host(
+#[tokio::test]
+async fn get_credentials_requires_both_dynamic_keys_for_a_dynamic_host(
     #[case] public_key: Option<&str>,
     #[case] secret_key: Option<&str>,
 ) {
@@ -160,14 +165,15 @@ fn get_credentials_requires_both_dynamic_keys_for_a_dynamic_host(
         secret_key: secret_key.map(|key| SecretString::from(key.to_owned())),
         host: Some("https://dynamic.langfuse".to_owned()),
     };
-    let error =
-        get_credentials(true, &dynamic, &secrets).expect_err("the dynamic pair is incomplete");
+    let error = get_credentials(true, &dynamic, &secrets)
+        .await
+        .expect_err("the dynamic pair is incomplete");
     assert!(matches!(error, CredentialsError::MissingDynamic));
     assert!(secrets.lookup_calls().is_empty());
 }
 
-#[test]
-fn get_credentials_falls_back_to_the_secret_names() {
+#[tokio::test]
+async fn get_credentials_falls_back_to_the_secret_names() {
     let secrets = FakeSecrets {
         values: HashMap::from([
             (PUBLIC_KEY_SECRET.to_owned(), Some("pk-secret".to_owned())),
@@ -176,8 +182,9 @@ fn get_credentials_falls_back_to_the_secret_names() {
         failure: None,
         lookups: Mutex::new(Vec::new()),
     };
-    let credentials =
-        get_credentials(false, &DynamicSettings::default(), &secrets).expect("the secrets resolve");
+    let credentials = get_credentials(false, &DynamicSettings::default(), &secrets)
+        .await
+        .expect("the secrets resolve");
     assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
     assert_eq!(
         credentials
@@ -192,15 +199,17 @@ fn get_credentials_falls_back_to_the_secret_names() {
     );
 }
 
-#[test]
-fn get_credentials_prefers_a_non_empty_dynamic_key() {
+#[tokio::test]
+async fn get_credentials_prefers_a_non_empty_dynamic_key() {
     let secrets = FakeSecrets::with(SECRET_KEY_SECRET, Some("sk-secret"));
     let dynamic = DynamicSettings {
         public_key: Some("dpk".to_owned()),
         secret_key: Some(SecretString::from(String::new())),
         host: None,
     };
-    let credentials = get_credentials(false, &dynamic, &secrets).expect("the credentials resolve");
+    let credentials = get_credentials(false, &dynamic, &secrets)
+        .await
+        .expect("the credentials resolve");
     assert_eq!(credentials.public_key.as_deref(), Some("dpk"));
     assert_eq!(
         credentials
@@ -212,15 +221,17 @@ fn get_credentials_prefers_a_non_empty_dynamic_key() {
     assert_eq!(secrets.lookup_calls(), vec![SECRET_KEY_SECRET.to_owned()]);
 }
 
-#[test]
-fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
+#[tokio::test]
+async fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
     let secrets = FakeSecrets::with(PUBLIC_KEY_SECRET, Some("pk-secret"));
     let dynamic = DynamicSettings {
         public_key: Some(String::new()),
         secret_key: None,
         host: None,
     };
-    let credentials = get_credentials(false, &dynamic, &secrets).expect("the credentials resolve");
+    let credentials = get_credentials(false, &dynamic, &secrets)
+        .await
+        .expect("the credentials resolve");
     assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
     assert_eq!(
         secrets.lookup_calls(),
@@ -228,23 +239,25 @@ fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
     );
 }
 
-#[test]
-fn get_credentials_leaves_a_missing_secret_as_none() {
+#[tokio::test]
+async fn get_credentials_leaves_a_missing_secret_as_none() {
     let secrets = FakeSecrets::default();
     let credentials = get_credentials(false, &DynamicSettings::default(), &secrets)
+        .await
         .expect("the credentials resolve");
     assert!(credentials.public_key.is_none());
     assert!(credentials.secret_key.is_none());
 }
 
-#[test]
-fn get_credentials_reports_a_secret_lookup_error() {
+#[tokio::test]
+async fn get_credentials_reports_a_secret_lookup_error() {
     let secrets = FakeSecrets {
         values: HashMap::new(),
         failure: Some("the secret store is down".to_owned()),
         lookups: Mutex::new(Vec::new()),
     };
     let error = get_credentials(false, &DynamicSettings::default(), &secrets)
+        .await
         .expect_err("the lookup fails");
     assert!(matches!(error, CredentialsError::Secret(_)));
 }

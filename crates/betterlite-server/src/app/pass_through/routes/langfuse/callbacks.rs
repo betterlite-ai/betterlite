@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_core::api::request_principal_metadata::team_callbacks::DefaultTeamSettings;
 use betterlite_core::api::request_principal_metadata::{Metadata, PrincipalFacts};
@@ -14,14 +15,14 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
 use betterlite_server_passthrough::langfuse_passthrough::SecretPort;
 use indexmap::IndexMap;
-use secrecy::SecretString;
-use tracing::dispatcher::{Dispatch, with_default};
+use secrecy::{ExposeSecret as _, SecretString};
+use tracing::dispatcher::Dispatch;
+use tracing::instrument::WithSubscriber as _;
 
 use super::adapters::{
     CallbackError, CallbackVarsAdapter, LoggingSettings, SecretAdapter, incomplete_destination,
@@ -43,10 +44,9 @@ impl CallbackVarsDecryption for &Decryption {
     }
 }
 
-struct TeamSecrets<'lookup> {
-    source: &'lookup dyn SecretPort,
-    failure: Cell<Option<SecretLookupError>>,
-}
+// Only default_team_settings consult the environment. Preserve the literals until selection finishes.
+#[derive(Default)]
+struct TeamDefaultsUsed(Cell<bool>);
 
 fn is_secret_name(name: &str) -> bool {
     let mut bytes = name.bytes();
@@ -56,20 +56,10 @@ fn is_secret_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-impl EnvironmentLookup for TeamSecrets<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        // The caller strips os.environ/ and keeps the original text on a miss. Vault puts names in URLs.
-        if !is_secret_name(name) {
-            return None;
-        }
-        // A bare reference may be a literal key. Both the manager and its nested errors echo it.
-        match with_default(&Dispatch::none(), || self.source.get_secret(name)) {
-            Ok(value) => value,
-            Err(error) => {
-                self.failure.set(Some(error));
-                None
-            }
-        }
+impl EnvironmentLookup for TeamDefaultsUsed {
+    fn lookup(&self, _name: &str) -> Option<String> {
+        self.0.set(true);
+        None
     }
 }
 
@@ -79,8 +69,9 @@ pub(super) struct Setup {
     pub(super) secrets: Arc<dyn SecretPort>,
 }
 
+#[async_trait]
 impl LoggingSettings for Setup {
-    fn settings(
+    async fn settings(
         &self,
         principal: &PrincipalFacts,
     ) -> Result<Option<CallbackSettings>, CallbackError> {
@@ -88,17 +79,33 @@ impl LoggingSettings for Setup {
             settings: self.settings.clone(),
             session_ids: (),
             decryption: &self.decryption,
-            environment: TeamSecrets {
-                source: self.secrets.as_ref(),
-                failure: Cell::new(None),
-            },
+            environment: TeamDefaultsUsed::default(),
         };
-        let found = options.dynamic_logging_settings(principal, &mut Vec::new());
-        // EnvironmentLookup has no error channel. Never use a failed reference as a literal key.
-        if let Some(error) = options.environment.failure.into_inner() {
-            return Err(CallbackError::Secret(error));
+        let mut found = options
+            .dynamic_logging_settings(principal, &mut Vec::new())
+            .map_err(CallbackError::Settings)?;
+        if options.environment.0.into_inner()
+            && let Some(settings) = &mut found
+        {
+            for value in settings.callback_vars.values_mut() {
+                let text = value.expose_secret();
+                let name = text.strip_prefix("os.environ/").unwrap_or(text);
+                if !is_secret_name(name) {
+                    continue;
+                }
+                // Bare names can be literal credentials. Suppress manager traces on every poll.
+                let secret = self
+                    .secrets
+                    .get_secret(name)
+                    .with_subscriber(Dispatch::none())
+                    .await
+                    .map_err(CallbackError::Secret)?;
+                if let Some(resolved) = secret.filter(|item| !item.is_empty()) {
+                    *value = SecretString::from(resolved);
+                }
+            }
         }
-        found.map_err(CallbackError::Settings)
+        Ok(found)
     }
 }
 
