@@ -1,5 +1,12 @@
+use opentelemetry::trace::Span;
+
+use super::last_wins::LastWins;
+use crate::otel::integrations::arize_attributes::{keys, truthy::is_truthy};
 use crate::otel::model::metadata::wire::MetadataMap;
 use crate::otel::model::utils::coercion::OtelModelValue;
+use crate::otel::span_attributes::SafeSetAttribute as _;
+
+mod usage;
 
 const RESPONSE_ITEMS: [(&str, &[&str]); 2] = [
     ("choices", &["index", "finish_reason"]),
@@ -12,22 +19,6 @@ const TOKEN_COUNTS: &[&str] = &[
     "input_tokens",
     "output_tokens",
     "total_tokens",
-];
-
-const USAGE_DETAILS: &[&str] = &[
-    "cached_tokens",
-    "cache_write_tokens",
-    "cache_creation_tokens",
-    "audio_tokens",
-    "reasoning_tokens",
-    "text_tokens",
-    "image_tokens",
-    "video_tokens",
-    "accepted_prediction_tokens",
-    "rejected_prediction_tokens",
-    "web_search_requests",
-    "tool_search_requests",
-    "browser_open_requests",
 ];
 
 const METADATA_KEYS: &[&str] = &[
@@ -93,6 +84,9 @@ fn model_parameters(source: &MetadataMap, name: &str, target: &mut MetadataMap) 
     };
     let mut projected = MetadataMap::new();
     for (key, value) in params {
+        if key == "user" {
+            continue;
+        }
         let safe = match (key.as_str(), value) {
             (_, OtelModelValue::Null(()) | OtelModelValue::Bool(_) | OtelModelValue::Number(_))
             | ("tool_choice" | "reasoning_effort" | "service_tier", OtelModelValue::String(_)) => {
@@ -114,6 +108,47 @@ fn model_parameters(source: &MetadataMap, name: &str, target: &mut MetadataMap) 
     target.insert(name.to_owned(), OtelModelValue::Object(projected));
 }
 
+// The shared writer sees only projected fields. Resolve identity from the original
+// request without putting user or tool data back into its serialized parameters.
+pub(super) fn identifiers<S>(span: &mut LastWins<'_, S>, kwargs: &MetadataMap)
+where
+    S: Span,
+{
+    let Some(payload) = kwargs
+        .get("standard_logging_object")
+        .and_then(OtelModelValue::as_object)
+    else {
+        return;
+    };
+    let has_user = [
+        kwargs.get("optional_params"),
+        payload.get("model_parameters"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(OtelModelValue::as_object)
+    .filter_map(|params| params.get("user"))
+    .any(is_truthy);
+    if has_user {
+        // A hidden request user still takes precedence over the API key owner.
+        span.attributes
+            .retain(|pair| pair.key.as_str() != keys::USER_ID);
+    }
+    if payload.get("call_type").and_then(OtelModelValue::as_str) == Some("call_mcp_tool")
+        && let Some(tool) = payload
+            .get("metadata")
+            .and_then(OtelModelValue::as_object)
+            .and_then(|fields| fields.get("mcp_tool_call_metadata"))
+            .and_then(OtelModelValue::as_object)
+        && let Some(name) = ["name", "namespaced_tool_name"]
+            .into_iter()
+            .filter_map(|key| tool.get(key))
+            .find(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+    {
+        span.safe_set_attribute(keys::TOOL_NAME, name);
+    }
+}
+
 fn metadata(source: &MetadataMap, target: &mut MetadataMap) {
     if let Some(fields) = source.get("metadata").and_then(OtelModelValue::as_object) {
         let mut projected = scalars(fields, METADATA_KEYS);
@@ -128,7 +163,7 @@ pub(super) fn response(value: &OtelModelValue) -> Option<OtelModelValue> {
         fields,
         &["id", "object", "created", "model", "system_fingerprint"],
     );
-    if let Some(usage) = fields.get("usage").and_then(usage_counts) {
+    if let Some(usage) = fields.get("usage").and_then(usage::counts) {
         projected.insert("usage".to_owned(), usage);
     }
     for (name, keys) in RESPONSE_ITEMS {
@@ -160,43 +195,4 @@ fn scalars(fields: &MetadataMap, keys: &[&str]) -> MetadataMap {
         }
     }
     projected
-}
-
-fn usage_counts(value: &OtelModelValue) -> Option<OtelModelValue> {
-    if matches!(value, OtelModelValue::Null(())) {
-        return Some(OtelModelValue::Null(()));
-    }
-    let usage = value.as_object()?;
-    let mut counts = scalars(usage, TOKEN_COUNTS);
-    counts.extend(scalars(
-        usage,
-        &[
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-            "cost",
-        ],
-    ));
-    for key in [
-        "prompt_tokens_details",
-        "completion_tokens_details",
-        "input_tokens_details",
-        "output_tokens_details",
-        "server_tool_use",
-    ] {
-        let Some(details) = usage.get(key) else {
-            continue;
-        };
-        let tokens = match details {
-            OtelModelValue::Null(()) => OtelModelValue::Null(()),
-            OtelModelValue::Object(fields) => {
-                OtelModelValue::Object(scalars(fields, USAGE_DETAILS))
-            }
-            OtelModelValue::String(_)
-            | OtelModelValue::Bool(_)
-            | OtelModelValue::Number(_)
-            | OtelModelValue::Array(_) => continue,
-        };
-        counts.insert(key.to_owned(), tokens);
-    }
-    Some(OtelModelValue::Object(counts))
 }

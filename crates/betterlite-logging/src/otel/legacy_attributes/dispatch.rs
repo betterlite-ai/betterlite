@@ -122,7 +122,8 @@ fn write_private_attributes<S>(
 where
     S: Span,
 {
-    let (mut request, reply) = if CALL_DETAIL_VENDORS.contains(&name) {
+    let project_details = CALL_DETAIL_VENDORS.contains(&name);
+    let (mut request, reply) = if project_details {
         (
             private::request(kwargs),
             response.and_then(private::response),
@@ -139,6 +140,9 @@ where
     }
     LastWins::write(span, |buffered| {
         write_vendor_attributes(buffered, name, &request, reply.as_ref(), true);
+        if project_details {
+            private::identifiers(buffered, kwargs);
+        }
     });
     Ok(())
 }

@@ -582,7 +582,7 @@ fn assert_json(actual: &str, expected: &str) {
     "metadata",
     r#"{"metadata":{"display_name":"private display"},
         "standard_logging_object":{"call_type":"call_mcp_tool","metadata":{
-            "trace_name":"private trace","mcp_tool_call_metadata":{"name":"private name",
+            "trace_name":"private trace","mcp_tool_call_metadata":{
                 "arguments":{"query":"private input"},"result":"private result"},
             "prompt_management_metadata":{"prompt_variables":{"topic":"private topic"}},
             "vector_store_request_metadata":[{"query":"private query","results":["private match"]}],
@@ -599,6 +599,69 @@ fn private_request_fields(
     let hidden = redacted_attributes(vendor, &map(request), None, key);
     assert_json(&hidden[key].to_string(), expected);
     assert!(!hidden.contains_key("tool.name"));
+}
+
+#[rstest]
+#[case::optional(r#"{"user":"private caller"}"#, "{}", None)]
+#[case::model("{}", r#"{"user":"private caller"}"#, None)]
+#[case::empty(r#"{"user":""}"#, r#"{"user":null}"#, Some("key-owner"))]
+#[case::absent("{}", "{}", Some("key-owner"))]
+fn private_user_precedence(
+    #[case] optional: &str,
+    #[case] model: &str,
+    #[case] expected: Option<&'static str>,
+    #[values("arize", "arize_phoenix", "weave_otel")] vendor: &str,
+) {
+    let metadata = r#"{"user_api_key_user_id":"key-owner","user_api_key_end_user_id":"session-1"}"#;
+    let kwargs = map(&format!(
+        r#"{{"optional_params":{optional},"standard_logging_object":{{
+            "model_parameters":{model},"metadata":{metadata}}}}}"#
+    ));
+    let hidden = vendor_attributes(vendor, &kwargs, None, true);
+    assert_eq!(hidden.get("user.id"), expected.map(Value::from).as_ref());
+    assert!(!hidden.contains_key("llm.user"));
+    assert!(!format!("{hidden:?}").contains("private caller"));
+    assert_eq!(hidden["session.id"], Value::from("session-1"));
+    assert_json(&hidden["metadata"].to_string(), metadata);
+}
+
+#[rstest]
+#[case::name("call_mcp_tool", r#""name":"get_weather","#, Some("get_weather"))]
+#[case::empty("call_mcp_tool", r#""name":"","#, Some("server.get_weather"))]
+#[case::absent("call_mcp_tool", "", Some("server.get_weather"))]
+#[case::other("acompletion", r#""name":"get_weather","#, None)]
+fn private_mcp_tool_name(
+    #[case] call_type: &str,
+    #[case] name: &str,
+    #[case] expected: Option<&'static str>,
+    #[values("arize", "arize_phoenix", "weave_otel")] vendor: &str,
+) {
+    let kwargs = map(&format!(
+        r#"{{"standard_logging_object":{{"call_type":"{call_type}","metadata":{{
+            "mcp_tool_call_metadata":{{{name}"namespaced_tool_name":"server.get_weather",
+                "arguments":{{"city":"private city"}},"result":"private forecast"}}}}}}}}"#
+    ));
+    let response = value(r#"{"content":[{"type":"text","text":"private result"}]}"#);
+    let hidden = redacted_attributes(vendor, &kwargs, Some(&response), "metadata");
+    assert_eq!(hidden.get("tool.name"), expected.map(Value::from).as_ref());
+    assert_json(&hidden["metadata"].to_string(), "{}");
+}
+
+#[test]
+fn private_langfuse_shared_attributes() {
+    let kwargs = map(r#"{"standard_logging_object":{"call_type":"call_mcp_tool",
+            "model_parameters":{"instructions":"private prompt","temperature":0.5},
+            "metadata":{"mcp_tool_call_metadata":{"name":"lookup","arguments":{"q":"private input"}}}}}"#);
+    let hidden = redacted_attributes("langfuse_otel", &kwargs, None, "metadata");
+    assert_json(
+        &hidden["llm.invocation_parameters"].to_string(),
+        r#"{"temperature":0.5}"#,
+    );
+    assert_json(
+        &hidden["metadata"].to_string(),
+        r#"{"mcp_tool_call_metadata":{"name":"lookup"}}"#,
+    );
+    assert_eq!(hidden["tool.name"], Value::from("lookup"));
 }
 
 #[rstest]
@@ -680,6 +743,55 @@ fn private_weave_output(call_type: &str, response: &OtelModelValue) -> String {
     ));
     let hidden = redacted_attributes("weave_otel", &kwargs, Some(response), "output.value");
     hidden["output.value"].to_string()
+}
+
+#[rstest]
+#[case::duration(
+    "transcription",
+    r#"{"usage":{"seconds":2.5,"text":"private audio"}}"#,
+    r#"{"usage":{"seconds":2.5}}"#
+)]
+#[case::null_breakdown(
+    "aresponses",
+    r#"{"usage":{"input_tokens_details":{"cached_tokens_details":null,"context":"private input"}}}"#,
+    r#"{"usage":{"input_tokens_details":{"cached_tokens_details":null}}}"#
+)]
+#[case::realtime(
+    "realtime",
+    r#"{"usage":{"input_token_details":{"cached_tokens":1,
+        "cached_tokens_details":{"audio_tokens":1,"extra":"private audio"}},
+        "output_token_details":{"text_tokens":8,"extra":"private text"}}}"#,
+    r#"{"usage":{"input_token_details":{"cached_tokens":1,"cached_tokens_details":{"audio_tokens":1}},
+        "output_token_details":{"text_tokens":8}}}"#
+)]
+#[case::completion(
+    "acompletion",
+    r#"{"usage":{"cost":1.5,"provider_specific_fields":{"text":"private content"},
+            "prompt_tokens_details":{"tool_use_tokens":4,"character_count":120,"image_count":2,
+                "video_length_seconds":2.5,"audio_length_seconds":0,"query_count":1,
+                "google_maps_grounding_requests":3,"provider":"private note",
+                "cache_creation_token_details":{"ephemeral_5m_input_tokens":5,
+                    "ephemeral_1h_input_tokens":6,"unknown":7,"text":"private prompt"},
+                "cached_tokens_details":{"text_tokens":8,"audio_tokens":null,"image_tokens":9,
+                    "provider_specific_fields":{"text":"private cache"}}},
+            "input_tokens_details":{"cached_tokens_details":{"text_tokens":2,"image_tokens":"private data"}},
+            "completion_tokens_details":{"reasoning_tokens":11,"audio_tokens":{"text":"private audio"}}}}"#,
+    r#"{"usage":{"cost":1.5,
+            "prompt_tokens_details":{"tool_use_tokens":4,"character_count":120,"image_count":2,
+                "video_length_seconds":2.5,"audio_length_seconds":0,"query_count":1,
+                "google_maps_grounding_requests":3,
+                "cache_creation_token_details":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":6},
+                "cached_tokens_details":{"text_tokens":8,"audio_tokens":null,"image_tokens":9}},
+            "input_tokens_details":{"cached_tokens_details":{"text_tokens":2}},
+            "completion_tokens_details":{"reasoning_tokens":11}}}"#
+)]
+fn private_weave_billing_counters(
+    #[case] call_type: &str,
+    #[case] response: &str,
+    #[case] expected: &str,
+) {
+    let output = private_weave_output(call_type, &value(response));
+    assert_json(&output, expected);
 }
 
 #[rstest]
