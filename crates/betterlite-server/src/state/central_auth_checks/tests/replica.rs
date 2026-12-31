@@ -19,15 +19,16 @@ use crate::state::jwt_provisioning::build::{Built, build};
 const SIDE_TEAM: &str = r#"
 INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('SIDE-team', 'SIDE alias');
 "#;
+const RAG_REQUEST: &str = r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#;
 
-fn install(pair: &ReplicaPair) -> Arc<CentralPorts> {
+fn install(pair: Option<&ReplicaPair>) -> Arc<CentralPorts> {
     let state = state_for(&budget_config());
     let tasks = TaskTracker::new();
     state
         .virtual_key_auth
         .central_ports
-        .install(&state, || Some(pair.stores.clone()), &tasks)
-        .expect("the shared ports build over the routed stores")
+        .install(&state, || pair.map(|db| db.stores.clone()), &tasks)
+        .expect("the shared ports build")
 }
 
 // LiteLLM's get_team_object reads prisma_client.db, so a team only the replica holds answers until a probe marks it down; each id lives on one side, so the team cache cannot hide which side answered
@@ -35,7 +36,7 @@ fn install(pair: &ReplicaPair) -> Arc<CentralPorts> {
 async fn team_lookup_reads_the_replica() {
     let pair = ReplicaPair::open().await;
     pair.seed(SIDE_TEAM).await;
-    let ports = install(&pair);
+    let ports = install(Some(&pair));
     let replica = ports
         .fetches
         .team("replica-team")
@@ -155,13 +156,26 @@ async fn revoked_vector_grant_is_denied() {
         r#"UPDATE "LiteLLM_ObjectPermissionTable" SET vector_stores = ARRAY['vs-1', 'vs-2']"#,
     )
     .await;
-    let ports = install(&pair);
+    let ports = install(Some(&pair));
     assert_budget_spend(&ports, Decimal::new(15, 1), Decimal::new(35, 1)).await;
     assert_permission_rows(&ports).await;
     pair.degrade();
     assert_budget_spend(&ports, Decimal::new(4, 0), Decimal::new(6, 0)).await;
     assert_permission_rows(&ports).await;
     pair.close().await;
+}
+
+#[tokio::test]
+async fn rag_with_key_permission_skips_vector_checks_without_a_database() {
+    let ports = install(None);
+    let key = key_with_object_permission("missing");
+    let body: JsonObject = serde_json::from_str(RAG_REQUEST).unwrap();
+    ports
+        .collaborators
+        .resources
+        .check_vector_stores(&body, Some(&key), None)
+        .await
+        .expect("a deployment without a database skips vector store authorization");
 }
 
 #[rstest]
@@ -175,12 +189,11 @@ async fn missing_vector_grant_is_denied(#[case] permission_id: &str, #[case] err
            VALUES ('allowed', ARRAY['vs-1'])"#,
     )
     .await;
-    let ports = install(&pair);
+    let ports = install(Some(&pair));
     let key = key_with_object_permission(permission_id);
     let team =
         serde_json::from_str(r#"{"team_id":"team-a","object_permission_id":"missing"}"#).unwrap();
-    let body: JsonObject =
-        serde_json::from_str(r#"{"retrieval_config":{"vector_store_id":"vs-1"}}"#).unwrap();
+    let body: JsonObject = serde_json::from_str(RAG_REQUEST).unwrap();
     let result = ports
         .collaborators
         .resources
@@ -191,6 +204,27 @@ async fn missing_vector_grant_is_denied(#[case] permission_id: &str, #[case] err
         Err(VectorStoreCheckError::Denied(denial))
             if denial.code == "401" && denial.error_type == error_type
     ));
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn configured_writer_outage_preserves_vector_lookup_failure() {
+    let pair = ReplicaPair::open().await;
+    let ports = install(Some(&pair));
+    pair.stores.writer.pool.as_ref().unwrap().close();
+    let key = key_with_object_permission("missing");
+    let resources = &ports.collaborators.resources;
+    resources
+        .check_vector_stores(&JsonObject::new(), Some(&key), None)
+        .await
+        .expect("no vector store was requested");
+    let body: JsonObject = serde_json::from_str(RAG_REQUEST).unwrap();
+    resources
+        .check_vector_stores(&body, None, None)
+        .await
+        .expect("no permission row was referenced");
+    let result = resources.check_vector_stores(&body, Some(&key), None).await;
+    assert!(matches!(result, Err(VectorStoreCheckError::Lookup(_))));
     pair.close().await;
 }
 
@@ -210,7 +244,7 @@ async fn global_spend_chooses_the_store_on_cache_miss(#[case] degraded: bool, #[
         r#"UPDATE "LiteLLM_UserTable" SET spend = 3"#,
     )
     .await;
-    let ports = install(&pair);
+    let ports = install(Some(&pair));
     if degraded {
         pair.degrade();
     }
