@@ -426,3 +426,10 @@ path = "fuzz_targets/vertex_account.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vector_file_error"
+path = "fuzz_targets/vector_file_error.rs"
+test = false
+doc = false
+bench = false
