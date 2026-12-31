@@ -51,7 +51,7 @@ pub(crate) struct EntrySections {
     drop_policy: DeploymentDropPolicy,
     request_params: DeploymentRequestParams,
     base_model: Option<Json>,
-    use_xai_oauth: bool,
+    pub(crate) use_xai_oauth: bool,
 }
 
 #[derive(Debug, Error)]
@@ -195,12 +195,10 @@ impl RowInputs {
     ) -> Self {
         let overrides = [false, true]
             .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
+        let rows = config.model_list.iter().cloned().enumerate();
         Self {
-            startup: config
-                .model_list
-                .iter()
-                .enumerate()
-                .map(|(index, row)| (row.clone(), EntrySections::of_config(config, index)))
+            startup: rows
+                .map(|(index, row)| (row, EntrySections::of_config(config, index)))
                 .collect(),
             prepared: None,
             mocks: Arc::new(config.sections.mock_response.clone()),
@@ -223,7 +221,10 @@ impl RowInputs {
         }
     }
 
-    pub(crate) fn with_context<T, F: FnOnce(&ResolutionContext<'_>) -> T>(&self, lookup: F) -> T {
+    pub(crate) fn with_context<T, F>(&self, lookup: F) -> T
+    where
+        F: FnOnce(&ResolutionContext<'_>) -> T,
+    {
         let snapshot = self.model_cost.load();
         let names = BTreeSet::new();
         lookup(&self.context(&snapshot, &names, &self.environment))

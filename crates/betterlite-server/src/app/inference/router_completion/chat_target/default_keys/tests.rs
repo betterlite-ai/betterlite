@@ -7,8 +7,10 @@ use std::time::Duration;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup as _;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -20,8 +22,8 @@ use super::ManagedEnvironment;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
-use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::proxy_router::handle::chat_params;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
@@ -30,18 +32,19 @@ const RESPONSE: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.complet
 const KEYS: &[&str] = &["OPENAI_API_KEY", "GROQ_API_KEY"];
 
 fn upstream() -> Serving {
-    serve(
-        reply("200 OK", &[("content-type", "application/json")], RESPONSE),
-        Duration::ZERO,
-    )
-    .unwrap()
+    let body = reply("200 OK", &[("content-type", "application/json")], RESPONSE);
+    serve(body, Duration::ZERO).unwrap()
+}
+
+fn strings(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
 fn server(params: &str, variables: &[(&str, &str)]) -> Arc<ServerState> {
-    let environment = variables
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
+    let environment = strings(variables);
     let source = format!(
         "model_list:\n  - model_name: chat\n    model_info: {{id: startup}}\n    litellm_params: {{{params}}}\nrouter_settings:\n  num_retries: 0\n"
     );
@@ -56,10 +59,7 @@ fn install(
     answers: &[(&str, &str)],
 ) -> Arc<RecordingReader> {
     let reader = Arc::new(RecordingReader::default());
-    *reader.answers.lock().unwrap() = answers
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
+    *reader.answers.lock().unwrap() = strings(answers);
     let keys = hosted.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
     let live = live_with_reader(Arc::clone(&reader), keys, Arc::default());
     *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
@@ -68,11 +68,8 @@ fn install(
 
 async fn send(state: &Arc<ServerState>) {
     let router = router_completion(state).unwrap().completion;
-    let answer = router
-        .acompletion(chat_request(), None, None)
-        .await
-        .unwrap();
-    assert!(matches!(answer, AsyncAnswer::Response(_)));
+    let answer = router.acompletion(chat_request(), None, None).await;
+    assert!(matches!(answer.unwrap(), AsyncAnswer::Response(_)));
 }
 
 fn assert_header(head: &str, expected: &str) {
@@ -117,18 +114,12 @@ async fn default_key_provider_credentials(
 async fn default_key_rotation(#[case] key: &str, #[case] name: &str, #[case] header: &str) {
     let headers = [("content-type", "application/json")];
     let mock = serve_each(vec![reply("200 OK", &headers, RESPONSE); 2]).unwrap();
-    let params = format!(
-        "model: openai/gpt-4o, api_base: 'http://{}/v1'{key}",
-        mock.address
-    );
+    let base = format!("http://{}/v1", mock.address);
+    let params = format!("model: openai/gpt-4o, api_base: '{base}'{key}");
     let state = server(&params, &[]);
     let reader = install(&state, Some(&[name, "GROQ_API_KEY"]), &[(name, "one")]);
     send(&state).await;
-    reader
-        .answers
-        .lock()
-        .unwrap()
-        .insert(name.to_owned(), "two".to_owned());
+    *reader.answers.lock().unwrap() = strings(&[(name, "two")]);
     send(&state).await;
     let sent = mock.finish().unwrap();
     assert_eq!(sent.len(), 2);
@@ -142,10 +133,8 @@ async fn default_key_new_manager_changes_the_destination() {
     let first = upstream();
     let next = upstream();
     let base = format!("http://user:old@{}/v1", first.address);
-    let state = server(
-        "model: openai/gpt-4o, api_key: own",
-        &[("OPENAI_BASE_URL", &base)],
-    );
+    let initial = [("OPENAI_BASE_URL", base.as_str())];
+    let state = server("model: openai/gpt-4o, api_key: own", &initial);
     send(&state).await;
     let replacement = format!("http://{}/private", next.address);
     let answers = [
@@ -154,18 +143,14 @@ async fn default_key_new_manager_changes_the_destination() {
     ];
     let reader = install(&state, None, &answers);
     send(&state).await;
-    assert_eq!(
-        first.finish().unwrap().line,
-        "POST /v1/chat/completions HTTP/1.1"
-    );
+    let original = first.finish().unwrap();
+    assert_eq!(original.line, "POST /v1/chat/completions HTTP/1.1");
     let sent = next.finish().unwrap();
     assert_eq!(sent.line, "POST /private/chat/completions HTTP/1.1");
     assert_header(&sent.head, "OpenAI-Organization: new");
     assert_header(&sent.head, "Authorization: Bearer own");
-    assert_eq!(
-        *reader.reads.lock().unwrap(),
-        ["OPENAI_BASE_URL", "OPENAI_ORGANIZATION"]
-    );
+    let reads = answers.map(|(name, _)| name);
+    assert_eq!(*reader.reads.lock().unwrap(), reads);
 }
 
 #[rstest]
@@ -185,48 +170,46 @@ async fn default_key_direct_attempt_respects_access(
         Arc::make_mut(current.as_mut().unwrap()).access_mode = mode;
     }
     let parts = router_completion(&state).unwrap().completion.parts;
-    let request = serde_json::from_str(&format!(
-        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","messages":[{{"role":"user","content":"hi"}}]}}"#,
-        mock.address
-    )).unwrap();
+    let fields = format!(r#""api_base":"http://{}/v1","#, mock.address);
+    let request = attempt("openai/gpt-4o", &fields);
     parts.sync_target.call(request, None).await.unwrap();
-    assert_header(
-        &mock.finish().unwrap().head,
-        &format!("Authorization: Bearer {expected}"),
-    );
+    let sent = mock.finish().unwrap();
+    assert_header(&sent.head, &format!("Authorization: Bearer {expected}"));
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
 #[rstest]
-#[case::startup("startup", r#""api_key":"override","#, "override", &[])]
-#[case::added("added", "", "fresh", &["OPENAI_API_KEY"])]
+#[case::startup("startup", "openai/gpt-4o", r#""api_key":"override","#, "override", &[])]
+#[case::added("added", "openai/gpt-4o", "", "fresh", &["OPENAI_API_KEY"])]
+#[case::xai_to_openai("startup", "xai/grok-4", r#""custom_llm_provider":"openai","#, "startup", &[])]
 #[tokio::test]
 async fn default_key_retry_resolves_a_new_row(
     #[case] id: &str,
-    #[case] key: &str,
+    #[case] model: &str,
+    #[case] fields: &str,
     #[case] expected: &str,
     #[case] reads: &[&str],
 ) {
     let mock = upstream();
-    let params = format!(
-        "model: openai/gpt-4o, api_key: startup, api_base: 'http://{}/v1'",
-        mock.address
-    );
+    let base = format!("http://{}/v1", mock.address);
+    let params =
+        format!("model: {model}, api_key: startup, use_xai_oauth: true, api_base: '{base}'");
     let state = server(&params, &[]);
-    let answers = [
-        ("OPENAI_API_KEY", "fresh"),
-        ("OPENAI_ORGANIZATION", "team-b"),
-    ];
+    let startup = &state.executor.deployments[0];
+    assert_eq!(startup.use_xai_oauth, model == "xai/grok-4");
+    let answers = [("OPENAI_API_KEY", "fresh"), ("OPENAI_ORGANIZATION", "b")];
     let reader = install(&state, None, &answers);
     let parts = router_completion(&state).unwrap().completion.parts;
-    let request = serde_json::from_str(&format!(
-        r#"{{"model":"openai/gpt-4o","model_info":{{"id":"{id}"}},{key}"organization":"team-a","api_base":"http://{}/v1","messages":[{{"role":"user","content":"hi"}}]}}"#,
-        mock.address
-    )).unwrap();
+    let extra = format!(
+        r#""model_info":{{"id":"{id}"}},{fields}"organization":"team-a","api_base":"{base}","#
+    );
+    let request = attempt(model, &extra);
     parts.async_target.retry(request, None).await.unwrap();
     let sent = mock.finish().unwrap();
     assert_header(&sent.head, &format!("Authorization: Bearer {expected}"));
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert_header(&sent.head, "OpenAI-Organization: team-a");
+    assert!(!sent.body.contains("use_xai_oauth"));
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
 }
 
@@ -258,11 +241,7 @@ async fn default_key_settings_precede_the_manager(
 
 #[test]
 fn default_key_lookup_discards_empty_and_boolean_secrets() {
-    let environment = BTreeMap::from([
-        ("EMPTY".to_owned(), String::new()),
-        ("FLAG".to_owned(), "false".to_owned()),
-        ("KEY".to_owned(), "text".to_owned()),
-    ]);
+    let environment = strings(&[("EMPTY", ""), ("FLAG", "false"), ("KEY", "text")]);
     let lookup = ManagedEnvironment {
         secrets: Arc::new(SecretLookup::environment_only()),
         environment: &environment,
@@ -293,10 +272,17 @@ async fn default_key_managed_base_selects_azure_openai(#[case] model: &str, #[ca
 const ROUTED: &str = r#""model_info":{"id":"startup"},"#;
 const BASES: &[&str] = &["OPENAI_BASE_URL", "OPENAI_API_BASE"];
 
-fn tool_request(model: &str, fields: &str) -> RequestMap {
+fn attempt(model: &str, fields: &str) -> RequestMap {
     serde_json::from_str(&format!(
-        r#"{{"model":"{model}",{fields}"api_key":"own","messages":[{{"role":"user","content":"hi"}}],"tools":[{{"type":"function","function":{{"name":"search"}}}}]}}"#
-    )).unwrap()
+        r#"{{"model":"{model}",{fields}"messages":[{{"role":"user","content":"hi"}}]}}"#
+    ))
+    .unwrap()
+}
+
+fn tool_request(model: &str, fields: &str) -> RequestMap {
+    let tool = r#"{"type":"function","function":{"name":"search"}}"#;
+    let options = format!(r#"{fields}"api_key":"own","tools":[{tool}],"#);
+    attempt(model, &options)
 }
 
 #[rstest]
@@ -335,6 +321,20 @@ async fn default_key_azure_bridge_uses_resolved_provider(
 const DIRECT: &str = r#""api_base":"BASE","#;
 
 #[rstest]
+#[case::flag(r#""azure":true"#)]
+#[case::deployment(r#""deployment_id":"production""#)]
+#[case::fixed(r#""model_info":{"id":"startup"}"#)]
+#[tokio::test]
+async fn default_key_async_lookup_precedes_provider_override(#[case] fields: &str) {
+    let state = server("model: openai/gpt-4o", &[]);
+    let parts = router_completion(&state).unwrap().completion.parts;
+    let request = attempt("nope-xyz", &format!(r#"{fields},"mock_response":"ok","#));
+    let error = parts.async_target.call(request, None).await.unwrap_err();
+    assert_eq!(class_name(&error.class), "BadRequestError");
+    assert_eq!(error.class.metadata().status_code, 400);
+}
+
+#[rstest]
 #[case::direct("gpt-4o", "mistral-large-latest", DIRECT, "azure", false)]
 #[case::fixed("gpt-4o", "gpt-4o", ROUTED, "azure", false)]
 #[case::direct_flag("gpt-4o", "mistral-large-latest", DIRECT, "azure_ai", true)]
@@ -352,35 +352,16 @@ async fn default_key_explicit_azure_dispatch(
     let state = server(&format!("model: {startup}, api_base: '{base}'"), &[]);
     let parts = router_completion(&state).unwrap().completion.parts;
     let extra = fields.replace("BASE", &base);
-    let request = serde_json::from_str(&format!(
-        r#"{{"model":"{model}",{extra}"azure":{azure},"custom_llm_provider":"{provider}","api_key":"own","api_version":"2024-06-01","messages":[{{"role":"user","content":"hi"}}]}}"#
-    )).unwrap();
+    let options = format!(
+        r#"{extra}"azure":{azure},"custom_llm_provider":"{provider}","api_key":"own","api_version":"2024-06-01","#
+    );
+    let request = attempt(model, &options);
     parts.async_target.call(request, None).await.unwrap();
     let sent = mock.finish().unwrap();
     let name = model.strip_prefix("azure/").unwrap_or(model);
     let path = format!("POST /openai/deployments/{name}/chat/completions");
     assert!(sent.line.starts_with(&path), "{}", sent.line);
     assert_header(&sent.head, "api-key: own");
-}
-
-#[tokio::test]
-async fn default_key_openai_override_drops_xai_oauth() {
-    let mock = upstream();
-    let params = format!(
-        "model: xai/grok-4, use_xai_oauth: true, api_key: own, api_base: 'http://{}/v1'",
-        mock.address
-    );
-    let state = server(&params, &[]);
-    assert!(state.executor.deployments[0].use_xai_oauth);
-    let parts = router_completion(&state).unwrap().completion.parts;
-    let request = serde_json::from_str(
-        r#"{"model":"xai/grok-4","custom_llm_provider":"openai","model_info":{"id":"startup"},"messages":[{"role":"user","content":"hi"}]}"#,
-    ).unwrap();
-    parts.async_target.call(request, None).await.unwrap();
-    let sent = mock.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
-    assert_header(&sent.head, "Authorization: Bearer own");
-    assert!(!sent.body.contains("use_xai_oauth"));
 }
 
 #[rstest]
@@ -405,11 +386,41 @@ async fn default_key_bridge_sees_managed_base(
     let parts = router_completion(&state).unwrap().completion.parts;
     let request = tool_request("openai/gpt-5.4", info);
     parts.async_target.call(request, None).await.unwrap();
-    assert_eq!(
-        mock.finish().unwrap().line,
-        "POST /private/chat/completions HTTP/1.1"
-    );
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /private/chat/completions HTTP/1.1");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
+}
+
+async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
+    let calls = state.chat_calls().unwrap();
+    let picker = ChatTarget {
+        client: Arc::new(Client::over_calls(state, calls)),
+        rows: Arc::new(RowInputs::new(
+            &state.config,
+            state.shared.environment.clone(),
+            Arc::clone(&state.executor.model_cost),
+            Arc::clone(&state.azure_runtime.composition),
+        )),
+        leg: Leg::Async,
+    };
+    let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
+    request.insert("model_info".to_owned(), info);
+    let (ready, arguments) = picker.prepare(request).await.unwrap();
+    ready.pick(&arguments).unwrap()
+}
+
+#[rstest]
+#[case::disabled(false)]
+#[case::enabled(true)]
+#[tokio::test]
+async fn default_key_xai_override_uses_merged_oauth(#[case] given: bool) {
+    let params = format!("model: openai/gpt-4o, use_xai_oauth: {}", !given);
+    let state = server(&params, &[]);
+    let fields = format!(r#""custom_llm_provider":"xai","use_xai_oauth":{given},"#);
+    let picked = pick(&state, attempt("openai/gpt-4o", &fields)).await;
+    assert_eq!(Provider::slug(&picked), "xai");
+    assert!(picked.api_key.is_none());
+    assert_eq!(picked.use_xai_oauth, given);
 }
 
 #[rstest]
@@ -431,22 +442,7 @@ async fn default_key_picked_provider_and_redaction(
         ("GROQ_API_KEY", "managed-key"),
     ];
     let reader = install(&state, Some(reads), &answers);
-    let calls = proxy_seam(&state).unwrap().calls;
-    let picker = ChatTarget {
-        client: Arc::new(Client::over_calls(&state, calls)),
-        rows: Arc::new(RowInputs::new(
-            &state.config,
-            state.shared.environment.clone(),
-            Arc::clone(&state.executor.model_cost),
-            Arc::clone(&state.azure_runtime.composition),
-        )),
-        leg: Leg::Async,
-    };
-    let mut request = chat_params(&state.config, 0).unwrap();
-    let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
-    request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = picker.prepare(request).await.unwrap();
-    let picked = ready.pick(&arguments).unwrap();
+    let picked = pick(&state, chat_params(&state.config, 0).unwrap()).await;
     assert_eq!(Provider::slug(&picked), slug);
     Provider::from_deployment(&picked, &state.azure_runtime.composition).unwrap();
     let key = picked.api_key.as_ref().unwrap();
