@@ -16,6 +16,7 @@ use betterlite_server_passthrough::passthrough_processor::{
     BaseProcessCall, LlmRequestProcessor as _, ProcessedReply,
 };
 use indexmap::IndexMap;
+use rstest::rstest;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
@@ -26,12 +27,14 @@ use super::support::{
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::router_calls::executors::passthrough_ports;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
 use crate::app::pass_through::llm_pipeline::errors::PassthroughFailure;
 use crate::app::pass_through::llm_pipeline::hooks::ReplyHooksAdapter;
 use crate::app::pass_through::llm_pipeline::pipeline::LlmPipeline;
 use crate::app::pass_through::llm_pipeline::pipeline::direct::DirectParts;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
+use crate::auth_context::testing::caller_through_key_stage;
 use crate::failure_hook::ports::RequestStatus;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
@@ -165,19 +168,27 @@ pub(super) async fn processed(
     fields: &IndexMap<String, JsonValue>,
     model: Option<&str>,
 ) -> Result<ProcessedReply, PassthroughFailure> {
+    processed_for(pipeline, fields, model, &key()).await
+}
+
+async fn processed_for(
+    pipeline: &LlmPipeline,
+    fields: &IndexMap<String, JsonValue>,
+    model: Option<&str>,
+    caller: &UserAPIKeyAuth,
+) -> Result<ProcessedReply, PassthroughFailure> {
     let (request, ()) = Request::builder()
         .uri("/vllm/chat/completions")
         .body(())
         .unwrap()
         .into_parts();
-    let caller = key();
     let response_headers = HeaderMap::new();
     let router: Option<&()> = None;
     let call = BaseProcessCall {
         record: fields,
         request: &request,
         response_headers: &response_headers,
-        key: &caller,
+        key: caller,
         router,
         model,
         route_type: "allm_passthrough_route",
@@ -332,4 +343,93 @@ async fn pipeline_an_upstream_error_carries_the_call_id_model_id_and_version() {
     assert_eq!(context.call_id.as_deref(), Some("call-1"));
     assert_eq!(context.model_id.as_deref(), Some("logged-model"));
     assert_eq!(context.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+}
+
+fn gigachat_record() -> IndexMap<String, JsonValue> {
+    let config = r#"{"num_retries":0,"fallbacks":[{"primary":["backup"]}],"model_list":[
+        {"model_name":"primary","litellm_params":{"model":"gigachat/GigaChat-2"}},
+        {"model_name":"backup","litellm_params":{"model":"hosted_vllm/second","api_key":"backup-only"}}
+    ]}"#;
+    record(&format!(
+        r#"{{
+        "method":"POST","endpoint":"chat/completions","model":"primary","custom_llm_provider":"gigachat",
+        "user_config":{config},"json":{{"model":"primary","messages":[],"user_config":{config}}}
+    }}"#
+    ))
+}
+
+#[rstest]
+#[case::denied(
+    "enforce_fallback_model_access: true, enforce_fallback_budget: false",
+    r#"{"api_key":"fixture","models":["primary"]}"#,
+    false
+)]
+#[case::spent(
+    "enforce_fallback_budget: true",
+    r#"{"api_key":"fixture","max_budget":1,"spend":2}"#,
+    false
+)]
+#[case::allowed(
+    "enforce_fallback_model_access: true",
+    r#"{"api_key":"fixture","models":["primary","backup"]}"#,
+    true
+)]
+#[tokio::test]
+async fn gigachat_protects_fallback(
+    #[case] settings: &str,
+    #[case] auth: &str,
+    #[case] allowed: bool,
+) {
+    let primary = upstream("500 fixture", &JSON_HEADERS, r#"{"error":"unavailable"}"#);
+    let backup = upstream("200 OK", &JSON_HEADERS, ANSWER);
+    let state = gigachat_state(settings, primary.address, backup.address);
+    let built = pipeline(&state, &pre_call(None, false));
+    let caller = caller_through_key_stage(auth)
+        .principal
+        .source_key
+        .0
+        .unwrap();
+    let result = processed_for(&built, &gigachat_record(), None, &caller).await;
+    let (first, second) = spawn_blocking(move || (primary.finish(), backup.finish()))
+        .await
+        .unwrap();
+    assert_public_config(&first.unwrap().body);
+    if allowed {
+        assert!(matches!(result, Ok(ProcessedReply::Upstream(_))));
+        assert!(
+            second
+                .unwrap()
+                .head
+                .to_ascii_lowercase()
+                .contains("bearer backup-only")
+        );
+    } else {
+        assert!(result.is_err());
+        assert!(matches!(second, Err(FixtureError::NoRequest)));
+    }
+}
+
+fn gigachat_state(settings: &str, primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> {
+    let variables = BTreeMap::from([
+        ("GIGACHAT_API_BASE".to_owned(), format!("http://{primary}")),
+        ("GIGACHAT_ACCESS_TOKEN".to_owned(), "fixture".to_owned()),
+        (
+            "HOSTED_VLLM_API_BASE".to_owned(),
+            format!("http://{backup}/v1"),
+        ),
+    ]);
+    state_from(&format!("general_settings: {{{settings}}}"), &variables)
+}
+
+fn assert_public_config(body: &str) {
+    assert!(!body.contains("backup-only"));
+    let wire: JsonValue = serde_json::from_str(body).unwrap();
+    let params = wire
+        .pointer("/user_config/model_list/1/litellm_params")
+        .unwrap();
+    assert!(params.get("api_key").is_none());
+    assert_eq!(
+        params.get("model").and_then(JsonValue::as_str),
+        Some("hosted_vllm/second")
+    );
 }

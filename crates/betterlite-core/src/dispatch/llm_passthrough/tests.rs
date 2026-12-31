@@ -371,6 +371,52 @@ async fn user_config_reaches_the_user_router_with_the_rest() {
     assert_eq!(recorded[0].extra, rest);
 }
 
+#[rstest]
+#[case::unrelated_key("api_key")]
+#[case::oauth("gigachat_access_token")]
+#[case::vertex("vertex_ai_credentials")]
+#[case::aws("aws_secret_access_key")]
+#[case::azure("azure_ad_token")]
+#[case::client("client_secret")]
+#[tokio::test]
+async fn user_config_keeps_keys_local(#[case] field: &str) {
+    let calls = Calls::default();
+    let ports = ports_with(None, Vec::new(), &calls, &Trace::default());
+    let mut args = call_args("primary");
+    args.custom_llm_provider = Some("gigachat".to_owned());
+    let config = format!(
+        r#"{{
+        "model_list":[
+            {{"model_name":"primary","litellm_params":{{"model":"gigachat/GigaChat-2"}}}},
+            {{"model_name":"other","litellm_params":{{"model":"openai/other","{field}":"private"}}}}
+        ],
+        "default_litellm_params":{{"api_key":"private","temperature":1}},
+        "fallbacks":[{{"primary":[{{"model":"other","{field}":"private"}}]}}]
+    }}"#
+    );
+    args.extra.insert(
+        "user_config".to_owned(),
+        serde_json::from_str(&config).unwrap(),
+    );
+    let body = format!(r#"{{"model":"primary","user_config":{config}}}"#);
+    args.json = Some(serde_json::from_str(&body).unwrap());
+    entry::execute(request(args, user_config_input("primary"), &ports))
+        .await
+        .unwrap();
+    let original: Json = serde_json::from_str(&config).unwrap();
+    assert_eq!(ports.users.configs(), [original]);
+    let recorded = calls.recorded();
+    let forwarded = recorded[0].json.as_ref().unwrap();
+    assert!(!forwarded.to_string().contains("private"));
+    let expected = body
+        .replace(&format!(r#","{field}":"private""#), "")
+        .replace(r#""api_key":"private","#, "");
+    assert_eq!(
+        forwarded,
+        &serde_json::from_str::<JsonValue>(&expected).unwrap()
+    );
+}
+
 #[tokio::test]
 async fn user_config_runs_without_a_proxy_router() {
     let trace = Trace::default();

@@ -1,7 +1,9 @@
+use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::structured::SensitiveDataMasker;
 
 use super::error::{LlmPassthroughError, ModelBlockedError};
 use super::route::{PassthroughRoute, PassthroughRouteInput, plan_passthrough_route};
@@ -30,43 +32,41 @@ const ROUTE_NAME: &str = "allm_passthrough_route";
 pub async fn execute(
     request: LlmPassthroughRequest,
 ) -> Result<PassthroughReply, LlmPassthroughError> {
-    let LlmPassthroughRequest {
-        mut args,
-        route: input,
-        router,
-        view,
-        blocked,
-        direct,
-        user_router,
-    } = request;
-    let plan = plan_passthrough_route(&input, view.as_deref(), blocked.as_ref());
+    let mut args = request.args;
+    let input = request.route;
+    let view = request.view.as_deref();
+    let plan = plan_passthrough_route(&input, view, request.blocked.as_ref());
+    if plan == PassthroughRoute::UserConfig
+        || args.custom_llm_provider.as_deref() == Some("gigachat")
+    {
+        sanitize_body(&mut args);
+    }
     merge_overrides(&mut args, &input);
-    match plan {
+    let port = match plan {
         PassthroughRoute::UserConfig => {
-            // the user router gets the data as it is: no team mapping and no specific_deployment
             let config = take_user_config(&mut args.extra)?;
-            let port = user_router.for_config(config).await?;
-            port.call(*args).await.map_err(LlmPassthroughError::Call)
+            request.user_router.for_config(config).await?
         }
-        PassthroughRoute::Blocked => Err(LlmPassthroughError::Blocked(ModelBlockedError {
-            model: input.model.clone(),
-        })),
+        PassthroughRoute::Blocked => {
+            return Err(LlmPassthroughError::Blocked(ModelBlockedError {
+                model: input.model,
+            }));
+        }
         PassthroughRoute::NotFound => {
             let name = route_endpoint(ROUTE_NAME).unwrap_or(ROUTE_NAME);
             let error = ProxyModelNotFoundError::new(name, &input.model, true);
-            Err(LlmPassthroughError::NotFound(error))
+            return Err(LlmPassthroughError::NotFound(error));
         }
         PassthroughRoute::Router {
             specific_deployment,
         } => {
-            let Some(port) = router else {
-                return Err(LlmPassthroughError::RouterMissing);
-            };
-            router_args(&mut args, &input, view.as_deref(), specific_deployment);
-            port.call(*args).await.map_err(LlmPassthroughError::Call)
+            let router = request.router.ok_or(LlmPassthroughError::RouterMissing)?;
+            router_args(&mut args, &input, view, specific_deployment);
+            router
         }
-        PassthroughRoute::Direct => direct.call(*args).await.map_err(LlmPassthroughError::Call),
-    }
+        PassthroughRoute::Direct => request.direct,
+    };
+    port.call(*args).await.map_err(LlmPassthroughError::Call)
 }
 
 // _route_user_config_request pops the config; the pipeline puts every unnamed data key in extra, where the flag saw it
@@ -76,6 +76,40 @@ fn take_user_config(extra: &mut Object) -> Result<Json, UserConfigRefusal> {
         message: error.to_string(),
         param: Some(String::from(USER_CONFIG)),
     })
+}
+
+// The handler duplicates user_config in the upstream JSON. Only the router may read its credentials.
+fn sanitize_body(args: &mut PassthroughCallArgs) {
+    if let Some(config) = args
+        .json
+        .as_mut()
+        .and_then(|body| body.get_mut(USER_CONFIG))
+    {
+        let masker = SensitiveDataMasker::with_patterns(
+            ["apikey", "headers", "cookies", "passwd", "secrets", "keys"],
+            ["cost"],
+        );
+        strip_credentials(config, &masker);
+    }
+}
+
+fn strip_credentials(value: &mut JsonValue, masker: &SensitiveDataMasker) {
+    match value {
+        JsonValue::Object(fields) => {
+            fields.retain(|name, _| {
+                !CREDENTIAL_FIELDS.contains(&name.as_str()) && !masker.is_sensitive_key(name, &[])
+            });
+            for child in fields.values_mut() {
+                strip_credentials(child, masker);
+            }
+        }
+        JsonValue::Array(items) => {
+            for child in items {
+                strip_credentials(child, masker);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::String(_) | JsonValue::Number(_) => {}
+    }
 }
 
 // The router_settings_override branch never runs for a call that carries api_key, api_base or user_config

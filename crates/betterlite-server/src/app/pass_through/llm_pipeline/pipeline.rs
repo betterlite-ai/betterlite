@@ -10,7 +10,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughReply;
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
-use betterlite_core::api::user_router_ports::UserRouterPorts;
 use betterlite_core::api::video_router_calls::route::VideoRouteView;
 use betterlite_core::dispatch::llm_passthrough::entry::execute;
 use betterlite_core::dispatch::llm_passthrough::ports::{BlockedModels, PassthroughCallPort};
@@ -34,6 +33,8 @@ use super::errors::{FailureContext, PassthroughFailure, PipelineError};
 use super::hooks::ReplyHooksAdapter;
 use super::views::RouteViews;
 use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
+use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::passthrough::CallerRouters;
 use crate::failure_hook::ports::RequestStatus;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -54,7 +55,7 @@ pub struct LlmPipeline {
     pub direct: Arc<DirectParts>,
     pub hooks: Arc<ReplyHooksAdapter>,
     // the one source every request's user_config builds its own router from
-    pub users: Arc<dyn UserRouterPorts<dyn PassthroughCallPort>>,
+    pub users: Arc<UserRouterSource>,
 }
 
 // What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands, the call id and the logging object
@@ -179,7 +180,10 @@ impl LlmPipeline {
                 logging,
                 parts: Arc::clone(&self.direct),
             }),
-            user_router: Arc::clone(&self.users),
+            user_router: Arc::new(CallerRouters {
+                source: Arc::clone(&self.users),
+                caller: Arc::new(key.clone()),
+            }),
         };
         let routed = execute(request).map_err(LlmApiFailure::from);
         let call_type = HookCallType::Known(CallType::AllmPassthroughRoute);

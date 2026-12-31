@@ -112,6 +112,7 @@ pub(super) enum Outcome {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecordedCall {
+    pub(super) json: Option<JsonValue>,
     pub(super) model: String,
     pub(super) extra: Object,
 }
@@ -128,7 +129,11 @@ impl Calls {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedCall { model, extra });
+            .push(RecordedCall {
+                model,
+                extra,
+                json: args.json.clone(),
+            });
     }
 
     pub(super) fn recorded(&self) -> Vec<RecordedCall> {

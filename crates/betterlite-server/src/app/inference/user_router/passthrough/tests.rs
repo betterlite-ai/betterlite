@@ -18,8 +18,10 @@ use betterlite_openai::openai_base_config::Object;
 use rstest::rstest;
 use tokio::task::spawn_blocking;
 
+use super::CallerRouters;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
+use crate::auth_context::testing::master_caller;
 
 const ANSWER: &str = r#"{"id":"user-answer","choices":[]}"#;
 const USER_ROW: &str = r#"{"model_list":[{"model_name":"vllm-group","litellm_params":{"model":"hosted_vllm/user-model","api_key":"sk-user"}}]}"#;
@@ -30,7 +32,7 @@ fn upstream() -> Serving {
 }
 
 // config.yaml's vllm-group on the proxy's upstream, and the hosted vLLM base a row without one falls back to on the user's
-fn source_for(proxy: SocketAddr, user: SocketAddr) -> UserRouterSource {
+fn source_for(proxy: SocketAddr, user: SocketAddr) -> CallerRouters {
     let config = format!(
         "model_list:\n  - model_name: vllm-group\n    litellm_params:\n      model: hosted_vllm/config-model\n      api_base: http://{proxy}/v1\n      api_key: sk-config\n"
     );
@@ -46,11 +48,14 @@ fn source_for(proxy: SocketAddr, user: SocketAddr) -> UserRouterSource {
             .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
     );
-    UserRouterSource { state }
+    CallerRouters {
+        source: Arc::new(UserRouterSource { state }),
+        caller: Arc::new(master_caller().principal.source_key.0.unwrap()),
+    }
 }
 
 async fn port_for(
-    source: &UserRouterSource,
+    source: &CallerRouters,
     document: &str,
 ) -> Result<Arc<dyn PassthroughCallPort>, UserConfigRefusal> {
     let config: Json = serde_json::from_str(document).unwrap();
@@ -138,6 +143,22 @@ async fn passthrough_port_sends_an_unlisted_model_once() {
 #[rstest]
 #[case::list("[]", "user_config")]
 #[case::text(r#""model_list""#, "user_config")]
+#[case::deployment_auth(
+    r#"{"model_list":[{"model_name":"primary","litellm_params":{"model":"gigachat/GigaChat-2","gigachat_auth_url":"https://example.invalid"}}]}"#,
+    "gigachat_auth_url"
+)]
+#[case::default_auth(
+    r#"{"default_litellm_params":{"gigachat_auth_url":"https://example.invalid"}}"#,
+    "gigachat_auth_url"
+)]
+#[case::fallback_auth(
+    r#"{"fallbacks":[{"primary":[{"model":"backup","gigachat_auth_url":"https://example.invalid"}]}]}"#,
+    "gigachat_auth_url"
+)]
+#[case::vertex_path(
+    r#"{"default_litellm_params":{"vertex_ai_credentials":"account.json"}}"#,
+    "vertex_ai_credentials"
+)]
 #[case::destination(
     r#"{"model_list":[{"model_name":"vllm-group","litellm_params":{"model":"hosted_vllm/user-model","api_base":"http://127.0.0.1:1/v1"}}]}"#,
     "api_base"

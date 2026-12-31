@@ -9,11 +9,42 @@ deviations:
       own host and receive the proxy's environment credentials, such as GIGACHAT_ACCESS_TOKEN or
       OPENAI_API_KEY. This is the same security fix B10483 applies to rerank, search and decisions.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+  - what: >-
+      GigaChat and vector store routes reject gigachat_auth_url in deployment parameters,
+      router defaults and fallback targets supplied in user_config.
+    why: >-
+      A caller could direct GigaChat authentication requests to their own server and collect
+      the proxy's credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/authenticator.py#L131-L150
+  - what: >-
+      Both routers require inline service accounts for vertex_credentials and vertex_ai_credentials
+      in deployment parameters, router defaults and fallback targets supplied in user_config.
+    why: >-
+      A caller could supply a file path and use a private account stored on the proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_llm_base.py#L128-L144
+  - what: >-
+      The GigaChat route applies the enabled model access and budget checks
+      to the authenticated caller before trying a fallback group.
+    why: >-
+      A failed primary call could let the caller use a restricted model or exceed their budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6935-L6942
+  - what: >-
+      Vector store searches by model on a user router apply the enabled model access and
+      budget checks to the authenticated caller before trying a fallback group.
+    why: >-
+      A search fallback could bypass a model restriction or a spending limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7032-L7039
+  - what: >-
+      GigaChat receives a copy of user_config with credentials removed. The router still
+      receives the original configuration.
+    why: >-
+      Sending all deployment credentials to one provider exposes keys for other providers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3964-L3978
 kept_bugs:
   - what: >-
-      The GigaChat router-model handler forwards the whole request body as json, so the upstream
-      request body still carries the top-level user_config after the user router takes its copy.
+      The GigaChat handler keeps the nonsecret parts of user_config in the JSON body
+      after the router consumes the separate configuration.
     why: >-
-      LiteLLM sends that body upstream as it is, and the provider ignores the extra key, so a working
-      setup sees the same request. Only the data's own user_config key is taken out.
+      LiteLLM forwards the extra field and the provider ignores it. Keeping the remaining
+      settings preserves the request format.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3967
