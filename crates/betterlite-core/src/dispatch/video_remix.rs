@@ -14,7 +14,7 @@ where
     Client: Sync,
 {
     let kind = VideoCallKind::Remix;
-    match plan(request, kind)? {
+    match plan(request, kind).await? {
         Target::Direct(calls, args) => calls.remix(args.fields).await.map_err(rejected),
         Target::Router(calls, model, args) => {
             match calls.avideo_remix(&model, args).await.map_err(rejected)? {
