@@ -6,15 +6,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::LifecycleEvent;
 use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
+use betterlite_logging::otel::legacy_metrics::events::SemanticEventEmitter;
+use betterlite_logging::otel::plumbing::events::SystemClock;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use opentelemetry::KeyValue;
+use opentelemetry::logs::LoggerProvider as _;
 use opentelemetry::trace::Status;
+use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
 use opentelemetry_sdk::trace::SpanData;
 
 use crate::support::{
-    END, PROXY, Rig, START, attribute, in_memory_config, instant, text_attribute,
+    END, PROXY, Rig, START, attribute, call, in_memory_config, instant, kwargs, text_attribute,
+    with_dynamic,
 };
 
 const PAYLOAD: &str = r#"{
@@ -101,6 +107,71 @@ fn global_turn_off_redacts(#[case] callback: Option<&str>) {
     assert!(format!("{:?}", spans[1].attributes).contains("private reply"));
     assert!(!has_secret(&spans[3]));
     assert!(!format!("{:?}", spans[3].attributes).contains("private reply"));
+}
+
+#[rstest::rstest]
+#[case::flag(r#"{"turn_off_message_logging":false}"#, "{}")]
+#[case::header("{}", r#"{"headers":{"litellm-disable-message-redaction":true}}"#)]
+fn global_off_blocks_capture_despite_request_opt_in(#[case] params: &str, #[case] metadata: &str) {
+    let rig = Rig::new();
+    let exporter = InMemoryLogExporter::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let mut lifecycle = rig.in_memory(None);
+    lifecycle.events = Some(SemanticEventEmitter {
+        event_logger: provider.logger("privacy"),
+        clock: Box::new(SystemClock),
+        enable_events: true,
+        semconv_latest: false,
+    });
+    let logger = LegacyOtelLogger::new(Arc::new(lifecycle), Arc::new(EventPrivacy::default()));
+    let mut request = event("blocked");
+    request.dynamic_params = Arc::new(serde_json::from_str(params).unwrap());
+    request.litellm_metadata = Arc::new(serde_json::from_str(metadata).unwrap());
+    logger.log_success_event(&request).unwrap();
+    assert_eq!(rig.names(), ["litellm_request"]);
+    let span = rig.span("litellm_request");
+    assert!(!has_secret(&span));
+    assert!(!format!("{:?}", span.attributes).contains("private reply"));
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(!format!("{logs:?}").contains("secret request"));
+    assert!(!format!("{logs:?}").contains("private reply"));
+
+    logger.log_success_event(&event("visible")).unwrap();
+    let visible = exporter.get_emitted_logs().unwrap();
+    assert_eq!(visible.len(), 4);
+    assert!(format!("{visible:?}").contains("secret request"));
+    assert!(format!("{visible:?}").contains("private reply"));
+}
+
+#[rstest::rstest]
+#[case::request_only(r#"{"turn_off_message_logging":true}"#, (false, false))]
+#[case::global_only("{}", (true, false))]
+#[case::vendor_override(r#"{"turn_off_message_logging":false}"#, (true, true))]
+fn direct_arize_passthrough_redaction(#[case] params: &str, #[case] visible: (bool, bool)) {
+    let details = with_dynamic(
+        kwargs(
+            r#"{
+        "litellm_params":{"custom_llm_provider":"anthropic"},
+        "additional_args":{"complete_input_dict":{"messages":[{"role":"user","content":"secret request"}]}},
+        "standard_logging_object":{"call_type":"anthropic_passthrough"}
+    }"#,
+        ),
+        params,
+    );
+    for (global, expected) in [(false, visible.0), (true, visible.1)] {
+        let rig = Rig::new();
+        let lifecycle = rig.in_memory(Some("arize"));
+        let mut request = call(&details);
+        request.flags.turn_off_message_logging = global;
+        lifecycle.handle(&request, LifecycleEvent::Success).unwrap();
+        let span = rig.span("litellm_request");
+        assert!(attribute(&span, "openinference.span.kind").is_some());
+        assert_eq!(has_secret(&span), expected);
+        assert_eq!(rig.spans().len(), if global || !expected { 1 } else { 2 });
+    }
 }
 
 #[test]

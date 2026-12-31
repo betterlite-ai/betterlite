@@ -12,7 +12,6 @@ use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_privacy::PrivacySource;
-use crate::otel::legacy_attributes::dispatch::redact_messages;
 use crate::otel::legacy_policy::capture::LoggingFlags;
 use crate::otel::legacy_policy::error_recording::RecordedException;
 use crate::otel::legacy_policy::span_time::SpanTime;
@@ -68,7 +67,6 @@ impl LegacyOtelLogger {
             None => None,
         };
         let exception = failure_exception(event, failure);
-        let global = self.privacy.current().turn_off_message_logging;
         let call = LifecycleCall {
             kwargs: &kwargs,
             response: response.as_ref(),
@@ -84,7 +82,7 @@ impl LegacyOtelLogger {
                 .map_or(SpanTime::Missing, SpanTime::Seconds),
             exception: exception.as_ref(),
             flags: LoggingFlags {
-                turn_off_message_logging: redact_messages(&kwargs, global),
+                turn_off_message_logging: self.privacy.current().turn_off_message_logging,
                 // CustomLogger's deprecated flag defaults to true, and the class never overrides it
                 message_logging: true,
             },

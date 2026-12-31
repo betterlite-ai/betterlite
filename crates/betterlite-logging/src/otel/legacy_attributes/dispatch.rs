@@ -6,13 +6,14 @@ use opentelemetry::trace::Span;
 
 use crate::langfuse_otel_attributes::llm_obs::LangfuseLLMObsOTELAttributes;
 use crate::langfuse_otel_attributes::writer::set_langfuse_otel_attributes;
+use crate::logging_success::request_redaction::redacted_messages_json;
 use crate::otel::integrations::arize_attributes::set_attributes as set_arize_attributes;
 use crate::otel::integrations::arize_messages::ArizeOtelAttributes;
 use crate::otel::integrations::langtrace::LangtraceAttributes;
 use crate::otel::integrations::weave_attributes::set_weave_otel_attributes;
 use crate::otel::model::metadata::wire::MetadataMap;
 use crate::otel::model::utils::coercion::OtelModelValue;
-use crate::spend_bodies::redaction::should_redact_message_logging;
+use crate::spend_bodies::redaction::{redact_response, should_redact_message_logging};
 use crate::spend_bodies::support::Fields;
 
 use super::content::set_content_attributes;
@@ -47,7 +48,7 @@ where
         context,
         kwargs,
         response,
-        redact_messages(kwargs, Settings::default().turn_off_message_logging),
+        Settings::default().turn_off_message_logging,
     )
 }
 
@@ -56,21 +57,21 @@ pub(crate) fn set_event_attributes<S>(
     context: &AttributeContext<'_>,
     kwargs: &MetadataMap,
     response: Option<&OtelModelValue>,
-    redact: bool,
+    global: bool,
 ) -> Result<(), LegacyAttributesError>
 where
     S: Span,
 {
+    let redact = redact_messages(kwargs, global);
     let vendor = context
         .callback_name
         .filter(|name| VENDOR_NAMES.contains(name));
     if let Some(name) = vendor {
+        if redact {
+            return write_private_attributes(span, name, kwargs, response);
+        }
         LastWins::write(span, |buffered| {
-            if redact {
-                write_private_attributes(buffered, name, kwargs, response);
-            } else {
-                write_vendor_attributes(buffered, name, kwargs, response, false);
-            }
+            write_vendor_attributes(buffered, name, kwargs, response, false);
         });
         return Ok(());
     }
@@ -107,22 +108,29 @@ fn write_private_attributes<S>(
     name: &str,
     kwargs: &MetadataMap,
     response: Option<&OtelModelValue>,
-) where
+) -> Result<(), LegacyAttributesError>
+where
     S: Span,
 {
     let mut request = kwargs.clone();
-    request.remove("messages");
+    if let Some(messages) = request.get_mut("messages") {
+        *messages = serde_json::from_value(serde_json::to_value(redacted_messages_json())?)?;
+    }
     if let Some(OtelModelValue::Object(options)) = request.get_mut("optional_params") {
         options.remove("messages");
     }
-    let identity = response.and_then(OtelModelValue::as_object).map(|fields| {
-        let retained = ["id", "model", "usage", "system_fingerprint"]
-            .into_iter()
-            .filter_map(|key| Some((key.to_owned(), fields.get(key)?.clone())))
-            .collect();
-        OtelModelValue::Object(retained)
+    let reply = match response {
+        Some(value) => {
+            let original = serde_json::from_value(serde_json::to_value(value)?)?;
+            let projected = redact_response(original);
+            Some(serde_json::from_value(serde_json::to_value(projected)?)?)
+        }
+        None => None,
+    };
+    LastWins::write(span, |buffered| {
+        write_vendor_attributes(buffered, name, &request, reply.as_ref(), true);
     });
-    write_vendor_attributes(span, name, &request, identity.as_ref(), true);
+    Ok(())
 }
 
 fn write_vendor_attributes<S>(

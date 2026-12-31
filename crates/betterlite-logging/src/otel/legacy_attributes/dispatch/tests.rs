@@ -289,7 +289,7 @@ fn request_precedence(
 }
 
 #[test]
-fn langtrace_drops_prompts_from_both_message_sources() {
+fn langtrace_masks_prompts_from_both_message_sources() {
     let config = OpenTelemetryConfig::default();
     let kwargs = map(r#"{
         "messages":[{"role":"user","content":"first secret"}],
@@ -297,7 +297,58 @@ fn langtrace_drops_prompts_from_both_message_sources() {
         "standard_callback_dynamic_params":{"turn_off_message_logging":true}
     }"#);
     let context = context(&config, Some("langtrace"));
-    assert!(event_names(&context, &kwargs).is_empty());
+    let (span, result) = export(&context, &kwargs, None);
+    result.unwrap();
+    assert_eq!(span.events.len(), 1);
+    let attributes = format!("{:?}", span.events[0].attributes);
+    assert!(attributes.contains("redacted-by-litellm"));
+    assert!(!attributes.contains("first secret"));
+    assert!(!attributes.contains("second secret"));
+}
+
+#[rstest]
+#[case::arize("arize")]
+#[case::phoenix("arize_phoenix")]
+#[case::weave("weave_otel")]
+fn private_chat_keeps_choice_metadata(#[case] vendor: &str) {
+    let config = OpenTelemetryConfig::default();
+    let mut kwargs = chat_kwargs();
+    kwargs.insert(
+        "standard_callback_dynamic_params".to_owned(),
+        value(r#"{"turn_off_message_logging":true}"#),
+    );
+    let response = value(
+        r#"{"id":"chatcmpl-1","choices":[{"index":0,"finish_reason":"length",
+        "message":{"role":"assistant","content":"private reply","reasoning_content":"private reasoning"}}]}"#,
+    );
+    let (attributes, result) = run(&context(&config, Some(vendor)), &kwargs, Some(&response));
+    result.unwrap();
+    let all = format!("{attributes:?}");
+    assert!(!all.contains("hello"));
+    assert!(!all.contains("private reply"));
+    assert!(!all.contains("private reasoning"));
+    let marker = Value::from("redacted-by-litellm");
+    assert_eq!(
+        attributes.get("llm.output_messages.0.message.role"),
+        Some(&Value::from("assistant"))
+    );
+    assert_eq!(
+        attributes.get("llm.output_messages.0.message.content"),
+        Some(&marker)
+    );
+    let input = attributes.get("input.value").unwrap().to_string();
+    assert!(input.contains("redacted-by-litellm"));
+    if vendor == "weave_otel" {
+        let output = attributes.get("output.value").unwrap().to_string();
+        assert!(output.contains(r#""finish_reason":"length""#));
+        assert!(output.contains(r#""role":"assistant""#));
+        assert!(output.contains(r#""reasoning_content":"redacted-by-litellm""#));
+    } else {
+        assert_eq!(
+            attributes.get("llm.input_messages.0.message.content"),
+            Some(&marker)
+        );
+    }
 }
 
 #[test]
@@ -332,8 +383,7 @@ fn global_turn_off_redacts(#[case] global: bool) {
         .with_simple_exporter(exporter.clone())
         .build();
     let mut span = provider.tracer("privacy").start("passthrough");
-    let redact = redact_messages(&kwargs, global);
-    set_event_attributes(&mut span, &context, &kwargs, Some(&response), redact).unwrap();
+    set_event_attributes(&mut span, &context, &kwargs, Some(&response), global).unwrap();
     span.end();
     let spans = exporter.get_finished_spans().unwrap();
     let attributes = format!("{:?}", spans[0].attributes);
