@@ -4,6 +4,7 @@ use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, Deploym
 use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
+use betterlite_openai::vector_stores::Headers;
 use betterlite_router::deployment_credentials::resolve::selected_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_router::model_catalog_lookup::fields::text;
@@ -11,7 +12,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use indexmap::IndexMap;
 use opentelemetry::{Context, context::FutureExt as _};
 use secrecy::SecretString;
-use uuid::Uuid;
 
 use super::{public_argument, selected_credential};
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
@@ -22,7 +22,6 @@ use crate::state::request_setup::snapshot;
 pub(super) const SELECTION: &str = "_vector_file_selection";
 
 pub struct FileCatalog {
-    next_id: fn() -> Uuid,
     content: ConfigCatalog,
     credentials: Arc<CredentialRegistry>,
 }
@@ -32,6 +31,7 @@ pub(crate) struct ModelHint {
     pub(crate) concrete_model: Option<String>,
     pub(super) base: Option<String>,
     pub(super) key: Option<SecretString>,
+    pub(super) headers: Option<Headers>,
 }
 
 pub(super) struct Resolution {
@@ -66,7 +66,6 @@ impl FileCatalog {
     pub fn from_state(state: &ServerState) -> Option<Self> {
         let router = state.shared.router.get()?;
         Some(Self {
-            next_id: state.executor.next_id,
             content: ConfigCatalog { router },
             credentials: Arc::clone(&state.shared.credentials),
         })
@@ -94,6 +93,9 @@ impl CredentialSource for FileCatalog {
             .map_err(|error| failed(&error))?;
         let key = credentials.secret("api_key");
         let mut fields = credentials.fields;
+        let headers = serde_json::to_value(fields.get("extra_headers"))
+            .and_then(serde_json::from_value)
+            .map_err(|_| failed(&"invalid extra_headers"))?;
         fields.retain(|name, value| public_argument(name, value));
         // Team fallback can inspect two candidates and apply neither. Only an applied projection carries its token.
         if text(&fields, "custom_llm_provider") == Some("openai") {
@@ -101,16 +103,15 @@ impl CredentialSource for FileCatalog {
             let scope = context
                 .get::<Resolution>()
                 .ok_or_else(|| failed(&"missing vector file resolution scope"))?;
-            let id = row
-                .id()
-                .ok_or_else(|| failed(&"missing vector file deployment id"))?;
+            let id = row.id().ok_or_else(|| failed(&"missing deployment id"))?;
             let hint = ModelHint {
                 target: id.to_owned(),
                 concrete_model: Some(selected.model),
                 base: text(&fields, "api_base").map(str::to_owned),
                 key,
+                headers,
             };
-            let token = (self.next_id)().to_string();
+            let token = (scope.state.executor.next_id)().to_string();
             fields.insert(SELECTION.to_owned(), Json::Text(token.clone()));
             *scope.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, hint));
         }

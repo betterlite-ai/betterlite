@@ -288,8 +288,8 @@ fn install_managed_store(state: &ServerState) {
         credential_name: "live".to_owned(),
         credential_values: serde_json::from_str(
             r#"{"api_key":"sk-live","azure_ad_token":"managed-private","aws_session_token":"managed-session",
-                "extra_headers":{"Authorization":"Bearer fallback-private"},
-                "options":[{"headers":{"X-Api-Key":"nested-private"}}]}"#,
+                "extra_headers":{"Authorization":"Bearer fallback-private","X-ApiKey":"managed-header"},
+                "options":[{"headers":{"X-Api-Key":"nested-private","apiKey":"nested-compact"}}]}"#,
         ).unwrap(),
     };
     let store =
@@ -331,7 +331,9 @@ async fn shared_registry_values_take_precedence(#[case] route: FileRoute) {
     assert!(!logged.contains("managed-private"));
     assert!(!logged.contains("managed-session"));
     assert!(!logged.contains("fallback-private"));
+    assert!(!logged.contains("managed-header"));
     assert!(!logged.contains("nested-private"));
+    assert!(!logged.contains("nested-compact"));
     assert!(!logged.contains("sk-live"));
     assert!(!logged.contains("sk-original"));
     assert!(!logged.contains("request-private"));
@@ -358,7 +360,7 @@ async fn managed_credential_headers_stay_out_of_logs(#[case] managed: bool) {
     let item = serde_json::from_str(
         r#"{"credential_name":"live","credential_info":{},"credential_values":{
             "api_key":"sk-named",
-            "extra_headers":{"Authorization":"Bearer named-private","X-Trace":"trace-id"},
+            "extra_headers":{"Authorization":"Bearer named-private","X-Trace":"trace-id","X-ApiKey":"compact-private"},
             "options":[{"headers":{"Authorization":"Bearer option-private","X-Trace":"kept"}}]}}"#,
     )
     .unwrap();
@@ -373,6 +375,7 @@ async fn managed_credential_headers_stay_out_of_logs(#[case] managed: bool) {
         .unwrap();
     let sent = mock.finish().unwrap().head.to_ascii_lowercase();
     assert!(sent.contains("x-trace: trace-id"));
+    assert!(sent.contains("x-apikey: compact-private"));
     assert!(sent.contains("authorization: bearer sk-named"));
     let log = handle.state.lock().unwrap();
     let options = serde_json::from_str::<Json>(r#"[{"headers":{"X-Trace":"kept"}}]"#).unwrap();
@@ -381,8 +384,75 @@ async fn managed_credential_headers_stay_out_of_logs(#[case] managed: bool) {
     let details = serde_json::to_string(&log.model_call_details).unwrap();
     assert!(!params.contains("named-private"));
     assert!(!details.contains("named-private"));
+    assert!(!params.contains("compact-private"));
+    assert!(!details.contains("compact-private"));
     assert!(!params.contains("option-private"));
     assert!(!details.contains("option-private"));
+}
+
+fn limit_arguments(state: &ServerState, named: bool) -> RequestMap {
+    let fields = r#"{"default_api_key_rpm_limit":17,"default_api_key_tpm_limit":21,
+        "apikey":"compact-secret","metadata":{"user_api_key_team_id":"team-2",
+        "user_api_key_alias":"files","user_api_key_token":"token-secret"}}"#;
+    let mut args =
+        RequestMap::from([("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()))]);
+    if named {
+        let item = serde_json::from_str(&format!(
+            r#"{{"credential_name":"limits","credential_info":{{}},"credential_values":{fields}}}"#
+        ))
+        .unwrap();
+        state.shared.credentials.upsert_credentials(vec![item]);
+        args.insert(
+            "litellm_credential_name".to_owned(),
+            Json::Text("limits".to_owned()),
+        );
+    } else {
+        args.extend(serde_json::from_str::<RequestMap>(fields).unwrap());
+    }
+    args
+}
+
+#[rstest]
+#[case::request(false)]
+#[case::credential(true)]
+#[tokio::test]
+async fn public_limits_and_team_metadata_reach_logs(#[case] named: bool) {
+    let headers = [("content-type", "application/json")];
+    let mock = serve(reply("200 OK", &headers, r#"{"data":[]}"#), Duration::ZERO).unwrap();
+    let state = direct_server(mock.address);
+    let args = limit_arguments(&state, named);
+    let handle = logging(0.0_f64);
+    let sdk = VectorFileCalls::new(&state);
+    Box::pin(sdk.call(FileRoute::List, &args, Some(&handle)))
+        .await
+        .unwrap();
+    mock.finish().unwrap();
+    let log = handle.state.lock().unwrap();
+    let params = &log.litellm_params;
+    let public = serde_json::from_str::<Json>(
+        r#"{"user_api_key_team_id":"team-2","user_api_key_alias":"files"}"#,
+    )
+    .unwrap();
+    assert_eq!(params["metadata"], public);
+    assert_eq!(
+        params["default_api_key_rpm_limit"],
+        Json::Number(serde_json::Number::from(17_u32))
+    );
+    assert_eq!(
+        params["default_api_key_tpm_limit"],
+        Json::Number(serde_json::Number::from(21_u32))
+    );
+    let Json::Object(details) = &log.model_call_details["litellm_params"] else {
+        panic!("SDK parameters missing from model call details");
+    };
+    assert_eq!(details["metadata"], public);
+    assert_eq!(
+        details["default_api_key_rpm_limit"],
+        params["default_api_key_rpm_limit"]
+    );
+    let logged = serde_json::to_string(&(params, &log.model_call_details)).unwrap();
+    assert!(!logged.contains("compact-secret"));
+    assert!(!logged.contains("token-secret"));
 }
 
 #[rstest]
@@ -435,6 +505,7 @@ fn selected_fields_override_other_attempt_defaults(
         concrete_model: concrete.then(|| "openai/concrete".to_owned()),
         base: base.map(str::to_owned),
         key: key.map(|value| SecretString::from(value.to_owned())),
+        headers: None,
     };
     let args = serde_json::from_str(
         r#"{"vector_store_id":"vs_a","model":"openai/other","api_base":"http://other.test","api_key":"sk-other"}"#,

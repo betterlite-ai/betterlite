@@ -10,7 +10,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
@@ -51,6 +51,12 @@ pub(super) fn parse(
     }
     let data = serde_json::to_value(fields).map_err(|error| plain_error(&error.to_string()))?;
     let mut input: Arguments = bind(&data)?;
+    if let Some(headers) = hint.and_then(|selected| selected.headers.as_ref()) {
+        let values = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()));
+        input.extra_headers = Some(values.collect());
+    }
     input.api_key = hint
         .and_then(|selected| selected.key.clone())
         .or(input.api_key)

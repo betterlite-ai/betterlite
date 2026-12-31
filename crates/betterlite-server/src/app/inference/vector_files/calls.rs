@@ -188,8 +188,16 @@ fn selected_credential(registry: &CredentialRegistry, name: &str) -> Option<Cred
     let mut item = registry.find_credential(name)?;
     // Only the OpenAI key has a provider binding. Leave other secrets in the typed registry.
     let values = &mut item.credential_values.0;
-    values.retain(|param, _| param == "api_key" || !is_secret_setting(param));
+    values.retain(|param, _| param == "api_key" || !secret_field(param));
     Some(item)
+}
+
+fn secret_field(name: &str) -> bool {
+    let field = name
+        .strip_prefix("user_api_key_")
+        .or_else(|| name.strip_prefix("default_api_key_"))
+        .unwrap_or(name);
+    is_secret_setting(field) || field.to_ascii_lowercase().contains("apikey")
 }
 
 pub(crate) fn public_argument(name: &str, value: &mut Json) -> bool {
@@ -197,9 +205,9 @@ pub(crate) fn public_argument(name: &str, value: &mut Json) -> bool {
         && !CREDENTIAL_FIELDS.contains(&name)
         && name
             .strip_suffix("_key")
-            .is_some_and(|prefix| !is_secret_setting(prefix));
+            .is_some_and(|prefix| !secret_field(prefix));
     if name == catalog::SELECTION
-        || (name != "litellm_credential_name" && !extension && is_secret_setting(name))
+        || (name != "litellm_credential_name" && !extension && secret_field(name))
     {
         return false;
     }
@@ -207,7 +215,7 @@ pub(crate) fn public_argument(name: &str, value: &mut Json) -> bool {
     while let Some(node) = pending.pop() {
         match node {
             Json::Object(fields) => {
-                fields.retain(|key, _| !is_secret_setting(key));
+                fields.retain(|key, _| !secret_field(key));
                 pending.extend(fields.values_mut());
             }
             Json::List(items) => pending.extend(items),

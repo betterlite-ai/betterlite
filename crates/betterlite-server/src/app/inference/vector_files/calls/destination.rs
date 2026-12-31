@@ -61,6 +61,9 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
             .and_then(|scope| scope.take_applied(token))
             .ok_or_else(invalid)?;
         // List resolves its hint after the store overlay. Other routes apply the store last.
+        if op != FileRoute::List && store.contains_key("extra_headers") {
+            hint.headers = None;
+        }
         let target = text(&store, "model").filter(|_| op != FileRoute::List);
         if let Some(model) = target {
             model.clone_into(&mut hint.target);
