@@ -1,25 +1,16 @@
 #![cfg(test)]
 
-use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
-use betterlite_azure::azure_arc_identity::{ArcTransport, MetadataRequest, MetadataResponse};
-use betterlite_azure::azure_client_secret::transport::{self, HttpMethod, HttpReply};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
-use betterlite_azure::azure_hosted_identity::request::{
-    HostedRequest, HostedResponse, HostedTransport,
-};
-use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
-use betterlite_azure::azure_username_password::transport as password;
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
-use betterlite_azure::oidc_exchange::{OidcExchangeInput, transport as oidc};
+use betterlite_azure::oidc_exchange::OidcExchangeInput;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::request::Request;
@@ -28,8 +19,6 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use futures_util::future::join;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tempfile::tempdir;
-use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::sync::{OnceCell, oneshot};
 use tokio::time::timeout;
@@ -38,8 +27,9 @@ use super::adapters::{FOUNDRY, TEXT, VECTOR, check_body, routes, sagemaker_reque
 use super::{ErrorEnvelope, FixtureError, executor_and_shared, installed, post, reply, serve};
 use crate::api::ocr_wiring::azure::Sources;
 use crate::health_readiness::tests::support::capture_logs;
+use crate::server::chat_setup::provider_call::embedding::tests::{IdentityEndpoint, mock_grants};
 use crate::state::ServerState;
-use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources};
+use crate::state::azure_runtime::EmbeddingSources;
 
 const TITAN: &str = "bedrock/amazon.titan-embed-text-v1";
 const SAGE: &str = "sagemaker/hf";
@@ -492,146 +482,6 @@ async fn only_construction_value_error_retains_token(
     }
 }
 
-#[derive(Default)]
-struct IdentityEndpoint {
-    now: AtomicU32,
-    posts: AtomicUsize,
-    wait: Mutex<Option<mpsc::Receiver<()>>>,
-}
-
-impl ArcTransport for IdentityEndpoint {
-    fn get(&self, _request: &MetadataRequest) -> io::Result<MetadataResponse> {
-        panic!("unexpected Arc request")
-    }
-}
-
-impl ImdsTransport for IdentityEndpoint {
-    fn get(&self, _request: &MetadataRequest) -> io::Result<MetadataResponse> {
-        panic!("unexpected IMDS request")
-    }
-}
-
-impl HostedTransport for IdentityEndpoint {
-    fn send(&self, _request: &HostedRequest) -> io::Result<HostedResponse> {
-        panic!("unexpected hosted identity request")
-    }
-}
-
-impl transport::Clock for IdentityEndpoint {
-    fn now_unix_seconds(&self) -> i64 {
-        i64::from(self.now.load(Ordering::SeqCst))
-    }
-}
-impl oidc::Clock for IdentityEndpoint {
-    fn now_unix_seconds(&self) -> f64 {
-        f64::from(self.now.load(Ordering::SeqCst))
-    }
-}
-
-fn discovery(tenant: &str) -> HttpReply {
-    let base = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0");
-    let endpoints = format!(
-        r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
-    );
-    HttpReply {
-        status: 200,
-        body: SecretString::from(endpoints),
-    }
-}
-
-impl transport::Transport for IdentityEndpoint {
-    fn send(&self, request: &transport::HttpRequest) -> io::Result<HttpReply> {
-        if request.method == HttpMethod::Get {
-            assert!(request.url.contains("/tenant/"));
-            return Ok(discovery("tenant"));
-        }
-        let fields: BTreeMap<_, _> = request.form.iter().cloned().collect();
-        assert_eq!(fields["client_id"], "client");
-        assert_eq!(fields["scope"], "custom");
-        assert_eq!(fields["grant_type"], "client_credentials");
-        let token = match fields["client_secret"].as_str() {
-            "private-secret" => "first",
-            "other-secret" => "second",
-            _ => panic!("unexpected principal"),
-        };
-        let index = self.posts.fetch_add(1, Ordering::SeqCst);
-        let gate = self.wait.lock().unwrap().take();
-        if let Some(receiver) = gate {
-            receiver.recv_timeout(Duration::from_secs(8)).unwrap();
-        }
-        let body = format!(r#"{{"access_token":"{token}-{index}","expires_in":3600}}"#);
-        Ok(HttpReply {
-            status: 200,
-            body: SecretString::from(body),
-        })
-    }
-}
-
-impl password::Transport for IdentityEndpoint {
-    fn send(&self, request: &password::HttpRequest) -> io::Result<HttpReply> {
-        if request.url.contains("/.well-known/") {
-            assert!(request.url.contains("/organizations/"));
-            return Ok(discovery("organizations"));
-        }
-        if request.url.contains("/userrealm/") {
-            return Ok(HttpReply {
-                status: 200,
-                body: SecretString::from(r#"{"account_type":"Managed"}"#),
-            });
-        }
-        assert!(request.url.ends_with("/organizations/oauth2/v2.0/token"));
-        let fields: BTreeMap<_, _> = request.form.iter().cloned().collect();
-        assert_eq!(fields["grant_type"], "password");
-        assert_eq!(fields["client_id"], "client");
-        assert_eq!(fields["username"], "user");
-        assert_eq!(fields["password"], "password");
-        assert_eq!(fields["scope"], "custom offline_access openid profile");
-        self.posts.fetch_add(1, Ordering::SeqCst);
-        let body = r#"{"access_token":"password-token","expires_in":3600,"id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#;
-        Ok(HttpReply {
-            status: 200,
-            body: SecretString::from(body),
-        })
-    }
-}
-
-impl oidc::Transport for IdentityEndpoint {
-    fn post_form(&self, url: &str, form: &[(String, SecretString)]) -> io::Result<oidc::HttpReply> {
-        assert!(url.ends_with("/tenant/oauth2/v2.0/token"));
-        let fields: BTreeMap<_, _> = form
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.expose_secret()))
-            .collect();
-        assert_eq!(fields["client_id"], "client");
-        assert_eq!(fields["scope"], "custom");
-        let index = self.posts.fetch_add(1, Ordering::SeqCst);
-        let assertion = fields["client_assertion"];
-        if assertion == "private-assertion" {
-            return Ok(oidc::HttpReply {
-                status: 400,
-                body: SecretString::from(format!("invalid assertion {assertion}")),
-            });
-        }
-        if assertion == "refused" {
-            return Ok(oidc::HttpReply {
-                status: 429,
-                body: SecretString::from("private-secret"),
-            });
-        }
-        let body = format!(r#"{{"access_token":"{assertion}-{index}","expires_in":3600}}"#);
-        Ok(oidc::HttpReply {
-            status: 200,
-            body: SecretString::from(body),
-        })
-    }
-}
-
-fn mock_grants(state: &ServerState, endpoint: &Arc<IdentityEndpoint>) -> Arc<EmbeddingGrants> {
-    let http = Arc::clone(endpoint);
-    let grants = EmbeddingGrants::new(state, http, Arc::clone(endpoint)).unwrap();
-    Arc::new(grants)
-}
-
 fn native_state(
     base: SocketAddr,
     credentials: &[(&str, &str)],
@@ -781,13 +631,13 @@ async fn invalid_principal_never_contacts_identity_or_embeddings() {
 fn sdk_loader(
     credential: &str,
     variable: &str,
-    path: &Path,
+    path: &str,
 ) -> ConfigLoader<BTreeMap<String, String>> {
     let lookup = BTreeMap::from([
         ("AZURE_CREDENTIAL".to_owned(), credential.to_owned()),
         ("AZURE_TENANT_ID".to_owned(), "tenant".to_owned()),
         ("AZURE_CLIENT_ID".to_owned(), "client".to_owned()),
-        (variable.to_owned(), path.to_str().unwrap().to_owned()),
+        (variable.to_owned(), path.to_owned()),
     ]);
     ConfigLoader { lookup }
 }
@@ -812,29 +662,100 @@ async fn sdk_route(
 }
 
 #[rstest]
-#[case::missing(false, StatusCode::UNAUTHORIZED)]
-#[case::invalid_material(true, StatusCode::OK)]
+#[case::missing("missing", None, "OSError", StatusCode::UNAUTHORIZED)]
+#[case::invalid_material("invalid", None, "ValueError", StatusCode::OK)]
+#[case::password_required("encrypted", None, "TypeError", StatusCode::UNAUTHORIZED)]
+#[case::unexpected_password("plain", Some("unexpected"), "TypeError", StatusCode::UNAUTHORIZED)]
+#[case::incorrect_password("encrypted", Some("wrong"), "ValueError", StatusCode::OK)]
 #[tokio::test]
 async fn certificate_refresh_distinguishes_io_from_value_error(
-    #[case] present: bool,
+    #[case] path: &str,
+    #[case] password: Option<&str>,
+    #[case] class: &str,
     #[case] status: StatusCode,
 ) {
-    let folder = tempdir().unwrap();
-    let path = folder.path().join("credential.pem");
-    if present {
-        fs::write(&path, b"invalid").await.unwrap();
+    let mut loader = sdk_loader("CertificateCredential", "AZURE_CERTIFICATE_PATH", path);
+    if let Some(value) = password {
+        loader
+            .lookup
+            .insert("AZURE_CERTIFICATE_PASSWORD".to_owned(), value.to_owned());
     }
-    let loader = sdk_loader("CertificateCredential", "AZURE_CERTIFICATE_PATH", &path);
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
     let state = sdk_route(mock.address, loader, &endpoint).await;
+    let resolver = Sources {
+        server: Arc::clone(&state),
+        environment: state.shared.live_secrets.environment.lock().await.clone(),
+    };
+    let grants = Arc::clone(state.azure_runtime.grants.get().unwrap());
+    let construction = state.shared.http.tracker.spawn_blocking(move || {
+        let sources = EmbeddingSources { resolver, grants };
+        let Err(failure) = sources.sdk_refresh("custom") else {
+            panic!("expected certificate construction to fail");
+        };
+        failure.class
+    });
+    assert_eq!(construction.await.unwrap(), class);
     let _answer = post(routes(state), TEXT, status).await;
+    assert_eq!(endpoint.certificate_reads.load(Ordering::SeqCst), 2);
     assert_eq!(endpoint.posts.load(Ordering::SeqCst), 0);
-    if present {
+    if status == StatusCode::OK {
         check_tokens(vec![mock.finish().unwrap()], &["supplied"]);
     } else {
         assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
     }
+}
+
+#[tokio::test]
+async fn sdk_certificate_uses_injected_reader_and_id() {
+    let loader = sdk_loader("CertificateCredential", "AZURE_CERTIFICATE_PATH", "plain");
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(endpoint.certificate_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(endpoint.issued_ids.load(Ordering::SeqCst), 1);
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    check_tokens(vec![mock.finish().unwrap()], &["certificate-token"]);
+}
+
+#[tokio::test]
+async fn sdk_arc_uses_injected_host_and_clock() {
+    let mut loader = sdk_loader(
+        "DefaultAzureCredential",
+        "IDENTITY_ENDPOINT",
+        "http://arc.test/token",
+    );
+    loader.lookup.remove("AZURE_CLIENT_ID");
+    loader
+        .lookup
+        .insert("IMDS_ENDPOINT".to_owned(), "http://imds.test".to_owned());
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
+    assert_eq!(endpoint.clock_reads.load(Ordering::SeqCst), 1);
+    check_tokens(vec![mock.finish().unwrap()], &["arc-token"]);
+}
+
+#[tokio::test]
+async fn sdk_imds_uses_injected_id_and_scheduler() {
+    let loader = sdk_loader(
+        "ManagedIdentityCredential",
+        "AZURE_POD_IDENTITY_AUTHORITY_HOST",
+        "http://imds.test",
+    );
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = sdk_route(mock.address, loader, &endpoint).await;
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        endpoint.delays.lock().unwrap().as_slice(),
+        [Duration::from_secs(3)]
+    );
+    check_tokens(vec![mock.finish().unwrap()], &["imds-token"]);
 }
 
 #[rstest]
@@ -842,10 +763,7 @@ async fn certificate_refresh_distinguishes_io_from_value_error(
 #[case::single("WorkloadIdentityCredential")]
 #[tokio::test]
 async fn sdk_refresh_uses_injected_transport_and_clock(#[case] credential: &str) {
-    let folder = tempdir().unwrap();
-    let path = folder.path().join("workload");
-    fs::write(&path, b"workload").await.unwrap();
-    let loader = sdk_loader(credential, "AZURE_FEDERATED_TOKEN_FILE", &path);
+    let loader = sdk_loader(credential, "AZURE_FEDERATED_TOKEN_FILE", "workload-file");
     let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY); 3]).unwrap();
     let endpoint = Arc::new(IdentityEndpoint::default());
     let state = sdk_route(mock.address, loader, &endpoint).await;
@@ -865,13 +783,10 @@ async fn sdk_refresh_uses_injected_transport_and_clock(#[case] credential: &str)
 
 #[tokio::test]
 async fn sdk_workload_failure_redacts_the_chain_warning() {
-    let folder = tempdir().unwrap();
-    let path = folder.path().join("workload");
-    fs::write(&path, b"private-assertion").await.unwrap();
     let loader = sdk_loader(
         "DefaultAzureCredential",
         "AZURE_FEDERATED_TOKEN_FILE",
-        &path,
+        "rejected-file",
     );
     let config = loader.load("").unwrap();
     let resolver = Sources {
@@ -894,6 +809,7 @@ async fn sdk_workload_failure_redacts_the_chain_warning() {
         .await
         .unwrap();
     assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(endpoint.workload_reads.load(Ordering::SeqCst), 1);
     assert!(logs.contains("WorkloadIdentityCredential"));
     assert!(!logs.contains("private-assertion"));
 }
