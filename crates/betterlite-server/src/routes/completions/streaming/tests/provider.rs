@@ -170,6 +170,10 @@ async fn completion_provider_failure(
     r#"{"message":"No healthy deployment available","code":400}"#,
     r#""type":null,"param":null,"code":"429""#
 )]
+#[case::string_no_deployment(
+    r#""No healthy deployment available""#,
+    r#""type":null,"param":null,"code":"429""#
+)]
 #[case::tag_routing(
     r#"{"message":"Not allowed to access model due to tags configuration","code":400}"#,
     r#""type":null,"param":null,"code":"401""#

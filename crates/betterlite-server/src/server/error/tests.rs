@@ -155,6 +155,21 @@ fn failure_envelope_applies_the_proxy_codes(#[case] message: &str, #[case] code:
     true,
     r#""type":"throttling_error","param":"model","code":"429""#
 )]
+#[case::string_no_deployment(
+    r#""No healthy deployment available""#,
+    true,
+    r#""type":null,"param":null,"code":"429""#
+)]
+#[case::string_tag_routing(
+    r#""Not allowed to access model due to tags configuration""#,
+    true,
+    r#""type":null,"param":null,"code":"401""#
+)]
+#[case::string_before_content(
+    r#""No healthy deployment available""#,
+    false,
+    r#""type":null,"param":null,"code":"500""#
+)]
 #[case::before_content(
     r#"{"message":"refused","type":"invalid_request_error","param":"messages","code":400}"#,
     false,

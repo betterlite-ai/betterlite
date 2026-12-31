@@ -120,7 +120,7 @@ pub(crate) fn stream_error_envelope(
     started: bool,
 ) -> ErrorResponse {
     let message = reported_message(reported);
-    let (Json::Object(fields), true) = (reported, started) else {
+    if !started {
         let (status, (error_type, param)) = classified(provider, model, &message, None, redactor);
         let error = ErrorObject {
             message: String::from(STREAM_FAILURE_MESSAGE),
@@ -129,6 +129,10 @@ pub(crate) fn stream_error_envelope(
             code: WireField::Text(status.to_string()),
         };
         return ErrorResponse { error };
+    }
+    let Json::Object(fields) = reported else {
+        let (status, wire) = classified(provider, model, &message, None, redactor);
+        return written(status, wire, &message, redactor);
     };
     // an explicit status_code outranks the code, and a symbolic code leaves the body to the mapper on its own
     let status_code = ["status_code", "code"]
