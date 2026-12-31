@@ -30,7 +30,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
-use betterlite_provider::gateway_provider_dispatch::context::eden_environment;
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use secrecy::SecretString;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
@@ -240,14 +240,15 @@ impl Calls {
             let base =
                 video_params::api_base(params).map_err(|error| rejected(error.to_string()))?;
             let settings = &self.state.config.sections.gateway_provider_keys;
-            eden_environment(
-                &self.state.shared.live_secrets,
-                passed.as_ref(),
-                settings.api_key.as_ref(),
-                base,
-            )
-            .await
-            .map_err(|error| eden_failure(&error))?
+            EdenLookup::Authenticated
+                .environment(
+                    &self.state.shared.live_secrets,
+                    passed.as_ref(),
+                    settings.api_key.as_ref(),
+                    base,
+                )
+                .await
+                .map_err(|error| eden_failure(&error))?
         } else {
             EdenAiEnv::default()
         };

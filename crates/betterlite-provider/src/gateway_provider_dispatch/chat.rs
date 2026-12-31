@@ -13,7 +13,7 @@ use crate::agent_platform_dispatch::context::headers_or_global;
 
 use super::call::CompletionCall;
 use super::context::{
-    DispatchContext, DispatchSettings, eden_environment, first_nonempty, first_secret, read_str,
+    DispatchContext, DispatchSettings, EdenLookup, first_nonempty, first_secret, read_str,
     referer_headers,
 };
 use super::error::DispatchError;
@@ -198,13 +198,14 @@ pub(super) fn merge_config(
 }
 
 async fn edenai(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
-    let env = eden_environment(
-        context.secrets,
-        context.api_key,
-        context.settings.api_key,
-        context.api_base,
-    )
-    .await?;
+    let env = EdenLookup::Chat
+        .environment(
+            context.secrets,
+            context.api_key,
+            context.settings.api_key,
+            context.api_base,
+        )
+        .await?;
     Ok(CompletionCall {
         api_base: Some(resolve_api_base(context.api_base, &env)),
         api_key: require_api_key(context.api_key, context.model, &env).ok(),

@@ -287,5 +287,5 @@ fn live_edenai_empty_values() {
     let call = arm_call(ChatConfigTag::EdenAiChat, &fixture);
     assert!(call.api_key.is_none());
     assert_eq!(call.api_base.as_deref(), Some("https://hosted"));
-    assert_eq!(*reader.reads.lock().unwrap(), [EDENAI, "EDENAI_API_BASE"]);
+    assert_eq!(*reader.reads.lock().unwrap(), ["EDENAI_API_BASE", EDENAI]);
 }

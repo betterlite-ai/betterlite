@@ -48,25 +48,51 @@ pub(super) async fn read_str(
         })
 }
 
-pub async fn eden_environment(
+pub enum EdenLookup {
+    Chat,
+    Authenticated,
+}
+
+async fn eden_base(
     secrets: &LiveSecrets,
-    api_key: Option<&SecretString>,
-    global_key: Option<&SecretString>,
     api_base: Option<&str>,
-) -> Result<EdenAiEnv, SecretTextError> {
-    let mut env = EdenAiEnv::default();
-    if api_key.is_none_or(|key| key.expose_secret().is_empty()) {
-        env.global_api_key = first_secret([global_key]);
-        if env.global_api_key.is_none() {
-            env.api_key = read_str(secrets, "EDENAI_API_KEY").await?;
+) -> Result<Option<String>, SecretTextError> {
+    if api_base.is_some_and(|base| !base.is_empty()) {
+        return Ok(None);
+    }
+    Ok(read_str(secrets, "EDENAI_API_BASE")
+        .await?
+        .map(|base| base.expose_secret().to_owned()))
+}
+
+impl EdenLookup {
+    pub async fn environment(
+        self,
+        secrets: &LiveSecrets,
+        api_key: Option<&SecretString>,
+        global_key: Option<&SecretString>,
+        api_base: Option<&str>,
+    ) -> Result<EdenAiEnv, SecretTextError> {
+        let mut env = EdenAiEnv::default();
+        if matches!(self, Self::Chat) {
+            env.api_base = eden_base(secrets, api_base).await?;
         }
+        let passed = api_key.filter(|key| !key.expose_secret().is_empty());
+        if passed.is_none() {
+            env.global_api_key = first_secret([global_key]);
+        }
+        if passed.or(env.global_api_key.as_ref()).is_none() {
+            env.api_key = read_str(secrets, "EDENAI_API_KEY").await?;
+            // Leave the missing-key error to the provider's existing authentication check.
+            if env.api_key.is_none() {
+                return Ok(env);
+            }
+        }
+        if matches!(self, Self::Authenticated) {
+            env.api_base = eden_base(secrets, api_base).await?;
+        }
+        Ok(env)
     }
-    if api_base.is_none_or(str::is_empty) {
-        env.api_base = read_str(secrets, "EDENAI_API_BASE")
-            .await?
-            .map(|base| base.expose_secret().to_owned());
-    }
-    Ok(env)
 }
 
 // the first non-empty value of an "a or b or c" chain, since an empty string falls through in LiteLLM

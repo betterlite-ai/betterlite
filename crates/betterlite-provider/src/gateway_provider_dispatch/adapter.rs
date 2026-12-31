@@ -30,7 +30,7 @@ use crate::provider::credentials::{Passed, read_failure};
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use crate::transform_retry::TransformRetry;
 
-use super::context::eden_environment;
+use super::context::EdenLookup;
 
 pub(crate) mod stream;
 
@@ -42,21 +42,27 @@ impl Adapter for EdenAi {
 
     async fn credentials<'call>(
         &'call self,
-        _request: &'call OperationRequest,
+        request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
         let Some(runtime) = &deployment.regional else {
             return Ok(());
         };
+        let lookup = match request.kind() {
+            RequestKind::Chat(_) | RequestKind::Stream(_) => EdenLookup::Chat,
+            RequestKind::Embedding(_) => EdenLookup::Authenticated,
+            RequestKind::Other => return Ok(()),
+        };
         let passed = Passed::from(&*deployment);
-        let env = eden_environment(
-            &runtime.secrets,
-            passed.api_key,
-            runtime.keys.api_key.as_ref(),
-            passed.api_base,
-        )
-        .await
-        .map_err(read_failure)?;
+        let env = lookup
+            .environment(
+                &runtime.secrets,
+                passed.api_key,
+                runtime.keys.api_key.as_ref(),
+                passed.api_base,
+            )
+            .await
+            .map_err(read_failure)?;
         if passed.api_key.is_none() {
             deployment.api_key = env.global_api_key.or(env.api_key);
         }

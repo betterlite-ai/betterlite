@@ -33,7 +33,7 @@ use betterlite_provider::api::transcription_http::{
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
-use betterlite_provider::gateway_provider_dispatch::context::eden_environment;
+use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use betterlite_provider::gateway_provider_dispatch::media::{
     TranscriptionError, transcription_reply, transcription_request,
 };
@@ -173,17 +173,18 @@ async fn edenai(
         api_base: input.api_base,
         api_key: input.api_key,
         headers: &BTreeMap::new(),
-        env: &eden_environment(
-            &server.state.shared.live_secrets,
-            input.api_key,
-            settings.api_key.as_ref(),
-            input.api_base,
-        )
-        .await
-        .map_err(|error| DispatchFailure::Provider {
-            status: None,
-            message: error.to_string(),
-        })?,
+        env: &EdenLookup::Authenticated
+            .environment(
+                &server.state.shared.live_secrets,
+                input.api_key,
+                settings.api_key.as_ref(),
+                input.api_base,
+            )
+            .await
+            .map_err(|error| DispatchFailure::Provider {
+                status: None,
+                message: error.to_string(),
+            })?,
     };
     let audio = AudioFile::Tuple(AudioTuple {
         filename: &input.file.filename,

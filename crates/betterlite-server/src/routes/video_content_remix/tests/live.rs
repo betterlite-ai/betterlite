@@ -99,6 +99,11 @@ async fn live_video_lookup(
     #[case] expected: &[&str],
 ) {
     let (state, reader) = managed_video();
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(KEY.to_owned(), "hosted".to_owned());
     let calls = Calls {
         caller: caller(&state).unwrap(),
         logging: Mutex::new(None),
@@ -111,6 +116,18 @@ async fn live_video_lookup(
         .await
         .unwrap();
     assert_eq!(*reader.reads.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn live_video_missing_key() {
+    let (server, reader) = managed_video();
+    let app = router(server, Router::new(), Router::new());
+    let response = app
+        .oneshot(eden_video_request(EdenRead::Status))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(*reader.reads.lock().unwrap(), [KEY]);
 }
 
 #[tokio::test]
