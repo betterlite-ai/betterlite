@@ -28,6 +28,7 @@ struct RawParams {
     session_token: Option<SecretString>,
     #[serde(rename = "aws_region_name")]
     region_name: Option<String>,
+    aws_bedrock_runtime_endpoint: Option<String>,
     #[serde(rename = "aws_session_name")]
     session_name: Option<String>,
     #[serde(rename = "aws_profile_name")]
@@ -125,6 +126,14 @@ impl AwsSettings {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub deployments: Vec<AwsSettings>,
+    pub embedding_targets: Vec<EmbeddingTarget>,
+}
+
+// Embeddings rank AWS_REGION ahead of AWS_REGION_NAME, even when the latter matches an explicit region.
+#[derive(Debug, Clone, Default)]
+pub struct EmbeddingTarget {
+    pub region: Option<String>,
+    pub endpoint: Option<String>,
 }
 
 impl Section for Raw {
@@ -135,10 +144,16 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut embedding_targets = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            deployments.push(snapshot(deployment.litellm_params, index, lookup)?);
+            let (settings, target) = snapshot(deployment.litellm_params, index, lookup)?;
+            deployments.push(settings);
+            embedding_targets.push(target);
         }
-        Ok(Settings { deployments })
+        Ok(Settings {
+            deployments,
+            embedding_targets,
+        })
     }
 }
 
@@ -176,7 +191,11 @@ where
     }
 }
 
-fn snapshot<L>(raw: RawParams, index: usize, lookup: &L) -> Result<AwsSettings, ConfigError>
+fn snapshot<L>(
+    raw: RawParams,
+    index: usize,
+    lookup: &L,
+) -> Result<(AwsSettings, EmbeddingTarget), ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -199,7 +218,14 @@ where
             .lookup("AWS_BEARER_TOKEN_BEDROCK")
             .map(SecretString::from),
     };
-    Ok(configured.with_environment(lookup))
+    let target = EmbeddingTarget {
+        region: configured.region_name.clone(),
+        endpoint: resolver.value(
+            raw.aws_bedrock_runtime_endpoint,
+            "aws_bedrock_runtime_endpoint",
+        )?,
+    };
+    Ok((configured.with_environment(lookup), target))
 }
 
 mod tests;

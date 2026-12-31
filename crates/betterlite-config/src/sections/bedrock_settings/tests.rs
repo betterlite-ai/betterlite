@@ -9,6 +9,48 @@ use crate::loader::{ConfigError, ConfigLoader, parse_view};
 
 type Read = fn(&AwsSettings) -> Option<String>;
 
+#[test]
+fn embedding_targets_keep_only_configured_values() {
+    let lookup = BTreeMap::from([
+        ("AWS_REGION_NAME".to_owned(), "eu-west-1".to_owned()),
+        ("AWS_REGION".to_owned(), "us-east-1".to_owned()),
+        ("URL".to_owned(), "https://runtime.test".to_owned()),
+    ]);
+    let source = "model_list:
+- model_name: first
+  litellm_params: {model: bedrock/a, aws_region_name: os.environ/AWS_REGION_NAME, aws_bedrock_runtime_endpoint: os.environ/URL}
+- model_name: second
+  litellm_params: {model: bedrock/b, aws_region_name: null, aws_bedrock_runtime_endpoint: null}";
+    let settings = ConfigLoader { lookup }
+        .load(source)
+        .unwrap()
+        .sections
+        .bedrock_settings;
+    assert_eq!(
+        settings.deployments[0].region_name.as_deref(),
+        Some("eu-west-1")
+    );
+    assert_eq!(
+        settings.deployments[1].region_name.as_deref(),
+        Some("eu-west-1")
+    );
+    let rows = settings.embedding_targets;
+    assert_eq!(rows[0].region.as_deref(), Some("eu-west-1"));
+    assert_eq!(rows[0].endpoint.as_deref(), Some("https://runtime.test"));
+    assert!(rows[1].region.is_none());
+    assert!(rows[1].endpoint.is_none());
+}
+
+#[test]
+fn missing_runtime_reference_names_the_row() {
+    let key = "aws_bedrock_runtime_endpoint";
+    let error = load(&format!(", {key}: os.environ/UNSET"), &[]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { variable, path }
+        if variable == "UNSET" && path == format!("model_list.0.litellm_params.{key}"))
+    );
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Source {
     Deployment,
