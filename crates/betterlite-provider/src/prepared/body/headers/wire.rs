@@ -166,24 +166,28 @@ pub(crate) enum HostedAuth<'key> {
     Keyed(Option<&'key SecretString>),
 }
 
+impl HostedAuth<'_> {
+    fn caller_sources<'text>(&self, entries: &'text HeaderEntries) -> OrderedHeaders<'text> {
+        // Only EdenAI supplies global defaults here. Self-hosted calls already resolved their entries.
+        let Some(text) = TextHeaders::current()
+            .filter(|text| text.provider == "edenai" && !text.merged.is_empty())
+        else {
+            return merged_sources(Headers::new(), entries);
+        };
+        let mut sources = text.sources();
+        if matches!(self, Self::Keyed(Some(_))) {
+            sources.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
+        sources
+    }
+}
+
 pub(crate) fn wire_headers(
     auth: &HostedAuth<'_>,
     entries: &HeaderEntries,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    // EdenAI has already resolved its global defaults here, which explicit headers replace.
-    let merged = if let Some(text) = TextHeaders::current()
-        && text.provider == "edenai"
-        && !text.merged.is_empty()
-    {
-        let mut sources = text.sources();
-        if matches!(auth, HostedAuth::Keyed(Some(_))) {
-            sources.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-        }
-        sources
-    } else {
-        merged_sources(Headers::new(), entries)
-    };
+    let merged = auth.caller_sources(entries);
     let sources = match auth {
         HostedAuth::Raw => merged,
         HostedAuth::Keyed(api_key) => validated_sources(*api_key, merged),

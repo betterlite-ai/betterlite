@@ -194,6 +194,21 @@ async fn malformed_values_fail_at_header_construction() {
 }
 
 #[tokio::test]
+async fn self_hosted_keeps_resolved_entries_in_a_text_scope() {
+    use crate::prepared::body::headers::{HostedAuth, wire_headers};
+    use betterlite_openai::request::HeaderEntries;
+    let resolved = HeaderEntries::from([(String::from("x-trace"), String::from("resolved"))]);
+    let deployment = target("hosted_vllm/model");
+    from_text("hosted_vllm")
+        .scope(async {
+            let sent = wire_headers(&HostedAuth::Raw, &resolved, &deployment).unwrap();
+            assert_eq!(sent["x-trace"], "resolved");
+            assert!(!sent.contains_key("cookie"));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn edenai_authentication_and_header_fallback() {
     use crate::prepared::body::headers::{HostedAuth, wire_headers};
     use betterlite_openai::request::HeaderEntries;
