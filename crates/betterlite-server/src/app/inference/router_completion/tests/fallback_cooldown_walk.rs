@@ -238,11 +238,12 @@ impl CallTarget for TimedAttempts {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
+        let handle = logging.unwrap();
         let answer = self
             .inner
-            .attempt(request, logging, Attempt::Call, self)
+            .logged_attempt(request, handle, Attempt::Call, self)
             .await;
-        let state = logging.unwrap().state.lock().unwrap();
+        let state = handle.state.lock().unwrap();
         assert!(state.model_call_details.contains_key("api_call_start_time"));
         let window = CallWindow::from_logging(&state, None);
         self.starts

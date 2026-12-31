@@ -48,28 +48,39 @@ pub(super) struct LoggedTarget {
 }
 
 impl LoggedTarget {
-    pub(super) async fn attempt(
+    async fn attempt(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        let clock = &self.failure.runtime.clock;
+        match (model_info_id(&request), logging) {
+            (None, _) => self.picker.direct(request, logging, attempt).await,
+            (Some(_), None) => self.picker.dispatch(request, None, attempt).await,
+            (Some(_), Some(handle)) => self.logged_attempt(request, handle, attempt, clock).await,
+        }
+    }
+
+    pub(super) async fn logged_attempt(
         &self,
         mut request: RequestMap,
-        logging: Option<&LoggingHandle>,
+        handle: &LoggingHandle,
         attempt: Attempt,
         clock: &dyn FailureClock,
     ) -> Result<CallOutcome, CallError> {
-        if model_info_id(&request).is_none() {
-            return self.picker.direct(request, logging, attempt).await;
-        }
         let start = clock.now();
-        if let Some(handle) = logging {
-            let asynchronous = matches!(self.picker.leg, Leg::Async);
-            request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
+        let asynchronous = matches!(self.picker.leg, Leg::Async);
+        request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
+        {
             let mut state = handle
                 .state
                 .lock()
                 .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
             sdk::record_environment(&mut state, &request, Some(start))?;
         }
-        let outcome = self.picker.dispatch(request, logging, attempt).await;
-        if let (Some(handle), Err(error)) = (logging, &outcome) {
+        let outcome = self.picker.dispatch(request, Some(handle), attempt).await;
+        if let Err(error) = &outcome {
             let end = clock.now();
             let mut exception = exception_facts(error);
             // The blocking SDK can leave the provider empty, even on a timeout before headers.
@@ -106,8 +117,7 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call, &self.failure.runtime.clock)
-            .await
+        self.attempt(request, logging, Attempt::Call).await
     }
     async fn call_for(
         &self,
@@ -127,13 +137,7 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(
-            request,
-            logging,
-            Attempt::Retry,
-            &self.failure.runtime.clock,
-        )
-        .await
+        self.attempt(request, logging, Attempt::Retry).await
     }
 }
 
