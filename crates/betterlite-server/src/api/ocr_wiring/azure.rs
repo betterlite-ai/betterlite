@@ -1,7 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::redis_cloud_auth::azure_production::SdkAzureGrants;
 use async_trait::async_trait;
+use betterlite_azure::azure_default_chain::{
+    environment::ChainEnvironment, error::DefaultChainError as ChainError,
+};
+use betterlite_db::database_tokens::provider::{
+    AzureProviderFactory as _, AzureTokenProvider as _,
+};
+use betterlite_server_ops::database_startup::tokens::SdkAzureTokens;
+
 use betterlite_azure::azure_client_secret::SecretResolver;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
@@ -201,5 +210,54 @@ impl CredentialSources for Sources {
             status: error.status_code(),
             message: error.to_string(),
         })
+    }
+}
+
+pub(crate) struct TokenGrant<F>(pub(crate) F);
+
+impl<F: Fn() -> Option<SecretString> + Send + Sync> CallableTokenProvider for TokenGrant<F> {
+    fn token(&self) -> Result<TokenReply, ProviderFailure> {
+        (self.0)()
+            .map(TokenReply::Text)
+            .ok_or_else(|| ProviderFailure {
+                class: "ClientAuthenticationError".to_owned(),
+                message: "Azure token unavailable".to_owned(),
+            })
+    }
+}
+
+fn construction(error: ChainError) -> SourceFailure {
+    let class = match error {
+        ChainError::InvalidFilter { .. } | ChainError::Construction { .. } => "ValueError",
+        ChainError::MissingEnvironment { .. } => "KeyError",
+        ChainError::MissingArguments { .. } => "TypeError",
+        ChainError::UnsupportedFilter { .. }
+        | ChainError::Credential { .. }
+        | ChainError::Exhausted { .. } => "RuntimeError",
+    };
+    SourceFailure {
+        class: class.to_owned(),
+        status: None,
+        message: "Cannot construct Azure credential".to_owned(),
+    }
+}
+
+impl Sources {
+    pub(crate) fn refresh(
+        &self,
+        grants: &Arc<SdkAzureGrants<AzureHttp>>,
+        scope: &str,
+        credential: Option<AzureCredentialType>,
+    ) -> Result<Arc<dyn CallableTokenProvider>, SourceFailure> {
+        let sections = &self.server.config.sections;
+        let mut environment =
+            ChainEnvironment::from_settings(&sections.azure_default_chain, &self.environment);
+        environment.credential = credential.or(environment.credential);
+        let factory = SdkAzureTokens {
+            grants: Some(Arc::clone(grants)),
+            environment,
+        };
+        let provider = factory.build(scope).map_err(construction)?;
+        Ok(Arc::new(TokenGrant(move || provider.token().ok())))
     }
 }

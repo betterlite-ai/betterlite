@@ -1,27 +1,36 @@
 #![cfg(test)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
+use betterlite_azure::azure_client_secret::transport::{self, HttpMethod, HttpReply};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
+use betterlite_azure::azure_username_password::transport as password;
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
-use betterlite_azure::oidc_exchange::OidcExchangeInput;
+use betterlite_azure::oidc_exchange::{OidcExchangeInput, transport as oidc};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::base_builder;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::future::join;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
 use super::adapters::{FOUNDRY, TEXT, VECTOR, check_body, routes, sagemaker_request};
 use super::{ErrorEnvelope, FixtureError, executor_and_shared, installed, post, reply, serve};
+use crate::api::ocr_wiring::azure::Sources;
 use crate::state::ServerState;
+use crate::state::azure_runtime::{EmbeddingGrants, EmbeddingSources};
 
 const TITAN: &str = "bedrock/amazon.titan-embed-text-v1";
 const SAGE: &str = "sagemaker/hf";
@@ -173,7 +182,30 @@ async fn bedrock_catalog_endpoints() {
     check_body(&sent[0].body, r#"{"inputText":"hello"}"#);
 }
 
-struct Issuer(AtomicUsize, bool);
+#[rstest]
+#[case::startup(false)]
+#[case::catalog(true)]
+#[tokio::test]
+async fn empty_base_never_redirects(#[case] catalog: bool) {
+    let fallback = serve(reply("200 OK", &[], REPLY), Duration::ZERO).unwrap();
+    let base = format!("http://{}", fallback.address);
+    let params = format!("model: {TITAN}, {KEYS}, api_base: '', {ENDPOINT}: {base}");
+    let list = format!("- model_name: emb\n  litellm_params: {{{params}}}");
+    let state = if catalog {
+        installed(&list, &list)
+    } else {
+        super::state_for(&super::config_for(&format!("model_list:\n{list}")))
+    };
+    let _error = post(routes(state), TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(matches!(fallback.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[derive(Default)]
+struct Issuer {
+    calls: AtomicUsize,
+    fail: bool,
+    defaults: AtomicUsize,
+}
 struct Grant(Option<&'static str>);
 impl CallableTokenProvider for Grant {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
@@ -187,16 +219,23 @@ impl CallableTokenProvider for Grant {
 type Provider<'source> = Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure>;
 impl CredentialSources for Issuer {
     fn client_secret<'source>(&'source self, record: &ClientSecretRecord) -> Provider<'source> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(record.tenant_id, "tenant");
         assert_eq!(record.client_id, "client");
         assert_eq!(record.client_secret.expose_secret(), "private-secret");
         assert_eq!(record.scope, "custom");
         assert!(!format!("{record:?}").contains("private-secret"));
-        Ok(Arc::new(Grant((!self.1).then_some("acquired"))))
+        Ok(Arc::new(Grant((!self.fail).then_some("acquired"))))
     }
     fn sdk_refresh<'source>(&'source self, scope: &str) -> Provider<'source> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if scope == "invalid" {
+            return Err(SourceFailure {
+                class: "ValueError".to_owned(),
+                message: "invalid filter".to_owned(),
+                status: None,
+            });
+        }
         assert_eq!(scope, "custom");
         Ok(Arc::new(Grant(Some("refreshed"))))
     }
@@ -204,21 +243,23 @@ impl CredentialSources for Issuer {
         &'source self,
         record: &UsernamePasswordRecord,
     ) -> Provider<'source> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(record.username, "user");
         assert_eq!(record.password.expose_secret(), "password");
         Ok(Arc::new(Grant(Some("user-token"))))
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(input.azure_ad_token.expose_secret(), "oidc/test");
         Ok(SecretString::from("exchanged"))
     }
     fn default_credential<'source>(
         &'source self,
-        _: &'source str,
+        scope: &'source str,
     ) -> Option<Arc<dyn CallableTokenProvider + 'source>> {
-        panic!("no default grant expected")
+        self.defaults.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(scope, "invalid");
+        Some(Arc::new(Grant(Some("fallback"))))
     }
 }
 
@@ -246,7 +287,7 @@ async fn foundry_grants(
     #[case] calls: usize,
 ) {
     let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
-    let issuer = Arc::new(Issuer(AtomicUsize::default(), false));
+    let issuer = Arc::new(Issuer::default());
     let row = format!(
         "model: azure_ai/embed, api_base: http://{}, azure_scope: custom, {auth}",
         mock.address
@@ -255,11 +296,16 @@ async fn foundry_grants(
         "- model_name: other\n  litellm_params: {{model: azure_ai/other, api_key: wrong}}\n- model_name: emb\n  litellm_params: {{{row}}}"
     );
     let yaml = format!("model_list:\n{list}\nlitellm_settings: {{{settings}}}");
-    let lookup = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), environment.to_owned())]);
+    let lookup = BTreeMap::from([("AZURE_AI_API_KEY".to_owned(), "stale".to_owned())]);
     let loader = ConfigLoader { lookup };
     let config = loader.load(&yaml).unwrap();
-    let (chat, shared) = executor_and_shared(&config, loader.lookup.clone(), None);
-    *shared.live_secrets.environment.lock().await = loader.lookup;
+    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
+    shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_AI_API_KEY".to_owned(), environment.to_owned());
     let entries = serde_saphyr::from_str(&list).unwrap();
     assert!(shared.router.install(super::router_over(&config, entries)));
     let mut server = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
@@ -267,7 +313,7 @@ async fn foundry_grants(
     let answer = post(routes(Arc::new(server)), TEXT, StatusCode::OK).await;
     let text = String::from_utf8(answer).unwrap();
     assert!(!text.contains("private-secret"));
-    assert_eq!(issuer.0.load(Ordering::SeqCst), calls);
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), calls);
     let sent = mock.finish().unwrap();
     let header = format!("authorization: Bearer {expected}\r\n");
     assert!(sent.head.contains(&header));
@@ -283,7 +329,11 @@ async fn failed_grant_stops_before_embedding() {
     let yaml = format!("model_list:\n- model_name: emb\n  litellm_params: {{{row}}}");
     let config = super::config_for(&yaml);
     let mut state = super::state_for(&config);
-    let issuer = Arc::new(Issuer(AtomicUsize::default(), true));
+    let issuer = Arc::new(Issuer {
+        calls: AtomicUsize::default(),
+        fail: true,
+        defaults: AtomicUsize::default(),
+    });
     Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::<Issuer>::clone(&issuer));
     let body = post(routes(state), TEXT, StatusCode::UNAUTHORIZED).await;
     let decoded: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
@@ -291,6 +341,403 @@ async fn failed_grant_stops_before_embedding() {
     assert_eq!(decoded.error.code, "401");
     assert_eq!(decoded.error.param, None);
     assert!(!String::from_utf8(body).unwrap().contains("private-secret"));
-    assert_eq!(issuer.0.load(Ordering::SeqCst), 1);
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
+}
+
+const API_KEY: &str = "AZURE_AI_API_KEY";
+const AD_TOKEN: &str = "AZURE_AD_TOKEN";
+
+#[tokio::test]
+async fn live_foundry_keys_rotate_before_grants() {
+    let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY); 2]).unwrap();
+    let row = format!(
+        "model: azure_ai/embed, api_base: http://{}, {PRINCIPAL}",
+        mock.address
+    );
+    let lookup = BTreeMap::from([(API_KEY.to_owned(), "stale".to_owned())]);
+    let yaml = format!("model_list:\n- model_name: emb\n  litellm_params: {{{row}}}");
+    let config = ConfigLoader { lookup }.load(&yaml).unwrap();
+    let mut state = super::state_for(&config);
+    let issuer = Arc::new(Issuer::default());
+    Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::<Issuer>::clone(&issuer));
+    let app = routes(Arc::clone(&state));
+    for value in ["first", "second"] {
+        let live = &state.shared.live_secrets;
+        live.environment
+            .lock()
+            .await
+            .insert(API_KEY.to_owned(), value.to_owned());
+        let _answer = post(app.clone(), TEXT, StatusCode::OK).await;
+    }
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 0);
+    check_tokens(mock.finish().unwrap(), &["first", "second"]);
+}
+
+fn check_tokens(sent: Vec<Request>, expected: &[&str]) {
+    assert_eq!(sent.len(), expected.len());
+    for (request, token) in sent.into_iter().zip(expected) {
+        assert!(
+            request
+                .head
+                .contains(&format!("authorization: Bearer {token}\r\n"))
+        );
+        check_body(&request.body, r#"{"model":"embed","input":"hello"}"#);
+    }
+}
+
+#[tokio::test]
+async fn inherited_token_rotates_and_disappears() {
+    let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY); 3]).unwrap();
+    let base = format!("model: azure_ai/embed, api_base: http://{}", mock.address);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{{base}}}\n- model_name: pinned\n  litellm_params: {{{base}, azure_ad_token: selected}}"
+    );
+    let lookup = BTreeMap::from([(AD_TOKEN.to_owned(), "stale".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load(&format!("model_list:\n{list}"))
+        .unwrap();
+    let (chat, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let reader = Arc::new(RecordingReader::default());
+    shared.live_secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    let app = routes(Arc::new(state));
+    for value in ["from-manager", "rotated"] {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert(AD_TOKEN.to_owned(), value.to_owned());
+        let _answer = post(app.clone(), TEXT, StatusCode::OK).await;
+    }
+    let _pinned = post(app.clone(), &TEXT.replace("emb", "pinned"), StatusCode::OK).await;
+    reader.answers.lock().unwrap().clear();
+    let _missing = post(app, TEXT, StatusCode::UNAUTHORIZED).await;
+    check_tokens(
+        mock.finish().unwrap(),
+        &["from-manager", "rotated", "selected"],
+    );
+    let reads = reader.reads.lock().unwrap();
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|name| name.as_str() == AD_TOKEN)
+            .count(),
+        3
+    );
+}
+
+#[rstest]
+#[case::keep_supplied(", azure_ad_token: supplied", "supplied", 0)]
+#[case::use_default("", "fallback", 1)]
+#[tokio::test]
+async fn refresh_value_error(#[case] auth: &str, #[case] expected: &str, #[case] defaults: usize) {
+    let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY)]).unwrap();
+    let row = format!(
+        "model: azure_ai/embed, api_base: http://{}, azure_scope: invalid{auth}",
+        mock.address
+    );
+    let yaml = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{{row}}}\nlitellm_settings: {{{REFRESH}}}"
+    );
+    let config = super::config_for(&yaml);
+    let mut state = super::state_for(&config);
+    let issuer = Arc::new(Issuer::default());
+    Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::<Issuer>::clone(&issuer));
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(issuer.defaults.load(Ordering::SeqCst), defaults);
+    check_tokens(mock.finish().unwrap(), &[expected]);
+}
+
+#[rstest]
+#[case::invalid_filter("invalid-chain", StatusCode::OK)]
+#[case::failed_token("environmentcredential", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn only_construction_value_error_retains_token(
+    #[case] filter: &str,
+    #[case] status: StatusCode,
+) {
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let row = format!(
+        "model: azure_ai/embed, api_base: http://{}, azure_ad_token: supplied",
+        mock.address
+    );
+    let yaml = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{{row}}}\nlitellm_settings: {{{REFRESH}}}"
+    );
+    let lookup = BTreeMap::from([("AZURE_TOKEN_CREDENTIALS".to_owned(), filter.to_owned())]);
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(&yaml).unwrap();
+    let state = super::state_in(&config, loader.lookup.clone());
+    *state.shared.live_secrets.environment.lock().await = loader.lookup;
+    let _answer = post(routes(state), TEXT, status).await;
+    if status == StatusCode::OK {
+        check_tokens(vec![mock.finish().unwrap()], &["supplied"]);
+    } else {
+        assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
+    }
+}
+
+#[derive(Default)]
+struct IdentityEndpoint {
+    now: AtomicU32,
+    posts: AtomicUsize,
+    wait: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl transport::Clock for IdentityEndpoint {
+    fn now_unix_seconds(&self) -> i64 {
+        i64::from(self.now.load(Ordering::SeqCst))
+    }
+}
+impl oidc::Clock for IdentityEndpoint {
+    fn now_unix_seconds(&self) -> f64 {
+        f64::from(self.now.load(Ordering::SeqCst))
+    }
+}
+
+fn discovery(tenant: &str) -> HttpReply {
+    let base = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0");
+    let endpoints = format!(
+        r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
+    );
+    HttpReply {
+        status: 200,
+        body: SecretString::from(endpoints),
+    }
+}
+
+impl transport::Transport for IdentityEndpoint {
+    fn send(&self, request: &transport::HttpRequest) -> io::Result<HttpReply> {
+        if request.method == HttpMethod::Get {
+            assert!(request.url.contains("/tenant/"));
+            return Ok(discovery("tenant"));
+        }
+        let fields: BTreeMap<_, _> = request.form.iter().cloned().collect();
+        assert_eq!(fields["client_id"], "client");
+        assert_eq!(fields["scope"], "custom");
+        assert_eq!(fields["grant_type"], "client_credentials");
+        let token = match fields["client_secret"].as_str() {
+            "private-secret" => "first",
+            "other-secret" => "second",
+            _ => panic!("unexpected principal"),
+        };
+        let index = self.posts.fetch_add(1, Ordering::SeqCst);
+        let gate = self.wait.lock().unwrap().take();
+        if let Some(receiver) = gate {
+            receiver.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+        let body = format!(r#"{{"access_token":"{token}-{index}","expires_in":3600}}"#);
+        Ok(HttpReply {
+            status: 200,
+            body: SecretString::from(body),
+        })
+    }
+}
+
+impl password::Transport for IdentityEndpoint {
+    fn send(&self, request: &password::HttpRequest) -> io::Result<HttpReply> {
+        if request.url.contains("/.well-known/") {
+            assert!(request.url.contains("/organizations/"));
+            return Ok(discovery("organizations"));
+        }
+        if request.url.contains("/userrealm/") {
+            return Ok(HttpReply {
+                status: 200,
+                body: SecretString::from(r#"{"account_type":"Managed"}"#),
+            });
+        }
+        assert!(request.url.ends_with("/organizations/oauth2/v2.0/token"));
+        let fields: BTreeMap<_, _> = request.form.iter().cloned().collect();
+        assert_eq!(fields["grant_type"], "password");
+        assert_eq!(fields["client_id"], "client");
+        assert_eq!(fields["username"], "user");
+        assert_eq!(fields["password"], "password");
+        assert_eq!(fields["scope"], "custom offline_access openid profile");
+        self.posts.fetch_add(1, Ordering::SeqCst);
+        let body = r#"{"access_token":"password-token","expires_in":3600,"id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#;
+        Ok(HttpReply {
+            status: 200,
+            body: SecretString::from(body),
+        })
+    }
+}
+
+impl oidc::Transport for IdentityEndpoint {
+    fn post_form(&self, url: &str, form: &[(String, SecretString)]) -> io::Result<oidc::HttpReply> {
+        assert!(url.ends_with("/tenant/oauth2/v2.0/token"));
+        let fields: BTreeMap<_, _> = form
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.expose_secret()))
+            .collect();
+        assert_eq!(fields["client_id"], "client");
+        assert_eq!(fields["scope"], "custom");
+        let index = self.posts.fetch_add(1, Ordering::SeqCst);
+        let assertion = fields["client_assertion"];
+        if assertion == "refused" {
+            return Ok(oidc::HttpReply {
+                status: 429,
+                body: SecretString::from("private-secret"),
+            });
+        }
+        let body = format!(r#"{{"access_token":"{assertion}-{index}","expires_in":3600}}"#);
+        Ok(oidc::HttpReply {
+            status: 200,
+            body: SecretString::from(body),
+        })
+    }
+}
+
+fn native_state(
+    base: SocketAddr,
+    credentials: &[(&str, &str)],
+    endpoint: &Arc<IdentityEndpoint>,
+) -> Arc<ServerState> {
+    let rows = credentials.iter().map(|(name, auth)| {
+        format!("- model_name: {name}\n  litellm_params: {{model: azure_ai/embed, api_base: http://{base}, azure_scope: custom, {auth}}}")
+    }).collect::<Vec<_>>().join("\n");
+    let config = super::config_for(&format!("model_list:\n{rows}"));
+    let mut state = super::state_for(&config);
+    let grants = EmbeddingGrants::new(&state, Arc::clone(endpoint), Arc::clone(endpoint)).unwrap();
+    Arc::get_mut(&mut state).unwrap().azure_runtime.grants =
+        OnceCell::new_with(Some(Arc::new(grants)));
+    state
+}
+
+#[tokio::test]
+async fn production_password_grant() {
+    let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY)]).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = native_state(mock.address, &[("emb", USER)], &endpoint);
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    check_tokens(mock.finish().unwrap(), &["password-token"]);
+}
+
+const FEDERATED: &str = "tenant_id: tenant, client_id: client, azure_ad_token: oidc/env/FIRST";
+
+#[rstest]
+#[case::service_principal(PRINCIPAL, &PRINCIPAL.replace("private-secret", "other-secret"))]
+#[case::oidc(FEDERATED, &FEDERATED.replace("FIRST", "SECOND"))]
+#[tokio::test]
+async fn production_tokens_reuse_isolate_and_expire(#[case] first: &str, #[case] second: &str) {
+    let mock = serve_each(vec![reply("200 OK", &[], FOUNDRY); 5]).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let rows = [("emb", first), ("next", second)];
+    let state = native_state(mock.address, &rows, &endpoint);
+    *state.shared.live_secrets.environment.lock().await = BTreeMap::from([
+        ("FIRST".to_owned(), "first".to_owned()),
+        ("SECOND".to_owned(), "second".to_owned()),
+    ]);
+    let app = routes(state);
+    for (name, now, posts) in [
+        ("emb", 1, 1),
+        ("emb", 2, 1),
+        ("next", 3, 2),
+        ("emb", 4, 2),
+        ("emb", 3602, 3),
+    ] {
+        endpoint.now.store(now, Ordering::SeqCst);
+        let _answer = post(app.clone(), &TEXT.replace("emb", name), StatusCode::OK).await;
+        assert_eq!(endpoint.posts.load(Ordering::SeqCst), posts);
+    }
+    check_tokens(
+        mock.finish().unwrap(),
+        &["first-0", "first-0", "second-1", "first-0", "first-2"],
+    );
+}
+
+#[tokio::test]
+async fn oidc_rate_limit_keeps_status_only() {
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let state = native_state(mock.address, &[("emb", FEDERATED)], &endpoint);
+    let env = &state.shared.live_secrets.environment;
+    env.lock()
+        .await
+        .insert("FIRST".to_owned(), "refused".to_owned());
+    let body = post(routes(state), TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    let decoded: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    assert_eq!(decoded.error.code, "429");
+    assert_eq!(decoded.error.error_type, "throttling_error");
+    assert!(!String::from_utf8(body).unwrap().contains("private-secret"));
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+    assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn grant_timeout_retains_capacity_until_exit() {
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let (release, wait) = mpsc::sync_channel(1);
+    *endpoint.wait.lock().unwrap() = Some(wait);
+    let auth = format!("{PRINCIPAL}, timeout: 0.5");
+    let state = native_state(mock.address, &[("emb", &auth)], &endpoint);
+    let slots = &state.azure_runtime.capacity;
+    assert_eq!(slots.available_permits(), 4);
+    let _others = slots.try_acquire_many(3).unwrap();
+    let app = routes(Arc::clone(&state));
+    for _attempt in 0..2_u8 {
+        let call = post(app.clone(), TEXT, StatusCode::REQUEST_TIMEOUT);
+        let _error = timeout(Duration::from_secs(3), call).await.unwrap();
+        assert_eq!(endpoint.posts.load(Ordering::SeqCst), 1);
+        assert_eq!(slots.available_permits(), 0);
+    }
+    release.send(()).unwrap();
+    let _free = timeout(Duration::from_secs(3), slots.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::workload("WorkloadIdentityCredential", "ValueError")]
+#[case::secret("ClientSecretCredential", "KeyError")]
+#[case::password("UsernamePasswordCredential", "TypeError")]
+#[tokio::test]
+async fn sdk_construction_preserves_error_class(#[case] credential: &str, #[case] class: &str) {
+    let lookup = BTreeMap::from([
+        ("AZURE_CREDENTIAL".to_owned(), credential.to_owned()),
+        (
+            "AZURE_TOKEN_CREDENTIALS".to_owned(),
+            "environmentcredential".to_owned(),
+        ),
+    ]);
+    let loader = ConfigLoader { lookup };
+    let config = loader.load("").unwrap();
+    let resolver = Sources {
+        server: super::state_for(&config),
+        environment: loader.lookup,
+    };
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let grants = EmbeddingGrants::new(
+        &resolver.server,
+        Arc::clone(&endpoint),
+        Arc::clone(&endpoint),
+    )
+    .unwrap();
+    let sources = EmbeddingSources {
+        resolver: &resolver,
+        grants: &grants,
+    };
+    let Err(failure) = sources.sdk_refresh("custom") else {
+        panic!("SDK construction must fail before token acquisition");
+    };
+    assert_eq!(failure.class, class);
+    assert!(sources.default_credential("custom").is_some());
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn invalid_principal_never_contacts_identity_or_embeddings() {
+    let mock = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let endpoint = Arc::new(IdentityEndpoint::default());
+    let invalid = PRINCIPAL.replace("tenant_id: tenant", "tenant_id: bad/tenant");
+    let state = native_state(mock.address, &[("emb", &invalid)], &endpoint);
+    let error = post(routes(state), TEXT, StatusCode::UNAUTHORIZED).await;
+    assert!(!String::from_utf8(error).unwrap().contains("private-secret"));
+    assert_eq!(endpoint.posts.load(Ordering::SeqCst), 0);
     assert!(matches!(mock.finish(), Err(FixtureError::NoRequest)));
 }

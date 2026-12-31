@@ -1,6 +1,6 @@
 task: B10659
 deviations:
-  - what: An Azure AI embedding grant failure stops the request with a generic 401 authentication error.
+  - what: Azure AI embedding grant failures retain upstream status codes and omit provider text. Failures without a status return a generic 401.
     why: LiteLLM logs and propagates the token provider exception text, which can include credentials.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L407-L409
 kept_bugs: []

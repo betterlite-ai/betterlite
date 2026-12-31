@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_azure::credentials::selection::{AzureCredentialRequest, get_azure_ad_token};
+use betterlite_azure::credentials::selection::{
+    AzureCredentialRequest, AzureTokenError, get_azure_ad_token,
+};
 use betterlite_azure::credentials::source::{CallableTokenProvider, CredentialSources};
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
 use betterlite_foundry::credentials::error::CredentialsError;
@@ -58,6 +60,7 @@ pub fn resolve_embedding_key(
     let settings =
         EntraParams::from_mapping(Some(params))?.deployment_settings(globals.environment);
     embedding_token(&settings, globals.refresh_enabled, globals.sources)
+        .map_err(CredentialsError::Token)
 }
 
 // A gateway deployment already has typed credentials, so its secrets need never enter the options map.
@@ -65,7 +68,7 @@ pub fn embedding_token(
     params: &DeploymentSettings,
     refresh_enabled: bool,
     sources: &dyn CredentialSources,
-) -> Result<Option<SecretString>, CredentialsError> {
+) -> Result<Option<SecretString>, AzureTokenError> {
     let token = get_azure_ad_token(&AzureCredentialRequest {
         params,
         refresh_enabled,

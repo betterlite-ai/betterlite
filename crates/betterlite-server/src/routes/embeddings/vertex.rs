@@ -184,14 +184,14 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
     let index = server.executor.deployments.iter().position(is_selected)?;
     let (config, sections) = (&server.config, &server.config.sections);
-    let aws = &sections.bedrock_settings;
+    let (aws, azure) = (&sections.bedrock_settings, &sections.azure_credentials);
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
     let params = &config.model_list.get(index)?.litellm_params;
     Some(Settings {
         verify: params.ssl_verify,
         configured: Configured::from(params),
         mock: sections.mock_response.deployments.get(index)?.clone(),
-        credentials: Credentials::at(index, aws, &sections.azure_credentials)?,
+        credentials: Credentials::at(index, aws, azure, params)?,
         defaults: defaults.clone(),
     })
 }
@@ -294,6 +294,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
     settings.defaults = raw.convert(lookup)?.embeddings.pop().unwrap_or_default();
-    settings.credentials = Credentials::at(0, &aws, &azure).unwrap_or_default();
+    settings.credentials =
+        Credentials::at(0, &aws, &azure, &entry.litellm_params).unwrap_or_default();
     Ok((deployment, settings))
 }
