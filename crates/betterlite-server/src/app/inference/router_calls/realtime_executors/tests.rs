@@ -10,11 +10,14 @@ use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::model_registration::JsonObject;
+use betterlite_provider::api::realtime_http_transport::error::{RealtimeHttpError, StatusFailure};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
@@ -22,6 +25,8 @@ use tokio::time::timeout;
 use tracing::subscriber::with_default;
 
 use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
+use super::AttemptFailure;
+use crate::api::realtime_secret_routes::call::Chosen;
 use crate::api::realtime_secret_routes::errors::Route;
 use crate::app::inference::router_calls::{load_credentials, router_calls};
 use crate::app::inference::router_completion::chat_target::tests::upsert;
@@ -198,6 +203,84 @@ async fn fallback_rewrites_the_session_model_per_attempt() {
             .contains("gpt-4o-realtime-preview")
     );
     assert!(backup.finish().unwrap().body.contains("gpt-realtime"));
+}
+
+#[test]
+fn http_status_failures_keep_real_response_headers_for_backoff_and_cooldown() {
+    let status = StatusFailure {
+        status_code: 500,
+        message: String::from("failed"),
+        headers: serde_json::from_str(r#"{"Retry-After":"37"}"#).unwrap(),
+    };
+    let error = AttemptFailure::Http(RealtimeHttpCallsError::Dispatch(RealtimeHttpError::Status(
+        status,
+    )));
+    let (raised, cooldown) = error.into_generic(Some(0));
+    assert_eq!(raised.class().metadata().retry.num_retries, Some(0));
+    assert_eq!(cooldown.as_ref().unwrap().get("retry-after"), Some("37"));
+    let GenericError::Failed(failure) = raised else {
+        panic!("expected the provider's HTTP status failure");
+    };
+    assert_eq!(failure.response_headers.as_deref(), cooldown.as_ref());
+}
+
+#[tokio::test]
+async fn explicit_zero_suppresses_router_and_credential_retries() {
+    let upstream = failing_upstream(r#"{"error":{"message":"do not retry"}}"#);
+    let server = configured("127.0.0.1:1".parse().unwrap());
+    let params = format!(
+        r#"{{"model":"openai/gpt-realtime","api_base":"http://{}","num_retries":0,"litellm_credential_name":"retry"}}"#,
+        upstream.address
+    );
+    add_deployment(&server, serde_json::from_str(&params).unwrap());
+    let item = serde_json::from_str(
+        r#"{"credential_name":"retry","credential_info":{},"credential_values":{"api_key":"late-key","num_retries":1}}"#,
+    )
+    .unwrap();
+    server.shared.credentials.upsert_credentials(vec![item]);
+    let fields = serde_json::from_str(r#"{"model":"fresh","session":{}}"#).unwrap();
+    let route = Route::ClientSecret.call_type();
+    let call = realtime::send(&server, route, &fields, None);
+    let error = timeout(Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, "500");
+    assert!(error.message.contains("do not retry"));
+    assert!(upstream.finish().unwrap().head.contains("Bearer late-key"));
+}
+
+#[rstest]
+#[case::null("null", None)]
+#[case::zero("0", Some(0))]
+#[case::resolved_environment(r#"" 2 ""#, Some(2))]
+#[case::empty_environment(r#""""#, None)]
+#[test]
+fn retry_count_reads_deployment_numbers_and_resolved_environment(
+    #[case] raw: &str,
+    #[case] expected: Option<u32>,
+) {
+    let encoded = format!(r#"{{"model":"openai/gpt-realtime","num_retries":{raw}}}"#);
+    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(Chosen::try_from(&fields).unwrap().num_retries, expected);
+}
+
+#[rstest]
+#[case::negative("-1")]
+#[case::malformed(r#""invalid""#)]
+#[case::boolean("true")]
+#[test]
+fn invalid_retry_counts_name_the_deployment_field(#[case] raw: &str) {
+    let encoded = format!(r#"{{"model":"openai/gpt-realtime","num_retries":{raw}}}"#);
+    let fields: JsonObject = serde_json::from_str(&encoded).unwrap();
+    let Err(error) = Chosen::try_from(&fields) else {
+        panic!("invalid retry count was accepted");
+    };
+    assert!(
+        GenericError::from(error)
+            .to_string()
+            .contains("num_retries")
+    );
 }
 
 #[tokio::test]

@@ -161,9 +161,9 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    unwrapped.extend(realtime_executors(state));
     let attempts = attempt_logging(state, seam)?;
-    let listed = attempt_executors(unwrapped, executors, &attempts);
+    let mut listed = attempt_executors(unwrapped, executors, &attempts);
+    listed.extend(realtime_executors(state, &attempts));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)

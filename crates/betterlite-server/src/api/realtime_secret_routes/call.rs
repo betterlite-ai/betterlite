@@ -6,6 +6,7 @@ use betterlite_core::api::realtime_http_calls::call::{
     CallCommon, ClientSecretCall, TranscriptionSessionCall,
 };
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
+use betterlite_env::number;
 use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::correlation::{
@@ -20,7 +21,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -29,7 +30,7 @@ use uuid::Uuid;
 
 use crate::api::realtime_routes::RealtimeFailure;
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::realtime_executors::execution_failure;
+use crate::app::inference::router_calls::realtime_executors::AttemptFailure;
 use crate::state::ServerState;
 
 use super::dispatch::{DispatchFailure, ServerDispatch};
@@ -43,6 +44,8 @@ pub(crate) struct Chosen {
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) api_version: Option<String>,
+    #[serde(skip)]
+    pub(crate) num_retries: Option<u32>,
     pub(crate) extra_headers: Option<BTreeMap<String, String>>,
     #[serde(rename = "timeout")]
     pub(crate) timeout_seconds: Option<f64>,
@@ -64,7 +67,7 @@ pub(crate) async fn send(
     chosen: &Chosen,
     call_type: &str,
     operation: Operation<'_>,
-) -> Result<UpstreamResponse, GenericError> {
+) -> Result<UpstreamResponse, AttemptFailure> {
     let mut logging = logging_state(&state.server, &chosen.litellm_model, call_type, data)?;
     let dispatch = ServerDispatch {
         state: &state.server,
@@ -110,7 +113,7 @@ async fn send_operation(
     common: CallCommon<'_>,
     operation: Operation<'_>,
     logging: &mut LoggingState,
-) -> Result<UpstreamResponse, GenericError> {
+) -> Result<UpstreamResponse, AttemptFailure> {
     match operation {
         Operation::ClientSecret {
             session,
@@ -150,6 +153,16 @@ impl TryFrom<&JsonObject> for Chosen {
     fn try_from(data: &JsonObject) -> Result<Self, Self::Error> {
         let mut chosen: Self = converted(data)?;
         chosen.api_base = chosen.api_base.filter(|base| !base.is_empty());
+        chosen.num_retries = match data.get("num_retries") {
+            None | Some(Json::Null) => None,
+            Some(Json::Text(raw)) => {
+                number("num_retries", raw).map_err(|error| plain_error(&error.to_string()))?
+            }
+            Some(value) => Some(
+                converted(value)
+                    .map_err(|_error| plain_error("num_retries must be a nonnegative integer"))?,
+            ),
+        };
         Ok(chosen)
     }
 }
@@ -195,20 +208,22 @@ fn logging_init(model: &str, call_type: &str, data: &JsonObject) -> LoggingInit 
     }
 }
 
-fn call_failure(error: RealtimeHttpCallsError<DispatchFailure>) -> GenericError {
+fn call_failure(error: RealtimeHttpCallsError<DispatchFailure>) -> AttemptFailure {
     match error {
         RealtimeHttpCallsError::Dispatch(DispatchFailure::Http(source)) => {
-            execution_failure(RealtimeHttpCallsError::Dispatch(source))
+            AttemptFailure::Http(RealtimeHttpCallsError::Dispatch(source))
         }
-        RealtimeHttpCallsError::Resolution(_)
-        | RealtimeHttpCallsError::Dispatch(DispatchFailure::Calls) => {
-            GenericError::from(RealtimeFailure::http(400, error.to_string()))
+        RealtimeHttpCallsError::Resolution(source) => {
+            AttemptFailure::Http(RealtimeHttpCallsError::Resolution(source))
+        }
+        RealtimeHttpCallsError::Dispatch(DispatchFailure::Calls) => {
+            AttemptFailure::from(RealtimeFailure::http(400, error.to_string()))
         }
         RealtimeHttpCallsError::Record(_)
         | RealtimeHttpCallsError::Logging(_)
         | RealtimeHttpCallsError::Secret(_)
         | RealtimeHttpCallsError::Timeout { .. } => {
-            GenericError::from(RealtimeFailure::internal(error.to_string()))
+            AttemptFailure::from(RealtimeFailure::internal(error.to_string()))
         }
     }
 }

@@ -40,7 +40,6 @@ use betterlite_provider::api::realtime_http_transport::calls::calls_post;
 use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
 use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
 use betterlite_provider::api::realtime_http_transport::session::session_post;
-use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use bytes::Bytes;
 use chrono::Utc;
@@ -50,7 +49,7 @@ use uuid::Uuid;
 use crate::api::realtime_routes::{
     RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
 };
-use crate::app::inference::router_calls::realtime_executors::{WebRtcTransport, execution_failure};
+use crate::app::inference::router_calls::realtime_executors::{AttemptFailure, WebRtcTransport};
 use crate::state::ServerState;
 
 use self::endpoint::{EndpointCall, endpoint_request};
@@ -216,7 +215,7 @@ impl WebRtcTransport for Transport {
     async fn send_offer(
         &self,
         exchange: RealtimeCallsExchange<'_>,
-    ) -> Result<UpstreamAnswer, GenericError> {
+    ) -> Result<UpstreamAnswer, AttemptFailure> {
         let ephemeral_key = exchange.data.text_field("openai_ephemeral_key")?;
         let call = RealtimeCallsCall {
             common: call_common(exchange.routed, &exchange.data.fields),
@@ -238,7 +237,7 @@ impl WebRtcTransport for Transport {
             .arealtime_calls(call, &mut logging)
             .await
             .map(answer)
-            .map_err(execution_failure)
+            .map_err(AttemptFailure::Http)
     }
 }
 
