@@ -95,7 +95,7 @@ pub async fn get_secret_from_manager(
         }
         Some(KeyManagementSystem::AwsKms) => aws_kms::read(client, secret_name, environment).await,
         Some(KeyManagementSystem::AwsSecretManager) => {
-            aws_secrets::read(client, secret_name, settings).await
+            aws_secrets::read(client, secret_name, settings, environment).await
         }
         Some(KeyManagementSystem::GoogleSecretManager) => {
             google_secrets::read(client, secret_name).await

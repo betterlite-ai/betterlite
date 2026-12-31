@@ -330,6 +330,47 @@ async fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
 }
 
 #[tokio::test]
+async fn aws_bootstrap_references_bypass_direct_and_primary_reads() {
+    let names = [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_REGION_NAME",
+        "AWS_REGION",
+        "AWS_BEDROCK_RUNTIME_ENDPOINT",
+    ];
+    for primary_secret_name in [None, Some("primary".to_owned())] {
+        let client = Arc::new(FakeAwsSecrets::returning(Some("remote")));
+        let settings = SecretManagerSettings {
+            primary_secret_name,
+            ..SecretManagerSettings::default()
+        };
+        let mut state = manager_state(aws_secrets_client_with(&client), Some(settings));
+        state.system = Some(KeyManagementSystem::AwsSecretManager);
+        let lookup = base_lookup();
+        *lookup.manager.write().unwrap() = Some(Arc::new(state));
+        for name in names {
+            let reference = format!("os.environ/{name}");
+            for expected in [Some("local"), Some(""), None] {
+                let variables =
+                    expected.map_or_else(BTreeMap::new, |value| environment(&[(name, value)]));
+                let found = lookup
+                    .get_secret_str(&variables, &reference, None)
+                    .await
+                    .unwrap();
+                assert_eq!(found.as_ref().map(ExposeSecret::expose_secret), expected);
+            }
+        }
+        assert!(client.reads().is_empty());
+        let region = lookup
+            .get_secret_str(&BTreeMap::new(), "os.environ/AWS_DEFAULT_REGION", None)
+            .await
+            .unwrap();
+        assert_eq!(region.unwrap().expose_secret(), "remote");
+        assert_eq!(client.reads(), ["AWS_DEFAULT_REGION"]);
+    }
+}
+
+#[tokio::test]
 async fn an_aws_secret_manager_reference_reads_the_manager() {
     let (logs, _guard) = capture_logs();
     let variables = environment(&[("DB_PASSWORD", "env-value")]);
