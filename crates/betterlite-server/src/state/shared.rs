@@ -166,7 +166,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
-    pub(crate) anthropic_catalogs: Arc<CapabilityCatalogs>,
+    pub anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,

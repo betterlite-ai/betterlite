@@ -11,10 +11,8 @@ use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::lookup::info::ModelQuery;
-use betterlite_models::lookup::resolve::find_info;
-use betterlite_models::reload::CatalogInput;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
+use betterlite_models::{reload::CatalogInput, source::CatalogStore};
 use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
 use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_files::GigachatFileUploader;
@@ -149,12 +147,15 @@ impl fmt::Debug for RegionalRuntime {
 }
 
 impl RegionalRuntime {
-    pub fn new<Source: CatalogInput>(
+    pub fn new<Source>(
         config: &Config,
         media_source: &dyn MediaSource,
         catalog: Arc<Source>,
         secrets: LiveSecrets,
-    ) -> Result<Self, RegionalRuntimeError> {
+    ) -> Result<Self, RegionalRuntimeError>
+    where
+        Source: CatalogInput,
+    {
         let media = media_source.media_client(config);
         let client = Arc::unwrap_or_clone(media.client);
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
@@ -162,18 +163,11 @@ impl RegionalRuntime {
             client.client.clone(),
             SystemRuntime,
         ));
-        let model_cost = catalog.into_store();
-        let hosted = HostedSettings {
-            catalog: Arc::default(),
-            keys: config.sections.hosted_platform_keys.clone(),
-            experimental_handler: config.sections.openai_provider.experimental_handler,
-            embedding_format: config.sections.openai_provider.embedding_format.clone(),
-        };
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
             urls: media.urls,
             client,
-            model_cost,
+            model_cost: catalog.into_store(),
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
             uploaders: Mutex::default(),
@@ -182,7 +176,12 @@ impl RegionalRuntime {
                 host: config.sections.embedding_host_settings.clone(),
                 voyage: config.sections.voyage_credentials.clone(),
             },
-            hosted,
+            hosted: HostedSettings {
+                catalog: Arc::default(),
+                keys: config.sections.hosted_platform_keys.clone(),
+                experimental_handler: config.sections.openai_provider.experimental_handler,
+                embedding_format: config.sections.openai_provider.embedding_format.clone(),
+            },
             compatible: config.sections.compatible_provider_settings.clone(),
             compatible_m_z: config.sections.compatible_providers_m_z.clone(),
             secrets,

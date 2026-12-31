@@ -72,12 +72,15 @@ impl fmt::Debug for SelfHostedRuntime {
 }
 
 impl SelfHostedRuntime {
-    pub fn new<Source: CatalogInput>(
+    pub fn new<Source>(
         config: &Config,
         environment: BTreeMap<String, String>,
         media_source: &dyn MediaSource,
         catalog: &Arc<Source>,
-    ) -> Result<Self, SelfHostedRuntimeError> {
+    ) -> Result<Self, SelfHostedRuntimeError>
+    where
+        Source: CatalogInput,
+    {
         let media = media_source.media_client(config);
         let model_cost = Arc::clone(catalog).into_store();
         Ok(Self {

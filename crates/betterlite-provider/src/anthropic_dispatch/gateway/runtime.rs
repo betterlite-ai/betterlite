@@ -76,7 +76,7 @@ pub struct RequestFlags {
 pub struct CapabilityCatalogs {
     pub raw: CatalogDerived<RawCatalog>,
     pub packaged: Arc<RawCatalog>,
-    pub(crate) packaged_snapshot: Arc<CatalogSnapshot>,
+    pub packaged_snapshot: Arc<CatalogSnapshot>,
 }
 
 pub struct RuntimeCatalogs {
