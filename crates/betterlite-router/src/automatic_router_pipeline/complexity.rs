@@ -96,7 +96,10 @@ where
         .map_err(E::from)
 }
 
-impl<E: From<ClassifierTextError>> ComplexityCall<'_, E> {
+impl<E> ComplexityCall<'_, E>
+where
+    E: From<ClassifierTextError>,
+{
     fn encrypted(&self, gates: &PlacementGates<'_>) -> Result<Option<Json>, E> {
         let Some(resolve) = self.resolve_item else {
             return Ok(None);

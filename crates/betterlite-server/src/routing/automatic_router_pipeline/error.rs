@@ -13,7 +13,10 @@ pub enum CacheHostError {
     Access(#[source] Box<ProxyException>),
 }
 
-pub(super) fn internal<E: Display>(error: E) -> ErrorClass {
+pub(super) fn internal<E>(error: E) -> ErrorClass
+where
+    E: Display,
+{
     tracing::warn!(%error, "automatic routing failed");
     failure(500, "automatic routing failed".to_owned())
 }
