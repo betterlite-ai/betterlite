@@ -1,0 +1,44 @@
+# an opaque master key goes to the introspection endpoint, and an inactive answer stops the MCP call with 401
+name: guardrails-tool-mcp-http-jwt-introspection-inactive
+config: |
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    github: {server_id: github, transport: http, url: "{{upstream}}/__mcp_fixture/github", available_on_public_internet: true, allow_all_keys: true}
+  guardrails:
+    - guardrail_name: jwt-signer
+      litellm_params:
+        guardrail: mcp_jwt_signer
+        mode: pre_mcp_call
+        default_on: true
+        access_token_discovery_uri: "{{upstream}}/.well-known/openid-configuration"
+        token_introspection_endpoint: "{{upstream}}/introspect"
+env: {ORACLE_CASE_GROUP: jwt-introspection-inactive}
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {server_id: github, name: create_issue, arguments: {title: oracle}}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: github, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {tools: [{name: create_issue, description: Open an issue., inputSchema: {type: object, properties: {title: {type: string}}, required: [title]}}]}
+  - {status: 200, headers: {content-type: application/json}, body: {active: false}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /upstream/0/body, why: the startup listing's initialize carries each MCP client's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: the startup tools/list has no cursor and rmcp adds progress metadata (docs/deviations/B9653.yaml)}
+    - {pointer: /detail/error, why: "the text after 'incoming token verification failed: ' is betterlite's own verification error (docs/deviations/B3816.yaml)"}

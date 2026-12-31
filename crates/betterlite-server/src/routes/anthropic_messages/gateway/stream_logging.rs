@@ -34,6 +34,7 @@ use super::port::NativeRequest;
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::state::shared::Shared;
 
+mod deferred;
 pub(crate) mod replay;
 mod tests;
 
@@ -41,6 +42,7 @@ mod tests;
 pub(super) struct GatewayStreamSeams {
     runtime: Arc<PassThroughRuntime>,
     state: Arc<Mutex<LoggingState>>,
+    slots: Arc<StreamSlots>,
     redactor: Arc<Redactor>,
     // the router hands every result on as Other, so the stream keeps whether the handler assembled a ModelResponse
     assembled: Arc<AtomicBool>,
@@ -188,6 +190,7 @@ fn stream_port(
     let assembled = Arc::new(AtomicBool::new(false));
     let seams = Arc::new(GatewayStreamSeams {
         runtime: Arc::clone(runtime),
+        slots: Arc::new(StreamSlots::default()),
         state,
         redactor,
         assembled: Arc::clone(&assembled),
@@ -196,7 +199,7 @@ fn stream_port(
     let deps = StreamDeps {
         seams: Arc::clone(&seams),
         worker: Arc::clone(&runtime.messages_worker),
-        slots: Arc::new(StreamSlots::default()),
+        slots: Arc::clone(&seams.slots),
         clock: Arc::clone(&runtime.clock),
         success_handler: Arc::clone(&runtime.passthrough),
     };
@@ -208,7 +211,7 @@ pub(super) struct StreamLog {
     pub(super) logging: MessagesStreamLogging<GatewayStreamSeams>,
     pub(super) chunks: Vec<Vec<u8>>,
     pub(super) superseded: Arc<AtomicBool>,
-    seams: Arc<GatewayStreamSeams>,
+    pub(super) seams: Arc<GatewayStreamSeams>,
     budget: Option<RetentionBudget>,
 }
 
