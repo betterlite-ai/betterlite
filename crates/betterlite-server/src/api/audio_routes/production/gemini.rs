@@ -1,5 +1,6 @@
 mod tests;
 
+use std::str::from_utf8;
 use std::sync::OnceLock;
 
 use betterlite_core::api::speech_call::error::SpeechCallError;
@@ -57,7 +58,7 @@ fn mapped(failure: VertexChatFailure, headers: &OnceLock<ResponseHeaders>) -> Sp
             body,
         } => {
             headers.get_or_init(|| ResponseHeaders::from(&*received));
-            let Ok(message) = std::str::from_utf8(&body) else {
+            let Ok(message) = from_utf8(&body) else {
                 return internal("the provider error body is not UTF-8");
             };
             provider(status, message)
