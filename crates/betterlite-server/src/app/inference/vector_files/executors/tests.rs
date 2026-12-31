@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::credentials::CredentialValue;
+use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::error::ErrorClass;
@@ -17,12 +18,18 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use http::Request as HttpRequest;
 use rstest::rstest;
 use tempfile::NamedTempFile;
 use tracing::Level;
 use tracing::subscriber::set_default;
 
 use super::{FileRoute, VectorFileCalls};
+use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
+use crate::api::vector_file_resolution::model_hint::{ModelHintStep, model_hint_precedence};
+use crate::api::vector_file_resolution::store_overlay::apply_store_overlay;
+use crate::api::vector_file_resolution::{RoutingDeps, StoreDeps};
+use crate::api::vector_file_routes::support::request_facts;
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
@@ -383,19 +390,23 @@ async fn list_limit_reaches_openai(
     let mock = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
     let state = server(mock.address, mock.address, "");
     let args = serde_json::from_str(input).unwrap();
-    if table {
-        let calls = router_calls(&state).unwrap();
-        returned(calls.call_types.call(LIST, args).await.unwrap());
-    } else {
-        Box::pin(VectorFileCalls::new(&state).call(FileRoute::List, &args, None))
-            .await
-            .unwrap();
-    }
+    send_list(&state, args, table).await;
     let sent = mock.finish().unwrap();
     assert_eq!(
         sent.line,
         format!("GET /vector_stores/vs_a/files?limit={expected} HTTP/1.1")
     );
+}
+
+async fn send_list(state: &Arc<ServerState>, args: RequestMap, table: bool) {
+    if table {
+        let calls = router_calls(state).unwrap();
+        returned(calls.call_types.call(LIST, args).await.unwrap());
+    } else {
+        Box::pin(VectorFileCalls::new(state).call(FileRoute::List, &args, None))
+            .await
+            .unwrap();
+    }
 }
 
 fn rotate_key(state: &ServerState, name: &str, key: &str) {
@@ -552,4 +563,138 @@ async fn routed_create_uses_rate_limit_retry_policy() {
         Some("rate")
     );
     assert_eq!(mock.finish().unwrap().len(), 2);
+}
+
+fn store_overlay(state: &ServerState, live: bool) -> RequestMap {
+    let mut registry = VectorStoreRegistry::default();
+    registry
+        .load_vector_stores_from_config(&state.config.sections.vector_store_registry.stores)
+        .unwrap();
+    let mut args = serde_json::from_str(r#"{"vector_store_id":"vs_a","limit":"7"}"#).unwrap();
+    let deps = StoreDeps {
+        managed_store: None,
+        registry: Some(&registry),
+        should_lookup_registry: true,
+    };
+    apply_store_overlay(&mut args, "vs_a", &deps).unwrap();
+    if live {
+        *state.shared.vector_stores.stores.write().unwrap() = Some(registry);
+    }
+    args
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::table(true)]
+#[tokio::test]
+async fn list_uses_configured_store_destination(#[case] table: bool) {
+    let store = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let global = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let extra = format!(
+        "vector_store_registry:
+  - vector_store_name: files
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{}', api_key: sk-store}}",
+        store.address
+    );
+    let state = server(global.address, global.address, &extra);
+    let args = store_overlay(&state, table);
+    send_list(&state, args, table).await;
+    let sent = store.finish().unwrap();
+    assert_eq!(sent.line, "GET /vector_stores/vs_a/files?limit=7 HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-store")
+    );
+    assert!(matches!(global.finish(), Err(FixtureError::NoRequest)));
+}
+
+async fn hint_overlay(state: &ServerState) -> RequestMap {
+    let catalog = ConfigCatalog {
+        router: state.shared.router.get().unwrap(),
+    };
+    let deps = RoutingDeps {
+        catalog: Some(&catalog),
+        grants: &ContentGrants::<ConfigCatalog>::Configured {
+            max_recurse_depth: 5,
+        },
+        managed_files: None,
+        require_managed_files: false,
+    };
+    let (parts, ()) = HttpRequest::get("/vector_stores/vs_a/files?model=vs-group")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let body = RequestBody::new();
+    let facts = request_facts(&parts, &body);
+    let mut data =
+        serde_json::from_str(r#"{"model":"vs-group","vector_store_id":"vs_a"}"#).unwrap();
+    let step = model_hint_precedence(&mut data, &facts, None, &deps)
+        .await
+        .unwrap();
+    assert_eq!(step, ModelHintStep::CredentialsApplied);
+    assert_eq!(
+        data["model"],
+        Json::Text("openai/text-embedding-3-small".to_owned())
+    );
+    assert!(data.contains_key("api_base"));
+    assert!(!data.contains_key("api_key"));
+    data
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::routed(true)]
+#[tokio::test]
+async fn list_resolves_the_model_hint_destination_and_key(#[case] table: bool) {
+    let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let direct = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = server(deployed.address, direct.address, "");
+    let args = hint_overlay(&state).await;
+    send_list(&state, args, table).await;
+    let sent = deployed.finish().unwrap();
+    assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-deployment")
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::wrong_url("api_base", "http://127.0.0.1:1")]
+#[case::wrong_model("model", "openai/other-model")]
+#[case::wrong_key("api_key", "sk-other")]
+#[tokio::test]
+async fn list_rejects_mismatched_hint_fields(#[case] field: &str, #[case] value: &str) {
+    let deployed = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let state = server(deployed.address, deployed.address, "");
+    let mut args = hint_overlay(&state).await;
+    args.insert(field.to_owned(), Json::Text(value.to_owned()));
+    let calls = router_calls(&state).unwrap();
+    let Err(failure) = calls.call_types.call(LIST, args).await else {
+        panic!("accepted mismatched model credentials");
+    };
+    assert_eq!(generic_failure(failure).status(), 400);
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn store_destination_is_bound_to_the_requested_store() {
+    let store = serve(reply("200 OK", &HEADERS, OK), Duration::ZERO).unwrap();
+    let extra = format!(
+        "vector_store_registry:
+  - vector_store_name: files
+    litellm_params: {{vector_store_id: vs_a, custom_llm_provider: openai, api_base: 'http://{}'}}",
+        store.address
+    );
+    let state = server(store.address, store.address, &extra);
+    let mut args = store_overlay(&state, true);
+    args.insert("vector_store_id".to_owned(), Json::Text("vs_b".to_owned()));
+    let failure = Box::pin(VectorFileCalls::new(&state).call(FileRoute::List, &args, None))
+        .await
+        .unwrap_err();
+    assert_eq!(generic_failure(failure).status(), 400);
+    assert!(matches!(store.finish(), Err(FixtureError::NoRequest)));
 }

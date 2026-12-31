@@ -1,5 +1,6 @@
-pub(crate) mod arguments;
+mod arguments;
 mod collection;
+pub(crate) mod destination;
 pub mod failure;
 mod provider;
 mod tests;
@@ -21,12 +22,13 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_server_ops::server_registries::vectors::VectorStores;
+use secrecy::ExposeSecret as _;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::arguments::{Arguments, Collection, Item, bind};
+use self::destination::Destinations;
 use self::provider::{Clients, SharedLog, Source};
 use self::write::Change;
 use crate::credentials::registry::CredentialRegistry;
@@ -53,7 +55,7 @@ pub struct VectorFileCalls {
     clients: Clients,
     configs: FileConfigs,
     redactor: Arc<Redactor>,
-    stores: Arc<VectorStores>,
+    destinations: Destinations,
     credentials: Arc<CredentialRegistry>,
     timeout: f64,
     next_id: fn() -> Uuid,
@@ -82,7 +84,7 @@ impl VectorFileCalls {
                 env_api_key: settings.openai_api_key.clone(),
             },
             redactor: Arc::clone(&state.redactor),
-            stores: Arc::clone(&state.shared.vector_stores),
+            destinations: Destinations::from(state.as_ref()),
             credentials: Arc::clone(&state.shared.credentials),
             timeout: sections.routing_timeouts.global.seconds,
             next_id: state.executor.next_id,
@@ -114,7 +116,16 @@ impl VectorFileCalls {
         args: &RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<Json, GenericError> {
-        arguments::check_destination(args)?;
+        if let Some(hint) = self.destinations.resolve(args)?
+            && let Some(key) = hint.key
+        {
+            let mut resolved = args.clone();
+            resolved.insert(
+                "api_key".to_owned(),
+                Json::Text(key.expose_secret().to_owned()),
+            );
+            return self.invoke(route_type, &resolved, logging).await;
+        }
         self.invoke(route_type, args, logging).await
     }
 
@@ -156,7 +167,11 @@ impl VectorFileCalls {
     }
 
     fn registry(&self) -> VectorStoreRegistry {
-        let mut registry = self.stores.store_snapshot().unwrap_or_default();
+        let mut registry = self
+            .destinations
+            .stores
+            .store_snapshot()
+            .unwrap_or_default();
         registry.credentials = Arc::new(StoreCredentials {
             live: Arc::clone(&self.credentials),
             fallback: registry.credentials,

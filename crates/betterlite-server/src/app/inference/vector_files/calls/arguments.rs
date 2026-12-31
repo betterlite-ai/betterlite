@@ -16,15 +16,6 @@ use serde_path_to_error::Segment;
 use super::{FileRoute, selected_credential};
 use crate::credentials::registry::CredentialRegistry;
 
-pub(crate) fn check_destination(args: &RequestMap) -> Result<(), GenericError> {
-    for name in ["api_base", "base_url"] {
-        if args.contains_key(name) {
-            return Err(bad_request(format!("the request cannot set {name}")));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn parse(
     route: FileRoute,
     args: &RequestMap,
@@ -64,7 +55,7 @@ pub(super) fn parse(
     bind(&data)
 }
 
-fn bad_request(message: String) -> GenericError {
+pub(super) fn bad_request(message: String) -> GenericError {
     GenericError::from(ErrorClass::BadRequest(Box::new(
         ResponseDetails::for_provider(message, None, ""),
     )))
