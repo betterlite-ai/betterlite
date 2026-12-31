@@ -1,11 +1,9 @@
 mod tests;
 
-use secrecy::SecretString;
-
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::{JSONProviderRegistry, ProviderDescriptor};
 use crate::provider_defaults_a::azure;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret, first_set};
 use crate::provider_defaults_a::error::ProviderDefaultsError;
 use crate::provider_defaults_a::model::{
     DefaultsProvider, ProviderDefaultsRequest, ResolvedProvider,
@@ -31,16 +29,13 @@ where
     }
     match provider {
         DefaultsProvider::Anyscale => {
-            let api_key = request
-                .api_key
-                .as_ref()
-                .map(secrecy::ExposeSecret::expose_secret);
-            let (base, key) = simple_defaults(&ANYSCALE, request.api_base.as_deref(), api_key, env);
+            let (base, key) =
+                simple_defaults(&ANYSCALE, request.api_base.as_deref(), request.api_key, env);
             Ok(ResolvedProvider {
                 provider,
                 model: request.model,
                 api_base: base,
-                api_key: key.map(SecretString::from),
+                api_key: key,
             })
         }
         DefaultsProvider::Known(id) => resolve_known(id, request, env, policies),
@@ -62,16 +57,12 @@ where
     let Some(defaults) = simple_defaults_for(id) else {
         return Err(ProviderDefaultsError::UnknownProvider { provider: id });
     };
-    let api_key = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), api_key, env);
+    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), request.api_key, env);
     Ok(ResolvedProvider {
         provider: DefaultsProvider::Known(id),
         model: request.model,
         api_base: base,
-        api_key: key.map(SecretString::from),
+        api_key: key,
     })
 }
 
@@ -121,10 +112,6 @@ fn registry_defaults<E>(
 where
     E: EnvironmentLookup + ?Sized,
 {
-    let api_key = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
     let base = request
         .api_base
         .clone()
@@ -133,13 +120,13 @@ where
             first_set(env, &[name])
         })
         .or_else(|| Some(descriptor.config.base_url.clone()));
-    let key = api_key
-        .map(ToOwned::to_owned)
-        .or_else(|| first_set(env, &[descriptor.config.api_key_env.as_str()]));
+    let key = request
+        .api_key
+        .or_else(|| first_secret(env, &[descriptor.config.api_key_env.as_str()]));
     ResolvedProvider {
         provider,
         model: request.model,
         api_base: base,
-        api_key: key.map(SecretString::from),
+        api_key: key,
     }
 }

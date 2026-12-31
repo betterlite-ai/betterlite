@@ -84,13 +84,20 @@ struct Recording {
 
 impl EnvironmentLookup for Recording {
     fn lookup(&self, name: &str) -> Option<String> {
+        assert!(!self.values.contains_key(name) || name.ends_with("_BASE"));
         self.asked.lock().unwrap().push(name.to_owned());
         self.values.get(name).cloned()
+    }
+
+    fn secret(&self, name: &str) -> Option<SecretString> {
+        self.asked.lock().unwrap().push(name.to_owned());
+        self.values.get(name).cloned().map(SecretString::from)
     }
 }
 
 #[rstest]
 #[case::groq("groq/m", None, "GROQ_API_KEY", &["GROQ_API_BASE", "GROQ_API_KEY"])]
+#[case::explicit_datarobot_base("datarobot/m", Some("https://example.test"), "DATAROBOT_API_TOKEN", &["DATAROBOT_API_TOKEN"])]
 #[case::groq_endpoint("m", Some("https://api.groq.com/openai/v1"), "GROQ_API_KEY", &["GROQ_API_KEY"])]
 #[case::perplexity_fallback("perplexity/m", None, "PERPLEXITY_API_KEY",
     &["PERPLEXITY_API_BASE", "PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"])]

@@ -1,5 +1,3 @@
-use secrecy::SecretString;
-
 use crate::identity::provider_id::ProviderId;
 use crate::provider_defaults_a::environment::EnvironmentLookup;
 use crate::provider_defaults_a::error::ProviderDefaultsError;
@@ -29,11 +27,7 @@ pub(crate) fn azure_ai<E>(
 where
     E: EnvironmentLookup + ?Sized,
 {
-    let api_key = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let (base, key) = simple_defaults(&AZURE_AI, request.api_base.as_deref(), api_key, env);
+    let (base, key) = simple_defaults(&AZURE_AI, request.api_base.as_deref(), request.api_key, env);
     let target = if is_azure_openai_model(&request.model, base.as_deref(), models)? {
         ProviderId::Azure
     } else {
@@ -43,7 +37,7 @@ where
         provider: DefaultsProvider::Known(target),
         model: request.model,
         api_base: base,
-        api_key: key.map(SecretString::from),
+        api_key: key,
     })
 }
 

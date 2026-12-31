@@ -1,5 +1,7 @@
+use secrecy::SecretString;
+
 use crate::identity::provider_id::ProviderId;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret, first_set};
 
 pub struct SimpleDefaults {
     pub base_env: &'static [&'static str],
@@ -11,9 +13,9 @@ pub struct SimpleDefaults {
 pub(crate) fn simple_defaults<E>(
     defaults: &SimpleDefaults,
     api_base: Option<&str>,
-    api_key: Option<&str>,
+    api_key: Option<SecretString>,
     env: &E,
-) -> (Option<String>, Option<String>)
+) -> (Option<String>, Option<SecretString>)
 where
     E: EnvironmentLookup + ?Sized,
 {
@@ -26,18 +28,17 @@ where
 }
 
 pub(crate) fn resolve_key<E>(
-    explicit: Option<&str>,
+    explicit: Option<SecretString>,
     key_env: &[&str],
     key_default: Option<&str>,
     env: &E,
-) -> Option<String>
+) -> Option<SecretString>
 where
     E: EnvironmentLookup + ?Sized,
 {
     explicit
-        .map(ToOwned::to_owned)
-        .or_else(|| first_set(env, key_env))
-        .or_else(|| key_default.map(ToOwned::to_owned))
+        .or_else(|| first_secret(env, key_env))
+        .or_else(|| key_default.map(SecretString::from))
 }
 
 // ProviderId has no anyscale variant, so the table cannot hold it; the resolver passes this entry in.

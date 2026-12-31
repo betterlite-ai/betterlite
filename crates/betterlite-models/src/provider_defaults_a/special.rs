@@ -1,5 +1,3 @@
-use secrecy::SecretString;
-
 use crate::identity::provider_id::ProviderId;
 use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
 use crate::provider_defaults_a::error::ProviderDefaultsError;
@@ -118,16 +116,12 @@ where
 {
     let (api_base, trusted) = guarded_base(&request, defaults, env)?;
     let key_env: &[&str] = if trusted { defaults.key.env } else { &[] };
-    let explicit = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let api_key = resolve_key(explicit, key_env, defaults.key.default, env);
+    let api_key = resolve_key(request.api_key, key_env, defaults.key.default, env);
     Ok(ResolvedProvider {
         provider: DefaultsProvider::Known(provider),
         model: request.model,
         api_base,
-        api_key: api_key.map(SecretString::from),
+        api_key,
     })
 }
 
@@ -161,10 +155,11 @@ where
             true,
         )),
         BasePolicy::Datarobot(policy) => {
-            let env_base =
-                first_set(env, policy.base_env).unwrap_or_else(|| policy.default_base.to_owned());
-            let source = request.api_base.as_deref().unwrap_or(env_base.as_str());
-            let base = datarobot_base(source, policy)?;
+            let source = request
+                .api_base
+                .clone()
+                .or_else(|| first_set(env, policy.base_env));
+            let base = datarobot_base(source.as_deref().unwrap_or(policy.default_base), policy)?;
             Ok((Some(base), true))
         }
     }
@@ -234,16 +229,12 @@ where
             api_key: request.api_key,
         };
     }
-    let api_key = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
-    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), api_key, env);
+    let (base, key) = simple_defaults(defaults, request.api_base.as_deref(), request.api_key, env);
     ResolvedProvider {
         provider: DefaultsProvider::Known(ProviderId::Ai21Chat),
         model: request.model,
         api_base: base,
-        api_key: key.map(SecretString::from),
+        api_key: key,
     }
 }
 

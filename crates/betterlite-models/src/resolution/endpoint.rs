@@ -1,7 +1,7 @@
 use secrecy::SecretString;
 
 use crate::identity::endpoint::endpoint_matches_api_base;
-use crate::provider_defaults_a::environment::{EnvironmentLookup, first_set};
+use crate::provider_defaults_a::environment::{EnvironmentLookup, first_secret};
 
 use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest};
 use table::{ENDPOINTS, ENV_BRANCHES, EXPLICIT_BRANCHES, EndpointProvider, HTTPS_ONLY_BRANCHES};
@@ -38,10 +38,10 @@ where
         return Ok(Some(EndpointMatch { provider, api_key }));
     }
     if let Some(descriptor) = context.registry.get_by_base_url(endpoint) {
-        let api_key = request.api_key.cloned().or_else(|| {
-            first_set(environment, &[descriptor.config.api_key_env.as_str()])
-                .map(SecretString::from)
-        });
+        let api_key = request
+            .api_key
+            .cloned()
+            .or_else(|| first_secret(environment, &[descriptor.config.api_key_env.as_str()]));
         let provider = ProviderIdentity::Known(descriptor.provider);
         return Ok(Some(EndpointMatch { provider, api_key }));
     }
@@ -61,7 +61,7 @@ where
     E: EnvironmentLookup + ?Sized,
 {
     if let Some((_, provider, names)) = ENV_BRANCHES.iter().find(|(name, ..)| *name == endpoint) {
-        let api_key = first_set(environment, names).map(SecretString::from);
+        let api_key = environment.endpoint_key(request.api_key, names);
         return Some((*provider, api_key));
     }
     if let Some((_, provider, names)) = HTTPS_ONLY_BRANCHES
@@ -71,9 +71,8 @@ where
         let api_key = api_base
             .to_lowercase()
             .starts_with("https://")
-            .then(|| first_set(environment, names))
-            .flatten()
-            .map(SecretString::from);
+            .then(|| environment.endpoint_key(request.api_key, names))
+            .flatten();
         return Some((*provider, api_key));
     }
     let (_, provider, names) = EXPLICIT_BRANCHES
@@ -82,6 +81,6 @@ where
     let api_key = request
         .api_key
         .cloned()
-        .or_else(|| first_set(environment, names).map(SecretString::from));
+        .or_else(|| first_secret(environment, names));
     Some((*provider, api_key))
 }

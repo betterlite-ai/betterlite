@@ -13,9 +13,9 @@ use crate::provider_defaults_b::table::{SIMPLE_TABLE, SimpleDefaults};
 fn resolve_simple<E>(
     defaults: &SimpleDefaults,
     api_base: Option<&str>,
-    api_key: Option<&str>,
+    api_key: Option<SecretString>,
     env: &E,
-) -> (Option<String>, Option<String>)
+) -> (Option<String>, Option<SecretString>)
 where
     E: EnvironmentLookup + ?Sized,
 {
@@ -24,9 +24,8 @@ where
         .or_else(|| defaults.base_env.iter().find_map(|name| env.lookup(name)))
         .or_else(|| defaults.base_default.map(ToOwned::to_owned));
     let key = api_key
-        .map(ToOwned::to_owned)
-        .or_else(|| defaults.key_env.iter().find_map(|name| env.lookup(name)))
-        .or_else(|| defaults.key_default.map(ToOwned::to_owned));
+        .or_else(|| defaults.key_env.iter().find_map(|name| env.secret(name)))
+        .or_else(|| defaults.key_default.map(SecretString::from));
     (base, key)
 }
 
@@ -40,10 +39,7 @@ where
 {
     let provider = request.provider;
     let base_in = request.api_base.as_deref();
-    let key_in = request
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
+    let key_in = request.api_key;
 
     if provider == ProviderId::Ragflow {
         let (model, resolved_base, resolved_key) =
@@ -51,7 +47,7 @@ where
         return Ok(ResolvedProvider {
             model,
             api_base: resolved_base,
-            api_key: resolved_key.map(SecretString::from),
+            api_key: resolved_key,
         });
     }
 
@@ -80,6 +76,6 @@ where
     Ok(ResolvedProvider {
         model: request.model,
         api_base: resolved_base,
-        api_key: resolved_key.map(SecretString::from),
+        api_key: resolved_key,
     })
 }
