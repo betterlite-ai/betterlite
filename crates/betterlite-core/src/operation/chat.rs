@@ -200,8 +200,29 @@ impl From<ChatMcpError> for StreamReadError {
             ChatMcpError::Completion(ChatError::Timeout) => Self::Transport(HttpError::Timeout),
             ChatMcpError::Completion(ChatError::Encode { source })
             | ChatMcpError::Record(source) => Self::Encode(source),
-            ChatMcpError::Completion(_)
-            | ChatMcpError::Execute(_)
+            ChatMcpError::Completion(
+                ChatError::UnknownModel { .. }
+                | ChatError::UnknownProvider { .. }
+                | ChatError::Request { .. }
+                | ChatError::Streaming
+                | ChatError::UnsupportedProvider { .. }
+                | ChatError::MissingApiKey
+                | ChatError::Decode { .. }
+                | ChatError::TooLarge,
+            )
+            | ChatMcpError::Execute(
+                ExecuteError::Limit(_)
+                | ExecuteError::Selection(_)
+                | ExecuteError::Metadata { .. }
+                | ExecuteError::Principal(_)
+                | ExecuteError::ArgumentType
+                | ExecuteError::UnofferedTool
+                | ExecuteError::Pii { .. }
+                | ExecuteError::Guardrail { .. }
+                | ExecuteError::Http { .. }
+                | ExecuteError::Transport { .. }
+                | ExecuteError::Logging,
+            )
             | ChatMcpError::Followup(_)
             | ChatMcpError::Assembly(_)
             | ChatMcpError::Limit(_) => Self::Local(io::Error::other(error)),

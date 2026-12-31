@@ -211,3 +211,34 @@ fn local_follow_up_failures_keep_their_cause() {
         Some(ChatMcpError::Execute(ExecuteError::Logging))
     ));
 }
+
+#[rstest]
+#[case::decode(
+    ChatMcpError::Completion(ChatError::Decode {
+        source: serde_json::from_slice::<bool>(b"").unwrap_err(),
+    }),
+    |error: &ChatMcpError| matches!(error, ChatMcpError::Completion(ChatError::Decode { source }) if source.is_eof())
+)]
+#[case::tool_transport(
+    ChatMcpError::Execute(ExecuteError::Transport {
+        source: io::Error::from(io::ErrorKind::BrokenPipe),
+    }),
+    |error: &ChatMcpError| matches!(error, ChatMcpError::Execute(ExecuteError::Transport { source }) if source.kind() == io::ErrorKind::BrokenPipe)
+)]
+#[case::tool_http(
+    ChatMcpError::Execute(ExecuteError::Http { status: 429 }),
+    |error: &ChatMcpError| matches!(error, ChatMcpError::Execute(ExecuteError::Http { status: 429 }))
+)]
+fn local_mcp_source(#[case] failure: ChatMcpError, #[case] retained: fn(&ChatMcpError) -> bool) {
+    let read = StreamReadError::from(failure);
+    assert_eq!(read.status(), None);
+    let StreamReadError::Local(local) = read else {
+        panic!("expected a local MCP failure");
+    };
+    let original = local
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<ChatMcpError>()
+        .unwrap();
+    assert!(retained(original), "{original:?}");
+}
