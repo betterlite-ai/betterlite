@@ -6,7 +6,7 @@ config: |-
   model_list:
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
-  general_settings: {master_key: oracle-master, user_url_validation: false}
+  general_settings: {master_key: oracle-master}
   mcp_servers:
     alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json", access_groups: [group-a]}
     beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json"}

@@ -2,7 +2,7 @@
 name: mcp-auth-parity-require-key-access-defined
 config: |-
   model_list: []
-  general_settings: {master_key: oracle-master, user_url_validation: false, require_key_mcp_access_defined: true}
+  general_settings: {master_key: oracle-master, require_key_mcp_access_defined: true}
   mcp_servers:
     alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json", access_groups: [group-a]}
     beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{oracle}}/cases/http/mcp-auth-parity/fixtures/openapi.json"}
