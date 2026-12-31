@@ -334,6 +334,14 @@ async fn catalog_database() -> PostgresFixture {
         .expect("a Postgres database fixture")
 }
 
+async fn pooled_catalog(transport: Option<&PoolTransport>) -> (PostgresFixture, NativePool) {
+    let fixture = catalog_database().await;
+    let pool = NativePoolProvider
+        .build(&fixture.options.url, transport)
+        .expect("the fixture pool builds");
+    (fixture, pool)
+}
+
 // Seed, serve and simulate outages on the same pool, even when the proxy config names another URL.
 pub(crate) struct CatalogDatabase {
     fixture: PostgresFixture,
@@ -342,13 +350,10 @@ pub(crate) struct CatalogDatabase {
 
 impl CatalogDatabase {
     pub(crate) async fn open(max_size: usize) -> Self {
-        let fixture = catalog_database().await;
         let transport = PoolTransport {
             max_size: Some(max_size),
         };
-        let pool = NativePoolProvider
-            .build(&fixture.options.url, Some(&transport))
-            .unwrap();
+        let (fixture, pool) = pooled_catalog(Some(&transport)).await;
         Self {
             fixture,
             pool: Arc::new(pool),
@@ -387,14 +392,8 @@ fn store_over(fixture: &PostgresFixture) -> Arc<PostgresStore> {
 
 impl ReplicaPair {
     pub(crate) async fn open() -> Self {
-        let writer = catalog_database().await;
-        let reader = catalog_database().await;
-        let writer_pool = NativePoolProvider
-            .build(&writer.options.url, None)
-            .expect("the writer pool builds");
-        let reader_pool = NativePoolProvider
-            .build(&reader.options.url, None)
-            .expect("the replica pool builds");
+        let (writer, writer_pool) = pooled_catalog(None).await;
+        let (reader, reader_pool) = pooled_catalog(None).await;
         let stores = RoutedStores {
             writer: Arc::new(writer_pool.store()),
             reader: Arc::new(reader_pool.store()),
