@@ -283,10 +283,9 @@ def settings_text(
             fields[name] = True if name in _CALLBACKS else value
     if betterlite.allowed_fails != _DEFAULT_ALLOWED_FAILS:
         fields["litellm_allowed_fails"] = betterlite.allowed_fails
-    if betterlite.cost_discount_config:
-        fields["cost_discount_config"] = JSON.validate_python(betterlite.cost_discount_config)
-    if betterlite.cost_margin_config:
-        fields["cost_margin_config"] = JSON.validate_python(betterlite.cost_margin_config)
+    costs = {"cost_discount_config": betterlite.cost_discount_config,
+             "cost_margin_config": betterlite.cost_margin_config}
+    fields.update({name: JSON.validate_python(value) for name, value in costs.items() if value})
     try:
         return json.dumps(fields, default=_model_value)
     except TypeError as error:

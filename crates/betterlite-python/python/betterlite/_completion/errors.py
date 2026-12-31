@@ -190,12 +190,15 @@ def _build_error(payload: ErrorPayload) -> Exception:
             error = exceptions.JSONSchemaValidationError(model, provider, message, "")
         case "MidStreamFallbackError":
             cause = _build_error(payload["original"]) if "original" in payload else None
-            content = payload.get("generated_content", "")
-            pending = payload.get("is_pre_first_chunk", False)
-            error = exceptions.MidStreamFallbackError(
+            fallback = exceptions.MidStreamFallbackError(
                 message, model, provider, original_exception=cause,
-                generated_content=content, is_pre_first_chunk=pending,
             )
+            match payload:
+                case {"generated_content": str() as content, "is_pre_first_chunk": bool() as first}:
+                    fallback.generated_content, fallback.is_pre_first_chunk = content, first
+                case object():
+                    pass
+            error = fallback
         case "Exception":
             error = Exception(message)
         case "APIConnectionError":
