@@ -17,6 +17,7 @@ use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use crate::app::mcp::state::McpState;
+use crate::auth::route_match::admit;
 use crate::routes::tests::{router, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 
@@ -135,6 +136,8 @@ async fn both_routers_answer_behind_key_auth(
 #[case::env_status_list("/v1/mcp/user-env-vars/status")]
 #[tokio::test]
 async fn an_internal_user_reaches_both_list_handlers(#[case] path: &str) {
+    admit(path, "GET").unwrap();
+    admit(path, "POST").unwrap_err();
     let app = router(state_for(&config()), Router::new(), Router::new());
     let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
     let request = Request::get(path)

@@ -3,4 +3,7 @@ deviations:
   - what: A BYOK credential store or delete drops this worker's cached entry but publishes the cache key to no peer worker, while LiteLLM also broadcasts it over its coordination Redis when one is configured.
     why: No server state holds an auth pub/sub endpoint yet, and every invalidation transport in betterlite-server is built with endpoint None, so the BYOK drop uses the same transport; a single-worker proxy or one without Redis behaves as LiteLLM does, and a peer's stale entry still expires after the cache's 60 second TTL.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/auth_cache_invalidation_pubsub.py#L83-L107
+  - what: Any method other than GET on /v1/mcp/user-credentials or /v1/mcp/user-env-vars/status answers 404 {"detail":"Not Found"} from the route gate, while LiteLLM answers 405 Method Not Allowed from FastAPI.
+    why: The route gate admits these two paths for GET alone, the same way it admits the other method-scoped MCP paths in agents::admits, so a wrong method stops at the gate before axum's method router runs; both answers refuse the request with a 4xx and no handler runs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2633-L2636
 kept_bugs: []
