@@ -56,6 +56,10 @@ description: >-
   /.well-known/oauth-authorization-server with no key answers the BYOK document, which proves the merge order.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/routes/mcp_byok_oauth.rs"
+    - "crates/betterlite-server/src/routes/mcp_byok_consent.rs"
+    - "crates/betterlite-server/src/routes/mcp_byok_consent/tests.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/oauth_routes.rs
     - crates/betterlite-server/src/app/mcp/oauth_routes/**

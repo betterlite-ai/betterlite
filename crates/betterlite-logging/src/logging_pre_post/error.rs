@@ -6,4 +6,6 @@ pub enum PrePostError {
     RawRequestCaptured,
     #[error("{message}")]
     CallbackFailed { message: String },
+    #[error("the recorded request body could not be masked: {message}")]
+    BodyMasking { message: String },
 }

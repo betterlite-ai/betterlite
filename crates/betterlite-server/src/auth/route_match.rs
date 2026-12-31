@@ -9,8 +9,8 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::aws_speech;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
+use crate::app::pass_through::routes::{aws_speech, saas_vgw, vertex_azure};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -83,6 +83,14 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         .ok_or(RouteMatchError::Unrecognized)
 }
 
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| agents::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
+        .or_else(|| saas_vgw::method_error(route, request))
+}
+
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
@@ -93,13 +101,17 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
+    admit_route(request, next, &route).await
+}
+
+async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(admission) = pass_through_admission(&request) {
-        return Box::pin(admit_pass_through(admission, request, next, &route)).await;
+    if let Some(admission) = pass_through_admission(&request, route) {
+        return Box::pin(admit_pass_through(admission, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -107,24 +119,21 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_some_and(|path| {
         let pattern = path.as_str();
         matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+            && route_matches_pattern(&RouteValue::Text(route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+    if admit(route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.and_then(saas_vgw::matched_root).is_some() {
+        return Box::pin(dispatch_intake(request, next, route, &method)).await;
     }
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });
-    dispatch_admitted(request, next, &route, &method, deadline).await
-}
-
-fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
-        .or_else(|| credential_routes::method_error(route, request.method()))
-        .or_else(|| vgw::method_error(route, request))
+    dispatch_admitted(request, next, route, &method, deadline).await
 }
 
 enum Intake {
@@ -132,13 +141,13 @@ enum Intake {
     WrongMethod(String),
 }
 
-fn pass_through_admission(request: &Request) -> Option<Intake> {
+fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path)?;
+        let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
-            Intake::WrongMethod(allowed.join(", "))
+            Intake::WrongMethod(vertex_azure::allow_header(route, allowed))
         });
     }
     let server = request.extensions().get::<Arc<ServerState>>()?;
@@ -154,7 +163,7 @@ fn pass_through_admission(request: &Request) -> Option<Intake> {
 
 async fn admit_pass_through(
     admission: Intake,
-    mut request: Request,
+    request: Request,
     next: Next,
     route: &str,
 ) -> Response {
@@ -163,10 +172,14 @@ async fn admit_pass_through(
         return ([(ALLOW, allow)], refusal).into_response();
     }
     let method = request.method().as_str().to_owned();
+    dispatch_intake(request, next, route, &method).await
+}
+
+async fn dispatch_intake(mut request: Request, next: Next, route: &str, method: &str) -> Response {
     let done = Arc::new(Notify::new());
     let mark = pass_through::IntakeDone(Arc::clone(&done));
     request.extensions_mut().insert(mark);
-    let serving = dispatch_admitted(request, next, route, &method, false);
+    let serving = dispatch_admitted(request, next, route, method, false);
     pass_through::within_intake(serving, &done).await
 }
 
@@ -218,6 +231,15 @@ fn mark_admitted(mut request: Request) -> Request {
     request
 }
 
+fn invalid_vector_key(failure: Option<&StageFailure>, status: StatusCode) -> bool {
+    let exception = failure.and_then(raised_exception);
+    // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+    matches!(failure, Some(StageFailure::Authentication(_)))
+        || status == StatusCode::UNAUTHORIZED
+        || exception
+            .is_some_and(|error| error.error_type == "no_db_connection" && error.code == "400")
+}
+
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
@@ -240,14 +262,7 @@ async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str)
             if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {
                 return *denial.response;
             }
-            let exception = failure.and_then(raised_exception);
-            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
-            if matches!(failure, Some(StageFailure::Authentication(_)))
-                || denial.response.status() == StatusCode::UNAUTHORIZED
-                || exception.is_some_and(|error| {
-                    error.error_type == "no_db_connection" && error.code == "400"
-                })
-            {
+            if invalid_vector_key(failure, denial.response.status()) {
                 return json_error(
                     StatusCode::UNAUTHORIZED,
                     "the API key is not valid",

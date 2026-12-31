@@ -1,5 +1,6 @@
 use std::str::from_utf8;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -7,47 +8,78 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use super::PortError;
+use super::super::stream_logging::StreamLog;
+use super::{NativeRequest, PortError};
 
-pub(super) struct HostSseStream {
-    pub(super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+// The upstream bytes as received; the log is taken by whichever of the clean end and the drop comes first.
+pub(in super::super) struct HostSseStream {
+    pub(in super::super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    pub(in super::super) log: Option<StreamLog>,
+}
+
+impl HostSseStream {
+    // A fallback can replace a live primary before either EOF or teardown takes its log.
+    fn bill(&mut self, teardown: bool) {
+        if let Some(log) = self.log.take()
+            && !log.superseded.load(Ordering::Acquire)
+        {
+            log.seams.bill(&log.logging, log.chunks, teardown);
+        }
+    }
 }
 
 #[async_trait]
 impl MessagesExecuteStream for HostSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
         match self.inner.next().await {
-            None => Ok(None),
-            Some(Ok(bytes)) => Ok(Some(bytes)),
-            Some(Err(error)) => Err(MessagesExecuteError::Raised(Box::new(RaisedException {
-                class: "InternalServerError".to_owned(),
-                message: error.to_string(),
-                status: Some(500_u16),
-                kind: None,
-                param: None,
-                code: None,
-            }))),
+            None => {
+                self.bill(false);
+                Ok(None)
+            }
+            Some(Ok(bytes)) => {
+                if let Some(log) = &mut self.log {
+                    log.collect(&bytes);
+                }
+                Ok(Some(bytes))
+            }
+            Some(Err(error)) => {
+                // B10355 owns the failure log; a broken stream logs no success
+                self.log = None;
+                Err(MessagesExecuteError::Raised(Box::new(RaisedException {
+                    class: "InternalServerError".to_owned(),
+                    message: error.to_string(),
+                    status: Some(500_u16),
+                    kind: None,
+                    param: None,
+                    code: None,
+                })))
+            }
         }
+    }
+}
+
+// A client that leaves first is still billed from what was collected
+impl Drop for HostSseStream {
+    fn drop(&mut self) {
+        self.bill(true);
     }
 }
 
 pub(super) async fn answer<F>(
     response: StreamResponse,
-    limits: &TransportLimits,
+    request: &NativeRequest,
     context: &FailureContext<'_>,
-    logging: Option<&Mutex<LoggingState>>,
     classify: F,
 ) -> Result<MessagesEntryResult, PortError>
 where
     F: FnOnce(u16, &str) -> NativeMessagesFailure + Send,
 {
+    let limits = &request.host.anthropic.client.limits;
     let status = response.response.status().as_u16();
     if status >= 400_u16 {
         let upstream = response
@@ -59,7 +91,7 @@ where
             from_utf8(&upstream.body).unwrap_or(""),
         )));
     }
-    if let Some(state) = logging {
+    if let Some(state) = &request.logging {
         let head = UpstreamResponse {
             status,
             headers: response.response.headers().clone(),
@@ -72,5 +104,6 @@ where
     }
     Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
         inner: response.body_stream(),
+        log: StreamLog::start(request),
     })))
 }

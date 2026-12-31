@@ -164,6 +164,45 @@ fn speech_providers_transcription_error_envelope() {
     assert_eq!(unready.param.as_deref(), Some("None"));
 }
 
+#[tokio::test]
+async fn transcription_secret_failure() {
+    use super::error::failure;
+    use crate::api::audio_routes::calls::AudioCallType;
+    use crate::api::audio_routes::render;
+    use axum::body::to_bytes;
+    use betterlite_core::api::transcription_call::error::TranscriptionError;
+    use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+    use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
+    use std::error::Error as _;
+
+    let dispatch = DispatchFailure::from(SecretTextError::Lookup {
+        name: "EDENAI_API_BASE".to_owned(),
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "private-detail".to_owned(),
+        },
+    });
+    let cause = dispatch.source().unwrap();
+    assert!(cause.is::<SecretTextError>());
+    assert!(cause.source().unwrap().is::<SecretLookupError>());
+    let mapped = failure(&TranscriptionError::Dispatch(dispatch));
+    let response = render::failure(AudioCallType::Transcription, mapped, "call", false);
+    assert_eq!(response.status().as_u16(), 500);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: JsonObject = serde_json::from_slice(&bytes).unwrap();
+    let Some(Json::Object(error)) = body.get("error") else {
+        panic!("expected a transcription error envelope");
+    };
+    assert_eq!(
+        error.get("message"),
+        Some(&Json::Text(
+            "the secret EDENAI_API_BASE could not be read".to_owned()
+        ))
+    );
+    assert_eq!(error.get("code"), Some(&Json::Text("500".to_owned())));
+    assert_eq!(error.get("type"), Some(&Json::Text("None".to_owned())));
+    assert_eq!(error.get("param"), Some(&Json::Text("None".to_owned())));
+}
+
 fn http_error(status: u16, synthesized: bool) -> DispatchFailure {
     let provider = BaseLlmException {
         status_code: status,
