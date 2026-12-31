@@ -1,5 +1,5 @@
 name: bedrock-comprehend-body-not-object
-# A JSON array body answers 400 with the object-shape detail once the region is known.
+# Binary intake leaves the JSON array for Comprehend's own object check after auth.
 config: |
   general_settings:
     master_key: oracle-master
@@ -9,7 +9,7 @@ request:
   method: POST
   path: /comprehendmedical/DetectPHI
   headers:
-    content-type: application/json
+    content-type: application/x-protobuf
     authorization: Bearer oracle-master
   body:
     - Text
