@@ -1,4 +1,4 @@
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::io::{Error as IoError, ErrorKind};
 use std::iter::successors;
 use std::str::from_utf8;
@@ -22,6 +22,8 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use h2::Error as H2Error;
+use hyper::Error as HyperError;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -102,9 +104,7 @@ fn read_failure(error: &HttpError, status: &OnceCell<u16>, httpx: bool) -> Repor
             if source.is_timeout() {
                 "ReadTimeout"
             } else if httpx
-                && successors(source.source(), |&cause| cause.source())
-                    .filter_map(|cause| cause.downcast_ref::<IoError>())
-                    .any(|cause| cause.kind() == ErrorKind::UnexpectedEof)
+                && successors(source.source(), |&cause| cause.source()).any(protocol_failure)
             {
                 "RemoteProtocolError"
             } else {
@@ -122,6 +122,42 @@ fn read_failure(error: &HttpError, status: &OnceCell<u16>, httpx: bool) -> Repor
         kind: class.to_owned(),
         message: error.to_string(),
     }
+}
+
+fn protocol_failure(cause: &(dyn StdError + 'static)) -> bool {
+    if let Some(frame) = cause.downcast_ref::<H2Error>() {
+        return frame.is_remote();
+    }
+    if let Some(http) = cause.downcast_ref::<HyperError>() {
+        return http.is_parse() || http.is_incomplete_message();
+    }
+    let Some(read) = cause.downcast_ref::<IoError>() else {
+        return false;
+    };
+    if read.kind() == ErrorKind::UnexpectedEof {
+        return true;
+    }
+    // Hyper exposes chunk framing failures as I/O errors with the same kinds as TLS failures.
+    if !matches!(
+        read.kind(),
+        ErrorKind::InvalidInput | ErrorKind::InvalidData
+    ) {
+        return false;
+    }
+    let mut detail = read.to_string();
+    detail.make_ascii_lowercase();
+    let framing = [
+        "invalid chunk ",
+        "chunk trailers ",
+        "chunk extensions ",
+        "invalid trailer ",
+        "invalid header ",
+    ];
+    framing.into_iter().any(|prefix| detail.starts_with(prefix))
+        || matches!(
+            detail.as_str(),
+            "partial header" | "invalid new line" | "too many headers"
+        )
 }
 
 struct HostSseStream<S> {

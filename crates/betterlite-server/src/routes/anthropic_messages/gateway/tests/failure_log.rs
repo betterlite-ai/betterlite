@@ -5,23 +5,31 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::to_bytes;
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, Response, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
+use bytes::Bytes;
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, join, select};
 use futures_util::stream;
+use h2::Reason;
+use h2::server::handshake;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
@@ -58,6 +66,7 @@ const CUT_STREAM: &str = concat!(
     "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-3-haiku-20240307\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":7,\"output_tokens\":0}}}\n\n",
     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
 );
+const CUT_HEADERS: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n";
 
 // the second chunk after the fixture's first one carries the usage, then the upstream sends a frame no parser reads
 const BRIDGED_CUT: &str = concat!(
@@ -211,11 +220,12 @@ fn stream_server(base: &str, settings: &str, variable: Option<(&str, &str)>) -> 
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect::<BTreeMap<_, _>>();
     let loader = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: environment,
     };
     let mut yaml = anthropic_yaml(base);
     yaml.push_str(settings);
-    state_in(&loader.load(&yaml).unwrap(), environment)
+    let config = loader.load(&yaml).unwrap();
+    state_in(&config, loader.lookup)
 }
 
 #[rstest]
@@ -245,20 +255,111 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     let upstream = broken_stream();
     let base = format!("http://{}", upstream.address);
     let server = stream_server(&base, settings, variable);
-    let runtime = shared_runtime(&server).unwrap();
-    let seen = record_failures(&server);
-    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    assert_stream_failure(&server, &base, class, &Notify::new()).await;
+    upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::aiohttp("wrong", None, "ReadError")]
+#[case::httpx("wrong", Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
+#[case::overflow("10000000000000000", Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
+#[case::trailer("0\r\nbad name: value\r\n", Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
+#[tokio::test]
+async fn gateway_failure_log_bad_chunk_framing_uses_the_selected_transport(
+    #[case] malformed: &str,
+    #[case] variable: Option<(&str, &str)>,
+    #[case] class: &str,
+) {
+    let length = CUT_STREAM.len();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{length:x}\r\n{CUT_STREAM}\r\n{malformed}\r\n"
+    );
+    let upstream = serve(response.into_bytes(), Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let server = stream_server(&base, "", variable);
+    assert_stream_failure(&server, &base, class, &Notify::new()).await;
+    upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::aiohttp(true, None, "ReadError")]
+#[case::httpx_stream_reset(true, Some(("LITELLM_HTTP2", "true")), "RemoteProtocolError")]
+#[case::httpx_socket_reset(false, Some(("LITELLM_HTTP2", "true")), "ReadError")]
+#[tokio::test]
+async fn gateway_failure_log_distinguishes_http2_and_tcp_resets_after_headers(
+    #[case] http2: bool,
+    #[case] variable: Option<(&str, &str)>,
+    #[case] class: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut server = stream_server(&base, "", variable);
+    if http2 {
+        // Force h2c on the fixture connection independently of LiteLLM's transport selection.
+        let state = Arc::get_mut(&mut server).unwrap();
+        let client = base_builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        Arc::get_mut(&mut state.executor).unwrap().client.client = client;
+    }
+    let first = Notify::new();
+    let request = assert_stream_failure(&server, &base, class, &first);
+    let upstream = async {
+        let (mut socket, _peer) = listener.accept().await.unwrap();
+        if http2 {
+            reset_after_chunk(socket, &first).await;
+        } else {
+            socket.readable().await.unwrap();
+            let response = format!("{CUT_HEADERS}{CUT_STREAM}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            first.notified().await;
+            socket.set_zero_linger().unwrap();
+        }
+    };
+    timeout(Duration::from_secs(10), join(request, upstream))
+        .await
+        .unwrap();
+}
+
+async fn reset_after_chunk(socket: TcpStream, first: &Notify) {
+    let mut connection = handshake(socket).await.unwrap();
+    let (request, mut respond) = connection.accept().await.unwrap().unwrap();
+    assert_eq!(request.method(), Method::POST);
+    let head = Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(())
+        .unwrap();
+    let mut body = respond.send_response(head, false).unwrap();
+    body.send_data(Bytes::from_static(CUT_STREAM.as_bytes()), false)
+        .unwrap();
+    // Drive the connection until the client has received DATA so the reset cannot cancel the headers.
+    assert!(matches!(
+        select(Box::pin(first.notified()), Box::pin(connection.accept())).await,
+        Either::Left(_)
+    ));
+    body.send_reset(Reason::PROTOCOL_ERROR);
+    connection.graceful_shutdown();
+    assert!(connection.accept().await.is_none());
+}
+
+async fn assert_stream_failure(server: &Arc<ServerState>, base: &str, class: &str, first: &Notify) {
+    let runtime = shared_runtime(server).unwrap();
+    let seen = record_failures(server);
+    let dispatch = GatewayMessagesDispatch::new(server, no_interceptors(), clock());
     let state = Arc::new(Mutex::new(logging_state()));
-    let data = anthropic_request(&base, r#","stream":true"#);
+    let data = anthropic_request(base, r#","stream":true"#);
     let answer = dispatch
         .dispatch(data, Some(Arc::clone(&state)))
         .await
         .unwrap();
-    let MessagesOutcome::Stream { source, .. } = answer else {
+    let MessagesOutcome::Stream { mut source, .. } = answer else {
         panic!("expected a stream");
     };
+    assert!(matches!(source.items.next().await, Some(Ok(_))));
+    first.notify_one();
     let reads = source.items.collect::<Vec<_>>().await;
-    assert!(matches!(reads.first(), Some(Ok(_))));
     let Some(Err(error)) = reads.last() else {
         panic!("the attached client missed the upstream error");
     };
@@ -269,8 +370,7 @@ async fn gateway_failure_log_a_native_stream_cut_mid_way_logs_its_partial_usage(
     );
     runtime.worker.flush().await;
     assert_eq!(runtime.worker.stats().accepted, 1);
-    upstream.finish().unwrap();
-    drain_tasks(&server).await;
+    drain_tasks(server).await;
     assert_eq!(seen.call_ids(), vec![Some(CALL_ID.to_owned())]);
     // the message_start frame the client already saw carries seven input tokens
     assert!(seen.total_tokens().iter().all(|total| *total >= 7_i64));
@@ -371,9 +471,7 @@ async fn gateway_failure_log_a_failed_summary_logs_its_own_row_and_the_request_a
 }
 
 fn broken_stream() -> Serving {
-    let cut = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 8192\r\nconnection: close\r\n\r\n{CUT_STREAM}"
-    );
+    let cut = format!("{CUT_HEADERS}{CUT_STREAM}");
     serve(cut.into_bytes(), Duration::ZERO).unwrap()
 }
 
