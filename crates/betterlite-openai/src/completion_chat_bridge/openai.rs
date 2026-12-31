@@ -7,10 +7,24 @@ use serde_json::Value;
 use super::reasoning::Reasoning;
 use crate::chat::ChatRequest;
 use crate::chat::deployment::ChatDeployment;
-use crate::openai_base_config::Object;
+use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::{
     DropParams, ProviderResolution, ReasoningPolicy, gpt_5, select_policy,
 };
+use crate::text_completion_request::CompletionRequest;
+
+#[must_use]
+pub fn uses_model_policy(
+    request: &CompletionRequest,
+    model: &str,
+    catalog: &CatalogCapabilities,
+) -> bool {
+    let fields = &request.passthrough;
+    fields.contains_key("extra_body")
+        || fields.contains_key("base_model")
+        || request.logprobs.is_some()
+        || select_policy(model, catalog) == ReasoningPolicy::Gpt5
+}
 
 pub async fn prepare<Supports>(
     request: &mut ChatRequest,

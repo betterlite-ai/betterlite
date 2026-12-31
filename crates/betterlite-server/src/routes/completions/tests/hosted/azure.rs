@@ -12,6 +12,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
+use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -644,7 +645,10 @@ async fn azure_chat_adopts_reordered_catalog(
         app.oneshot(posted(path, body)).await.unwrap().status(),
         StatusCode::OK
     );
-    let [first_request, second_request] = <[_; 2]>::try_from(served.finish().unwrap()).unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || served.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let [first_request, second_request] = <[_; 2]>::try_from(sent).unwrap();
     let before: JsonValue = serde_json::from_str(&first_request.body).unwrap();
     let after: JsonValue = serde_json::from_str(&second_request.body).unwrap();
     assert!(before.get("reasoning_effort").is_none());

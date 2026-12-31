@@ -16,7 +16,6 @@ use betterlite_openai::completion_chat_bridge::openai as openai_text;
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::api::chat_params::ChatParams;
@@ -183,14 +182,13 @@ pub(super) async fn chat(
     let executor = &calls.state.executor;
     let id = &call.deployment.model_id;
     let stream = matches!(mode, ChatCallMode::Streamed);
-    let fields = &call.request.passthrough;
     let slug = Provider::slug(&call.deployment);
     let openai = slug == "openai"
-        && (fields.contains_key("extra_body")
-            || fields.contains_key("base_model")
-            || call.request.logprobs.is_some()
-            || select_policy(&call.deployment.litellm_model, &executor.catalog)
-                == ReasoningPolicy::Gpt5);
+        && openai_text::uses_model_policy(
+            call.request,
+            &call.deployment.litellm_model,
+            &executor.catalog,
+        );
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
         return Box::pin(chat_bridge(calls, &call, mode)).await;
     }
