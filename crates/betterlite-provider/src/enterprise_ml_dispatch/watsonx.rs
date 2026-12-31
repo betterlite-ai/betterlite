@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use betterlite_openai::watsonx_auth::WatsonxAuth;
-use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
+use betterlite_openai::watsonx_auth::environment::{self as names, WatsonxEnvironment};
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -11,51 +13,80 @@ use crate::watsonx_rerank::WatsonxRerankConfig;
 use super::context::{ChatContext, ReplacedCall, handler_call};
 use super::error::EnterpriseError;
 
+const NAMES: [&str; 20] = [
+    names::WATSONX_IAM_URL,
+    names::WX_API_KEY,
+    names::WATSONX_API_KEY,
+    names::WATSONX_APIKEY,
+    names::WATSONX_ZENAPIKEY,
+    names::WATSONX_TOKEN,
+    names::WATSONX_API_BASE,
+    names::WATSONX_URL,
+    names::WX_URL,
+    names::WML_URL,
+    names::WATSONX_PROJECT_ID,
+    names::WX_PROJECT_ID,
+    names::PROJECT_ID,
+    names::WATSONX_REGION,
+    names::WX_REGION,
+    names::REGION,
+    names::WATSONX_DEPLOYMENT_SPACE_ID,
+    names::WATSONX_SPACE_ID,
+    names::WX_SPACE_ID,
+    names::SPACE_ID,
+];
+
 // every name B5970's WatsonxEnvironment carries, read when the call runs
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let credentials = credential_environment(source).await?;
-    let locations = location_environment(source, credentials).await?;
+    let mut found = BTreeMap::new();
+    for name in NAMES {
+        if let Some(value) = source.secret(name).await? {
+            found.insert(name, value);
+        }
+    }
+    let mut text = |name: &str| {
+        found
+            .remove(name)
+            .map(|value| value.expose_secret().to_owned())
+    };
+    let watsonx_iam_url = text(names::WATSONX_IAM_URL);
+    let watsonx_api_base = text(names::WATSONX_API_BASE);
+    let watsonx_url = text(names::WATSONX_URL);
+    let wx_url = text(names::WX_URL);
+    let wml_url = text(names::WML_URL);
+    let watsonx_project_id = text(names::WATSONX_PROJECT_ID);
+    let wx_project_id = text(names::WX_PROJECT_ID);
+    let project_id = text(names::PROJECT_ID);
+    let watsonx_region = text(names::WATSONX_REGION);
+    let wx_region = text(names::WX_REGION);
+    let region = text(names::REGION);
+    let watsonx_deployment_space_id = text(names::WATSONX_DEPLOYMENT_SPACE_ID);
+    let watsonx_space_id = text(names::WATSONX_SPACE_ID);
+    let wx_space_id = text(names::WX_SPACE_ID);
+    let space_id = text(names::SPACE_ID);
     Ok(WatsonxEnvironment {
-        watsonx_deployment_space_id: source.text("WATSONX_DEPLOYMENT_SPACE_ID").await?,
-        watsonx_space_id: source.text("WATSONX_SPACE_ID").await?,
-        wx_space_id: source.text("WX_SPACE_ID").await?,
-        space_id: source.text("SPACE_ID").await?,
-        ..locations
-    })
-}
-
-async fn credential_environment(
-    source: &EnvironmentSource<'_>,
-) -> Result<WatsonxEnvironment, EnterpriseError> {
-    Ok(WatsonxEnvironment {
-        watsonx_iam_url: source.text("WATSONX_IAM_URL").await?,
-        wx_api_key: source.secret("WX_API_KEY").await?,
-        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
-        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
-        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
-        watsonx_token: source.secret("WATSONX_TOKEN").await?,
-        ..WatsonxEnvironment::default()
-    })
-}
-
-async fn location_environment(
-    source: &EnvironmentSource<'_>,
-    credentials: WatsonxEnvironment,
-) -> Result<WatsonxEnvironment, EnterpriseError> {
-    Ok(WatsonxEnvironment {
-        watsonx_api_base: source.text("WATSONX_API_BASE").await?,
-        watsonx_url: source.text("WATSONX_URL").await?,
-        wx_url: source.text("WX_URL").await?,
-        wml_url: source.text("WML_URL").await?,
-        watsonx_project_id: source.text("WATSONX_PROJECT_ID").await?,
-        wx_project_id: source.text("WX_PROJECT_ID").await?,
-        project_id: source.text("PROJECT_ID").await?,
-        watsonx_region: source.text("WATSONX_REGION").await?,
-        wx_region: source.text("WX_REGION").await?,
-        region: source.text("REGION").await?,
-        ..credentials
+        watsonx_iam_url,
+        wx_api_key: found.remove(names::WX_API_KEY),
+        watsonx_api_key: found.remove(names::WATSONX_API_KEY),
+        watsonx_apikey: found.remove(names::WATSONX_APIKEY),
+        watsonx_zenapikey: found.remove(names::WATSONX_ZENAPIKEY),
+        watsonx_token: found.remove(names::WATSONX_TOKEN),
+        watsonx_api_base,
+        watsonx_url,
+        wx_url,
+        wml_url,
+        watsonx_project_id,
+        wx_project_id,
+        project_id,
+        watsonx_region,
+        wx_region,
+        region,
+        watsonx_deployment_space_id,
+        watsonx_space_id,
+        wx_space_id,
+        space_id,
     })
 }
 

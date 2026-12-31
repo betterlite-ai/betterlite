@@ -279,8 +279,43 @@ async fn role_arn_precedence() {
 }
 
 async fn output_bucket_fallback() {
-    output_bucket_precedence().await;
-    output_bucket_defaults().await;
+    let role = r#""aws_batch_role_arn": "arn:aws:iam::1:role/r""#;
+    let cases: [(String, &str, &[(&str, &str)], &str); 6] = [
+        (
+            format!(r#"{{{role}, "s3_output_bucket_name": "out-bucket"}}"#),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "out-bucket",
+        ),
+        (
+            format!(r#"{{{role}, "s3_output_bucket_name": ""}}"#),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            r#"{"s3_output_bucket_name": "request-bucket"}"#,
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
+            "env-bucket",
+        ),
+        (
+            format!("{{{role}}}"),
+            "{}",
+            &[("AWS_S3_OUTPUT_BUCKET_NAME", "")],
+            "in-bucket",
+        ),
+        (format!("{{{role}}}"), "{}", &[], "in-bucket"),
+    ];
+    for (deployment, request, environment, bucket) in cases {
+        assert_output_bucket(&Sources::new(&deployment, request, environment), bucket).await;
+    }
 }
 
 async fn assert_output_bucket(sources: &Sources, bucket: &str) {
@@ -291,52 +326,6 @@ async fn assert_output_bucket(sources: &Sources, bucket: &str) {
         request.output_data_config.s3_output_data_config.s3_uri,
         format!("s3://{bucket}/litellm-batch-outputs/litellm-batch-00000000/")
     );
-}
-
-async fn output_bucket_precedence() {
-    let configured = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_output_bucket_name": "out-bucket"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_output_bucket(&configured, "out-bucket").await;
-
-    let empty_deployment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r", "s3_output_bucket_name": ""}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_output_bucket(&empty_deployment, "env-bucket").await;
-
-    let request_only = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        r#"{"s3_output_bucket_name": "request-bucket"}"#,
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_output_bucket(&request_only, "env-bucket").await;
-}
-
-async fn output_bucket_defaults() {
-    let from_environment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "env-bucket")],
-    );
-    assert_output_bucket(&from_environment, "env-bucket").await;
-
-    let empty_environment = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[("AWS_S3_OUTPUT_BUCKET_NAME", "")],
-    );
-    assert_output_bucket(&empty_environment, "in-bucket").await;
-
-    let input_bucket = Sources::new(
-        r#"{"aws_batch_role_arn": "arn:aws:iam::1:role/r"}"#,
-        "{}",
-        &[],
-    );
-    assert_output_bucket(&input_bucket, "in-bucket").await;
 }
 
 async fn tags_validation() {
