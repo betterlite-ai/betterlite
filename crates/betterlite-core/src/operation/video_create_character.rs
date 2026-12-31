@@ -8,6 +8,8 @@ use crate::api::video_router_calls::route::{
     VideoRoute, VideoRouteInput, VideoRouteView, plan_video_route,
 };
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use crate::api::video_router_calls::user_config::{USER_CONFIG, VideoUserPorts};
+use crate::dispatch::llm_passthrough::route::RouteFlag;
 
 #[async_trait]
 pub trait Direct: Send + Sync {
@@ -26,6 +28,7 @@ pub struct VideoCreateCharacterRequest {
     pub user_model: Option<String>,
     pub direct: Arc<dyn Direct>,
     pub routing: Option<Routing>,
+    pub users: Arc<VideoUserPorts>,
 }
 
 impl VideoCreateCharacterRequest {
@@ -37,6 +40,7 @@ impl VideoCreateCharacterRequest {
             team_id: self.team_id.as_deref(),
             is_proxy_admin_without_team: self.admin && self.team_id.is_none(),
             has_api_key_or_base: fields.contains_key("api_key") || fields.contains_key("api_base"),
+            has_user_config: RouteFlag(fields.contains_key(USER_CONFIG)),
             user_model: self.user_model.as_deref(),
         };
         let view = self
