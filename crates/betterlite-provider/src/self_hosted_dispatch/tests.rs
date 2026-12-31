@@ -63,29 +63,37 @@ fn self_hosted_runtime_follows_a_swapped_cost_map() {
     let prepare = |request| {
         Provider::SelfHosted(SelfHosted::HostedVllm).prepare(request, &deployment, &catalog)
     };
-    for request in [&chat, &stream] {
-        let Err(OperationError::Parameters {
-            source: ParameterError::Unsupported { names, .. },
-        }) = prepare(request)
-        else {
-            panic!("the current model rejects user");
-        };
-        assert_eq!(names, ["user"]);
-    }
+    let rejects_user = |request| {
+        matches!(
+            prepare(request),
+            Err(OperationError::Parameters { source: ParameterError::Unsupported { names, .. } })
+                if names == ["user"]
+        )
+    };
+    assert!(
+        rejects_user(&chat),
+        "the current model rejects user on a chat"
+    );
+    assert!(
+        rejects_user(&stream),
+        "the current model rejects user on a stream"
+    );
     let live = ModelCatalog::parse(
         br#"{"local":{"litellm_provider":"openai","mode":"chat"}}"#,
         UnknownFields::Reject,
     )
     .unwrap();
     store.store(Arc::new(CatalogSnapshot::from(Arc::new(live))));
-    let PreparedRequest::Chat(buffered) = prepare(&chat).unwrap() else {
-        panic!("the buffered chat has an HTTP request");
-    };
-    let PreparedRequest::Stream(streamed) = prepare(&stream).unwrap() else {
-        panic!("the streaming chat has an HTTP request");
-    };
-    for prepared in [buffered, streamed] {
+    let sent_user = |request| {
+        let Ok(PreparedRequest::Chat(prepared) | PreparedRequest::Stream(prepared)) =
+            prepare(request)
+        else {
+            panic!("the chat has an HTTP request");
+        };
         let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
-        assert_eq!(body.get("user"), Some(&Json::Text(String::from("caller"))));
-    }
+        body.get("user").cloned()
+    };
+    let caller = Some(Json::Text(String::from("caller")));
+    assert_eq!(sent_user(&chat), caller);
+    assert_eq!(sent_user(&stream), caller);
 }

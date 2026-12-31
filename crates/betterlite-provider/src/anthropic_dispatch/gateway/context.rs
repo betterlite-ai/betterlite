@@ -15,6 +15,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use std::sync::Arc;
 
 use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, CapabilityCatalogs};
@@ -91,22 +92,27 @@ impl Catalogs<'_> {
 
 impl From<Arc<CatalogSnapshot>> for CapabilityCatalogs {
     fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
-        let packaged = snapshot
-            .cost_map
-            .entries
-            .iter()
-            .map(|(model, raw)| {
-                let record =
-                    serde_json::from_str(raw.get()).unwrap_or(CatalogRecord::Malformed(IgnoredAny));
-                (model.clone(), record)
-            })
-            .collect();
         Self {
             raw: CatalogDerived::default(),
-            packaged: Arc::new(packaged),
+            packaged: Arc::new(records(snapshot.cost_map.entries.iter())),
             packaged_snapshot: snapshot,
         }
     }
+}
+
+// A malformed candidate stops the lookup before a less specific name can match.
+fn records<'map, Pairs, Raw>(pairs: Pairs) -> RawCatalog
+where
+    Pairs: Iterator<Item = (&'map String, &'map Raw)>,
+    Raw: AsRef<RawValue> + 'map,
+{
+    pairs
+        .map(|(model, raw)| {
+            let record = serde_json::from_str(raw.as_ref().get())
+                .unwrap_or(CatalogRecord::Malformed(IgnoredAny));
+            (model.clone(), record)
+        })
+        .collect()
 }
 
 impl Default for CapabilityCatalogs {
@@ -133,16 +139,7 @@ impl CapabilityCatalogs {
                     }
                     entries.get(canonical.as_ref()).map(|raw| (name, raw))
                 });
-            entries
-                .iter()
-                .chain(aliases)
-                .map(|(model, raw)| {
-                    // A malformed candidate stops the lookup before a less specific name can match.
-                    let record = serde_json::from_str(raw.get())
-                        .unwrap_or(CatalogRecord::Malformed(IgnoredAny));
-                    (model.clone(), record)
-                })
-                .collect()
+            records(entries.iter().chain(aliases))
         })
     }
 }

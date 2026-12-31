@@ -37,8 +37,7 @@ use super::error::warn_rejection;
 use super::execution::LegacyState;
 use super::{execution, gemini, live_reads, partner, route};
 
-// Both the typed model index and the raw Claude flags use the same lookup order.
-// A known model with no declaration defaults to false. An unknown model has no answer.
+// The typed index and the raw Claude flags share this order; a known model without the flag is false.
 pub fn provider_capability<T, Flag>(
     entries: &BTreeMap<String, T>,
     model: &str,

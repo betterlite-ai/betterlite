@@ -122,8 +122,10 @@ impl CatalogStore {
 
     #[must_use]
     pub fn load(&self) -> Arc<CatalogSnapshot> {
-        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&current.snapshot)
+        match self.current.read() {
+            Ok(guard) => Arc::clone(&guard.snapshot),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner().snapshot),
+        }
     }
 
     #[must_use]
