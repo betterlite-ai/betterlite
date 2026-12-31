@@ -2,10 +2,12 @@ use rstest::rstest;
 
 use super::*;
 use crate::app::inference::evals::tests::capture;
+use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::proxy_logging::testing::TestProxyLogging;
 use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{
     error::FixtureError,
@@ -687,6 +689,38 @@ async fn deployment_allowlist(#[case] supplied: &str) {
             assert!(answer.contains("temperature"), "{answer}");
         }
     }
+}
+
+// the deployment's best_of joins the hooked data before the cache key, so a caller naming the same value hits
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_defaults_join_the_cache_key() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let extra = "      best_of: 2\n";
+    let (app, state, _test) = hooked_app(TEXT_OPENAI, served.address, extra).await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    state.shared.cache_reinit.init_cache(&params).unwrap();
+    let construction = RouterConstruction::default();
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, true, construction);
+    assert!(installed.unwrap());
+    let plain = posted("/v1/completions", r#"{"model":"routed","prompt":"hello"}"#);
+    let first = exchange(app.clone(), plain, served).await.unwrap();
+    assert_eq!(sent_json(Ok(first))["best_of"], 2);
+    let writes = &state.shared.cache_writes.tasks;
+    writes.close();
+    writes.wait().await;
+    writes.reopen();
+    let named = r#"{"model":"routed","prompt":"hello","best_of":2}"#;
+    let second = app.oneshot(posted("/v1/completions", named)).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    assert!(second.headers().contains_key("x-litellm-cache-key"));
 }
 
 #[tokio::test]

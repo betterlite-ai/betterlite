@@ -1,11 +1,14 @@
+use std::mem::take;
 use std::time::Instant;
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
+use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
@@ -68,12 +71,13 @@ async fn routed_completion(
     caller: &IntakeCaller,
 ) -> Response {
     let include = state.include_call_id;
-    let (call_id, hooked) = hooks.attach(output);
+    let (call_id, mut hooked) = hooks.attach(output);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let deployment = match read_through::route(&state.state, model, caller).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), include),
     };
+    hooked.data = with_text_defaults(take(&mut hooked.data), &deployment);
     let controls = CUSTOM_PROMPT_PARAMS
         .into_iter()
         .chain(TEXT_CONTROLS.split_whitespace());
@@ -107,4 +111,11 @@ async fn routed_completion(
         exit: None,
     };
     Box::pin(cached_call(state, parsed, &deployment, call)).await
+}
+
+// router.py merges the deployment's params before the cache reads the kwargs, so its text defaults join the key
+fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
+    let mut kwargs: IndexMap<String, JsonValue> = data.into_iter().collect();
+    deployment.request_params.text.fill(&mut kwargs);
+    kwargs.into_iter().collect()
 }
