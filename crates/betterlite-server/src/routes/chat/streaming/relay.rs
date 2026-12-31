@@ -163,7 +163,8 @@ pub(super) fn answered_result(
                 .as_ref()
                 .is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
-            Ok(streamed_result(answer, model, include_usage))
+            let limit = executor.client.limits.body_bytes;
+            Ok(streamed_result(answer, model, include_usage, limit))
         }
         _ => Err(ChatFailure::Mismatched),
     }
@@ -192,19 +193,21 @@ pub(super) fn streamed_result(
     answer: CompletionStreamAnswer,
     model: String,
     include_usage: bool,
+    limit: usize,
 ) -> ChatResult {
     let source = TextSource {
         stream: answer.stream,
         model,
         include_usage,
     };
-    ChatResult::Stream(ChatStreamAnswer {
+    let response = ChatStreamAnswer {
         body: stream::unfold(Pump::new(source), next_frame)
             .map(|item| item.map(|bytes| bytes.to_vec()))
             .boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: answer.upstream_time,
-    })
+    };
+    ChatResult::Stream(super::live::capture(response, limit))
 }
 
 pub(super) enum AnthropicAnswer {

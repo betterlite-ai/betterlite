@@ -19,14 +19,12 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::app::inference::json_tail::PipelineError;
-use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
-use crate::router_views::RouterViews;
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GENERATION_CONFIG: &str = "generationConfig";
@@ -129,16 +127,22 @@ impl GoogleGeneration {
         logging: Arc<Mutex<Option<LoggingState>>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let route_type = <&'static str>::from(kind.route);
-        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(DirectCall {
-            sdk_call: Arc::clone(&self.sdk_call),
-            entry: kind.entry,
-            logging,
-        });
+        let shared = &self.state.shared;
+        let agents = AgentRoute {
+            services: self.state.jwt_team_authorization.agents.clone(),
+            key: Some(key.clone()),
+            bridge: Arc::new(AgentCompletion(Arc::clone(&self.sdk_call))),
+        };
+        let routing = agents.routing(shared, route_type, Arc::clone(&self.generic), None);
         let steps = MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
-                routing: self.routing(route_type, key),
-                dispatch,
+                dispatch: Arc::new(DirectCall {
+                    sdk_call: Arc::clone(&self.sdk_call),
+                    entry: kind.entry,
+                    logging,
+                }),
+                routing,
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: None,
@@ -148,34 +152,10 @@ impl GoogleGeneration {
             .call(held.data.clone(), auth_is_proxy_admin(key), None)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = HookCallType::Known(kind.call_type);
-        let proxy_logging = &self.state.shared.proxy_logging;
-        let during = during_call_hook(proxy_logging, &mut held.data, key, call_type)
+        let during = during_call_hook(&shared.proxy_logging, &mut held.data, key, call_type)
             .map_err(LlmApiFailure::from);
         let ((), outcome) = try_join(Box::pin(during), Box::pin(routed)).await?;
         Ok(outcome)
-    }
-
-    // route_request's router branch, whose A2A check reads the shared agent registry with the caller's key; LiteLLM's llm_router is None until a router is installed
-    fn routing(
-        &self,
-        route_type: &'static str,
-        key: &UserAPIKeyAuth,
-    ) -> Option<Arc<dyn MessagesRouting>> {
-        let shared = &self.state.shared;
-        shared.router_views.current()?;
-        Some(Arc::new(RouterRouting {
-            route_type,
-            views: RouterViews {
-                handle: Arc::clone(&shared.router),
-            },
-            generic: Arc::clone(&self.generic),
-            completion: None,
-            agents: Some(AgentRoute {
-                services: self.state.jwt_team_authorization.agents.clone(),
-                key: Some(key.clone()),
-                bridge: Arc::new(AgentCompletion(Arc::clone(&self.sdk_call))),
-            }),
-        }))
     }
 
     async fn failed(

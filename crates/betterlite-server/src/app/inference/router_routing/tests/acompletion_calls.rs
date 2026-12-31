@@ -1,3 +1,5 @@
+use crate::sse_data_generator::types::{FailureParam, FailureType};
+use betterlite_error::error::ErrorClass;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -180,16 +182,15 @@ async fn acompletion_stream_reads_one_chunk_object_per_item() {
     );
 }
 
-// the object field of a raw chunk item, None for anything that is not one chunk's JSON bytes
+// the object field of a raw chunk item, None for anything that is not a parsed chat chunk
 fn chunk_object(item: Result<StreamItem, StreamFailure>) -> Option<String> {
-    let Ok(StreamItem::Bytes(frame)) = item else {
+    let Ok(StreamItem::Chunk(frame)) = item else {
         return None;
     };
-    let chunk: JsonMap = serde_json::from_slice(&frame).ok()?;
-    chunk
-        .get("object")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
+    let Some(Json::Text(name)) = frame.body.get("object") else {
+        return None;
+    };
+    Some(name.clone())
 }
 
 #[tokio::test]
@@ -227,11 +228,10 @@ async fn acompletion_stream_closes_once_at_its_end() {
     let (open, closes) = scripted(vec![Ok(json(CHUNK)), Ok(json(CHUNK))]);
     let items: Vec<_> = chunk_items(open).collect().await;
     assert_eq!(items.len(), 2_usize);
-    let Ok(StreamItem::Bytes(first)) = &items[0] else {
+    let Ok(StreamItem::Chunk(first)) = &items[0] else {
         panic!("the first chunk was lost");
     };
-    let chunk: JsonMap = serde_json::from_slice(first).unwrap();
-    assert_eq!(chunk.get("id").and_then(JsonValue::as_str), Some("c-1"));
+    assert_eq!(first.body.get("id"), Some(&Json::Text("c-1".to_owned())));
     assert_eq!(closes.load(Ordering::SeqCst), 1_usize);
 }
 
@@ -337,4 +337,37 @@ fn acompletion_context_error_keeps_its_own_branch() {
     };
     assert_eq!(context.status, 400);
     assert_eq!(context.message, "the edit is refused");
+}
+
+#[rstest]
+#[case::first(false)]
+#[case::later(true)]
+#[tokio::test]
+async fn acompletion_stream_preserves_typed_failures(#[case] started: bool) {
+    let mut class = api_class(429, Some("rate_limit_error"), "try again");
+    let ErrorClass::Api(details) = &mut class else {
+        panic!("expected api error")
+    };
+    details.context.body_param = Some("input".to_owned());
+    let mut reads = Vec::new();
+    if started {
+        reads.push(Ok(json(CHUNK)));
+    }
+    reads.push(Err(RouterError::from(class)));
+    let (open, closes) = scripted(reads);
+    let mut items = chunk_items(open);
+    if started {
+        items.next().await.unwrap().unwrap();
+    }
+    let Err(failure) = items.next().await.unwrap() else {
+        panic!("missing typed error")
+    };
+    assert_eq!(failure.status_code, Some(429));
+    assert_eq!(
+        failure.error_type,
+        FailureType::Text("rate_limit_error".to_owned())
+    );
+    assert_eq!(failure.param, FailureParam::Text("input".to_owned()));
+    assert_eq!(failure.message, "try again");
+    assert_eq!(closes.load(Ordering::SeqCst), 1_usize);
 }

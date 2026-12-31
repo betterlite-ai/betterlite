@@ -5,6 +5,12 @@ use betterlite_openai::stream::chunk::Chunk;
 use betterlite_router::chat_stream_fallback::adoption::StreamItem;
 use betterlite_router::chat_stream_fallback::ports::{DeploymentHold, StreamFailure};
 use betterlite_sdk::router_completion::types::{DeploymentSlot, RouterError, RouterStream};
+use futures_util::{
+    StreamExt as _,
+    stream::{self, BoxStream},
+};
+use opentelemetry::Context;
+use std::sync::{Mutex, PoisonError};
 
 use crate::router_source::NoRouter;
 
@@ -56,17 +62,28 @@ pub(super) fn router_failure(error: RouterError) -> StreamFailure {
     }
 }
 
-// the chunks a ChatStream's model_response holds: its list, or the one value it is
+pub type Chunks = BoxStream<'static, Result<Json, RouterError>>;
+
+// A single attempt owns the upstream iterator while the SDK passes its JSON metadata to the wrapper.
+#[derive(Default)]
+pub struct Live(pub Mutex<Option<Chunks>>);
+
 #[must_use]
-pub fn stream_items(response: Json) -> Vec<Json> {
-    match response {
+pub fn stream_items(response: Json, context: &Context) -> Chunks {
+    if let Some(slot) = context.get::<Live>()
+        && let Some(items) = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    {
+        return items;
+    }
+    let stored = match response {
         Json::List(chunks) => chunks,
         single @ (Json::Null
         | Json::Bool(_)
         | Json::Number(_)
         | Json::Text(_)
         | Json::Object(_)) => vec![single],
-    }
+    };
+    stream::iter(stored.into_iter().map(Ok)).boxed()
 }
 
 pub(super) fn parse_item(mut raw: Json) -> Result<StreamItem, RouterError> {

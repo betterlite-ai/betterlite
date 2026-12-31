@@ -1,8 +1,10 @@
 use super::render::{close, next_batch, stream_chunk};
+use crate::routes::chat::routed::stream::{RoutedItems, event};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
+use opentelemetry::Context;
 use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
@@ -67,12 +69,18 @@ pub(crate) fn upstream_items<Source>(input: Source, deployment: &ChatDeployment)
 where
     RelaySource: From<Source>,
 {
-    let (source, billing) = RelaySource::from(input);
+    let (mut source, billing) = RelaySource::from(input);
+    let routed = Context::current().get::<RoutedItems>().and_then(|route| {
+        source.hidden.clone_from(&route.1);
+        let slot = &route.0;
+        slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    });
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let limit = source.executor.client.limits.body_bytes;
     let model = Some(deployment.provider.clone());
     let mut reader = Reader {
+        routed,
         report: None,
         usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, model),
         source,
@@ -104,6 +112,7 @@ where
 }
 
 struct Reader {
+    routed: Option<ItemStream>,
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
@@ -132,7 +141,14 @@ impl Reader {
 
     async fn read(&mut self) -> Read {
         loop {
-            let Some(event) = self.buffered.next() else {
+            let event = if let Some(items) = &mut self.routed {
+                match routed_event(items, &mut self.source.hidden).await {
+                    Ok(data) => data,
+                    Err(error) => return Read::Failed(error),
+                }
+            } else if let Some(next) = self.buffered.next() {
+                next
+            } else {
                 let upstream = &mut self.source.upstream;
                 self.buffered =
                     match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {

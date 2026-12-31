@@ -1,5 +1,6 @@
+use futures_util::{StreamExt as _, stream};
+use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::{Arc, Mutex};
-use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -7,25 +8,24 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::completion_ports::stream_codec::stream_items;
-use betterlite_sdk::call_setup::RequestMap;
+use betterlite_router_ports::completion_ports::stream_codec::{Chunks, Live, stream_items};
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::router_completion::RouterCompletion;
 
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 
-use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::router_calls;
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::app::inference::router_routing::completion::completion_outcome;
-use crate::app::inference::router_routing::failure::{class_failure, router_failure};
+use crate::app::inference::router_routing::failure::router_failure;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
-use crate::state::ServerState;
+use tokio_util::task::TaskTracker;
 
 // litellm.acompletion(**data) with no router: the request's model and credentials on the shared SDK target
 pub(super) struct ChatDirect {
-    pub(super) server: Arc<ServerState>,
+    pub(super) router: Arc<RouterCompletion>,
+    pub(super) tasks: TaskTracker,
     pub(super) logging: Arc<Mutex<LoggingState>>,
 }
 
@@ -36,45 +36,46 @@ impl MessagesDispatch for ChatDirect {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let calls = router_calls(&self.server)
-            .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
         let model = data
             .get("model")
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
-        let request: RequestMap = converted(&data).map_err(|class| class_failure(&class))?;
+        let request = decision_object(&data);
         // The agent bridge receives only data, so it borrows the same pre-call state here.
         let handle = LoggingHandle {
             state: logging.unwrap_or_else(|| Arc::clone(&self.logging)),
             correlation: Arc::default(),
             deferred: Arc::default(),
         };
-        let target = &calls.completion.parts.async_target;
+        let context = Context::current_with_value(Live::default());
+        let target = &self.router.parts.async_target;
         let outcome = target
             .call(request, Some(&handle))
+            .with_context(context.clone())
             .await
             .map_err(|error| router_failure(RouterError::from(error)))?;
-        let answer = direct_answer(outcome, model);
-        completion_outcome(answer, &self.server.shared.http.tracker)
+        let answer = direct_answer(outcome, model, &context);
+        completion_outcome(answer, &self.tasks)
     }
 }
 
 // what litellm.acompletion returned, a stream carrying the model it called and the provider's headers as its hidden params
-fn direct_answer(outcome: CallOutcome, model: &str) -> AsyncAnswer {
+fn direct_answer(outcome: CallOutcome, model: &str, context: &Context) -> AsyncAnswer {
     match outcome {
         CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
             AsyncAnswer::Response(Box::new(body))
         }
         CallOutcome::ChatStream(streamed) => {
-            let mut hidden = JsonObject::new();
-            hidden.insert(
-                "litellm_model_name".to_owned(),
-                Json::Text(model.to_owned()),
-            );
             let headers = Json::Object(streamed.additional_headers);
-            hidden.insert("additional_headers".to_owned(), headers);
+            let hidden = JsonObject::from([
+                (
+                    "litellm_model_name".to_owned(),
+                    Json::Text(model.to_owned()),
+                ),
+                ("additional_headers".to_owned(), headers),
+            ]);
             AsyncAnswer::Stream(Box::new(DirectChunks {
-                items: stream_items(streamed.model_response).into_iter(),
+                items: stream_items(streamed.model_response, context),
                 hidden,
             }))
         }
@@ -83,20 +84,23 @@ fn direct_answer(outcome: CallOutcome, model: &str) -> AsyncAnswer {
 
 // CustomStreamWrapper over the chunks litellm.acompletion read, with the model it called as its hidden params
 struct DirectChunks {
-    items: IntoIter<Json>,
+    items: Chunks,
     hidden: JsonObject,
 }
 
 #[async_trait]
 impl RouterStream for DirectChunks {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        Ok(self.items.next())
+        self.items.next().await.transpose()
     }
 
-    // the chunks were read before the stream was handed on, so there is no connection to release
-    async fn close(&mut self) {}
+    async fn close(&mut self) {
+        self.items = stream::empty().boxed();
+    }
 
     fn hidden_params(&self) -> JsonObject {
         self.hidden.clone()
     }
 }
+
+mod tests;

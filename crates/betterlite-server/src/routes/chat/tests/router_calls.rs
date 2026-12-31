@@ -1,6 +1,10 @@
+use futures_util::{StreamExt as _, future::join};
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -452,4 +456,99 @@ async fn router_reports_the_effective_timeout_after_selection() {
     assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(header(&answer.headers, "x-litellm-timeout"), Some("45.5"));
     upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn router_first_chunk_reaches_the_client_before_the_provider_finishes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let row = deployment("primary", "id", &address.to_string());
+    let (app, _state) = booted(&config(&format!("model_list:\n{row}"))).await;
+    let (sent, received) = oneshot::channel();
+    let provider = async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 8192];
+        let count = socket.read(&mut request).await.unwrap();
+        assert_ne!(count, 0_usize);
+        let (first, rest) = CHUNKS.split_once("\n\n").unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}\n\n",
+            CHUNKS.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        received.await.unwrap();
+        socket.write_all(rest.as_bytes()).await.unwrap();
+    };
+    let client = async move {
+        let response = app
+            .oneshot(posted("/v1/chat/completions", STREAMED))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut frames = response.into_body().into_data_stream();
+        let first = frames.next().await.unwrap().unwrap();
+        assert!(str::from_utf8(&first).unwrap().contains("streamed-hi"));
+        sent.send(()).unwrap();
+        let last = frames.collect::<Vec<_>>().await.pop().unwrap().unwrap();
+        assert!(last.ends_with(b"data: [DONE]\n\n"));
+    };
+    timeout(Duration::from_secs(8), join(provider, client))
+        .await
+        .unwrap();
+}
+
+#[rstest]
+#[case::retry("num_retries: 1", "x-litellm-attempted-retries", "primary")]
+#[case::fallback(
+    "num_retries: 0, fallbacks: [{primary: [backup]}]",
+    "x-litellm-attempted-fallbacks",
+    "backup"
+)]
+#[tokio::test]
+async fn router_stream_preserves_attempts_provider_headers_and_fallback_events(
+    #[case] settings: &str,
+    #[case] count: &str,
+    #[case] group: &str,
+) {
+    let upstream = serve_each(vec![
+        reply("500 Internal Server Error", &[JSON_TYPE], FAILED),
+        reply(
+            "200 OK",
+            &[SSE_TYPE, ("x-ratelimit-remaining-requests", "3")],
+            CHUNKS,
+        ),
+    ])
+    .unwrap();
+    let address = upstream.address.to_string();
+    let source = format!(
+        "general_settings: {{expose_fallback_errors_to_caller: true}}\nmodel_list:\n{}{}router_settings: {{{settings}, retry_after: 0}}\n",
+        deployment("primary", "first", &address),
+        deployment("backup", "second", &address),
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let body = STREAMED.replace("true", r#"true,"include_fallback_errors":true"#);
+    let response = ask(app, &body).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(header(&response.headers, count), Some("1"));
+    assert_eq!(
+        header(&response.headers, "x-ratelimit-remaining-requests"),
+        Some("3")
+    );
+    assert_eq!(
+        header(&response.headers, "x-litellm-model-group"),
+        Some(group)
+    );
+    assert!(
+        response.body.contains(&format!(r#""model":"{group}""#)),
+        "{}",
+        response.body
+    );
+    assert_eq!(
+        response.body.contains("litellm-fallback-metadata"),
+        group == "backup",
+        "{}",
+        response.body
+    );
+    assert!(!response.body.contains("_hidden_params"));
+    assert_eq!(upstream.finish().unwrap().len(), 2_usize);
 }

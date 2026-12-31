@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
-use betterlite_auth::agent_policy::AgentResponse as RegisteredAgent;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::agents::AgentResponse;
@@ -18,10 +17,14 @@ use betterlite_proxy::agent_endpoints::a2a_routing::{
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::app::agents::services::{AgentServices, ServerAccess};
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use super::{RouterRouting, completion::CompletionCall};
+use crate::app::agents::services::AgentServices;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::registry_read_through::lookup::get_agent_with_read_through;
+use crate::router_views::RouterViews;
+use crate::state::shared::Shared;
+use betterlite_sdk::router_generic::RouterGeneric;
 
 const CARD_URL: &str = "url";
 const FORBIDDEN: u16 = 403;
@@ -34,6 +37,25 @@ pub struct AgentRoute {
 }
 
 impl AgentRoute {
+    pub(crate) fn routing(
+        self,
+        shared: &Shared,
+        route_type: &'static str,
+        generic: Arc<RouterGeneric>,
+        completion: Option<CompletionCall>,
+    ) -> Option<Arc<dyn MessagesRouting>> {
+        shared.router_views.current()?;
+        Some(Arc::new(RouterRouting {
+            route_type,
+            views: RouterViews {
+                handle: Arc::clone(&shared.router),
+            },
+            generic,
+            completion,
+            agents: Some(self),
+        }))
+    }
+
     pub(super) async fn route(
         &self,
         route_type: &str,
@@ -50,10 +72,7 @@ impl AgentRoute {
             data: data.into_iter().collect(),
             auth,
         };
-        let lookup = Registry(&self.services);
-        let gate = Gate(self.services.access.as_ref());
-        let bridge = Bridge(&self.bridge);
-        match Box::pin(route_a2a_model(&lookup, &gate, &bridge, request)).await {
+        match Box::pin(route_a2a_model(self, self, self, request)).await {
             Ok(routed) => routed,
             Err(error) => Some(Err(routing_failure(error))),
         }
@@ -80,62 +99,44 @@ fn routing_failure(error: RoutingError<serde_json::Error>) -> MessagesCallError 
 }
 
 // get_agent_with_read_through, read back as the fields route_a2a_model reads
-struct Registry<'services>(&'services AgentServices);
-
 #[derive(Serialize)]
 struct RoutedAgent<'agent> {
     agent_id: &'agent str,
     agent_name: &'agent str,
     identity_managed: bool,
-    agent_card_params: RoutedCard<'agent>,
+    agent_card_params: BTreeMap<&'agent str, &'agent RawValue>,
 }
 
-// the url is the one card field route_a2a_agent_request reads, and the card type refuses keys it does not know
-#[derive(Serialize)]
-struct RoutedCard<'agent> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<&'agent RawValue>,
-}
-
-impl AgentLookup for Registry<'_> {
+impl AgentLookup for AgentRoute {
     type Failure = serde_json::Error;
 
     async fn get(&self, id_or_name: &str) -> Result<Option<AgentResponse>, serde_json::Error> {
-        let groups = &self.0.access_groups;
+        let groups = &self.services.access_groups;
         let found = get_agent_with_read_through(groups, groups.read_through.as_ref(), id_or_name);
         let Some(agent) = found.await else {
             return Ok(None);
         };
-        routed_agent(&agent).map(Some)
+        // The card rejects unknown fields. Project only the non-null URL used by the bridge.
+        let card = agent.agent_card_params;
+        let url = card.get(CARD_URL).filter(|raw| raw.get() != "null");
+        let entry = url.map(|raw| (CARD_URL, raw.as_ref()));
+        let fields = RoutedAgent {
+            agent_id: &agent.agent_id,
+            agent_name: &agent.agent_name,
+            identity_managed: agent.identity_managed,
+            agent_card_params: entry.into_iter().collect(),
+        };
+        serde_json::from_slice(&serde_json::to_vec(&fields)?).map(Some)
     }
 }
 
-fn routed_agent(agent: &RegisteredAgent) -> Result<AgentResponse, serde_json::Error> {
-    let fields = RoutedAgent {
-        agent_id: &agent.agent_id,
-        agent_name: &agent.agent_name,
-        identity_managed: agent.identity_managed,
-        agent_card_params: RoutedCard {
-            // a null url counts as absent, so the agent answers not found
-            url: agent
-                .agent_card_params
-                .get(CARD_URL)
-                .map(AsRef::as_ref)
-                .filter(|raw: &&RawValue| raw.get() != "null"),
-        },
-    };
-    serde_json::from_slice(&serde_json::to_vec(&fields)?)
-}
-
-// AgentRequestHandler.is_agent_allowed; a check that fails refuses the call
-struct Gate<'access>(&'access ServerAccess);
-
-impl InvocationGate for Gate<'_> {
+impl InvocationGate for AgentRoute {
     type Key = UserAPIKeyAuth;
 
     async fn is_allowed(&self, agent_id: &str, auth: Option<&RoutingAuth<UserAPIKeyAuth>>) -> bool {
         let key = auth.map(|caller| &caller.key);
-        Box::pin(is_agent_allowed(self.0, agent_id, key))
+        let access = self.services.access.as_ref();
+        Box::pin(is_agent_allowed(access, agent_id, key))
             .await
             .inspect_err(|error| tracing::warn!(%error, agent_id, "the agent access check failed"))
             .unwrap_or(false)
@@ -143,12 +144,10 @@ impl InvocationGate for Gate<'_> {
 }
 
 // litellm.<route_type>(**data) with the agent's api_base, which is the route's own direct dispatch
-struct Bridge<'dispatch>(&'dispatch Arc<dyn MessagesDispatch>);
-
-impl CompletionBridge for Bridge<'_> {
+impl CompletionBridge for AgentRoute {
     type Output = Result<MessagesOutcome, MessagesCallError>;
 
     async fn call(&self, _route_type: &str, data: JsonObject) -> Self::Output {
-        self.0.dispatch(data.into_iter().collect(), None).await
+        self.bridge.dispatch(data.into_iter().collect(), None).await
     }
 }

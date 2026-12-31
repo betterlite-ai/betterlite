@@ -1,3 +1,4 @@
+use futures_util::{StreamExt as _, stream};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -350,7 +351,9 @@ fn stream_chunk() -> Json {
 #[tokio::test]
 async fn primary_failure_keeps_output() {
     let mut primary = PrimarySource {
-        items: vec![stream_chunk(), Json::Null, stream_chunk()].into_iter(),
+        items: stream::iter([stream_chunk(), Json::Null, stream_chunk()])
+            .map(Ok)
+            .boxed(),
         model: String::from("gpt-4o"),
         provider: Some(String::from("openai")),
         produced: String::new(),
@@ -439,7 +442,12 @@ async fn failed_stream_hands_over_slot() {
     };
     let mut stream = adapter.wrap(takeover(Arc::clone(&releases), replacement));
     assert_eq!(releases.load(Ordering::SeqCst), 0);
-    assert_eq!(stream.next_chunk().await.unwrap(), Some(stream_chunk()));
+    let Some(Json::Object(mut chunk)) = stream.next_chunk().await.unwrap() else {
+        panic!("missing replacement chunk");
+    };
+    let hidden = chunk.shift_remove("_hidden_params");
+    assert_eq!(hidden, Some(Json::Object(stream.hidden_params())));
+    assert_eq!(Json::Object(chunk), stream_chunk());
     assert_eq!(releases.load(Ordering::SeqCst), 1);
     assert_eq!(
         stream.hidden_params().get("model_id"),

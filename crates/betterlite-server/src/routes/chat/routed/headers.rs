@@ -1,13 +1,13 @@
+use super::RoutedError;
 use axum::http::{HeaderMap, HeaderValue};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use std::sync::PoisonError;
 
 use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView};
+use crate::custom_headers::input::KeyHeaderView;
 use crate::routes::chat::Stepped;
 use crate::routes::chat::headers::is_regional_model;
 
@@ -17,28 +17,32 @@ const MODEL_NAME: &str = "x-litellm-model-name";
 const API_BASE: &str = "x-litellm-model-api-base";
 const METADATA_BUCKETS: [&str; 2] = ["litellm_metadata", "metadata"];
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RoutedHeadersError {
-    #[error(transparent)]
-    Key(#[from] CustomHeadersError),
-    #[error(transparent)]
-    Logging(#[from] ResponseRewriteError),
-}
-
 // get_custom_headers over the router's answer: its hidden params, the logging object its last attempt wrote, and the group that attempt routed to
-pub(crate) fn routed_headers(
+pub(super) fn routed_headers(
     step: &Stepped,
-    logging: &LoggingState,
     hidden: &JsonMap,
     call_id: &str,
-) -> Result<(HeaderMap, Option<String>), RoutedHeadersError> {
+) -> Result<(HeaderMap, Option<String>), RoutedError> {
+    let logging = step
+        .hooked
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let view = KeyHeaderView::from_key(&step.hooked.hooks.key)?;
     let data = &step.hooked.data;
     let cost = header_cost(hidden, data);
     let mut input = header_input(view, Some(call_id), hidden, data, cost);
     input.version = Some(VERSION.to_owned());
-    input.logging = Some(header_view(logging)?);
-    let group = model_group(logging);
+    input.logging = Some(header_view(&logging)?);
+    let group = METADATA_BUCKETS.into_iter().find_map(|bucket| {
+        let Json::Object(fields) = logging.litellm_params.get(bucket)? else {
+            return None;
+        };
+        let Json::Text(group) = fields.get("model_group")? else {
+            return None;
+        };
+        Some(group.clone())
+    });
     if let Some(name) = &group {
         input
             .extra
@@ -58,20 +62,4 @@ pub(crate) fn routed_headers(
             .or_insert(HeaderValue::from_static(""));
     }
     Ok((headers, group))
-}
-
-// make_call's model_group is the group of the attempt that answered, which _update_kwargs_with_deployment wrote into the call's metadata
-fn model_group(logging: &LoggingState) -> Option<String> {
-    METADATA_BUCKETS.into_iter().find_map(|bucket| {
-        let Some(Json::Object(fields)) = logging.litellm_params.get(bucket) else {
-            return None;
-        };
-        match fields.get("model_group") {
-            Some(Json::Text(group)) => Some(group.clone()),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => None,
-        }
-    })
 }

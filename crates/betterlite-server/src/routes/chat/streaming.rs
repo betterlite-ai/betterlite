@@ -172,8 +172,9 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
+        let handoff = |answer| live::capture(answer, self.executor.client.limits.body_bytes);
         if let Some(answered) = resolved_stream(&self.executor, &call)? {
-            return Ok(answered);
+            return Ok(handoff(answered));
         }
         let started = Instant::now();
         let (result, upstream_headers) = provider_stream(
@@ -195,16 +196,17 @@ impl ChatCall for ChatCalls {
             else {
                 return Err(ChatFailure::Mismatched);
             };
-            return Ok(answer);
+            return Ok(handoff(answer));
         }
         if let OperationResult::OutputLimit { sent } = &result {
-            return recovery::stream(self, sent, upstream_headers, upstream_time).await;
+            let recovered = recovery::stream(self, sent, upstream_headers, upstream_time);
+            return recovered.await.map(handoff);
         }
         #[rustfmt::skip]
         let body = if let OperationResult::BedrockChat(BedrockChatResult::Stream(stream)) = result { frame_bytes(stream) } else { relayed_stream(result)? };
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
-        Ok(answer)
+        Ok(handoff(answer))
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
@@ -290,6 +292,7 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
 }
 
 pub(crate) mod items;
+mod live;
 mod mock;
 pub(crate) mod recovery;
 mod relay;

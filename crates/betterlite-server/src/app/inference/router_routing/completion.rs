@@ -1,23 +1,24 @@
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::{envelope::WireField, error::class_message};
+use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
-use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
 use super::failure::{class_failure, stream_failure};
-use super::routed;
+use super::{routed, take_hidden_params};
 use crate::app::inference::google_sdk_call::converted;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::ItemStream;
-use crate::stream_chunks::StreamItem;
+use crate::sse_data_generator::types::{FailureParam, FailureType, ItemStream, StreamFailure};
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 // Router.acompletion over B9946's one RouterCompletion, with the caller's key its selection reads
 pub struct CompletionCall {
@@ -68,25 +69,48 @@ impl Drop for OpenStream {
     }
 }
 
-// each chunk as its JSON bytes; a failed read or encode ends the stream with its text
+// Keep adopted fallback metadata separate from the body throughout the generator.
 pub(super) fn chunk_items(open: OpenStream) -> ItemStream {
     stream::unfold(open, |mut current| async move {
         let reader = current.reader.as_mut()?;
-        let read = reader.next_chunk().await;
-        let encoded = read.and_then(|chunk| {
-            chunk
-                .map(|body| serde_json::to_vec(&body).map_err(RouterError::from))
-                .transpose()
-        });
-        let failed = match encoded {
-            Ok(Some(bytes)) => return Some((Ok(StreamItem::Bytes(Bytes::from(bytes))), current)),
+        let failed = match reader.next_chunk().await {
+            Ok(Some(Json::Object(mut body))) => {
+                let hidden = take_hidden_params(&mut body);
+                let chunk = StreamChunk {
+                    body,
+                    hidden,
+                    kind: ChunkKind::ModelStream,
+                };
+                return Some((Ok(StreamItem::Chunk(chunk)), current));
+            }
+            Ok(Some(
+                Json::Null | Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_),
+            )) => Some(stream_failure("expected a chat chunk".to_owned())),
             Ok(None) => None,
-            Err(error) => Some(Err(stream_failure(error.to_string()))),
+            Err(error) => Some(raised(&error)),
         };
         if let Some(mut done) = current.reader.take() {
             done.close().await;
         }
-        failed.map(|item| (item, current))
+        failed.map(|failure| (Err(failure), current))
     })
     .boxed()
+}
+
+fn raised(error: &RouterError) -> StreamFailure {
+    let details = error.class.metadata();
+    StreamFailure {
+        status_code: Some(details.status_code),
+        error_type: match details.error_type {
+            WireField::Missing(_) => FailureType::Missing,
+            WireField::Null => FailureType::Null,
+            WireField::Text(text) => FailureType::Text(text),
+        },
+        param: match details.param {
+            WireField::Missing(_) => FailureParam::Missing,
+            WireField::Null => FailureParam::Null,
+            WireField::Text(text) => FailureParam::Text(text),
+        },
+        ..stream_failure(class_message(&error.class))
+    }
 }

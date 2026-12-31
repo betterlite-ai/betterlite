@@ -1,10 +1,9 @@
 mod direct;
 mod headers;
-mod stream;
+pub(super) mod stream;
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
-use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
@@ -13,19 +12,18 @@ use betterlite_router::router_observations::success::RequestFacts;
 use chrono::Utc;
 
 use self::direct::ChatDirect;
-use self::headers::{RoutedHeadersError, routed_headers};
+use self::headers::routed_headers;
 use self::stream::routed_stream;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_routing::RouterRouting;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::app::inference::router_routing::completion::CompletionCall;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
+use crate::custom_headers::input::CustomHeadersError;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
-use crate::router_views::RouterViews;
 use crate::server::error::ChatCallsError;
-use crate::state::ServerState;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
 use super::answer::{Answer, answered};
 use super::cached::store_answer;
@@ -42,9 +40,9 @@ pub(super) enum RoutedError {
     #[error(transparent)]
     Router(#[from] Box<RouterCallsError>),
     #[error(transparent)]
-    Headers(#[from] Box<RoutedHeadersError>),
+    Headers(#[from] CustomHeadersError),
     #[error(transparent)]
-    Encode(#[from] serde_json::Error),
+    Logging(#[from] ResponseRewriteError),
     #[error(transparent)]
     Calls(#[from] Arc<ChatCallsError>),
     #[error(transparent)]
@@ -88,11 +86,25 @@ pub(super) async fn router_chat(
 // the request's steps: the direct litellm.acompletion, the router's routing when a router is installed, and the model read-through
 fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, RoutedError> {
     let server = &step.server;
+    let calls = router_calls(server).map_err(Box::new)?;
+    let tasks = server.shared.http.tracker.clone();
     let dispatch: Arc<dyn MessagesDispatch> = Arc::new(ChatDirect {
-        server: Arc::clone(server),
+        router: Arc::clone(&calls.completion),
         logging: Arc::clone(&step.hooked.logging),
+        tasks: tasks.clone(),
     });
-    let routing = router_routing(server, step, &dispatch)?;
+    let key = &step.hooked.hooks.key;
+    let agents = AgentRoute {
+        services: server.jwt_team_authorization.agents.clone(),
+        key: Some(key.clone()),
+        bridge: Arc::clone(&dispatch),
+    };
+    let completion = CompletionCall {
+        router: calls.completion,
+        caller: Some(key.clone()),
+        tasks,
+    };
+    let routing = agents.routing(&server.shared, ACOMPLETION, calls.generic, Some(completion));
     let parts = MessagesCallParts {
         dispatch,
         routing,
@@ -101,36 +113,6 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, RoutedError> {
         user_model: None,
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
-}
-
-// LiteLLM's llm_router is None until a router is installed
-fn router_routing(
-    server: &Arc<ServerState>,
-    step: &Stepped,
-    dispatch: &Arc<dyn MessagesDispatch>,
-) -> Result<Option<Arc<dyn MessagesRouting>>, RoutedError> {
-    if server.shared.router_views.current().is_none() {
-        return Ok(None);
-    }
-    let calls = router_calls(server).map_err(Box::new)?;
-    let key = &step.hooked.hooks.key;
-    Ok(Some(Arc::new(RouterRouting {
-        route_type: ACOMPLETION,
-        views: RouterViews {
-            handle: Arc::clone(&server.shared.router),
-        },
-        generic: calls.generic,
-        completion: Some(CompletionCall {
-            router: calls.completion,
-            caller: Some(key.clone()),
-            tasks: server.shared.http.tracker.clone(),
-        }),
-        agents: Some(AgentRoute {
-            services: server.jwt_team_authorization.agents.clone(),
-            key: Some(key.clone()),
-            bridge: Arc::clone(dispatch),
-        }),
-    })))
 }
 
 // gather(during_call_hook, route_request) over the hooked data, stamping the instant the call answered
@@ -160,9 +142,15 @@ async fn routed_message(
     call: &CallContext<'_>,
     prepared: PreparedChat,
 ) -> Response {
-    let read = success_parts(body, hidden, call, &prepared);
-    let (headers, encoded, group) = match read {
+    let Some(step) = &prepared.stepped else {
+        return internal_failure(&RoutedError::Unstepped.to_string(), call, None);
+    };
+    let (headers, group) = match routed_headers(step, hidden, call.id) {
         Ok(parts) => parts,
+        Err(error) => return internal_failure(&error.to_string(), call, None),
+    };
+    let encoded = match serde_json::to_vec(body) {
+        Ok(bytes) => bytes,
         Err(error) => return internal_failure(&error.to_string(), call, None),
     };
     store_answer(&prepared, &encoded);
@@ -180,22 +168,4 @@ async fn routed_message(
         deployment: None,
     };
     Box::pin(answered(answer, call, prepared)).await
-}
-
-type SuccessParts = (HeaderMap, Vec<u8>, Option<String>);
-
-fn success_parts(
-    body: &JsonMap,
-    hidden: &JsonMap,
-    call: &CallContext<'_>,
-    prepared: &PreparedChat,
-) -> Result<SuccessParts, RoutedError> {
-    let step = prepared.stepped.as_ref().ok_or(RoutedError::Unstepped)?;
-    let state = step
-        .hooked
-        .logging
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let (headers, group) = routed_headers(step, &state, hidden, call.id).map_err(Box::new)?;
-    Ok((headers, serde_json::to_vec(body)?, group))
 }

@@ -1,3 +1,4 @@
+use betterlite_router::router_core::headers::ensure_additional_headers_dict;
 use std::sync::Arc;
 
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -26,7 +27,13 @@ pub struct StreamsAdapter {
 
 impl StreamWrappers for StreamsAdapter {
     fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        stream_wrapper::wrap(self.source.as_ref(), &self.fallbacks, *takeover)
+        let mut input = *takeover;
+        let mut headers = ensure_additional_headers_dict(&input.hidden);
+        headers.extend(input.stream.additional_headers.drain(..));
+        input
+            .hidden
+            .insert("additional_headers".to_owned(), Json::Object(headers));
+        stream_wrapper::wrap(self.source.as_ref(), &self.fallbacks, input)
     }
 }
 
