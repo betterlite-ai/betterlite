@@ -395,9 +395,10 @@ fn the_gateway_embedding_sends_both_header_maps_as_headers_with_the_extra_map_wi
         header(&headers, "authorization"),
         Some("Bearer configured-key")
     );
-    for name in ["headers", "extra_headers", "default_headers"] {
-        assert!(!sent.contains_key(name), "{name} stays out of the body");
-    }
+    assert_eq!(
+        sent.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["input", "model"]
+    );
 }
 
 fn answer(status: u16, body: &str) -> Upstream {

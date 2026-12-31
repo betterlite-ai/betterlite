@@ -1,8 +1,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
+use axum::Extension;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::openai_dispatch::OpenAi;
@@ -10,18 +16,35 @@ use betterlite_provider::operation::OperationRequest;
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
+use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde::de::IgnoredAny;
+use tower::ServiceExt as _;
 
+use crate::proxy_router::tests::router_over;
+use crate::routes::embeddings::embedding_routes;
+use crate::routes::tests::{executor_and_shared, state_for};
 use crate::server::chat_setup::chat_executor;
+use crate::state::ServerState;
 
-use super::{CallError, embedding_operation, studio_embedding_settings};
+use super::{CallError, azure_options, embedding_operation, studio_embedding_settings};
 
 const GEMINI_EMBEDDING: &str =
     "model_list:\n  - model_name: g\n    litellm_params:\n      model: gemini/text-embedding-004\n";
+
+fn loaded(environment: &BTreeMap<String, String>, source: &str) -> (ChatExecutor, Deployment) {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
+    let inputs = Deployment::from_chat(&executor.deployments[0]);
+    (executor, inputs)
+}
 
 fn gemini_embedding(
     environment: &BTreeMap<String, String>,
@@ -30,15 +53,10 @@ fn gemini_embedding(
 ) -> (ChatExecutor, Deployment) {
     let settings =
         litellm_settings.map_or_else(String::new, |text| format!("litellm_settings:\n{text}"));
-    let source = format!("{settings}{GEMINI_EMBEDDING}{params}");
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let inputs = Deployment::from_chat(&executor.deployments[0]);
-    (executor, inputs)
+    loaded(
+        environment,
+        &format!("{settings}{GEMINI_EMBEDDING}{params}"),
+    )
 }
 
 // main.py's gemini embedding key: the explicit key, GOOGLE_API_KEY or GEMINI_API_KEY, litellm.api_key
@@ -124,19 +142,6 @@ fn studio_embeddings_ignore_palm_and_empty_environment_keys() {
 const OPENAI_EMBEDDING: &str =
     "model_list:\n  - model_name: e\n    litellm_params:\n      api_key: sk-test\n";
 
-fn openai_embedding(litellm_settings: &str, params: &str) -> (ChatExecutor, Deployment) {
-    let environment = BTreeMap::new();
-    let source = format!("{litellm_settings}{OPENAI_EMBEDDING}{params}");
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
-    let inputs = Deployment::from_chat(&executor.deployments[0]);
-    (executor, inputs)
-}
-
 fn operation(
     executor: &ChatExecutor,
     inputs: &Deployment,
@@ -158,7 +163,7 @@ const NEWER: &str = "      model: openai/text-embedding-3-small\n";
 
 #[test]
 fn an_older_openai_model_refuses_dimensions_before_any_provider_call() {
-    let (executor, inputs) = openai_embedding("", OLDER);
+    let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{OLDER}"));
     let refused = operation(&executor, &inputs, r#"{"input":"a","dimensions":8}"#);
     let Err(CallError::Route(EmbeddingError::Unsupported { name })) = refused else {
         panic!("dimensions is refused as a 400");
@@ -179,7 +184,10 @@ fn either_drop_flag_drops_dimensions_on_an_older_model(
     #[case] params: &str,
     #[case] body: &str,
 ) {
-    let (executor, inputs) = openai_embedding(settings, &format!("{OLDER}{params}"));
+    let (executor, inputs) = loaded(
+        &BTreeMap::new(),
+        &format!("{settings}{OPENAI_EMBEDDING}{OLDER}{params}"),
+    );
     let request = sent(operation(&executor, &inputs, body));
     assert_eq!(request.dimensions, None);
     assert!(!request.passthrough.contains_key("drop_params"));
@@ -192,14 +200,14 @@ fn either_drop_flag_drops_dimensions_on_an_older_model(
 )]
 #[case::newer_model(NEWER, r#"{"input":"a","dimensions":8}"#)]
 fn dimensions_stay_when_allowed_or_supported(#[case] params: &str, #[case] body: &str) {
-    let (executor, inputs) = openai_embedding("", params);
+    let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{params}"));
     let request = sent(operation(&executor, &inputs, body));
     assert_eq!(request.dimensions, Some(8));
 }
 
 #[test]
 fn additional_drop_params_removes_user_and_keeps_dimensions() {
-    let (executor, inputs) = openai_embedding("", NEWER);
+    let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{NEWER}"));
     let body = r#"{"input":"a","dimensions":8,"user":"u1","additional_drop_params":["user"]}"#;
     let request = sent(operation(&executor, &inputs, body));
     assert_eq!(request.user, None);
@@ -218,7 +226,7 @@ fn a_provider_outside_the_check_gets_the_request_unchanged() {
 
 #[test]
 fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_body() {
-    let (executor, inputs) = openai_embedding("", NEWER);
+    let (executor, inputs) = loaded(&BTreeMap::new(), &format!("{OPENAI_EMBEDDING}{NEWER}"));
     let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra"},"default_headers":{"x-default":"1"}}"#;
     let Ok(checked) = operation(&executor, &inputs, body) else {
         panic!("the request passes the parameter check");
@@ -239,6 +247,78 @@ fn the_openai_gateway_sends_the_merged_headers_and_keeps_the_maps_out_of_the_bod
         sent_body.keys().map(String::as_str).collect::<Vec<_>>(),
         ["input", "model"]
     );
+}
+
+const AZURE_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed-up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+// main.py's Azure embedding branch reads api_version, azure_ad_token and extra_headers from the deployment the router spread in
+#[rstest]
+#[case::startup(false)]
+#[case::catalog(true)]
+#[tokio::test]
+async fn a_token_only_azure_row_embeds_with_its_own_version_token_and_headers(
+    #[case] routed: bool,
+) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        AZURE_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: row-token, extra_headers: {{x-row: '1'}}}}\n",
+        upstream.address
+    );
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+    let state = if routed {
+        let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+        let entries = serde_saphyr::from_str(&list).unwrap();
+        assert!(shared.router.install(router_over(&config, entries)));
+        Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+    } else {
+        state_for(&config)
+    };
+    let chat = Arc::clone(&state.executor);
+    let routes =
+        embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state));
+    let request = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
+        .unwrap();
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let head = upstream.finish().unwrap().head.to_lowercase();
+    assert!(
+        head.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-02-01 "),
+        "{head}"
+    );
+    assert!(head.contains("authorization: bearer row-token"), "{head}");
+    assert!(head.contains("x-row: 1"), "{head}");
+    assert!(!head.contains("api-key"), "{head}");
+}
+
+#[test]
+fn only_an_azure_row_carries_its_deployment_options() {
+    let source = "model_list:\n  - model_name: a\n    litellm_params:\n      model: azure/embed-up\n      api_base: https://azure.test\n  - model_name: o\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_key: sk-test\n";
+    let (executor, _) = loaded(&BTreeMap::new(), source);
+    let token = SecretString::from("row-token");
+    let headers = IndexMap::from([(String::from("x-row"), String::from("1"))]);
+    let given = (Some("2024-02-01"), Some(&token), Some(&headers));
+    let azure = azure_options(&executor.deployments[0], given.0, given.1, given.2).unwrap();
+    assert_eq!(azure.api_version.as_deref(), Some("2024-02-01"));
+    assert_eq!(
+        azure
+            .azure_ad_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("row-token")
+    );
+    let sent = azure.extra_headers.unwrap();
+    assert_eq!(sent.get("x-row").map(String::as_str), Some("1"));
+    assert!(azure_options(&executor.deployments[1], given.0, given.1, given.2).is_none());
 }
 
 #[test]

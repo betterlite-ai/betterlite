@@ -1,14 +1,14 @@
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::operation::OperationError;
 use crate::prepared::body::authorization_value;
 use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
 
-use super::call::Composition;
+use super::call::{Composition, Resolved};
 use super::error::OpenAiProviderError;
 
 // completion() takes the supplied headers or else the extra headers, then litellm.headers, and the extra headers win a shared name.
@@ -75,4 +75,42 @@ pub const fn present_text(value: Option<&str>) -> Option<&str> {
         Some(text) if !text.is_empty() => Some(text),
         _ => None,
     }
+}
+
+// main.py logs the map completion() resolved; the experimental branch logs the map validate_environment wrote instead.
+#[must_use]
+pub fn logged_chat_headers(
+    composition: &Composition,
+    credentials: &Resolved,
+    headers: Option<&Headers>,
+) -> Option<Headers> {
+    if composition.provider.experimental_handler {
+        return experiment_logged_headers(headers, credentials.api_key.as_ref());
+    }
+    headers.cloned()
+}
+
+// B504's validate_environment writes the key and the content type into the map it was handed, which main.py then logs.
+fn experiment_logged_headers(
+    headers: Option<&Headers>,
+    api_key: Option<&SecretString>,
+) -> Option<Headers> {
+    // a call without caller headers passed None, and validate_environment mutated its own fresh map instead
+    let mut logged = headers.cloned()?;
+    if let Some(key) = api_key {
+        logged.insert(
+            String::from("Authorization"),
+            format!("Bearer {}", key.expose_secret()),
+        );
+    }
+    if !logged
+        .keys()
+        .any(|name| name.as_str() == "content-type" || name.as_str() == "Content-Type")
+    {
+        logged.insert(
+            String::from("Content-Type"),
+            String::from("application/json"),
+        );
+    }
+    Some(logged)
 }

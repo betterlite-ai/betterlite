@@ -28,7 +28,8 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
-const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
+// default_headers is one of main.py's embedding default_params, so neither the body nor the Azure call carries it
+const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
 struct CallOptions {
@@ -81,6 +82,30 @@ impl Adapter for Azure {
     }
 }
 impl TransformOnUnprocessable for Azure {}
+// The model_list entry's own options; the router spreads them under the call's arguments, so a key the call sent wins.
+#[derive(Clone, Default)]
+pub struct DeploymentOptions {
+    pub api_version: Option<String>,
+    pub azure_ad_token: Option<SecretString>,
+    pub extra_headers: Option<Headers>,
+}
+// the live prepare of an embedding whose deployment options travel beside the request, so no Debug type holds the token
+pub async fn prepare_with_deployment(
+    azure: &Azure,
+    request: &OperationRequest,
+    deployment: &Deployment,
+    options: DeploymentOptions,
+) -> Result<PreparedRequest, OperationError> {
+    let mut call = call_request(request, deployment)?;
+    if let call::Request::Embedding(embedding) = &mut call {
+        let given = &mut embedding.credentials;
+        given.api_version = given.api_version.take().or(options.api_version);
+        given.azure_ad_token = given.azure_ad_token.take().or(options.azure_ad_token);
+        given.extra_headers = given.extra_headers.take().or(options.extra_headers);
+    }
+    let composition = azure.call_composition(&call).await?;
+    prepared(&composition, call)
+}
 fn prepared(
     composition: &call::Composition,
     request: call::Request,
