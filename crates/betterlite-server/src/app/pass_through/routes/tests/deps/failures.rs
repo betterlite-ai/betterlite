@@ -54,7 +54,7 @@ async fn a_cancelled_failure_dispatch_still_restores_the_stream_state() {
     let logging = created(&TeamCallbackWiring::default());
     let failure = upstream_failure("cancelled");
     let work = failures.dispatch_failure(Arc::clone(&logging.object), &failure);
-    drop(work.now_or_never());
+    let _: Option<()> = work.now_or_never();
     let tracker = &state.shared.http.tracker;
     tracker.close();
     timeout(Duration::from_secs(5), tracker.wait())
