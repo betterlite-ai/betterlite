@@ -330,7 +330,7 @@ fn empty_relay() -> RelaySource {
     let config = config_for(TEXT_CALL_CONFIG);
     let executor = Arc::new(executor_for(&config));
     let client = Arc::new(executor.client.clone());
-    let counter = runtime_counter(&config, &client, &executor.model_cost.load().catalog).unwrap();
+    let counter = runtime_counter(&config, &client, &executor.model_cost).unwrap();
     RelaySource {
         origin: Origin::Provider(ProviderOrigin::new("openai")),
         usage: Accumulator::default(),

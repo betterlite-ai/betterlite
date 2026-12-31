@@ -17,6 +17,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexFrameFailure,
@@ -296,8 +297,11 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
     .load("{}")
     .expect("an empty config loads");
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
+        Arc::clone(&catalog),
+    ))));
     let counter =
-        runtime_counter(&config, &transport_client, &catalog).expect("the token counter builds");
+        runtime_counter(&config, &transport_client, &model_cost).expect("the token counter builds");
     let llm = VertexLlm {
         cache: Arc::clone(&cache),
         refresh: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),

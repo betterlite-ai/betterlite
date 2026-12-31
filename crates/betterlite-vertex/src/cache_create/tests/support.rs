@@ -26,6 +26,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink, VerboseHooks};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_prompts::message_content::Message;
@@ -203,14 +204,17 @@ fn counter(catalog: &Arc<ModelCatalog>) -> Counter {
         tokens,
         Arc::new(Instant::now),
     ));
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
+        Arc::clone(catalog),
+    ))));
     let selector = Arc::new(Selector::new(
         fetcher,
         downloader,
-        Arc::clone(catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         true,
     ));
-    Counter::new(selector, service, Arc::clone(catalog), settings)
+    Counter::new(selector, service, model_cost, settings)
 }
 
 pub(crate) struct Harness {

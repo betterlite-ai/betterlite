@@ -8,7 +8,6 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatMessage;
@@ -116,8 +115,9 @@ fn token_counter() -> RouterTokenCounter {
         .expect("the proxy policy resolves");
     let client =
         Arc::new(ProxiedClient::outbound(&Arc::new(policy)).expect("the proxy client builds"));
-    let catalog = BundledCatalog::default().get();
-    let counter = runtime_counter(&config, &client, &catalog).expect("the runtime counter builds");
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let counter =
+        runtime_counter(&config, &client, &model_cost).expect("the runtime counter builds");
     RouterTokenCounter {
         counter: Arc::new(counter),
     }
