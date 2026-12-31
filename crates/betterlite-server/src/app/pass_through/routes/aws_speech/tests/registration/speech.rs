@@ -15,6 +15,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::embedding_call::Clock;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_bedrock::signing::headers::replace;
 use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -560,6 +561,36 @@ async fn the_signer_signs_a_transcribe_post_for_the_region() {
     );
     assert_eq!(signed.url, expected.url);
     assert_eq!(signed.headers, expected.headers);
+    assert_eq!(signed.body, body.as_bytes());
+}
+
+// LiteLLM's json.dumps escapes é, so its character count is its byte count; the UTF-8 body declares its bytes
+#[tokio::test]
+async fn a_non_ascii_body_declares_its_byte_length() {
+    let (signer, _fixed) = signer();
+    let body = r#"{"Tags":[{"Key":"team","Value":"café"}]}"#;
+    let signed = signer
+        .sign_json_post(REGION, TARGET_URL, body, &[])
+        .await
+        .unwrap();
+    let mut expected = sign_aws_json_post(JsonPost {
+        service_name: "transcribe",
+        region: Some(REGION),
+        url: TARGET_URL,
+        body,
+        headers: &[],
+        credentials: &credentials(),
+        now: frozen(),
+    })
+    .unwrap()
+    .headers;
+    assert_ne!(body.len(), body.chars().count());
+    replace(
+        &mut expected,
+        "Content-Length".to_owned(),
+        body.len().to_string(),
+    );
+    assert_eq!(signed.headers, expected);
     assert_eq!(signed.body, body.as_bytes());
 }
 

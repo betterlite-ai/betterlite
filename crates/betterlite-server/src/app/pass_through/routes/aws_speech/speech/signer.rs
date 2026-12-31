@@ -6,6 +6,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::embedding_call::Clock;
 use betterlite_bedrock::signing::error::SigningError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_bedrock::signing::headers::replace;
 use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
 use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
@@ -16,6 +17,7 @@ use crate::bedrock_comprehend_routes::ports::AwsCredentials;
 
 const TRANSCRIBE_SERVICE: &str = "transcribe";
 const S3_SERVICE: &str = "s3";
+const CONTENT_LENGTH: &str = "Content-Length";
 
 // run_aws_signing: get_credentials for the region on the request task, the signature on the bounded signing pool
 #[derive(Clone)]
@@ -43,15 +45,24 @@ impl SpeechCall {
         now: SystemTime,
     ) -> Result<AwsSignedRequest, SigningError> {
         match self {
-            Self::JsonPost { body, headers } => sign_aws_json_post(JsonPost {
-                service_name: TRANSCRIBE_SERVICE,
-                region: Some(region),
-                url: &url,
-                body: &body,
-                headers: &headers,
-                credentials,
-                now,
-            }),
+            Self::JsonPost { body, headers } => {
+                let mut signed = sign_aws_json_post(JsonPost {
+                    service_name: TRANSCRIBE_SERVICE,
+                    region: Some(region),
+                    url: &url,
+                    body: &body,
+                    headers: &headers,
+                    credentials,
+                    now,
+                })?;
+                // the signer counts characters, which equals the bytes only for json.dumps' ASCII text; this body is UTF-8
+                replace(
+                    &mut signed.headers,
+                    CONTENT_LENGTH.to_owned(),
+                    body.len().to_string(),
+                );
+                Ok(signed)
+            }
             Self::S3Get => {
                 let headers = sign_request(&Signable {
                     method: "GET",
