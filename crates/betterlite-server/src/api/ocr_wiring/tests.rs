@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use betterlite_azure::azure_client_secret::{SecretResolver as _, SecretSnapshot};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::CredentialSources as _;
@@ -26,7 +27,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::azure::{Grant, Sources};
 use super::{Vertex, client};
-use crate::routes::tests::state_for;
+use crate::api::batch_create_route::tests::{seen_lines, upstream};
+use crate::routes::tests::{state_for, state_in};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -97,6 +99,30 @@ async fn selects_azure_deployment() {
     assert_eq!(auth.source, OcrInputSource::Deployment);
     let direct = client(&app, None, OcrConfigKind::AzureAi).await.unwrap();
     assert!(direct.azure.token(&request).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn azure_exchanges_an_assertion_from_the_live_environment() {
+    let reply = r#"{"access_token":"issued","expires_in":3600}"#;
+    let (base, seen, _tasks) = upstream(StatusCode::OK, reply).await;
+    let environment = BTreeMap::from([("AZURE_AUTHORITY_HOST".to_owned(), base)]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list:\n  - model_name: scan\n    litellm_params: {model: azure/scan, client_id: client, tenant_id: tenant, azure_ad_token: oidc/env/ASSERTION}\n")
+    .unwrap();
+    let app = state_in(&config, environment);
+    let ports = client(&app, Some(0), OcrConfigKind::AzureAi).await.unwrap();
+    app.shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("ASSERTION".to_owned(), "identity".to_owned());
+    let request = prepared(ports.settings);
+    let token = ports.azure.token(&request).await.unwrap().unwrap();
+    assert_eq!(token.value.expose_secret(), "issued");
+    assert_eq!(seen_lines(&seen), ["POST /v1/tenant/oauth2/v2.0/token "]);
 }
 
 #[tokio::test]

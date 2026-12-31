@@ -67,6 +67,7 @@ use crate::proxy_router::tests::{router_from_config, router_over};
 use crate::routes::tests::{ReplicaPair, empty_config, router, state_for, state_over};
 use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
+use crate::shared_ports::tests::support::capture_logs;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
 use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials as _};
@@ -321,9 +322,17 @@ router_settings:
 #[tokio::test]
 async fn reports_cli_writer_reuses_the_startup_store() {
     let config = load("general_settings:\n  database_url: postgresql://localhost/reporting\n");
-    assert!(cli_writer_store(&state_over(&config, None)).is_none());
+    let missing = state_over(&config, None);
     let configured = state_for(&config);
-    let writer = cli_writer_store(&configured).unwrap();
+    let (writer, lines) = capture_logs(|| {
+        assert!(cli_writer_store(&missing).is_none());
+        cli_writer_store(&configured).unwrap()
+    });
+    let warnings = lines.iter().filter(|line| {
+        line.message
+            .contains("the configured database has no startup writer")
+    });
+    assert_eq!(warnings.count(), 1);
     assert!(writer.pool.is_some());
     assert!(Arc::ptr_eq(&writer, configured.shared.db.as_ref().unwrap()));
     let database = Arc::new(PostgresStore { pool: None });
