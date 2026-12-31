@@ -272,5 +272,5 @@ pitfalls:
   - A clean provider body alone says nothing about credentials retained on the serialized chat request.
   - A header added after preparation misses adapters that authenticate or assemble the request during execution.
   - Several gateway test files are near 1000 lines. Register a child module for new cases.
-budget: {max_changed_lines: 700, max_new_expects: 0}
+budget: {max_changed_lines: 1100, max_new_expects: 0}
 review_level: security
