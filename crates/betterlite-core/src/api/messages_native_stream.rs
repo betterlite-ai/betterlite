@@ -23,6 +23,7 @@ use queue::{ClientQueue, QueueItem};
 use registry::StreamRegistry;
 use retention::RetentionBudget;
 
+pub mod http;
 mod pump;
 mod queue;
 pub mod registry;
@@ -95,7 +96,7 @@ pub struct RelaySetup<S, F> {
 
 pub struct ClientRelay<S: StreamSeams, E> {
     queue: Arc<ClientQueue<E>>,
-    teardown: MessagesStreamLogging<S>,
+    teardown: Option<MessagesStreamLogging<S>>,
     reached_end: bool,
 }
 
@@ -110,15 +111,20 @@ impl<S: StreamSeams, E> ClientRelay<S, E> {
     where
         E: Send + Sync,
     {
-        match self.queue.next().await {
-            Some(QueueItem::Chunk(bytes)) => Ok(Some(bytes)),
-            Some(QueueItem::End) => {
-                self.reached_end = true;
-                Ok(None)
+        loop {
+            match self.queue.next().await {
+                Some(QueueItem::Chunk(bytes)) => return Ok(Some(bytes)),
+                Some(QueueItem::Flush(ready)) => {
+                    let _sent = ready.send(());
+                }
+                Some(QueueItem::End) => {
+                    self.reached_end = true;
+                    return Ok(None);
+                }
+                Some(QueueItem::Failed(error)) => return Err(error),
+                // the pump ended without a sentinel; the relay treats it as a torn-down stream
+                None => return Ok(None),
             }
-            Some(QueueItem::Failed(error)) => Err(error),
-            // the pump ended without a sentinel; the relay treats it as a torn-down stream
-            None => Ok(None),
         }
     }
 }
@@ -126,8 +132,10 @@ impl<S: StreamSeams, E> ClientRelay<S, E> {
 impl<S: StreamSeams, E> Drop for ClientRelay<S, E> {
     fn drop(&mut self) {
         self.queue.detach();
-        if !self.reached_end {
-            let _dispatched = self.teardown.dispatch_pending_logging();
+        if !self.reached_end
+            && let Some(teardown) = &self.teardown
+        {
+            let _dispatched = teardown.dispatch_pending_logging();
         }
     }
 }
@@ -158,18 +166,7 @@ where
         boundaries,
         limits,
     );
-    let queue = Arc::new(ClientQueue {
-        capacity: limits.queue_maxsize,
-        state: Mutex::new(queue::State {
-            items: VecDeque::new(),
-            closed: false,
-        }),
-        data: Notify::new(),
-        space: Notify::new(),
-        client_detached: AtomicBool::new(false),
-        detach: Notify::new(),
-    });
-    spawn_relay(stream, pump, queue, registry, teardown)
+    spawn_relay(stream, pump, limits, registry, Some(teardown))
 }
 
 // The teardown copy shares the pump's logger and slots, so a lost sentinel can still dispatch
@@ -221,15 +218,16 @@ where
         budget,
         saw_terminal: false,
         drain: None,
+        http: None,
     }
 }
 
 fn spawn_relay<P, S, F>(
     stream: P,
     mut pump: Pump<S, F>,
-    queue: Arc<ClientQueue<P::Error>>,
+    limits: RelayLimits,
     registry: Arc<StreamRegistry>,
-    teardown: MessagesStreamLogging<S>,
+    teardown: Option<MessagesStreamLogging<S>>,
 ) -> RelayHandle<S, P::Error>
 where
     P: MessagesChunkSource + Send + 'static,
@@ -238,10 +236,23 @@ where
     F: StreamFailureLogging + 'static,
     ReportedFailure: From<P::Error>,
 {
+    let queue = Arc::new(ClientQueue {
+        capacity: limits.queue_maxsize,
+        state: Mutex::new(queue::State {
+            items: VecDeque::new(),
+            closed: false,
+        }),
+        data: Notify::new(),
+        space: Notify::new(),
+        client_detached: AtomicBool::new(false),
+        detach: Notify::new(),
+    });
+    let server = pump.http.as_ref().map(|http| http.tasks.token());
     let registration = registry.register_pump();
     let worker_queue = Arc::clone(&queue);
     let tracker = Arc::new(TaskTracker::new());
     tracker.spawn(async move {
+        let _server = server;
         let _registration = registration;
         pump.run(stream, &worker_queue, &registry).await;
         worker_queue.close();
