@@ -7,7 +7,7 @@ import traceback
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Literal, Protocol, TypeVar, runtime_checkable
+from typing import ClassVar, Final, Protocol, TypeVar, runtime_checkable
 
 import pytest
 from httpx2 import Headers
@@ -675,22 +675,6 @@ def test_text_global_drop_setting(
     assert sent["path"] == "/v1/fim/completions"
     assert "temperature" not in sent["body"]
 
-@pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
-@pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
-def test_text_parameter_limits(field: str, count: int, length: int) -> None:
-    with closing(TextServer()) as server:
-        names: list[str] = ["x" * length] * count
-        args = {field: names}
-        asyncio.run(atext_completion(
-            prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
-        ))
-        names.append("x")
-        with pytest.raises(BadRequestError, match=field):
-            asyncio.run(atext_completion(
-                prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
-            ))
-        assert [call["path"] for call in server.calls] == [TEXT_PATH]
-
 @pytest.mark.parametrize(("model", "allowed"), [
     ("together_ai/model", []),
     (f"openai/{TEXT_MODEL}", ["max_completion_tokens"]),
@@ -704,93 +688,6 @@ def test_keyword_after_stream_drop(
             additional_drop_params=["stream"], allowed_openai_params=[*allowed],
             api_base=policy_server.url, api_key=GOOD_KEY,
         )
-
-@pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
-@pytest.mark.parametrize("by_count", [True, False])
-def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count: bool) -> None:
-    name = "x-scope"
-    capacity = 65_536 - 2 * (len(provider) + len(name)) - len("end")
-    count, width = (255, 1) if by_count else (1, capacity)
-    scopes: list[JsonValue] = [
-        {"custom_llm_provider": provider, "extra_headers": {name: "x" * width}}
-    ] * count
-    scopes.append({"custom_llm_provider": provider, "extra_headers": {name: "end"}})
-    text_completion(
-        prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
-        provider_specific_header=scopes,
-    )
-    if by_count:
-        scopes.append(scopes[-1])
-    else:
-        scopes[-1] = {"custom_llm_provider": provider, "extra_headers": {name: "ends"}}
-    with pytest.raises(BadRequestError, match="provider_specific_header"):
-        text_completion(
-            prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
-            provider_specific_header=scopes,
-        )
-    (sent,) = policy_server.calls
-    if provider == TEXT_PROVIDER:
-        assert Headers(sent["headers"]).get(name) == "end"
-    else:
-        assert name not in sent["headers"]
-
-RawKind = Literal[
-    "additional_drop_params", "allowed_openai_params", "fireworks_ai", "text-completion-openai",
-]
-
-class RawCall(TypedDict, total=False):
-    additional_drop_params: list[JsonValue]
-    allowed_openai_params: list[JsonValue]
-    provider_specific_header: list[JsonValue]
-    timeout: str
-    api_base: str
-
-def raw_options(kind: RawKind, *, by_count: bool, over: bool) -> RawCall:
-    extra = 1 if over else 0
-    names: list[JsonValue] = ["x"] * (256 + extra) if by_count else ["x" * (65_536 + extra)]
-    match kind:
-        case "additional_drop_params":
-            return {"additional_drop_params": names}
-        case "allowed_openai_params":
-            return {"allowed_openai_params": names}
-        case "fireworks_ai" | "text-completion-openai":
-            # the provider, header names and values are charged for every scope, unmatched too
-            capacity = 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
-            count, width = (255 + extra, 1) if by_count else (1, capacity)
-            wide = "x" * width
-            scope: JsonValue = {"custom_llm_provider": kind, "extra_headers": {"x-scope": wide}}
-            last = "ends" if over and not by_count else "end"
-            end: JsonValue = {"custom_llm_provider": kind, "extra_headers": {"x-scope": last}}
-            return {"provider_specific_header": [*[scope] * count, end]}
-
-def raw_text_call(options: RawCall, *, asynchronous: bool) -> None:
-    if asynchronous:
-        asyncio.run(atext_completion(prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, **options))
-    else:
-        text_completion(prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, **options)
-
-@pytest.mark.parametrize(
-    "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
-)
-@pytest.mark.parametrize("by_count", [True, False])
-@pytest.mark.parametrize("over", [False, True])
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_raw_text_collections(
-    policy_server: TextServer, kind: RawKind, *, by_count: bool, over: bool, asynchronous: bool,
-) -> None:
-    options = raw_options(kind, by_count=by_count, over=over)
-    options["api_base"] = policy_server.url
-    field = kind if kind.endswith("_params") else "provider_specific_header"
-    if over:
-        # a later timeout TextCallWire refuses proves the limit is read before the wire decode
-        options["timeout"] = "soon"
-        with pytest.raises(BadRequestError, match=field) as raised:
-            raw_text_call(options, asynchronous=asynchronous)
-        assert raised.value.status_code == BAD_REQUEST
-    else:
-        raw_text_call(options, asynchronous=asynchronous)
-    scoped = [Headers(call["headers"]).get("x-scope") for call in policy_server.calls]
-    assert scoped == ([] if over else ["end" if kind == TEXT_PROVIDER else None])
 
 class StreamOptions(TypedDict, total=False):
     engine: str
@@ -820,6 +717,54 @@ def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> N
     assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
     (sent,) = policy_server.calls
     assert "stream" not in sent["body"]
+
+class RawCall(StreamCall, total=False):
+    provider_specific_header: list[JsonValue]
+    timeout: str
+
+def raw_options(kind: str, url: str, *, by_count: bool, over: bool) -> RawCall:
+    extra = 1 if over else 0
+    names: list[JsonValue] = ["x"] * (256 + extra) if by_count else ["x" * (65_536 + extra)]
+    call: RawCall = {"model": TEXT_MODEL, "api_base": url, "api_key": GOOD_KEY}
+    if kind == "additional_drop_params":
+        call["additional_drop_params"] = names
+    elif kind == "allowed_openai_params":
+        call["allowed_openai_params"] = names
+    else:
+        # each scope charges its provider, header name and value, matched or not
+        width = 1 if by_count else 65_536 - 2 * (len(kind) + len("x-scope")) - len("end")
+        values = ["x" * width] * (255 + extra if by_count else 1)
+        values.append("ends" if over and not by_count else "end")
+        call["provider_specific_header"] = [
+            {"custom_llm_provider": kind, "extra_headers": {"x-scope": value}} for value in values
+        ]
+    return call
+
+def raw_text_call(call: RawCall, *, asynchronous: bool) -> None:
+    if asynchronous:
+        asyncio.run(atext_completion(prompt="hi", **call))
+    else:
+        text_completion(prompt="hi", **call)
+
+@pytest.mark.parametrize(
+    "kind", ["additional_drop_params", "allowed_openai_params", "fireworks_ai", TEXT_PROVIDER],
+)
+@pytest.mark.parametrize("by_count", [True, False])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_raw_text_collections(
+    policy_server: TextServer, kind: str, *, by_count: bool, asynchronous: bool,
+) -> None:
+    accepted = raw_options(kind, policy_server.url, by_count=by_count, over=False)
+    raw_text_call(accepted, asynchronous=asynchronous)
+    refused = raw_options(kind, policy_server.url, by_count=by_count, over=True)
+    # a later timeout TextCallWire refuses proves the limit is read before the wire decode
+    refused["timeout"] = "soon"
+    field = kind if kind.endswith("_params") else "provider_specific_header"
+    with pytest.raises(BadRequestError, match=field) as raised:
+        raw_text_call(refused, asynchronous=asynchronous)
+    assert raised.value.status_code == BAD_REQUEST
+    scoped = [Headers(call["headers"]).get("x-scope") for call in policy_server.calls]
+    assert scoped == ["end" if kind == TEXT_PROVIDER else None]
 
 NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
     False: (f"{TEXT_PROVIDER}/{TEXT_MODEL}", "openai"), True: (OPENAI_TEXT, None),
@@ -1001,11 +946,8 @@ def test_async_text_open_body(
     (429, RateLimitError, WIDE_ERROR, "application/json; charset=utf-16"),
 ])
 def test_async_text_response(
-    policy_server: TextServer,
-    status: int,
-    expected: type[ContextWindowExceededError | RateLimitError],
-    body: bytes,
-    mime: str,
+    policy_server: TextServer, status: int,
+    expected: type[ContextWindowExceededError | RateLimitError], body: bytes, mime: str,
 ) -> None:
     policy_server.status, policy_server.content, policy_server.mime = status, body, mime
     stream = opened_stream(policy_server, OPENAI_TEXT, asynchronous=True)
@@ -1021,7 +963,6 @@ def test_async_text_response(
     else:
         assert error.body == ("retry REDACTED" if body == WIDE_ERROR else None)
         assert error.response.text == ('"retry REDACTED"' if body == WIDE_ERROR else "")
-
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:
