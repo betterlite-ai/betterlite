@@ -245,7 +245,7 @@ fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, Comp
         .collect())
 }
 
-// text_completion() hands these five to the chat call, whose OpenAI config supports and forwards all of them, plus the extra_body the guided params ride in
+// text_completion() hands these to the chat call, whose OpenAI config forwards all of them, plus the extra_body the guided params ride in
 fn passthrough_params(
     request: &CompletionRequest,
 ) -> Result<IndexMap<String, Value>, CompletionFailure> {
@@ -257,15 +257,19 @@ fn passthrough_params(
         )
     })?;
     let mut passthrough = IndexMap::new();
-    for name in [
+    let typed = [
         "functions",
         "function_call",
         "logit_bias",
         "logprobs",
         "top_logprobs",
         "extra_body",
-    ] {
-        if let Some(value) = params.get(name).filter(|value| !value.is_null()) {
+    ]
+    .map(|name| (name, params.get(name)));
+    // the text endpoint's list leaves these out, and add_provider_specific_params_to_optional_params still sends them
+    let untyped = ["best_of", "echo"].map(|name| (name, request.passthrough.get(name)));
+    for (name, found) in typed.into_iter().chain(untyped) {
+        if let Some(value) = found.filter(|value| !value.is_null()) {
             passthrough.insert(String::from(name), value.clone());
         }
     }

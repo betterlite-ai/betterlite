@@ -326,6 +326,18 @@ fn the_guided_params_reach_the_chat_call_in_extra_body() {
 }
 
 #[test]
+fn best_of_and_echo_reach_the_chat_call() {
+    let request = completion(r#"{"model":"m","prompt":"hi","best_of":2,"echo":false}"#);
+    let chat = chat_request(&request).expect("chat");
+    assert_eq!(chat.passthrough.get("best_of"), Some(&Value::from(2_i64)));
+    assert_eq!(chat.passthrough.get("echo"), Some(&Value::Bool(false)));
+    let nulls = completion(r#"{"model":"m","prompt":"hi","best_of":null,"echo":null}"#);
+    let plain = chat_request(&nulls).expect("chat");
+    assert!(!plain.passthrough.contains_key("best_of"));
+    assert!(!plain.passthrough.contains_key("echo"));
+}
+
+#[test]
 fn a_parameter_the_text_config_does_not_support_is_a_400() {
     let request = chat(
         r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":4}"#,
