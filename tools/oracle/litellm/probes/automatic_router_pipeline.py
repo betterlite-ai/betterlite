@@ -3,8 +3,8 @@ import json
 import logging
 import sys
 from functools import partial
-from types import SimpleNamespace
-from typing import TypedDict
+from types import ModuleType
+from typing import Final, TypedDict, final
 from unittest.mock import patch
 
 from litellm.proxy._types import ReconcileOutcome
@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException
 from typing_extensions import override
 
 from probes.llm_classifier import Reply, ScriptedProvider
-from probes.protocol import Operation, Strict
+from probes.protocol import Clock, Operation, Strict
 
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
 
@@ -92,31 +92,40 @@ class AutomaticRouterPipeline(Operation):
         )
 
 
-async def reload_completed(router: Router, delay_ms: int) -> bool:
-    release = asyncio.Event()
-    logger = logging.getLogger("LiteLLM")
+PROXY: Final = "litellm.proxy.proxy_server"
 
-    async def reconcile(*, prisma_client: logging.Logger, proxy_logging_obj: logging.Logger) -> ReconcileOutcome:
+
+@final
+class DelayedSync(ModuleType):
+    def __init__(self, router: Router) -> None:
+        super().__init__(PROXY)
+        self.release = asyncio.Event()
+        self.MODEL_RECONCILE_LOCK = asyncio.Lock()
+        self.llm_router = router
+        self.proxy_config = self
+        self.verbose_proxy_logger = logging.getLogger("LiteLLM")
+        self.prisma_client = self.verbose_proxy_logger
+        self.proxy_logging_obj = self.verbose_proxy_logger
+
+    async def _add_deployment_locked(
+        self, *, prisma_client: logging.Logger, proxy_logging_obj: logging.Logger
+    ) -> ReconcileOutcome:
         del prisma_client, proxy_logging_obj
-        await release.wait()
+        await self.release.wait()
         return ReconcileOutcome(still_desired=None, live_after=frozenset())
 
-    proxy = SimpleNamespace(
-        MODEL_RECONCILE_LOCK=asyncio.Lock(),
-        llm_router=router,
-        proxy_config=SimpleNamespace(_add_deployment_locked=reconcile),
-        prisma_client=logger,
-        proxy_logging_obj=logger,
-        verbose_proxy_logger=logger,
-    )
+
+async def reload_completed(router: Router, delay_ms: int) -> bool:
+    proxy = DelayedSync(router)
     loop = asyncio.get_running_loop()
-    now = 0.0
-    with patch.object(loop, "time", lambda: now), patch.dict(sys.modules, {"litellm.proxy.proxy_server": proxy}):
+    advanced = Clock(unix_millis=0, monotonic_millis=round(loop.time() * 1000) + delay_ms)
+    with patch.dict(sys.modules, {PROXY: proxy}):
         pending = asyncio.create_task(clear_cache())
         await asyncio.sleep(0)
-        now += delay_ms / 1000
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        release.set()
-        result = await pending
-        return result.live_after is not None
+        with patch.object(loop, "time", advanced.monotonic):
+            # Run expired timers and their wakeups before letting the reconcile finish.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            proxy.release.set()
+            result = await pending
+            return result.live_after is not None
