@@ -31,6 +31,7 @@ const TOKEN: &str = "/v1/mcp/server/oauth/docs/token";
 const REGISTER: &str = "/v1/mcp/server/oauth/docs/register";
 const FORM: &str = "application/x-www-form-urlencoded";
 const CLI: &str = "/.well-known/litellm-cli-auth";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const DRAFT: &str = r#"{
     "server_id":"docs","server_name":"docs","transport":"http",
     "url":"https://docs.example.test/mcp","auth_type":"oauth2",
@@ -161,6 +162,7 @@ struct Denial {
 
 #[derive(Deserialize)]
 struct AuthError {
+    message: String,
     #[serde(rename = "type")]
     kind: String,
     code: String,
@@ -184,6 +186,10 @@ async fn provider_header_alone_returns_the_builders_auth_error() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     let denial: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        denial.error.message,
+        "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix."
+    );
     assert_eq!(denial.error.kind, "auth_error");
     assert_eq!(denial.error.code, "401");
     assert_eq!(denial.error.param, "None");
@@ -311,4 +317,208 @@ async fn discovery_honors_only_configured_ingress(#[case] peer: &str, #[case] ex
         contract.grant_types_supported,
         ["authorization_code", "refresh_token"]
     );
+}
+
+async fn configured_browser() -> Router {
+    let mut settings = config();
+    let trust = &mut settings.sections.mcp_redirect_trust;
+    trust.trusted_origins = "app.example.com".to_owned();
+    trust.native_redirect_uris = "myapp://host/oauth/*".to_owned();
+    let network = &mut settings.sections.trusted_network;
+    network.use_x_forwarded_for = true;
+    network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    let state = state_for(&settings);
+    let mcp = McpState::shared(&state);
+    let data = r#"{"docs":{
+        "url":"https://docs.example.test/mcp","transport":"http",
+        "auth_type":"oauth2","client_id":"docs-client",
+        "authorization_url":"https://idp.example.test/authorize",
+        "token_url":"https://idp.example.test/token"
+    }}"#;
+    let servers = serde_json::from_str(data).unwrap();
+    mcp.core
+        .registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    mount_public(Router::new(), &state)
+}
+
+async fn start_authorization(app: &Router, redirect: &str) -> Response {
+    let query = format!("state=original&code_challenge={CHALLENGE}&code_challenge_method=S256");
+    let request = Request::get(format!("/docs/authorize?redirect_uri={redirect}&{query}"))
+        .extension(ConnectInfo("10.2.3.4:80".parse::<SocketAddr>().unwrap()))
+        .header(header::HOST, "gateway.test")
+        .header("x-forwarded-host", "public.test")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn return_from_idp(app: &Router, redirect: Response, peer: &str) -> Response {
+    let target = location(&redirect);
+    let (_, relay) = target
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .unwrap();
+    let cookie = redirect.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (pair, _) = cookie.split_once(';').unwrap();
+    let request = Request::get(format!("/callback?state={relay}&code=issued"))
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .header(header::HOST, "gateway.test")
+        .header("x-forwarded-host", "public.test")
+        .header("x-forwarded-proto", "https")
+        .header(header::COOKIE, pair)
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+#[rstest]
+#[case::https("https://app.example.com/cb")]
+#[case::native("myapp://host/oauth/callback")]
+#[case::same_origin("https://public.test/cb")]
+#[tokio::test]
+async fn callback_uses_the_same_trust_and_sealed_state_as_authorize(#[case] redirect: &str) {
+    let app = configured_browser().await;
+    let start = start_authorization(&app, redirect).await;
+    assert_eq!(start.status(), StatusCode::TEMPORARY_REDIRECT);
+    let target = location(&start);
+    assert_eq!(target.host_str(), Some("idp.example.test"));
+    assert!(
+        target
+            .query_pairs()
+            .any(|(name, value)| name == "redirect_uri" && value == "https://public.test/callback")
+    );
+    let reply = return_from_idp(&app, start, "10.2.3.4:80").await;
+    assert_eq!(reply.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&reply).as_str(),
+        format!("{redirect}?code=issued&state=original")
+    );
+}
+
+#[derive(Deserialize)]
+struct BadRedirect {
+    detail: RedirectError,
+}
+
+#[derive(Deserialize)]
+struct RedirectError {
+    error: String,
+    error_description: String,
+    redirect_uri: String,
+    hint: String,
+}
+
+#[tokio::test]
+async fn callback_rechecks_the_current_peer_before_returning_a_code() {
+    let app = configured_browser().await;
+    let redirect = "https://public.test/cb";
+    let start = start_authorization(&app, redirect).await;
+    assert_eq!(start.status(), StatusCode::TEMPORARY_REDIRECT);
+    let reply = return_from_idp(&app, start, "192.0.2.3:80").await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    assert!(!reply.headers().contains_key(header::LOCATION));
+    let bytes = to_bytes(reply.into_body(), 8192).await.unwrap();
+    let rejection: BadRedirect = serde_json::from_slice(&bytes).unwrap();
+    let detail = rejection.detail;
+    assert_eq!(detail.error, "invalid_request");
+    assert_eq!(detail.redirect_uri, redirect);
+    assert!(detail.error_description.contains("scheme:"));
+    assert!(detail.error_description.contains("host/port:"));
+    assert!(!detail.error_description.contains("gateway.test"));
+    assert!(!detail.hint.is_empty());
+}
+
+async fn register_client(app: &Router) -> Client {
+    let registration = Request::post("/register")
+        .header(header::HOST, "gateway.test")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"redirect_uris":["https://app.example.com/cb"]}"#,
+        ))
+        .unwrap();
+    let registered = app.clone().oneshot(registration).await.unwrap();
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    let bytes = to_bytes(registered.into_body(), 8192).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn start_connect(app: &Router) -> (String, String) {
+    let client = register_client(app).await;
+    let mut endpoint = Url::parse("http://gateway.test/authorize/mcp-session").unwrap();
+    endpoint.query_pairs_mut().extend_pairs([
+        ("client_id", client.client_id.as_str()),
+        ("redirect_uri", "https://app.example.com/cb"),
+        ("state", "original"),
+        ("response_type", "code"),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+    ]);
+    let session = login();
+    let request = Request::get(endpoint.as_str())
+        .header(header::HOST, "gateway.test")
+        .header(header::COOKIE, &session)
+        .body(Body::empty())
+        .unwrap();
+    let reply = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+    let target = location(&reply);
+    assert_eq!(target.path(), "/ui/connect");
+    let (_, handle) = target
+        .query_pairs()
+        .find(|(key, _)| key == "connect_flow")
+        .unwrap();
+    let cookie = reply.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (pair, _) = cookie.split_once(';').unwrap();
+    (
+        handle.into_owned(),
+        format!("{}; {pair}", session.to_str().unwrap()),
+    )
+}
+
+#[derive(Deserialize)]
+struct Connect {
+    state: String,
+    client_origin: String,
+}
+
+#[tokio::test]
+async fn cookie_only_connect_flow_can_be_read_and_completed_once() {
+    let state = state_for(&config());
+    let app = mount_public(Router::new(), &state);
+    let (handle, cookies) = start_connect(&app).await;
+    let read = Request::get(format!("/authorize/flow?flow={handle}"))
+        .header(header::HOST, "gateway.test")
+        .header(header::COOKIE, cookies.as_str())
+        .body(Body::empty())
+        .unwrap();
+    let status = app.clone().oneshot(read).await.unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    let bytes = to_bytes(status.into_body(), 4096).await.unwrap();
+    let flow: Connect = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(flow.state, "unscoped");
+    assert_eq!(flow.client_origin, "https://app.example.com");
+    let finish = || {
+        Request::post("/authorize/complete")
+            .header(header::HOST, "gateway.test")
+            .header(header::COOKIE, cookies.as_str())
+            .header(header::CONTENT_TYPE, FORM)
+            .body(Body::from(format!("flow={handle}&decision=approve")))
+            .unwrap()
+    };
+    let grant = app.clone().oneshot(finish()).await.unwrap();
+    assert_eq!(grant.status(), StatusCode::SEE_OTHER);
+    let callback = location(&grant);
+    assert_eq!(callback.host_str(), Some("app.example.com"));
+    assert!(
+        callback
+            .query_pairs()
+            .any(|(key, value)| key == "code" && !value.is_empty())
+    );
+    let replay = app.oneshot(finish()).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    assert!(!replay.headers().contains_key(header::LOCATION));
 }
