@@ -45,7 +45,6 @@ pub(super) fn dispatch_case(case: &DispatchCase) -> HelperResult {
         registry: Some(&registry),
         entra: &NoEntra,
     };
-    // the handler drives its reply transforms on its own runtime, and the environment reads finish without waiting
     let Some(dispatched) = dispatch(tag(case.platform), &context, &handler).now_or_never() else {
         return Err(failure("the dispatch did not finish at once"));
     };

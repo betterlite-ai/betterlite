@@ -94,7 +94,6 @@ where
     }
 }
 
-// The server's tracker keeps the decryption through shutdown, as a token file or an OIDC provider is read without holding a worker.
 async fn decrypted_row(
     row: ProxyModelTable,
     request: Decryption,

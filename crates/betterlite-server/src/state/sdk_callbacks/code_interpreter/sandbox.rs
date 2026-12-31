@@ -272,7 +272,6 @@ impl ToolRegistry {
     }
 }
 
-// the registered tools with their secrets read, which the sync tool lookup answers from
 pub struct ResolvedTools {
     tools: BTreeMap<String, SandboxTool>,
 }

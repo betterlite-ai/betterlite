@@ -90,7 +90,6 @@ impl CodeInterpreterCallback {
             .map_err(|error| agentic_error(error.to_string()))?;
         let tools = self.tools.resolved().await;
 
-        // Capture the evicted entry under the logger lock and delete its container after unlocking.
         let cleanup = self.registry.defer_delete();
         let mut logger = self.logger.lock().await;
         let (provider, cache) = Self::sandbox(&cleanup, &mut logger, &tools);

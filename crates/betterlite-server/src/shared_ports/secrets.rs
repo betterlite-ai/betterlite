@@ -54,7 +54,6 @@ impl OidcClock for SystemOidcClock {
     }
 }
 
-// _get_oidc_http_handler's client: an async GET with B4411's 600 s read and 5 s connect
 pub struct OidcHttpClient {
     pub environment: BTreeMap<String, String>,
 }

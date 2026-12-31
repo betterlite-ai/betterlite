@@ -145,7 +145,6 @@ async fn stage_reload(
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
     let written = apply_db_rows(&mut state, staged, stored, &mut shared);
-    // The queue serializes changes to settings, but bootstrap can await a manager or OIDC provider.
     let mut secrets = RawSecretManager {
         lookup: state.secrets.lookup.with_tokens(TokenScope::Shared),
         settings: state.secrets.settings.clone(),
