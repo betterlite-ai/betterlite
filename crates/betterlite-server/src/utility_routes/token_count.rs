@@ -1,22 +1,32 @@
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::loader::parse_deployment;
 use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_models::decisions::Json as ModelJson;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::params::litellm_params;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::model_catalog_lookup::alias::{AliasTarget, from_config};
-use betterlite_router::simple_shuffle::{Candidate, pick};
-use rand::rngs::StdRng;
-use serde::Deserialize;
+use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize};
 
 use super::TokenCountRequest;
 use super::TokenCountResponse;
 use super::UtilityRouteError;
 use super::error_response;
+use super::internal;
 use super::local_count::count_local;
 use super::provider_counter::provider_token_counter;
 use super::token_counter as route_token_counter;
+use crate::proxy_router::handle::chat_params;
 use crate::state::ServerState;
+use crate::state::request_setup::snapshot;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
 
@@ -26,13 +36,16 @@ pub(super) async fn token_counter(
     request: &TokenCountRequest,
     call_endpoint: bool,
 ) -> Result<TokenCountResponse, UtilityRouteError> {
-    let picked = pick_deployment(state, &request.model);
+    let picked = select(state, &request.model)
+        .await
+        .inspect_err(selection_error)
+        .ok();
     let mut model_to_use = picked
         .as_ref()
         .and_then(|held| held.litellm_model_name.clone())
         .unwrap_or_else(|| request.model.clone());
     if call_endpoint
-        && let Some(deployment) = &picked
+        && let Some(deployment) = picked
         && let Some(answer) = provider_answer(state, deployment, request, &mut model_to_use).await?
     {
         return Ok(answer);
@@ -60,11 +73,13 @@ pub(super) async fn token_counter(
 // _try_provider_token_count: the provider answers only when it says it counts, and an error result falls through
 async fn provider_answer(
     state: &ServerState,
-    picked: &Picked<'_>,
+    mut picked: Picked,
     request: &TokenCountRequest,
     model_to_use: &mut String,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let choice = provider_token_counter(state, picked.deployment, picked.index);
+    let slot = picked.provider_slot(state);
+    let deployment = picked.provider_params(state)?;
+    let choice = provider_token_counter(state, &deployment, slot);
     if let Some(model) = choice.model {
         *model_to_use = model;
     }
@@ -74,7 +89,7 @@ async fn provider_answer(
     if !counter.should_use(choice.provider.as_deref()) {
         return Ok(None);
     }
-    let pending = counter.count(state, picked.deployment, model_to_use.as_str(), request);
+    let pending = counter.count(state, &deployment, model_to_use.as_str(), request);
     let Some(answer) = Box::pin(pending).await? else {
         return Ok(None);
     };
@@ -99,58 +114,75 @@ async fn provider_answer(
     Ok(None)
 }
 
-pub(super) struct Picked<'config> {
-    pub deployment: &'config ModelDeployment,
-    // the position in model_list, which provider_resolution.deployments is indexed by
-    pub index: usize,
-    // LiteLLM's litellm_model_name after the prefix cut, or None when the router answers no deployment
-    pub litellm_model_name: Option<String>,
+#[derive(Serialize)]
+struct Picked {
+    model_name: String,
+    litellm_params: JsonObject,
+    model_info: JsonObject,
+    #[serde(skip)]
+    litellm_model_name: Option<String>,
 }
 
-// llm_router.async_get_available_deployment: one deployment for the group, aliases resolved one step
-pub(super) fn pick_deployment<'state>(
-    state: &'state ServerState,
-    model: &str,
-) -> Option<Picked<'state>> {
-    let group = resolve_group(&state.config, model);
-    let candidates: Vec<(usize, &ModelDeployment)> = state
-        .config
-        .model_list
-        .iter()
-        .enumerate()
-        .filter(|(_index, deployment)| deployment.model_name == group)
-        .collect();
-    if candidates.is_empty() {
-        tracing::info!(model, "no deployment matched the model group");
-        return None;
-    }
-    let weights: Vec<Candidate> = candidates
-        .iter()
-        .map(|(_index, deployment)| Candidate {
-            weight: deployment.litellm_params.weight.unwrap_or_default(),
-            rpm: deployment.litellm_params.rpm.unwrap_or_default(),
-            tpm: deployment.litellm_params.tpm.unwrap_or_default(),
-        })
-        .collect();
-    let rng = &state.executor.random;
-    let mut random: MutexGuard<'_, StdRng> = rng.lock().unwrap_or_else(PoisonError::into_inner);
-    let position = match pick(&weights, &mut *random) {
-        Ok(position) => position,
-        Err(error) => {
-            tracing::warn!(model, error = %error, "no deployment could be picked");
-            return None;
-        }
-    };
-    drop(random);
-    let (index, deployment) = *candidates.get(position)?;
-    let params = &deployment.litellm_params;
-    let full = params.model.as_deref().unwrap_or_default();
+fn selection_error(error: &RouterError) {
+    tracing::error!(
+        %error,
+        "litellm.proxy.proxy_server.token_counter(): Exception occured while getting deployment"
+    );
+}
+
+async fn select(state: &ServerState, model: &str) -> Result<Picked, RouterError> {
+    let calls = state.shared.router_calls.get().ok_or("no router")?;
+    let request = RequestMap::new();
+    let selection = Selection(model, &ModelJson::Null, None, &request, None, None);
+    let row = calls.completion.parts.routing.select(&selection).await?;
+    let full = text(&row.litellm_params, "model").unwrap_or_default();
     let cut = full.split_once('/').map_or(full, |(_provider, rest)| rest);
-    Some(Picked {
-        deployment,
-        index,
-        litellm_model_name: (!cut.is_empty()).then(|| cut.to_owned()),
+    let litellm_model_name = (!cut.is_empty()).then(|| cut.to_owned());
+    Ok(Picked {
+        model_name: row.model_name,
+        litellm_params: row.litellm_params,
+        model_info: row.model_info,
+        litellm_model_name,
     })
+}
+
+impl Picked {
+    fn provider_params(
+        &mut self,
+        state: &ServerState,
+    ) -> Result<ModelDeployment, UtilityRouteError> {
+        if let Some(name) = text(&self.litellm_params, "litellm_credential_name")
+            && let Some(item) = state.shared.credentials.find_credential(name)
+        {
+            for (key, value) in snapshot(&[item]).values(name) {
+                self.litellm_params.entry(key).or_insert(value);
+            }
+        }
+        let source =
+            SecretString::from(serde_json::to_string(self).map_err(|error| internal(&error))?);
+        parse_deployment(source.expose_secret(), &state.shared.environment)
+            .map_err(|error| internal(&error))
+    }
+
+    // Only the original file row may provide the legacy adapter's custom provider and Vertex pins.
+    // A row added or replaced at runtime has no such slot and uses its own connection parameters.
+    fn provider_slot(&self, state: &ServerState) -> usize {
+        let slots = &state.executor.deployments;
+        let id = text(&self.model_info, "id");
+        for (index, row) in slots.iter().enumerate() {
+            if Some(row.model_id.as_str()) != id || row.model_group != self.model_name {
+                continue;
+            }
+            if let Some(raw) = chat_params(&state.config, index)
+                && let Ok(params) = litellm_params(&raw)
+                && generate_model_id(&self.model_name, &params)
+                    == generate_model_id(&self.model_name, &self.litellm_params)
+            {
+                return index;
+            }
+        }
+        slots.len()
+    }
 }
 
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
