@@ -591,8 +591,11 @@ const RESPONSE_ITEM: &str = "/openai/v1/%72esponses/resp-1";
 fn item_routes() -> Router {
     let answered = get(answered_over_http).delete(answered_over_http);
     Router::new()
-        .route("/openai/v1/responses/{response_id}", answered.clone())
-        .route("/openai/v1/responses/{response_id}/input_items", answered)
+        .route("/openai/v1/responses/{response_id}", answered)
+        .route(
+            "/openai/v1/responses/{response_id}/input_items",
+            get(answered_over_http),
+        )
         .route("/openai/v1/realtime", get(answered_over_http))
 }
 
