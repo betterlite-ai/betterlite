@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_error::error::class_message;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::openai::sdk_body;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
-    ClassResponse, FailureView, TuningFailure, failure_view,
+    ClassResponse, FailureView, TuningFailure, class_for, failure_view,
 };
 use betterlite_reporting::bug_report::notice::strip_bug_report_notice;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -35,8 +35,17 @@ impl From<GenericError> for Raised {
             | FailureCause::Messages { class, .. }
             | FailureCause::Hop { class, .. } = &failure.cause
         {
+            let name = if let ErrorClass::Api(details) = class
+                && matches!(
+                    details.context.provider.as_deref(),
+                    Some("openai" | "azure")
+                ) {
+                class_for(details.status)
+            } else {
+                class_name(class)
+            };
             return Self {
-                class: class_name(class),
+                class: name,
                 message: class_message(class),
                 status: class_status(class),
                 param: sdk_body(class).and_then(|body| body.param),

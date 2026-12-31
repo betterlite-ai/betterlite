@@ -1,11 +1,9 @@
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_error::openai::body::OpenaiErrorBody;
-use betterlite_error::openai::{OpenaiExceptionInput, map_openai_sdk_status};
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
-    ClassResponse, FailureView, TuningFailure, failure_view,
+    FailureView, TuningFailure, failure_view,
 };
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -42,51 +40,25 @@ impl ServiceFailure {
         let (Some(status), Some(response)) = (raised.status, raised.response) else {
             return GenericError::from(plain_error(&raised.message));
         };
-        let class = provider_class(provider, status, raised.class, raised.message, &response);
-        GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
-    }
-}
-
-fn provider_class(
-    provider: &str,
-    status: u16,
-    name: &str,
-    message: String,
-    response: &ClassResponse,
-) -> ErrorClass {
-    let fields = response.sdk_fields();
-    let kind = fields.and_then(|data| text_of(data, "type"));
-    let param = fields.and_then(|data| text_of(data, "param"));
-    let code = fields.and_then(|data| text_of(data, "code"));
-    if name == "APIError" {
-        // Vertex's HTTPStatusError has a status but no OpenAI retry family.
+        let fields = response.sdk_fields();
         let context = ErrorContext {
-            message,
+            message: raised.message,
+            model: response.model.clone(),
             provider: Some(provider.to_owned()),
-            model: None,
             max_retries: None,
             num_retries: None,
-            body_type: kind,
-            body_param: param,
-            body_code: code,
+            body_type: fields.and_then(|data| text_of(data, "type")),
+            body_param: fields.and_then(|data| text_of(data, "param")),
+            body_code: fields.and_then(|data| text_of(data, "code")),
         };
-        return ErrorClass::Api(Box::new(ApiDetails { status, context }));
+        // Raw SDK and HTTP errors bypass LiteLLM's retry families. Unsupported providers raise its own BadRequestError.
+        let class = if response.content.is_some() {
+            ErrorClass::Api(Box::new(ApiDetails { status, context }))
+        } else {
+            ErrorClass::BadRequest(Box::new(ResponseDetails::from(context)))
+        };
+        GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
     }
-    map_openai_sdk_status(&OpenaiExceptionInput {
-        model: response.model.clone().unwrap_or_default(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: message,
-        status_code: Some(status),
-        status_code_is_synthesized: false,
-        message: None,
-        body: Some(OpenaiErrorBody {
-            kind,
-            param,
-            code,
-            message: None,
-            error: None,
-        }),
-    })
 }
 
 // the route's builders refuse the merged arguments with the validation text pydantic would raise

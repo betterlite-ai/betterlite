@@ -43,6 +43,7 @@ const SERVER_ERROR: &str =
     r#"{"error":{"message":"upstream broke","type":"server_error","param":null,"code":null}}"#;
 const NOT_FOUND: &str = r#"{"error":{"message":"job ftjob-1 not found","type":"invalid_request_error","param":null,"code":null}}"#;
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const CREATE: &str = "POST /v1/fine_tuning/jobs HTTP/1.1";
 const FILE_ID: &str =
     "litellm_proxy:application/octet-stream;unified_id,4c1d2e;target_model_names,ft-group";
 const JOB_ID: &str = "litellm_proxy:fine_tuning.job;unified_id,ftjob-1;target_model_names,ft-group";
@@ -99,12 +100,8 @@ fn pair(body: &str) -> (Arc<ServerState>, Serving, Serving) {
 
 fn assert_key(request: &Request, key: &str) {
     let expected = format!("authorization: Bearer {key}");
-    assert!(
-        request
-            .head
-            .lines()
-            .any(|line| line.eq_ignore_ascii_case(&expected))
-    );
+    let mut lines = request.head.lines();
+    assert!(lines.any(|line| line.eq_ignore_ascii_case(&expected)));
 }
 
 fn hidden_text<'map>(hidden: &'map JsonMap, key: &str) -> Option<&'map str> {
@@ -141,7 +138,7 @@ async fn router_create_with_a_unified_file_reaches_a_deployment_with_its_key() {
     let api_base = format!("http://{}/v1", first.address);
     let request = first.finish().unwrap();
     assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
-    assert_eq!(request.line, "POST /v1/fine_tuning/jobs HTTP/1.1");
+    assert_eq!(request.line, CREATE);
     assert_key(&request, "sk-a");
     let sent = data(&request.body);
     assert_eq!(hidden_text(&sent, "training_file"), Some(UNIFIED_FILE));
@@ -181,7 +178,7 @@ async fn router_create_retries_a_500_on_the_other_deployment() {
     );
     let failed = first.finish().unwrap();
     let retried = second.finish().unwrap();
-    assert_eq!(failed.line, "POST /v1/fine_tuning/jobs HTTP/1.1");
+    assert_eq!(failed.line, CREATE);
     assert_eq!(retried.line, failed.line);
     assert_eq!(data(&retried.body), data(&failed.body));
     assert_key(&failed, "sk-a");
@@ -207,7 +204,7 @@ async fn router_create_prefers_the_caller_key_and_the_deployment_provider() {
     };
     let request = first.finish().unwrap();
     assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
-    assert_eq!(request.line, "POST /v1/fine_tuning/jobs HTTP/1.1");
+    assert_eq!(request.line, CREATE);
     assert_key(&request, "sk-caller");
     let sent = data(&request.body);
     assert_eq!(sent.get("integrations"), fields.get("integrations"));
@@ -228,7 +225,8 @@ async fn router_create_stamps_the_injected_call_id() {
         redactor: Arc::clone(&state.redactor),
         ids: Arc::new(FixedCallId),
     };
-    let Ok(Some(job)) = tuning.create(&create_data(), FILE_ID).await else {
+    let body = format!(r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}"}}"#);
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
         panic!("the routed create failed");
     };
     assert_eq!(
@@ -254,7 +252,7 @@ async fn router_create_keeps_a_supplied_call_id() {
     let body = format!(
         r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}","litellm_call_id":"given-id"}}"#
     );
-    let Ok(Some(job)) = tuning.create(&data(&body), FILE_ID).await else {
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
         panic!("the routed create failed");
     };
     assert_eq!(
@@ -380,8 +378,11 @@ async fn router_retrieve_and_cancel_with_a_unified_job_id_reach_the_job() {
 async fn router_cancel_keeps_the_provider_conflict_status() {
     let body = r#"{"error":{"message":"job already cancelled"}}"#;
     let upstream = serve(reply("409 Conflict", &JSON_HEADERS, body), Duration::ZERO).unwrap();
-    let state = installed(&group_config(upstream.address, upstream.address));
-    let tuning = executor(&state).unwrap();
+    let tuning = executor(&installed(&group_config(
+        upstream.address,
+        upstream.address,
+    )))
+    .unwrap();
     let fields = data(r#"{"model":"ft-group","fine_tuning_job_id":"ftjob-1","num_retries":0}"#);
     let Err(CancelError::Raised {
         status, message, ..
@@ -404,8 +405,11 @@ async fn router_provider_404_keeps_its_status_through_the_port() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = installed(&group_config(upstream.address, upstream.address));
-    let tuning = executor(&state).unwrap();
+    let tuning = executor(&installed(&group_config(
+        upstream.address,
+        upstream.address,
+    )))
+    .unwrap();
     let fields = data(r#"{"model":"ft-group","fine_tuning_job_id":"ftjob-1","num_retries":0}"#);
     let Err(error) = tuning.retrieve(&fields, "ftjob-1").await else {
         panic!("the provider 404 answered a job");
@@ -464,7 +468,8 @@ async fn router_with_an_empty_model_list_answers_the_no_deployment_error() {
     )) else {
         panic!("a config with an empty model_list got no router executor");
     };
-    let Err(error) = tuning.create(&create_data(), FILE_ID).await else {
+    let fields = data(r#"{"model":"ft-group","training_file":"file-train"}"#);
+    let Err(error) = tuning.create(&fields, "file-train").await else {
         panic!("a create on an empty router answered a job");
     };
     let (_class, message, _status) = failure(error);
@@ -472,16 +477,20 @@ async fn router_with_an_empty_model_list_answers_the_no_deployment_error() {
     assert!(message.contains("ft-group"), "{message}");
 }
 
-#[test]
-fn router_non_json_outcomes_name_the_call_type() {
-    let name = "acreate_fine_tuning_job";
-    let result = split_outcome(name, &GenericOutcome::Bytes(Vec::new()));
+#[rstest]
+#[case::bytes(&GenericOutcome::Bytes(Vec::new()), "acreate_fine_tuning_job")]
+#[case::hidden(&GenericOutcome::Json(serde_json::from_str(r#"{"_hidden_params":7}"#).unwrap()), "the response fields are invalid")]
+fn router_invalid_outcomes_raise_conversion_errors(
+    #[case] outcome: &GenericOutcome,
+    #[case] reason: &str,
+) {
+    let result = split_outcome("acreate_fine_tuning_job", outcome);
     let Err(error) = result else {
-        panic!("a byte response is not a tuning job");
+        panic!("the port accepted an invalid response");
     };
     let (class, message, status) = failure(TuningError::from(error));
     assert_eq!(class, "Exception");
-    assert!(message.contains(name), "{message}");
+    assert!(message.contains(reason), "{message}");
     assert_eq!(status, None);
 }
 
@@ -502,17 +511,6 @@ async fn list_failure(state: &Arc<ServerState>, args: &str) -> GenericError {
         panic!("the list executor answered an unexpected page");
     };
     error
-}
-
-#[rstest]
-#[case::cursor(r#"{"after":42}"#, "after")]
-#[case::limit(r#"{"limit":"7"}"#, "limit")]
-#[case::fraction(r#"{"limit":0.5}"#, "limit")]
-#[tokio::test]
-async fn router_list_names_invalid_paging_keywords(#[case] args: &str, #[case] field: &str) {
-    let state = installed("model_list: []\n");
-    let error = list_failure(&state, args).await;
-    assert!(error.to_string().contains(field), "{error}");
 }
 
 #[tokio::test]
@@ -541,14 +539,18 @@ async fn router_list_preserves_provider_headers_for_retry() {
     );
 }
 
+#[rstest]
+#[case::bad_request("400 Bad Request", 400, "BadRequestError")]
+#[case::unprocessable("422 Unprocessable Entity", 422, "UnprocessableEntityError")]
 #[tokio::test]
-async fn router_422_does_not_take_bad_request_retries() {
-    let body = r#"{"error":{"message":"invalid dataset"}}"#;
-    let first = serve(
-        reply("422 Unprocessable Entity", &JSON_HEADERS, body),
-        Duration::ZERO,
-    )
-    .unwrap();
+async fn router_sdk_rejections_skip_bad_request_retries(
+    #[case] line: &str,
+    #[case] expected: u16,
+    #[case] name: &str,
+) {
+    let param = if expected == 400 { r#""None""# } else { "null" };
+    let body = format!(r#"{{"error":{{"message":"invalid dataset","param":{param}}}}}"#);
+    let first = serve(reply(line, &JSON_HEADERS, &body), Duration::ZERO).unwrap();
     let second = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
     let config = format!(
         "{}  retry_policy:\n    BadRequestErrorRetries: 1\n",
@@ -559,13 +561,10 @@ async fn router_422_does_not_take_bad_request_retries() {
         panic!("a rejected dataset must not be retried");
     };
     let (class, message, status) = failure(error);
-    assert_eq!(class, "UnprocessableEntityError");
-    assert_eq!(status, Some(422));
+    assert_eq!(class, name);
+    assert_eq!(status, Some(expected));
     assert!(message.contains("invalid dataset"), "{message}");
-    assert_eq!(
-        first.finish().unwrap().line,
-        "POST /v1/fine_tuning/jobs HTTP/1.1"
-    );
+    assert_eq!(first.finish().unwrap().line, CREATE);
     assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
 }
 
@@ -585,33 +584,42 @@ async fn router_rejection_keeps_the_training_file_param(#[case] status: &str, #[
     assert_eq!(answer.param.as_deref(), Some("training_file"));
     assert_eq!(answer.code, code);
     assert!(answer.message.contains("bad file"));
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /v1/fine_tuning/jobs HTTP/1.1"
-    );
+    assert_eq!(upstream.finish().unwrap().line, CREATE);
 }
 
 #[rstest]
-#[case::redirect(300)]
-#[case::bad_request(400)]
-#[case::unavailable(503)]
-fn router_vertex_http_errors_have_no_sdk_retry_family(#[case] status: u16) {
+#[case::redirect(300, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
+#[case::bad_request(400, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
+#[case::unavailable(503, ResponseOrigin::Vertex, "vertex_ai", "APIError")]
+#[case::sdk(400, ResponseOrigin::Sdk, "openai", "BadRequestError")]
+#[case::azure(422, ResponseOrigin::Sdk, "azure", "UnprocessableEntityError")]
+fn router_provider_errors_have_no_retry_family(
+    #[case] status: u16,
+    #[case] origin: ResponseOrigin,
+    #[case] provider: &str,
+    #[case] name: &str,
+) {
     let dispatch = FineTuningDispatchError::Provider {
-        origin: ResponseOrigin::Vertex,
+        origin,
+        content: Box::default(),
         status,
-        body: serde_json::from_str(r#"{"error":{"message":"rejected"}}"#).unwrap(),
+        body: serde_json::from_str(r#"{"param":"ignored","error":{"message":"rejected"}}"#)
+            .unwrap(),
         headers: BTreeMap::new(),
     };
     let tuning = TuningFailure::Create(FineTuningCreateError::Dispatch(dispatch));
-    let error = ServiceFailure::Tuning(tuning).generic("vertex_ai");
+    let error = ServiceFailure::Tuning(tuning).generic(provider);
     assert_eq!(RetryFamily::from(&error.class()), RetryFamily::None);
     let (class, message, code) = failure(TuningError::from(Raised::from(error)));
-    assert_eq!(class, "APIError");
+    assert_eq!(class, name);
     assert_eq!(code, Some(status));
     assert!(message.contains("rejected"));
 }
 
 #[rstest]
+#[case::cursor(r#"{"after":42}"#, "after")]
+#[case::limit(r#"{"limit":"7"}"#, "limit")]
+#[case::fraction(r#"{"limit":0.5}"#, "limit")]
 #[case::timeout(r#"{"custom_llm_provider":"openai","timeout":"invalid"}"#, "timeout")]
 #[case::url(
     r#"{"custom_llm_provider":"openai","api_base":"bad-url","api_key":"sk-a"}"#,
@@ -627,39 +635,6 @@ async fn router_local_errors_have_no_provider_response(#[case] args: &str, #[cas
     assert!(message.contains(reason), "{message}");
 }
 
-#[rstest]
-#[case::absent(r#"{"error":{"message":"bad job","param":"None"}}"#)]
-#[case::null(r#"{"error":{"message":"bad job","param":null}}"#)]
-fn router_missing_param_keeps_the_raised_class(#[case] body: &str) {
-    let dispatch = FineTuningDispatchError::Provider {
-        origin: ResponseOrigin::Sdk,
-        status: 400,
-        body: serde_json::from_str(body).unwrap(),
-        headers: BTreeMap::new(),
-    };
-    let tuning = TuningFailure::Create(FineTuningCreateError::Dispatch(dispatch));
-    let raised = Raised::from(ServiceFailure::Tuning(tuning).generic("openai"));
-    let (class, message, code) = failure(TuningError::from(raised));
-    assert_eq!(class, "BadRequestError");
-    assert_eq!(message, "bad job");
-    assert_eq!(code, Some(400));
-}
-
-#[test]
-fn router_malformed_hidden_params_raise_a_conversion_error() {
-    let outcome = GenericOutcome::Json(serde_json::from_str(r#"{"_hidden_params":7}"#).unwrap());
-    let Err(error) = split_outcome("aretrieve_fine_tuning_job", &outcome) else {
-        panic!("a numeric hidden map must fail");
-    };
-    let (class, message, status) = failure(TuningError::from(error));
-    assert_eq!(class, "Exception");
-    assert!(
-        message.starts_with("the response fields are invalid"),
-        "{message}"
-    );
-    assert_eq!(status, None);
-}
-
 #[test]
 fn router_job_decode_error_keeps_the_json_message() {
     let invalid = serde_json::from_str::<JsonMap>("false").unwrap_err();
@@ -669,4 +644,13 @@ fn router_job_decode_error_keeps_the_json_message() {
     assert_eq!(class, "Exception");
     assert_eq!(message, expected);
     assert_eq!(status, None);
+}
+
+#[test]
+fn router_unsupported_provider_keeps_the_litellm_retry_family() {
+    let source = FineTuningCreateError::Unsupported {
+        provider: "bedrock".to_owned(),
+    };
+    let error = ServiceFailure::Tuning(TuningFailure::Create(source)).generic("bedrock");
+    assert_eq!(RetryFamily::from(&error.class()), RetryFamily::BadRequest);
 }
