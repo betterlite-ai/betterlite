@@ -850,6 +850,7 @@ async fn disconnect_after_file_write_still_updates_live_config_and_registry() {
     drop(request);
     drop(reader);
     let tracker = &state.shared.http.tracker;
+    state.shared.shutdown.start_shutdown();
     tracker.close();
     timeout(limit, tracker.wait()).await.unwrap();
     let live = state.shared.config_sync.live_config.lock().await.snapshot();
@@ -883,6 +884,7 @@ async fn disconnect_while_waiting_for_the_file_cancels_the_mcp_save() {
     assert!(timeout(Duration::from_millis(100), request).await.is_err());
     holder.release().await;
     let tracker = &state.shared.http.tracker;
+    state.shared.shutdown.start_shutdown();
     tracker.close();
     timeout(Duration::from_secs(10), tracker.wait())
         .await

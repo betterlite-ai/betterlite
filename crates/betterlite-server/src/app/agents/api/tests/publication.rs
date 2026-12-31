@@ -440,6 +440,7 @@ async fn disconnect_during_persistence_finishes_the_append_and_cache_eviction() 
     blocker.commit().await.unwrap();
     drop(client);
     let tracker = &state.shared.http.tracker;
+    state.shared.shutdown.start_shutdown();
     tracker.close();
     timeout(LIMIT, tracker.wait()).await.unwrap();
     assert_eq!(persisted(&pool).await, names(&["old", "agent-1"]));
