@@ -11,6 +11,7 @@ use super::hooks::A2aLogging;
 use super::lookup::A2aAccess;
 use super::runtime::a2a_runtime;
 use super::send::A2aSend;
+use super::setup::SetupDeadline;
 use super::stream::A2aUpstream;
 use crate::app::agents::a2a_backend_auth::databricks::DatabricksAppAuth;
 use crate::app::agents::a2a_backend_auth::entra::EntraHopAuth;
@@ -51,7 +52,9 @@ pub(crate) fn route_state(
         access: Arc::new(A2aAccess {
             access: Arc::clone(&services.access),
         }),
-        pre_call: pre_call_step(state),
+        pre_call: Arc::new(SetupDeadline {
+            step: pre_call_step(state),
+        }),
         send: Arc::new(A2aSend {
             runtime: Arc::clone(&runtime),
         }),

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::{Future, ready};
+use std::future::{Future, pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,8 +38,9 @@ use betterlite_proxy::agent_endpoints::a2a_stream::ports::{StreamOpen, UpstreamA
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_mcp::agent_endpoints::a2a_routes;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::A2aRouteState;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{
-    AgentFinder as _, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
+    AgentFinder, AgentGate as _, AgentSend, FailureHook as _, PortFailure, SendRequest,
     SuccessHook as _,
 };
 use chrono::{DateTime, Utc};
@@ -63,7 +64,7 @@ use super::reservation::StreamBudget;
 use super::reservation::hold_for_stream;
 use super::runtime::a2a_runtime;
 use super::send::{A2aSend, EntryError, port_failure};
-use super::state::route_state;
+use super::state::{ServerA2a, route_state};
 use super::stream::{A2aUpstream, raised, stream_call};
 use super::{routes, routes_with_budget};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
@@ -359,6 +360,15 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     built.send = Arc::new(AnsweringAgent {
         delay: Duration::from_secs(seconds),
     });
+    let application = mounted_state(&state, built);
+    let response = application.oneshot(send_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let answer: AgentJson = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["result"]["kind"], "message");
+}
+
+fn mounted_state(state: &Arc<ServerState>, built: A2aRouteState<ServerA2a>) -> Router {
     let settlements = Arc::new(Settlements::default());
     let budget = StreamBudget {
         settlement: Arc::<Settlements>::clone(&settlements),
@@ -368,12 +378,44 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     let streams = (Arc::new(budget), Arc::clone(&built.generator.hooks));
     let mounted =
         a2a_routes::routes(built).route_layer(from_fn_with_state(streams, hold_for_stream));
-    let application = with_key_auth(mounted, &state);
-    let response = application.oneshot(send_request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let answer: AgentJson = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer["result"]["kind"], "message");
+    with_key_auth(mounted, state)
+}
+
+struct StalledAgents;
+
+#[async_trait]
+impl AgentFinder for StalledAgents {
+    async fn agent(&self, _agent_id: &str) -> Option<AgentResponse> {
+        pending().await
+    }
+}
+
+#[rstest]
+#[case::agent_lookup(false)]
+#[case::stream_hook_preparation(true)]
+#[tokio::test(start_paused = true)]
+async fn a_stalled_setup_answers_408_at_the_intake_deadline(#[case] priced: bool) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER_KEY));
+    config.sections.stream_usage_cost.enabled = priced;
+    let state = state_for(&config);
+    state.shared.agents.registry.register_agent(agent(AGENT));
+    let mut built = route_state(&state).unwrap();
+    if !priced {
+        built.agents = Arc::new(StalledAgents);
+    }
+    let environment = &state.shared.live_secrets.environment;
+    let _held = if priced {
+        Some(environment.lock().await)
+    } else {
+        None
+    };
+    let application = mounted_state(&state, built);
+    let response = timeout(Duration::from_secs(91), application.oneshot(send_request()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
 #[tokio::test]

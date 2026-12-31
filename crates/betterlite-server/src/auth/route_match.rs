@@ -117,7 +117,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         if !route_matches_pattern(&RouteValue::Text(&route), path.as_str()) {
             return RouteMatchError::Unrecognized.into_response();
         }
-        // The A2A route layer ends the intake deadline once the upload is read, so agent calls keep their own timeouts.
+        // The A2A pre-call step ends the intake deadline after setup, so agent calls keep their own timeouts.
         return Box::pin(admit_pass_through(Intake::Accepted, request, next, &route)).await;
     }
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {

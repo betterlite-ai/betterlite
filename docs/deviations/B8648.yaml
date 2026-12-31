@@ -6,8 +6,8 @@ deviations:
   - what: The watsonx Orchestrate bearer tokens the A2A routes mint live in one bounded cache of 1024 entries built at mount, where LiteLLM's module dict grows without limit.
     why: Each distinct credential set adds an entry that LiteLLM never evicts, so a long running proxy leaks memory; B4807 already moved the dict into a bounded cache and this task picks its size.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/a2a_protocol/providers/watsonx_orchestrate/handler.py#L29
-  - what: A2A requests have a 90-second deadline through authentication and the upload. It ends when the A2A route has read the buffered body, so the agent call keeps its own timeout (DEFAULT_A2A_AGENT_TIMEOUT for message/send, 60 seconds for a forwarded task request).
-    why: A partial upload could otherwise keep the key check pending indefinitely. The A2A routes reuse the pass-through intake deadline, which stops before the handler calls anything slow.
+  - what: A2A requests have a 90-second deadline through authentication, the upload, stream hook preparation, the agent lookup and the pre-call step, answered with 408. It ends when the pre-call step succeeds, so the agent call keeps its own timeout (DEFAULT_A2A_AGENT_TIMEOUT for message/send, 60 seconds for a forwarded task request).
+    why: A partial upload or a stalled lookup could otherwise keep an authenticated request waiting indefinitely. The A2A routes reuse the pass-through intake deadline and end it before provider I/O.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L566-L655
   - what: The A2A generator stops with a stream error if appending a chunk would exceed 8 MiB of accumulated callback text.
     why: A long subscription can deliver unlimited small content events. The SDK's retained-byte limit bounds the history that callbacks or streaming cost injection require.
@@ -22,6 +22,6 @@ deviations:
     why: B8589 passes the request data to the hook and only the separate logging state to enqueue_deferred. The handler would need to pass the metadata edits through as well.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L865-L890
   - what: When a completion bridge provider raises during message/stream, post_call_failure_hook gets an error that carries the exception's message, not the exception object.
-    why: B4789's StreamError carries only A2A SDK call errors, so the bridge failure crosses into the shared generator as an A2A error with its text; the server logs the typed error where it converts it.
+    why: B4789's StreamError carries only A2A SDK call errors, so the bridge failure crosses into the shared generator as an A2A error with its text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L486-L530
 kept_bugs: []

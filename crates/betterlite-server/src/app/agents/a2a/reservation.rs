@@ -25,7 +25,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::app::inference::shared_stream_ports::release::ProxyReservationRelease;
-use crate::app::pass_through::IntakeDone;
 use crate::app::pass_through::routes::deps::HeldReservation;
 use crate::budget_services::BudgetReleaser;
 use crate::shared_stream::ports::ReservationRelease as _;
@@ -61,6 +60,8 @@ pub(super) async fn hold_for_stream(
         .get::<AuthContext>()
         .and_then(|auth| auth.principal.source_key.0.clone());
     let (received, bytes) = intake(request).await;
+    // before the handler, so the setup deadline covers it and a generator never waits on it
+    hooks.prepare().await;
     let response = next.run(received).await;
     if response
         .headers()
@@ -75,7 +76,6 @@ pub(super) async fn hold_for_stream(
     if prebuilt_answer(&bytes, key.clone()) {
         return response;
     }
-    hooks.prepare().await;
     hand_over(response, slot.as_ref(), key, budget)
 }
 
@@ -103,14 +103,10 @@ fn hand_over(
     response.map(|body| pending.attach(body))
 }
 
-// Key auth buffered the upload, so this read ends route_match's intake deadline and the agent call runs without it
+// Key auth buffered the upload; the handler reads it again and the layer keeps a copy to classify the answer
 async fn intake(request: Request) -> (Request, Bytes) {
-    let (mut parts, body) = request.into_parts();
-    let read = to_bytes(body, MAX_BODY_BYTES).await;
-    if let Some(IntakeDone(done)) = parts.extensions.remove::<IntakeDone>() {
-        done.notify_one();
-    }
-    match read {
+    let (parts, body) = request.into_parts();
+    match to_bytes(body, MAX_BODY_BYTES).await {
         Ok(bytes) => (Request::from_parts(parts, Body::from(bytes.clone())), bytes),
         // the handler answers the read failure itself
         Err(error) => {
