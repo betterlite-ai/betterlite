@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routes::team_activity::routed::activity_repository;
 use axum::extract::{Extension, RawQuery};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -13,7 +14,6 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
@@ -29,7 +29,6 @@ use betterlite_server_spend::daily_activity::pages::read::{
     DailyActivityPageRequest, EntityMetadataResolver, PageCallbacks, get_daily_activity,
 };
 use betterlite_server_spend::daily_activity::pages::record::DailySpendRecord;
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Serialize;
 
@@ -74,7 +73,6 @@ async fn user_activity(
         }
     };
     let pages = SpendPages {
-        history: Arc::new(SpendLogHistory::default()),
         stores: routed_stores(&state),
     };
     Box::pin(wrapped(&auth, &query, &pages)).await
@@ -133,7 +131,6 @@ fn finish(result: Result<DailySpendPage, UserActivityError>) -> Response {
 }
 
 struct SpendPages {
-    history: Arc<SpendLogHistory>,
     stores: Option<RoutedStores>,
 }
 
@@ -146,13 +143,12 @@ impl UserActivityPages for SpendPages {
         request: &UserActivityPageRequest,
         users: UserMetadataResolver,
     ) -> impl Future<Output = Result<Self::Page, PageFailure>> + Send {
-        let history = Arc::clone(&self.history);
         let stores = self
             .stores
             .clone()
             .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(database.clone())));
         async move {
-            let repository = daily_activity_repository(stores, database.clone(), history);
+            let repository = activity_repository(&stores);
             let resolve = move |records: &[DailySpendRecord]| {
                 users.clone().resolve(
                     records

@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
+use crate::routes::team_activity::routed::activity_repository;
 use async_trait::async_trait;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_management::tag_reads::ports::{TagDailyActivity, TagDailyActivityRequest};
 use betterlite_server_management::tag_reads::scope::TagApiKeyFilter;
@@ -12,7 +10,6 @@ use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
     DailyActivityPageRequest, PageCallbacks, get_daily_activity,
 };
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 
 // get_tag_daily_activity passes entity_id_field="tag" for litellm_dailytagspend.
@@ -29,11 +26,7 @@ impl TagDailyActivity for DatabaseTagDailyActivity {
         &self,
         request: TagDailyActivityRequest,
     ) -> Result<DailySpendPage, DailyActivityFailure> {
-        let repository = daily_activity_repository(
-            self.stores.clone(),
-            self.stores.read_target().clone(),
-            Arc::new(SpendLogHistory::default()),
-        );
+        let repository = activity_repository(&self.stores);
         let page_request = daily_page_request(&request);
         get_daily_activity(&repository, &page_request)
             .await

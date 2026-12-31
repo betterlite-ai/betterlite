@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -11,6 +11,7 @@ use axum::{Extension, Router};
 use betterlite_analytics::canonical_date::InvalidDateRange;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
+use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use betterlite_server_management::team_activity::scope::{ApiKeyFilter, TeamDailyActivityScope};
 use betterlite_server_management::team_request_contracts::spend::TeamUserSpendResponse;
@@ -24,9 +25,10 @@ use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use crate::routes::{customer_read, organization_activity, tag_reads, user_activity};
 use crate::state::ServerState;
 
+use super::routed::activity_repository;
 use super::{
     DailyActivityQuery, SpendByUserParams, TeamActivityState, caller_auth, daily_page,
-    daily_page_request, pages_error, scope_ids, team_daily_activity, team_spend_by_user,
+    daily_page_request, pages_error, routes, scope_ids, team_daily_activity, team_spend_by_user,
 };
 
 const SIDE_SPEND: &str = r#"
@@ -290,9 +292,18 @@ async fn daily_activity_routes_serve_the_reader_during_a_writer_outage(
            VALUES ('row', 'entity', '2026-08-01', 'SIDE-key', 'gpt-4o', 1, 1, NOW())"#,
         metadata.relation, metadata.entity_field
     )).await;
+    pair.stores.writer.pool.as_ref().unwrap().close();
+    assert_replica_page(activity_response(&pair, entity, mount).await).await;
+    pair.close().await;
+}
+
+async fn activity_response(
+    pair: &ReplicaPair,
+    entity: &str,
+    mount: fn(&Arc<ServerState>) -> Router,
+) -> Response {
     let server = state_over(&empty_config(), Some(pair.stores.clone()));
     let app = mount(&server);
-    pair.stores.writer.pool.as_ref().unwrap().close();
     let request = Request::get(format!(
         "/{entity}/daily/activity?start_date=2026-08-01&end_date=2026-08-01"
     ))
@@ -300,8 +311,7 @@ async fn daily_activity_routes_serve_the_reader_during_a_writer_outage(
     .extension(server)
     .body(Body::empty())
     .unwrap();
-    assert_replica_page(app.oneshot(request).await.unwrap()).await;
-    pair.close().await;
+    app.oneshot(request).await.unwrap()
 }
 
 async fn assert_replica_page(response: Response) {
@@ -311,6 +321,92 @@ async fn assert_replica_page(response: Response) {
     assert_eq!(page.metadata.total_api_requests, 1);
     let day = page.results.first().unwrap();
     assert!(day.breakdown.api_keys.contains_key("replica-key"));
+}
+
+async fn seed_recovery(pair: &ReplicaPair, table: DailyActivityTable) {
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email) VALUES ('owner', 'SIDE@example.org')"#,
+    )
+    .await;
+    let metadata = table.metadata();
+    pair.stores.reader.session().await.unwrap().batch_execute(&format!(
+        r#"INSERT INTO "{}" (id, "{}", date, api_key, model, api_requests, successful_requests, updated_at)
+           VALUES ('page', 'entity', '2026-08-01', repeat('a', 64), 'gpt-4o', 1, 1, NOW())"#,
+        metadata.relation, metadata.entity_field
+    )).await.unwrap();
+    pair.stores.writer.session().await.unwrap().batch_execute(
+        r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, api_key, "startTime", "endTime", metadata)
+           VALUES ('log', 'completion', repeat('a', 64), '2026-08-01', '2026-08-01', '{"user_api_key_alias":"writer-alias"}');
+           INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, updated_at)
+           VALUES ('history', 'owner', '2026-07-01', repeat('a', 64), '', NOW())"#,
+    ).await.unwrap();
+}
+
+#[rstest]
+#[case::team("team", DailyActivityTable::Team, routes)]
+#[case::customer("customer", DailyActivityTable::Customer, customer_read::routes)]
+#[case::organization(
+    "organization",
+    DailyActivityTable::Organization,
+    organization_activity::routes
+)]
+#[case::tag("tag", DailyActivityTable::Tag, tag_reads::routes)]
+#[case::user("user", DailyActivityTable::User, user_activity::routes)]
+#[tokio::test]
+async fn replica_page_recovers_alias_and_owner_on_writer(
+    #[case] entity: &str,
+    #[case] table: DailyActivityTable,
+    #[case] mount: fn(&Arc<ServerState>) -> Router,
+) {
+    let pair = ReplicaPair::open().await;
+    seed_recovery(&pair, table).await;
+    let response = activity_response(&pair, entity, mount).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let page: DailySpendPage = serde_json::from_slice(&bytes).unwrap();
+    let keys = &page.results.first().unwrap().breakdown.api_keys;
+    let metadata = &keys.get(&"a".repeat(64)).unwrap().metadata;
+    assert_eq!(metadata.key_alias.as_deref(), Some("writer-alias"));
+    assert_eq!(metadata.user_id.as_deref(), Some("owner"));
+    assert_eq!(metadata.user_email.as_deref(), Some("replica@example.org"));
+    assert_eq!(metadata.key_exists, Some(false));
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn token_and_session_recovery_follow_live_reader_health() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email) VALUES ('member', 'SIDE@example.org');
+           INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, metadata)
+           VALUES ('token', 'SIDE-alias', '{"tags":["active"]}');
+           INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, updated_at)
+           VALUES ('active', 'wrong', '2026-07-01', 'token', '', NOW()),
+                  ('cli', 'wrong', '2026-07-01', 'cli-session-member', '', NOW())"#,
+    )
+    .await;
+    let repository = activity_repository(&pair.stores);
+    let digest = hash_token("token");
+    let session = "cli-session-member";
+    let keys = BTreeSet::from(["token".to_owned(), session.to_owned(), digest.clone()]);
+    let replica = repository.key_metadata(&keys, None).await.unwrap();
+    assert_eq!(replica["token"].tags, ["active"]);
+    assert!(replica["token"].key_exists);
+    assert!(replica["token"].user_id.is_none());
+    assert_eq!(replica[&digest].key_alias.as_deref(), Some("replica-alias"));
+    assert_eq!(replica[session].user_id.as_deref(), Some("member"));
+    assert_eq!(
+        replica[session].user_email.as_deref(),
+        Some("replica@example.org")
+    );
+    pair.degrade();
+    let writer = repository.key_metadata(&keys, None).await.unwrap();
+    assert_eq!(writer[&digest].key_alias.as_deref(), Some("writer-alias"));
+    assert_eq!(
+        writer[session].user_email.as_deref(),
+        Some("writer@example.org")
+    );
+    pair.close().await;
 }
 
 async fn spend_row(state: &Arc<TeamActivityState>) -> (String, Option<String>) {

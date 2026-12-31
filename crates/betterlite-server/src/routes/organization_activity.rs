@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routes::team_activity::routed::{SpendRepository, activity_repository};
 use axum::Json;
 use axum::Router;
 use axum::extract::Extension;
@@ -12,9 +13,7 @@ use axum::response::IntoResponse as _;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_analytics::daily_metrics::DailySpendPage;
-use betterlite_db::daily_activity_repository::DailyActivityRepository;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
@@ -31,10 +30,7 @@ use betterlite_server_spend::daily_activity::pages::metadata::EntityMetadata;
 use betterlite_server_spend::daily_activity::pages::read::DailyActivityPageRequest;
 use betterlite_server_spend::daily_activity::pages::read::PageCallbacks;
 use betterlite_server_spend::daily_activity::pages::read::get_daily_activity;
-use betterlite_server_spend::daily_activity::recovery::reads::ProxyDailyActivityReads;
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 
 use crate::auth::auth_identity::AuthContext;
@@ -51,9 +47,6 @@ const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
 
 mod query;
 mod tests;
-
-type SpendRepository =
-    DailyActivityRepository<RoutedStores, ProxyDailyActivityReads, fn() -> DateTime<Utc>>;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -96,11 +89,7 @@ async fn respond(
     let scope_store = PostgresActivityStore {
         client: stores.client(),
     };
-    let repository = daily_activity_repository(
-        stores.clone(),
-        stores.read_target().clone(),
-        Arc::new(SpendLogHistory::default()),
-    );
+    let repository = activity_repository(stores);
     let activity = SpendDailyActivity {
         repository: &repository,
     };

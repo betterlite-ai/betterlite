@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use self::routed::activity_repository;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Query, State};
@@ -11,7 +12,6 @@ use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_server_management::team_activity::date_range::{
     SpendByUserQuery, validate_spend_by_user,
 };
@@ -24,7 +24,6 @@ use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
     DailyActivityPageRequest, PageCallbacks, get_daily_activity,
 };
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Deserialize;
 
@@ -135,11 +134,7 @@ async fn daily_page(
         },
     )
     .await?;
-    let repository = daily_activity_repository(
-        stores.clone(),
-        stores.read_target().clone(),
-        Arc::new(SpendLogHistory::default()),
-    );
+    let repository = activity_repository(stores);
     let request = daily_page_request(&scope, query);
     get_daily_activity(&repository, &request)
         .await
@@ -240,4 +235,5 @@ fn pages_error(error: PagesError) -> TeamActivityError {
     }
 }
 
+pub(super) mod routed;
 mod tests;
