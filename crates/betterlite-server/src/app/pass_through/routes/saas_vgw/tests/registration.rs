@@ -282,6 +282,8 @@ async fn head_is_refused_with_the_listed_methods(#[case] path: &str, #[case] all
 #[case::eu_assemblyai("DELETE", "/eu.assemblyai/v2/transcript")]
 #[case::tinyfish_get("GET", "/tinyfish/v1/automation/run")]
 #[case::tinyfish_post("POST", "/tinyfish/v1/automation/run")]
+#[case::fal_root("POST", "/fal_ai/")]
+#[case::tinyfish_root("GET", "/tinyfish/")]
 #[tokio::test]
 async fn each_path_needs_a_key(#[case] method: &str, #[case] path: &str) {
     let reply = call(app(&plain()), request(method, path)).await;
@@ -667,4 +669,8 @@ async fn a_sibling_prefix_stays_unmatched(#[case] path: &str) {
     let reply = call(app(&plain()), keyed("GET", path)).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(detail(&reply), "Not Found");
+    // no route matches, so the 404 comes before any key check
+    let anonymous = call(app(&plain()), request("GET", path)).await;
+    assert_eq!(anonymous.status, StatusCode::NOT_FOUND);
+    assert_eq!(detail(&anonymous), "Not Found");
 }
