@@ -188,7 +188,6 @@ pub(super) struct List {
     kwargs: PublicKwargs,
 }
 
-// Retrieve, content and delete bind exactly the same keywords.
 #[derive(Deserialize)]
 pub(super) struct Item {
     pub(super) file_id: String,

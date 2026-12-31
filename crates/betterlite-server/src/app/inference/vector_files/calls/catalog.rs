@@ -48,7 +48,6 @@ impl Resolution {
     }
 }
 
-// Scope the entire file route, from its authorized catalog lookup through dispatch.
 pub async fn with_resolution<Work>(state: &Arc<ServerState>, id: &str, work: Work) -> Work::Output
 where
     Work: Future,

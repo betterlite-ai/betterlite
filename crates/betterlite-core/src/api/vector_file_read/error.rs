@@ -60,7 +60,6 @@ pub fn failure(error: &VectorFileReadError, redactor: &Redactor) -> SdkFailure {
     }
 }
 
-// Keep the class available to the router before projecting it into the SDK response.
 #[must_use]
 pub fn exception_class(error: &VectorFileReadError, redactor: &Redactor) -> (ErrorClass, String) {
     let (provider, status, class, message) = raised(error);

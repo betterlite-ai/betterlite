@@ -59,7 +59,6 @@ pub fn failure(error: &FileCallError, provider: &str, redactor: &Redactor) -> Bo
     })
 }
 
-// Keep the class available to the router before projecting it into the SDK response.
 #[must_use]
 pub fn exception_class(
     error: &FileCallError,

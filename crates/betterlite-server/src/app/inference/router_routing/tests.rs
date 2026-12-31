@@ -31,7 +31,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items, take_hidden_params};
+use super::{routed, router_routing, stream_items, table_routing, take_hidden_params};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
@@ -672,7 +672,7 @@ async fn vector_file_route_uses_its_call_type(#[case] route: &'static str, #[cas
     );
     let state = installed(&source);
     let calls = Arc::new(router_calls(&state).unwrap());
-    let routing = router_routing(route, Arc::clone(&state.shared.router), calls);
+    let routing = table_routing(route, Arc::clone(&state.shared.router), &calls);
     let data = serde_json::from_str(
         r#"{"model":null,"vector_store_id":"vs_a","file_id":"f","attributes":{}}"#,
     )
@@ -717,10 +717,10 @@ async fn vector_file_fallback_keeps_the_request_log() {
         .replace("gemini/gemini-1.5-flash", "openai/text-embedding-3-large");
     let state = installed(&source);
     let calls = Arc::new(router_calls(&state).unwrap());
-    let routing = router_routing(
+    let routing = table_routing(
         "avector_store_file_create",
         Arc::clone(&state.shared.router),
-        calls,
+        &calls,
     );
     let data =
         serde_json::from_str(r#"{"model":"primary","vector_store_id":"vs_a","file_id":"f"}"#)

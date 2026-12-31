@@ -26,7 +26,7 @@ use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_routing::failure::generic_failure;
-use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::table_routing;
 use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::app::inference::vector_files::calls::{FileRoute, VectorFileCalls};
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
@@ -132,7 +132,7 @@ async fn planned_list(
     handle: &LoggingHandle,
 ) {
     let calls = Arc::new(router_calls(state).unwrap());
-    let routing = router_routing(LIST, Arc::clone(&state.shared.router), calls);
+    let routing = table_routing(LIST, Arc::clone(&state.shared.router), &calls);
     let data = serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
     let input = route_input(LIST, &data, false, None);
     let plan = plan_messages_route(&input, Some(routing.as_ref()));
