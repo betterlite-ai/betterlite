@@ -191,6 +191,7 @@ async fn redacted_embedding_delivery(
         Some(&Value::I64(2))
     );
     assert!(!format!("{:?}", span.attributes).contains("private-"));
+    assert!(attribute(&span, "embedding.vector.0").is_none());
     if vendor == "weave_otel" {
         let output = text_attribute(&span, "output.value");
         assert!(output.contains(r#""data":[]"#));
@@ -219,16 +220,33 @@ async fn null_embedding_model(#[case] call_type: &str) {
     assert!(!output.contains("private-vector"));
 }
 
+#[rstest]
+#[case::weave("weave_otel", Vec::new())]
+#[case::excluded_arize("arize", vec!["response".to_owned()])]
+#[case::excluded_phoenix("arize_phoenix", vec!["response".to_owned()])]
+#[case::excluded_weave("weave_otel", vec!["response".to_owned()])]
 #[tokio::test]
-async fn visible_embedding_delivery() {
+async fn visible_embedding_delivery(#[case] vendor: &str, #[case] excluded: Vec<String>) {
     let rig = Rig::new();
     let call = request("aembedding", Some("provider-model"));
-    let stored = deliver(&rig, "weave_otel", &call, false, &[]).await;
+    let stored = deliver(&rig, vendor, &call, false, &excluded).await;
     assert!(format!("{:?}", stored.response).contains("private-vector"));
     let span = rig.span("litellm_request");
-    assert!(text_attribute(&span, "output.value").contains("private-vector"));
+    if vendor == "weave_otel" {
+        let output = text_attribute(&span, "output.value");
+        assert!(output.contains(r#""embedding":"private-vector""#));
+    } else {
+        assert_eq!(
+            text_attribute(&span, "embedding.vector.0"),
+            "private-vector"
+        );
+    }
     assert_eq!(
         text_attribute(&span, "llm.response.model"),
         "provider-model"
+    );
+    assert_eq!(
+        attribute(&span, "llm.token_count.total"),
+        Some(&Value::I64(7))
     );
 }

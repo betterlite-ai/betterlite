@@ -127,19 +127,21 @@ impl LegacyOtelLogger {
             .transpose()
     }
 
-    fn embedding_response(
+    fn embedding_response<'call>(
         &self,
         payload: &StandardLoggingPayload,
-        delivery: Delivery<'_>,
-    ) -> Option<Embedding> {
+        delivery: Delivery<'call>,
+    ) -> Option<Embedding<'call>> {
         let marker = payload.response.as_ref() == Some(&text_object());
         let supplied = match delivery {
             Delivery::Failure => return None,
             Delivery::SyncSuccess => self.sync_embeddings.take(payload),
-            Delivery::AsyncSuccess(Some(call))
-                if call.message_logging_redacted || marker || payload.response.is_none() =>
-            {
+            Delivery::AsyncSuccess(Some(call)) if call.message_logging_redacted || marker => {
                 Embedding::from_result(&call.response)
+            }
+            // Excluding the standard payload field leaves the separate callback result visible.
+            Delivery::AsyncSuccess(Some(call)) if payload.response.is_none() => {
+                Embedding::visible(&call.response)
             }
             Delivery::AsyncSuccess(_) => None,
         };

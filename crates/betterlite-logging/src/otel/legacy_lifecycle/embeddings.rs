@@ -10,22 +10,30 @@ use super::state::MAX_TRACKED_REQUESTS;
 use crate::callback_logger::hook_call::LoggingHookCall;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_success::payload_state::STANDARD_LOGGING_OBJECT;
-use crate::payload::response::object_or_empty;
+use crate::payload::response::{object_field, object_or_empty};
 use crate::spend_bodies::redaction::text_object;
 use crate::spend_metadata::as_text;
 
 mod tests;
 
-// Keep only the public fields of a redacted EmbeddingResponse, never its vectors or hidden params.
+// Weave serializes the whole response, so only project the public EmbeddingResponse fields.
 #[derive(Serialize)]
-pub(super) struct Embedding {
+pub(super) struct Embedding<'response> {
     model: Option<String>,
     usage: Json,
     object: &'static str,
-    data: [(); 0],
+    data: &'response [Json],
 }
 
-impl Embedding {
+impl<'response> Embedding<'response> {
+    pub(super) fn visible(result: &'response Json) -> Option<Self> {
+        let mut response = Self::from_result(result)?;
+        if let Some(Json::List(data)) = object_field(result, "data") {
+            response.data = data;
+        }
+        Some(response)
+    }
+
     pub(super) fn from_result(result: &Json) -> Option<Self> {
         let Json::Object(fields) = result else {
             return None;
@@ -37,7 +45,7 @@ impl Embedding {
             model: fields.get("model").and_then(as_text).map(str::to_owned),
             usage: fields.get("usage").cloned().unwrap_or(Json::Null),
             object: "list",
-            data: [],
+            data: &[],
         })
     }
 
@@ -57,7 +65,7 @@ impl Embedding {
             model: Some(payload.model.clone()),
             usage: Json::Object(totals),
             object: "list",
-            data: [],
+            data: &[],
         }
     }
 }
@@ -65,7 +73,7 @@ impl Embedding {
 // Sync hooks and delivery run on the same thread, but only the hook receives the typed result.
 #[derive(Default)]
 pub(super) struct SyncEmbeddings {
-    pending: Mutex<IndexMap<(ThreadId, String), Embedding>>,
+    pending: Mutex<IndexMap<(ThreadId, String), Embedding<'static>>>,
 }
 
 impl SyncEmbeddings {
@@ -101,7 +109,7 @@ impl SyncEmbeddings {
         pending.insert(key, embedding);
     }
 
-    pub(super) fn take(&self, payload: &StandardLoggingPayload) -> Option<Embedding> {
+    pub(super) fn take(&self, payload: &StandardLoggingPayload) -> Option<Embedding<'static>> {
         let id = payload.litellm_call_id.as_ref().unwrap_or(&payload.id);
         self.pending
             .lock()

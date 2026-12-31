@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_logging::callback_logger::CallbackLogger as _;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::callback_logger::hook_call::LoggingHookCall;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::LifecycleEvent;
@@ -283,6 +283,42 @@ fn sync_results_follow_their_call() {
         text_attribute(&spans[1], "llm.response.model"),
         "provider-a"
     );
+}
+
+#[rstest::rstest]
+#[case::visible(false)]
+#[case::redacted(true)]
+#[tokio::test]
+async fn excluded_embedding_privacy(#[case] redacted: bool) {
+    let rig = Rig::new();
+    let logger = LegacyOtelLogger::new(
+        Arc::new(rig.in_memory(Some("weave_otel"))),
+        Arc::new(Settings::default()),
+    );
+    let mut request = event("excluded");
+    let payload = Arc::make_mut(&mut request.payload);
+    payload.call_type = "aembedding".to_owned();
+    payload.response = None;
+    let details = SuccessCall {
+        call_details: IndexMap::new(),
+        response: serde_json::from_str(
+            r#"{"model":"provider","object":"list","data":[{"embedding":"vector-one"},{"embedding":"vector-two"}],
+                "usage":{"total_tokens":8},"_hidden_params":{"extra":"hidden-value"}}"#,
+        )
+        .unwrap(),
+        message_logging_redacted: redacted,
+        upstream: None,
+    };
+    logger
+        .async_log_success_call(Arc::new(request), Arc::new(details))
+        .await
+        .unwrap();
+    let span = rig.span("litellm_request");
+    let output = text_attribute(&span, "output.value");
+    assert!(!output.contains("hidden-value"));
+    assert_eq!(output.contains("vector-one"), !redacted);
+    assert_eq!(output.contains("vector-two"), !redacted);
+    assert_eq!(output.contains(r#""data":[]"#), redacted);
 }
 
 #[test]
