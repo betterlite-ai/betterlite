@@ -92,6 +92,7 @@ pub(super) fn host(_base: &str) -> AnthropicMessagesHost {
         catalog: Arc::new(ModelCatalog::default()),
         map: Arc::new(ModelCostMap::parse(b"{}").expect("the cost map parses")),
         source: Arc::new(RawCatalog::new()),
+        packaged: Arc::default(),
         patterns: Arc::new(CandidatePatterns::new().expect("the patterns build")),
         provider_catalog: Catalog::new(),
         environment,

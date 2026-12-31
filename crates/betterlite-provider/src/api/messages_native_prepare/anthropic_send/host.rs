@@ -41,6 +41,7 @@ pub struct AnthropicMessagesHost {
     pub catalog: Arc<ModelCatalog>,
     pub map: Arc<ModelCostMap>,
     pub source: Arc<RawCatalog>,
+    pub packaged: Arc<RawCatalog>,
     pub patterns: Arc<CandidatePatterns>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,

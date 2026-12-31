@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use crate::model_metadata_resolution::names::ModelCostMap;
 use crate::provider_defaults_a::policies::ModelSets;
+use crate::provider_model_sets::ProviderModelSets;
 use crate::source::derived::CatalogDerived;
 
 pub mod derived;
@@ -46,6 +47,15 @@ pub struct CatalogProvenance {
 }
 
 pub type CatalogClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+#[must_use]
+pub fn packaged_cost_map() -> ModelCostMap {
+    let bundled = BundledCatalog::default();
+    (bundled.asset)()
+        .ok()
+        .and_then(|bytes| ModelCostMap::parse(&bytes).ok())
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CatalogSnapshot {
@@ -92,8 +102,14 @@ impl From<Arc<ModelCatalog>> for CatalogSnapshot {
 // Readers take the whole snapshot or the previous one; a replacement never leaves a mixed pair
 #[derive(Debug, Default)]
 pub struct CatalogStore {
-    current: RwLock<Arc<CatalogSnapshot>>,
+    current: RwLock<Published>,
     sets: CatalogDerived<ModelSets>,
+}
+
+#[derive(Debug, Default)]
+struct Published {
+    snapshot: Arc<CatalogSnapshot>,
+    publishers: Arc<ProviderModelSets>,
 }
 
 impl From<Arc<CatalogSnapshot>> for CatalogStore {
@@ -115,10 +131,17 @@ impl CatalogStore {
 
     #[must_use]
     pub fn load(&self) -> Arc<CatalogSnapshot> {
-        match self.current.read() {
-            Ok(guard) => Arc::clone(&guard),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-        }
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&current.snapshot)
+    }
+
+    #[must_use]
+    pub fn load_with_publishers(&self) -> (Arc<CatalogSnapshot>, Arc<ProviderModelSets>) {
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        (
+            Arc::clone(&current.snapshot),
+            Arc::clone(&current.publishers),
+        )
     }
 
     #[must_use]
@@ -135,7 +158,8 @@ impl CatalogStore {
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
         // LiteLLM folds every adopted map, even when another reload precedes the next lookup.
         drop(self.model_sets(&snapshot));
-        *current = snapshot;
+        Arc::make_mut(&mut current.publishers).add_known_models(&snapshot.catalog);
+        current.snapshot = snapshot;
     }
 }
 

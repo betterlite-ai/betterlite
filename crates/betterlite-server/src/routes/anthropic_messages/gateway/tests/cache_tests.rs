@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::anthropic_catalog_lookup::model_capability;
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
-use betterlite_provider::anthropic_dispatch::gateway::runtime::raw_catalog;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
@@ -240,7 +240,7 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let before = hosts.current();
     let snapshot = runtime.model_cost.load();
-    let raw = raw_catalog(&runtime.raw, &snapshot);
+    let raw = runtime.catalogs.current(&snapshot);
     assert!(Arc::ptr_eq(&before.anthropic.source, &raw));
     assert!(Arc::ptr_eq(&before.cache.raw, &raw));
     assert!(Arc::ptr_eq(&before.anthropic.map, &snapshot.cost_map));
@@ -252,6 +252,20 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
         &after.anthropic.patterns
     ));
     assert!(!Arc::ptr_eq(&before.cache.raw, &after.cache.raw));
+    assert!(Arc::ptr_eq(
+        &before.anthropic.packaged,
+        &after.anthropic.packaged
+    ));
+    assert_eq!(
+        model_capability(
+            &after.anthropic.patterns,
+            &after.anthropic.source,
+            &after.anthropic.packaged,
+            "claude-opus-4-7",
+            "supports_sampling_params",
+        ),
+        Some(false)
+    );
     assert!(cache_control_marks(&before.cache).contains("cache_control"));
     assert!(!cache_control_marks(&after.cache).contains("cache_control"));
 }

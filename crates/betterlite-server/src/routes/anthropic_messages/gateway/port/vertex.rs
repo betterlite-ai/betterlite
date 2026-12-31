@@ -94,7 +94,7 @@ async fn body(
     let catalogs = CatalogSources {
         patterns: &host.anthropic.patterns,
         runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
+        packaged: &host.anthropic.packaged,
     };
     let mut parent_environment =
         super::super::host::capabilities(&host.anthropic, &mut parent_keys, &resolution);

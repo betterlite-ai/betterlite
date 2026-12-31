@@ -11,13 +11,13 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use rstest::rstest;
 use secrecy::ExposeSecret;
 
 use super::{
-    AnthropicBases, environment, legacy_defaults, option_defaults, raw_catalog, request_flags,
+    AnthropicBases, CapabilityCatalogs, environment, legacy_defaults, option_defaults,
+    request_flags,
 };
 use crate::anthropic_dispatch::native::tests::support::wire::Answer;
 use crate::anthropic_dispatch::tests::gateway::support::{
@@ -180,7 +180,7 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
         provenance: CatalogProvenance::default(),
     });
     runtime.model_cost.store(Arc::clone(&snapshot));
-    let raw = raw_catalog(&runtime.raw, &snapshot);
+    let raw = runtime.catalogs.current(&snapshot);
     assert_eq!(
         exact_capability(&raw, "claude-other", "supports_sampling_params").unwrap(),
         Some(true)
@@ -198,7 +198,7 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
 
 #[test]
 fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
-    let derived = CatalogDerived::default();
+    let catalogs = CapabilityCatalogs::from(&ModelCostMap::default());
     let raw =
         ModelCostMap::parse(br#"{"old":{"supports_sampling_params":false},"malformed":null}"#)
             .unwrap();
@@ -207,11 +207,11 @@ fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
         catalog: Arc::default(),
         provenance: CatalogProvenance::default(),
     }));
-    let first = raw_catalog(&derived, &store.load());
-    assert!(Arc::ptr_eq(&first, &raw_catalog(&derived, &store.load())));
+    let first = catalogs.current(&store.load());
+    assert!(Arc::ptr_eq(&first, &catalogs.current(&store.load())));
     assert!(exact_capability(&first, "malformed", "supports_sampling_params").is_err());
     store.store(Arc::default());
-    let current = raw_catalog(&derived, &store.load());
+    let current = catalogs.current(&store.load());
     assert!(current.is_empty());
     assert_eq!(
         exact_capability(&first, "old", "supports_sampling_params").unwrap(),

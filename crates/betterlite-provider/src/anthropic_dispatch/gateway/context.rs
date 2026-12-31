@@ -1,6 +1,6 @@
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
+use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -8,13 +8,15 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
+use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, packaged_cost_map};
+use serde::de::IgnoredAny;
 use std::sync::Arc;
 
-use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, raw_catalog};
+use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, CapabilityCatalogs};
 
 pub(super) struct Catalogs<'call> {
     pub(super) runtime: &'call AnthropicRuntime,
@@ -23,7 +25,7 @@ pub(super) struct Catalogs<'call> {
 }
 
 pub(super) fn catalogs(runtime: &AnthropicRuntime, snapshot: Arc<CatalogSnapshot>) -> Catalogs<'_> {
-    let source = raw_catalog(&runtime.raw, &snapshot);
+    let source = runtime.catalogs.current(&snapshot);
     Catalogs {
         runtime,
         snapshot,
@@ -36,7 +38,7 @@ impl Catalogs<'_> {
         CatalogSources {
             patterns: &self.runtime.patterns,
             runtime: &self.source,
-            packaged: &self.source,
+            packaged: &self.runtime.catalogs.packaged,
         }
     }
 
@@ -83,5 +85,59 @@ impl Catalogs<'_> {
                 mantle_region_split: split_region_prefix,
             },
         }
+    }
+}
+
+impl From<&ModelCostMap> for CapabilityCatalogs {
+    fn from(map: &ModelCostMap) -> Self {
+        let packaged = map
+            .entries
+            .iter()
+            .map(|(model, raw)| {
+                let record =
+                    serde_json::from_str(raw.get()).unwrap_or(CatalogRecord::Malformed(IgnoredAny));
+                (model.clone(), record)
+            })
+            .collect();
+        Self {
+            raw: CatalogDerived::default(),
+            packaged: Arc::new(packaged),
+        }
+    }
+}
+
+impl Default for CapabilityCatalogs {
+    fn default() -> Self {
+        Self::from(&packaged_cost_map())
+    }
+}
+
+impl CapabilityCatalogs {
+    #[must_use]
+    pub fn current(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<RawCatalog> {
+        self.raw.get(snapshot, |loaded, _previous| {
+            let entries = &loaded.cost_map.entries;
+            // The catalog has already resolved conflicting aliases in favor of literal entries.
+            let aliases = loaded
+                .catalog
+                .lookup
+                .iter()
+                .filter_map(|(name, canonical)| {
+                    if name == canonical.as_ref() {
+                        return None;
+                    }
+                    entries.get(canonical.as_ref()).map(|raw| (name, raw))
+                });
+            entries
+                .iter()
+                .chain(aliases)
+                .map(|(model, raw)| {
+                    // A malformed candidate stops the lookup before a less specific name can match.
+                    let record = serde_json::from_str(raw.get())
+                        .unwrap_or(CatalogRecord::Malformed(IgnoredAny));
+                    (model.clone(), record)
+                })
+                .collect()
+        })
     }
 }

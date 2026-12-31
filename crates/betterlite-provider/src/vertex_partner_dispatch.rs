@@ -5,11 +5,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_context::anthropic_catalog_lookup::{RawCatalog, candidates::CandidatePatterns};
+use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
-use betterlite_models::source::{CatalogSnapshot, derived::CatalogDerived};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::{ChatMessage, response::ChatResponse};
 use betterlite_openai::codestral_records::reply::CodestralReply;
 use betterlite_openai::openai_base_config::Object;
@@ -24,6 +24,7 @@ use self::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use self::selection::{
     bearer_headers, select, stream_flag, strip_version, vertex_url, write_flags,
 };
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
 mod claude;
@@ -154,7 +155,7 @@ pub enum VertexPartnerResult {
 
 pub struct ProductionHandlers {
     pub patterns: CandidatePatterns,
-    pub raw: CatalogDerived<RawCatalog>,
+    pub catalogs: Arc<CapabilityCatalogs>,
     pub credentials: CredentialCache,
 }
 

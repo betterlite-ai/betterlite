@@ -59,7 +59,7 @@ impl MessagesCore {
         let credentials = CredentialSettings::resolve_environment(&environment)?;
         let bytes = (BundledCatalog::default().asset)()?;
         let map = ModelCostMap::parse(&bytes)?;
-        let source = serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?;
+        let source = Arc::new(serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?);
         let catalog = ModelCatalog::parse(&bytes, UnknownFields::Reject).unwrap_or_default();
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
@@ -70,7 +70,8 @@ impl MessagesCore {
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
                 catalog: Arc::new(catalog),
                 map: Arc::new(map),
-                source: Arc::new(source),
+                packaged: Arc::clone(&source),
+                source,
                 patterns: Arc::new(patterns),
                 provider_catalog: Catalog::new(),
                 environment,
@@ -118,7 +119,7 @@ impl MessagesCore {
         let catalogs = CatalogSources {
             patterns: &self.host.patterns,
             runtime: &self.host.source,
-            packaged: &self.host.source,
+            packaged: &self.host.packaged,
         };
         let seams = MessagesNativeCallSeams {
             selector: self,

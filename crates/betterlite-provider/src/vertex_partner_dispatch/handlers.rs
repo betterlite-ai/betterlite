@@ -4,6 +4,7 @@ use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerResult,
     claude, count, gemma, logging,
 };
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::compatible_chat_call::send::CompatibleChatOutcome;
 use crate::model_garden_call::ModelGardenCall;
 use crate::model_garden_call::completion as garden_completion;
@@ -12,21 +13,24 @@ use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
-use betterlite_models::source::derived::CatalogDerived;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::partner_openai::gpt_oss::GptOssConfig;
 use betterlite_vertex::partner_openai::llama::Llama3Config;
 use betterlite_vertex::token_cache::CredentialCache;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 impl ProductionHandlers {
-    pub fn new(credentials: CredentialCache) -> Result<Self, CatalogLookupError> {
+    pub fn new(
+        credentials: CredentialCache,
+        catalogs: Arc<CapabilityCatalogs>,
+    ) -> Result<Self, CatalogLookupError> {
         let patterns = CandidatePatterns::new()?;
         Ok(Self {
             patterns,
-            raw: CatalogDerived::default(),
+            catalogs,
             credentials,
         })
     }

@@ -11,7 +11,6 @@ use betterlite_config::sections::prompt_cache_accounting::Settings as CacheSetti
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEmbeddingSettings;
 use betterlite_config::types::Config;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -38,7 +37,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
-use betterlite_provider::anthropic_dispatch::gateway::runtime::raw_catalog;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -54,7 +53,7 @@ pub(crate) type Clock = Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
 
 pub(super) struct GatewayHosts {
     model_cost: Arc<CatalogStore>,
-    raw: Arc<CatalogDerived<RawCatalog>>,
+    catalogs: Arc<CapabilityCatalogs>,
     current: CatalogDerived<GatewayHost>,
     patterns: Arc<CandidatePatterns>,
     known_model_names: BTreeSet<String>,
@@ -109,13 +108,14 @@ impl GatewayHosts {
     }
 
     fn provider(&self, snapshot: &Arc<CatalogSnapshot>) -> AnthropicMessagesHost {
-        let source = raw_catalog(&self.raw, snapshot);
+        let source = self.catalogs.current(snapshot);
         AnthropicMessagesHost {
             client: self.client.clone(),
             redactor: Redactor::clone(&self.redactor),
             catalog: Arc::clone(&snapshot.catalog),
             map: Arc::clone(&snapshot.cost_map),
             source,
+            packaged: Arc::clone(&self.catalogs.packaged),
             patterns: Arc::clone(&self.patterns),
             provider_catalog: Catalog::new(),
             environment: self.environment.clone(),
@@ -166,7 +166,7 @@ pub(super) fn build(
         .collect();
     Ok(GatewayHosts {
         model_cost: Arc::clone(&state.shared.model_cost),
-        raw: Arc::clone(&state.anthropic_runtime.raw),
+        catalogs: Arc::clone(&state.shared.anthropic_catalogs),
         current: CatalogDerived::default(),
         patterns: Arc::new(patterns),
         known_model_names,

@@ -114,14 +114,13 @@ fn chat_composition(
     shared: &Shared,
 ) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
-    let snapshot = mesh.model_cost.load();
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
         capabilities: CatalogLookup { catalog: mesh.model_cost },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
         transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client, shared)?, counter: Arc::new(mesh.counter),
-        hooks, partner: ProductionHandlers::new(CredentialCache::new(mesh.clock, mesh.executor))?,
-        legacy: LegacyState::new(&snapshot).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
+        hooks, partner: ProductionHandlers::new(CredentialCache::new(mesh.clock, mesh.executor), Arc::clone(&shared.anthropic_catalogs))?,
+        legacy: LegacyState::new().map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
         secrets: shared.live_secrets.clone(),
     });
     Ok(runtime)

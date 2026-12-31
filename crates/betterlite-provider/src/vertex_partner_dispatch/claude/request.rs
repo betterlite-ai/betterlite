@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::anthropic_dispatch::gateway::runtime::raw_catalog;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
@@ -54,7 +53,7 @@ pub(super) async fn prepare(
     let catalogs = CatalogSources {
         patterns: &handlers.patterns,
         runtime: &runtime.source,
-        packaged: &runtime.source,
+        packaged: &handlers.catalogs.packaged,
     };
     let fetcher = fetcher(client)?;
     let messages: Vec<Json> = convert(&call.messages)?;
@@ -129,7 +128,7 @@ impl<'call> Runtime<'call> {
     }
 
     fn new(snapshot: &'call Arc<CatalogSnapshot>, handlers: &ProductionHandlers) -> Self {
-        let source = raw_catalog(&handlers.raw, snapshot);
+        let source = handlers.catalogs.current(snapshot);
         Self {
             snapshot,
             source,

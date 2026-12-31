@@ -8,9 +8,9 @@ use betterlite_config::sections::anthropic_capability_catalog::Settings as Budge
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
 use betterlite_config::types::Config;
+use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
-use betterlite_context::anthropic_catalog_lookup::{CatalogRecord, RawCatalog};
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -22,8 +22,8 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
@@ -36,7 +36,6 @@ use betterlite_tokenizer::engine::assets::bundled;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
-use serde::de::IgnoredAny;
 use uuid::Uuid;
 
 use super::context;
@@ -72,6 +71,26 @@ pub struct RequestFlags {
     pub modify_params: bool,
     pub disable_add_prefix_to_prompt: bool,
 }
+
+pub struct CapabilityCatalogs {
+    pub raw: CatalogDerived<RawCatalog>,
+    pub packaged: Arc<RawCatalog>,
+}
+
+pub struct RuntimeCatalogs {
+    pub model_cost: Arc<CatalogStore>,
+    pub capabilities: Arc<CapabilityCatalogs>,
+}
+
+impl<Source: CatalogInput> From<Arc<Source>> for RuntimeCatalogs {
+    fn from(source: Arc<Source>) -> Self {
+        Self {
+            model_cost: source.into_store(),
+            capabilities: Arc::default(),
+        }
+    }
+}
+
 pub struct AnthropicRuntime {
     pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
@@ -79,7 +98,7 @@ pub struct AnthropicRuntime {
     pub beta: Arc<BetaConfigLoader>,
     pub patterns: CandidatePatterns,
     pub model_cost: Arc<CatalogStore>,
-    pub raw: Arc<CatalogDerived<RawCatalog>>,
+    pub catalogs: Arc<CapabilityCatalogs>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -121,15 +140,21 @@ impl AnthropicRuntime {
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
 
-    pub fn new<Source: CatalogInput>(
+    pub fn new<Source>(
         config: &Config,
         media_source: &dyn MediaSource,
-        catalog: Arc<Source>,
+        catalog: Source,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, RuntimeError>
+    where
+        RuntimeCatalogs: From<Source>,
+    {
         let media = media_source.media_client(config);
-        let model_cost = catalog.into_store();
+        let RuntimeCatalogs {
+            model_cost,
+            capabilities,
+        } = RuntimeCatalogs::from(catalog);
         let snapshot = model_cost.load();
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
@@ -140,7 +165,7 @@ impl AnthropicRuntime {
             beta,
             model_cost,
             patterns: CandidatePatterns::new()?,
-            raw: Arc::default(),
+            catalogs: capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
@@ -206,37 +231,6 @@ fn hf() -> HfConfigClient<NoHfConfig> {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     }
-}
-
-#[must_use]
-pub fn raw_catalog(
-    derived: &CatalogDerived<RawCatalog>,
-    snapshot: &Arc<CatalogSnapshot>,
-) -> Arc<RawCatalog> {
-    derived.get(snapshot, |loaded, _previous| {
-        let entries = &loaded.cost_map.entries;
-        // The catalog has already resolved conflicting aliases in favor of literal entries.
-        let aliases = loaded
-            .catalog
-            .lookup
-            .iter()
-            .filter_map(|(name, canonical)| {
-                if name == canonical.as_ref() {
-                    return None;
-                }
-                entries.get(canonical.as_ref()).map(|raw| (name, raw))
-            });
-        entries
-            .iter()
-            .chain(aliases)
-            .map(|(model, raw)| {
-                // A malformed candidate stops the lookup before a less specific name can match.
-                let record =
-                    serde_json::from_str(raw.get()).unwrap_or(CatalogRecord::Malformed(IgnoredAny));
-                (model.clone(), record)
-            })
-            .collect()
-    })
 }
 
 fn engine() -> Result<Engine, RuntimeError> {

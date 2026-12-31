@@ -21,7 +21,9 @@ use betterlite_openai::chat::{
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, CapabilityCatalogs, RuntimeCatalogs, beta_config,
+};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
@@ -120,11 +122,15 @@ fn calls(
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(environment.clone())),
         };
+        let capabilities = Arc::new(CapabilityCatalogs::from(snapshot.cost_map.as_ref()));
         Some(Arc::new(
             AnthropicRuntime::new(
                 config,
                 &client,
-                Arc::new(CatalogStore::from(snapshot)),
+                RuntimeCatalogs {
+                    model_cost: Arc::new(CatalogStore::from(snapshot)),
+                    capabilities,
+                },
                 Arc::new(beta_config(config, &client)),
                 secrets,
             )

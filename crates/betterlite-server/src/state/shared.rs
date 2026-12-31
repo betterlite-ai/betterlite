@@ -45,6 +45,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::{reload::CatalogService, source::CatalogStore};
 use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
@@ -165,6 +166,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
+    pub(crate) anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,

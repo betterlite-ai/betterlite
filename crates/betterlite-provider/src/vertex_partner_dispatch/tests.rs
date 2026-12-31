@@ -56,7 +56,7 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn production_handlers() -> ProductionHandlers {
     let credentials = CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor));
-    ProductionHandlers::new(credentials).unwrap()
+    ProductionHandlers::new(credentials, Arc::default()).unwrap()
 }
 
 fn client() -> ProxiedClient {

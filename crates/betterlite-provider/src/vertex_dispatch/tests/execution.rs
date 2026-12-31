@@ -305,11 +305,11 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     };
     let credentials =
         CredentialCache::new(Arc::new(SystemClock), Arc::new(CountingExecutor::new()));
-    let partner = ProductionHandlers::new(credentials).unwrap();
+    let partner = ProductionHandlers::new(credentials, Arc::default()).unwrap();
     let snapshot = Arc::new(CatalogSnapshot::from(catalog));
     VertexChatRuntime {
         capabilities: CatalogLookup {
-            catalog: Arc::new(CatalogStore::from(Arc::clone(&snapshot))),
+            catalog: Arc::new(CatalogStore::from(snapshot)),
         },
         llm,
         clients: Clients {
@@ -321,7 +321,7 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
         counter: Arc::new(counter),
         hooks: silent_hooks().expect("the silent hooks build"),
         partner,
-        legacy: LegacyState::new(&snapshot).expect("the cl100k engine builds"),
+        legacy: LegacyState::new().expect("the cl100k engine builds"),
         secrets: unread_secrets(),
     }
 }
@@ -523,7 +523,7 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
 
 // LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
 #[tokio::test]
-async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
+async fn legacy_publisher_dispatch_follows_a_swapped_cost_map() {
     let predictions = FakePredictions::new("hello");
     let mut optional_params = Extra::new();
     optional_params.insert(
@@ -532,9 +532,18 @@ async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
     );
     optional_params.insert(String::from("stream"), Json::Bool(true));
     optional_params.insert(String::from("stream_options"), Json::Object(Extra::new()));
+    let runtime = composed();
+    let publisher = model_catalog(
+        r#"{"chat-live":{"litellm_provider":"vertex_ai-chat-models","mode":"chat"}}"#,
+    );
+    runtime
+        .capabilities
+        .catalog
+        .store(Arc::new(CatalogSnapshot::from(publisher)));
+    runtime.capabilities.catalog.store(Arc::default());
     let answer = legacy_with(
-        &composed(),
-        &request("chat-bison", true),
+        &runtime,
+        &request("chat-live", true),
         &resolution_with_options(Route::Legacy, optional_params),
         &predictions,
         &dispatch_settings(),

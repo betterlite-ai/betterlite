@@ -4,7 +4,8 @@
 #[rustfmt::skip] use betterlite_config::vertex::VertexDispatchSettings;
 #[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
 #[rustfmt::skip] use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
-#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, source::{CatalogSnapshot, derived::CatalogDerived}, provider_model_sets::{ProviderModelSet, ProviderModelSets}, usage_sum::Usage, utf8_text::decode_replacing_invalid};
+use betterlite_models::provider_model_sets::ProviderModelSet;
+#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, usage_sum::Usage, utf8_text::decode_replacing_invalid};
 #[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexFrameFailure, VertexRejection};
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
@@ -28,19 +29,17 @@ use betterlite_vertex::{
 use crate::prepared::body::headers::insert_ordered_secret_defaults;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
-#[rustfmt::skip] pub struct LegacyState { sets: CatalogDerived<ProviderModelSets>, pub encoding: Engine }
-#[rustfmt::skip] impl LegacyState {
-    pub fn new(snapshot: &Arc<CatalogSnapshot>) -> Result<Self, LegacyEncodingError> {
-        let state = Self { sets: CatalogDerived::default(), encoding: cl100k_engine()? };
-        drop(state.publisher_sets(snapshot));
-        Ok(state)
-    }
+pub struct LegacyState {
+    pub encoding: Engine,
+}
 
-    fn publisher_sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<ProviderModelSets> {
-        self.sets.get(snapshot, |loaded, previous| {
-            let mut sets = previous.cloned().unwrap_or_default();
-            sets.add_known_models(&loaded.catalog);
-            sets
+impl LegacyState {
+    pub fn new() -> Result<Self, LegacyEncodingError> {
+        let encoding = Encoding::Cl100kBase;
+        let vocabulary = bundled(encoding).ok_or(LegacyEncodingError::Vocabulary)?;
+        let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
+        Ok(Self {
+            encoding: Engine::Tiktoken(Arc::new(engine)),
         })
     }
 }
@@ -49,12 +48,6 @@ use crate::prepared::body::headers::insert_ordered_secret_defaults;
     #[error("the bundled cl100k vocabulary is missing")]
     Vocabulary,
     #[error(transparent)] Engine(#[from] EngineError),
-}
-#[rustfmt::skip] fn cl100k_engine() -> Result<Engine, LegacyEncodingError> {
-    let encoding = Encoding::Cl100kBase;
-    let vocabulary = bundled(encoding).ok_or(LegacyEncodingError::Vocabulary)?;
-    let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
-    Ok(Engine::Tiktoken(Arc::new(engine)))
 }
 
 // The binder offers its lookup the resolved values by reference, so the future owns copies and borrows only the refresh state.
@@ -130,8 +123,7 @@ pub(super) async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), Ve
 #[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client, settings: &VertexDispatchSettings) -> Result<VertexChatAnswer, VertexChatFailure>
 where Client: PredictionClient, Fetch: Send + Sync {
     let given: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
-    let snapshot = runtime.capabilities.catalog.load();
-    let sets = runtime.legacy.publisher_sets(&snapshot);
+    let (snapshot, sets) = runtime.capabilities.catalog.load_with_publishers();
     #[rustfmt::skip]
     let publisher = PUBLISHER_SETS.into_iter().any(|set| sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
     let options = if publisher { mapped_options(&given, &request.model, settings, &snapshot.catalog)? } else { given };
