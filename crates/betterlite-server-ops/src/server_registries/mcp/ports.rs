@@ -44,8 +44,7 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
-use super::ConfigLoad;
-use super::parts::DatabaseSlot;
+use super::{ConfigLoad, parts::DatabaseSlot};
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
@@ -89,8 +88,9 @@ impl CacheInvalidator for DiscoveryInvalidator {
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
-
+    // Hydration asks only after every entry registered, so an empty slot left now is a spec without operations.
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        self.publish(None, true);
         self.live.parts.sink.config_generation(server_id)
     }
 
@@ -111,7 +111,7 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
             sink.publish_tools(ToolChange::RetireConfig(id.clone()), &self.live.owners);
         }
         drop(latest);
-        self.publish(Some(server_names(held, &self.live.prefixes)));
+        self.publish(Some(server_names(held, &self.live.prefixes)), true);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
@@ -122,7 +122,8 @@ pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
     let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
     let served = held.get_registry();
     for (id, origin) in &batch.accepted {
-        if load.is_current(id, origin)
+        let current = load.live.parts.sink.config_generation(id);
+        if current.is_some_and(|now| Arc::ptr_eq(&now, origin))
             && let Some(server) = origin.installed(held, id)
             && served.iter().any(|live| ptr::addr_eq(*live, server))
         {

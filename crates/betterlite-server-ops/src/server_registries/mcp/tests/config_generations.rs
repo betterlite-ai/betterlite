@@ -80,7 +80,7 @@ async fn config_generation_guards_tools() {
             live: &live,
             batch: Mutex::new(batch),
         };
-        load.publish(Some(server_names(held, &live.prefixes)));
+        load.publish(Some(server_names(held, &live.prefixes)), true);
     };
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let replacement = docs_config("docs", &new, &pending.url);
@@ -320,6 +320,35 @@ async fn refresh_drops_removed_operation() {
     drop(connections);
     refresh.await.unwrap();
     assert_retired(&live, "docs", "search");
+    tasks.shutdown().await;
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn refresh_to_no_operations_retires_spec() {
+    let (database, live) = db_registry().await;
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (docs, _) = upstream(&mut tasks, "docs").await;
+    let file = dir.path().join("docs.json");
+    fs::write(
+        &file,
+        r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#,
+    )
+    .await
+    .unwrap();
+    let servers = docs_config("docs", &docs, file.to_str().unwrap());
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    fs::write(&file, r#"{"paths":{}}"#).await.unwrap();
+    let connections = exhaust(&pool).await;
+    let mut refresh = Box::pin(live.load_servers_from_config(&servers, None));
+    until_lookup(refresh.as_mut(), &pool, 1).await;
+    assert_retired(&live, "docs", "read");
+    drop(connections);
+    refresh.await.unwrap();
+    assert_retired(&live, "docs", "read");
     tasks.shutdown().await;
     database.close().await.unwrap();
 }

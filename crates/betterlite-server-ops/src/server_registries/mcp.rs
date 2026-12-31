@@ -172,7 +172,7 @@ impl McpRegistry {
         };
         let result = load.drive(loader.load(&config, mcp_aliases.as_ref())).await;
         let held = self.servers.read().await;
-        load.publish(Some(server_names(&held, &self.prefixes)));
+        load.publish(Some(server_names(&held, &self.prefixes)), true);
         // A failed load never primes, and a later install or a database row keeps this load from priming the ID.
         if result.is_ok() {
             prime_accepted(&load, &held);
@@ -254,8 +254,9 @@ impl ConfigLoad<'_> {
         poll_fn(|context| {
             let polled = pending.as_mut().poll(context);
             if polled.is_pending() {
-                self.publish(None);
-            } else if matches!(polled, Poll::Ready(Err(ConfigError::OpenApi { .. }))) {
+                self.publish(None, false);
+            }
+            if matches!(polled, Poll::Ready(Err(ConfigError::OpenApi { .. }))) {
                 // The failed spec's slot is the last one, and its ID keeps the handlers it served.
                 self.batch
                     .lock()
@@ -268,15 +269,15 @@ impl ConfigLoad<'_> {
         .await
     }
 
-    // Empty slots replace what an ID served only with the names an install or the end of the load brings.
-    fn publish(&self, names: Option<ServerNames>) {
+    // An empty slot is a whole spec only once hydration starts, an install comes or the load ends.
+    fn publish(&self, names: Option<ServerNames>, finished: bool) {
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         let sink = &self.live.parts.sink;
         let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut specs = IndexMap::new();
         let ready = batch
             .staged
-            .extract_if(.., |(_, tools, _)| names.is_some() || !tools.is_empty());
+            .extract_if(.., |(_, tools, _)| finished || !tools.is_empty());
         for (id, tools, origin) in ready {
             // A later write of the ID owns its routes, even when its definition looks identical.
             if latest
@@ -295,6 +296,5 @@ impl ConfigLoad<'_> {
             return;
         };
         sink.publish_tools(ToolChange::Configure(specs, installed), &self.live.owners);
-        drop(latest);
     }
 }
