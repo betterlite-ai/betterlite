@@ -155,11 +155,14 @@ pub(crate) fn pinned_metadata(
         && let Some(id) = selected.deployment.id()
     {
         fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
-        let mut models = catalog.models.iter();
-        let held = models.position(|row| *row == selected.deployment);
-        if let Some(index) = catalog.id_index.get(model_id).copied().or(held) {
-            fields.insert(ROW_SLOT.to_owned(), Json::Text(index.to_string()));
-        }
+        let chosen = &selected.deployment;
+        // Wildcard substitution changes litellm_params.model but preserves the registered name and model_info.
+        let held = catalog.models.iter().position(|row| {
+            row.model_name == chosen.model_name && row.model_info == chosen.model_info
+        });
+        let position = catalog.id_index.get(model_id).copied().or(held);
+        let index = position.ok_or_else(|| failed(&"Vertex deployment no longer active"))?;
+        fields.insert(ROW_SLOT.to_owned(), Json::Text(index.to_string()));
     }
     Ok(fields)
 }

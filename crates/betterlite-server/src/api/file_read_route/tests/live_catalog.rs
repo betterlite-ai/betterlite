@@ -299,6 +299,42 @@ async fn live_file_twin_id() {
 }
 
 #[tokio::test]
+async fn live_file_wildcard_twin() {
+    let Mounted {
+        server,
+        routes,
+        asked,
+    } = mount(CONFIG);
+    let router = install(&server, CONFIG);
+    let initial = router.catalog_snapshot();
+    let twin = &initial.models[initial.id_index["1"]];
+    let mut pattern = twin.clone();
+    "fleet-*".clone_into(&mut pattern.model_name);
+    pattern.litellm_params.insert(
+        "model".to_owned(),
+        Json::Text("vertex_ai/gemini-*".to_owned()),
+    );
+    let mut catalog = DeploymentCatalog::default();
+    catalog.index_patterns(&pattern).unwrap();
+    catalog.push(pattern);
+    catalog.push(twin.clone());
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    // The id map now points at the other group, which uses a different account and bucket.
+    point(&router, "new");
+    let path = "gs://old-bucket/litellm-vertex-files/f?model=fleet-2.5-flash";
+    let (_, minted) = metadata(&routes, path).await;
+    let signed = vec![(Some("old.json".to_owned()), Some("old-project".to_owned()))];
+    assert_eq!(*asked.lock().unwrap(), signed, "{minted}");
+    let mut stale = router.catalog_snapshot();
+    Arc::make_mut(&mut stale).models.clear();
+    *router.catalog.write().unwrap() = stale;
+    let (status, error) = metadata(&routes, path).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert!(error.contains("failed to resolve model"), "{error}");
+    assert_eq!(*asked.lock().unwrap(), signed);
+}
+
+#[tokio::test]
 async fn live_file_twin_row() {
     let Mounted {
         server,
