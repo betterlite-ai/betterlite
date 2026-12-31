@@ -31,21 +31,23 @@ pub(crate) fn openai_headers(
     deployment: &Deployment,
     request: Option<&ChatRequest>,
 ) -> Result<HeaderMap, OperationError> {
-    let entries;
-    let supplied = match (request, TextHeaders::current()) {
-        (Some(_), Some(text)) => text.sources(),
-        (Some(chat), None) => {
-            entries = chat.supplied_header_entries().map_err(supplied_error)?;
-            merged_sources(Headers::new(), &entries)
-        }
-        (None, _) => OrderedHeaders::new(),
+    let entries = match request {
+        Some(chat) => chat.supplied_header_entries().map_err(supplied_error)?,
+        None => HeaderEntries::new(),
     };
     let experimental = request.is_some()
         && deployment
             .regional
             .as_deref()
             .is_some_and(|runtime| runtime.hosted.experimental_handler);
-    deployment_source_headers(deployment, supplied, experimental)
+    deployment_source_headers(
+        deployment,
+        match request.and_then(|_| TextHeaders::current()) {
+            Some(text) => text.sources(),
+            None => merged_sources(Headers::new(), &entries),
+        },
+        experimental,
+    )
 }
 
 fn sdk_defaults<'text>(

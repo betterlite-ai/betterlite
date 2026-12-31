@@ -123,6 +123,13 @@ impl TextHeaders {
         })
     }
 
+    pub(crate) fn wire_values(headers: &Protected) -> HeaderEntries {
+        headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.0.expose_secret().to_owned()))
+            .collect()
+    }
+
     pub(crate) fn public_values(headers: &Protected) -> Headers {
         headers
             .iter()
@@ -172,11 +179,7 @@ impl CallerHeaders for ChatRequest {
         let Some(text) = TextHeaders::current() else {
             return self.supplied_header_entries();
         };
-        Ok(text
-            .merged
-            .iter()
-            .map(|(key, value)| (key.clone(), value.0.expose_secret().to_owned()))
-            .collect())
+        Ok(TextHeaders::wire_values(&text.merged))
     }
 
     fn caller_headers(&self) -> Result<Option<Headers>, JsonError> {

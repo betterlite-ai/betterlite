@@ -24,7 +24,6 @@ use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
-use secrecy::ExposeSecret as _;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
@@ -58,11 +57,7 @@ impl Prepared {
             return wire::request(&self.shared, inputs).await;
         };
         let mut call = self.completion.clone();
-        call.headers = text
-            .merged
-            .iter()
-            .map(|(name, value)| (name.clone(), value.0.expose_secret().to_owned()))
-            .collect();
+        call.headers = TextHeaders::wire_values(&text.merged).into_iter().collect();
         environment::validate(&mut call, inputs.runtime, inputs.index, inputs.deployment)?;
         wire::request(
             &self.shared,
