@@ -1,9 +1,11 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 
 use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use crate::model_metadata_resolution::names::ModelCostMap;
+use crate::provider_defaults_a::policies::ModelSets;
+use crate::source::derived::CatalogDerived;
 
 pub mod derived;
 
@@ -91,13 +93,14 @@ impl From<Arc<ModelCatalog>> for CatalogSnapshot {
 #[derive(Debug, Default)]
 pub struct CatalogStore {
     current: RwLock<Arc<CatalogSnapshot>>,
+    sets: CatalogDerived<ModelSets>,
 }
 
 impl From<Arc<CatalogSnapshot>> for CatalogStore {
     fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
-        Self {
-            current: RwLock::new(snapshot),
-        }
+        let store = Self::default();
+        store.store(snapshot);
+        store
     }
 }
 
@@ -118,12 +121,21 @@ impl CatalogStore {
         }
     }
 
+    #[must_use]
+    pub fn model_sets(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<ModelSets> {
+        self.sets.get(snapshot, |loaded, previous| {
+            let mut sets = previous.cloned().unwrap_or_default();
+            sets.add_known_models(&loaded.catalog);
+            sets
+        })
+    }
+
     // production code swaps the map only through CatalogService; a test swaps it here the way a reload does
     pub fn store(&self, snapshot: Arc<CatalogSnapshot>) {
-        match self.current.write() {
-            Ok(mut guard) => *guard = snapshot,
-            Err(poisoned) => *poisoned.into_inner() = snapshot,
-        }
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        // LiteLLM folds every adopted map, even when another reload precedes the next lookup.
+        drop(self.model_sets(&snapshot));
+        *current = snapshot;
     }
 }
 

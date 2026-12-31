@@ -33,6 +33,8 @@ use super::errors::{FailureContext, PassthroughFailure, PipelineError};
 use super::hooks::ReplyHooksAdapter;
 use super::views::RouteViews;
 use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
+use crate::app::inference::user_router::UserRouterSource;
+use crate::app::inference::user_router::passthrough::CallerRouters;
 use crate::failure_hook::ports::RequestStatus;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -52,6 +54,8 @@ pub struct LlmPipeline {
     pub views: Arc<RouteViews>,
     pub direct: Arc<DirectParts>,
     pub hooks: Arc<ReplyHooksAdapter>,
+    // the one source every request's user_config builds its own router from
+    pub users: Arc<UserRouterSource>,
 }
 
 // What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands, the call id and the logging object
@@ -175,6 +179,10 @@ impl LlmPipeline {
             direct: Arc::new(DirectCall {
                 logging,
                 parts: Arc::clone(&self.direct),
+            }),
+            user_router: Arc::new(CallerRouters {
+                source: Arc::clone(&self.users),
+                caller: Arc::new(key.clone()),
             }),
         };
         let routed = execute(request).map_err(LlmApiFailure::from);

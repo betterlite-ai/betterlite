@@ -138,6 +138,7 @@ fn one_deployment_sync(step: &Step<'_>, jobs: &JobSettings) -> (Arc<DeploymentSy
         config_params: step.config_params,
         object_sync: &sync.object_sync,
         router: &shared.router,
+        strategies: &step.assembled.loaded.cache.strategies,
         lookups: &lookups,
         callbacks: &shared.callbacks,
         credentials: &shared.credentials,

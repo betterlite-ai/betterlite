@@ -1,6 +1,6 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
+use super::openai::{AuthorizationError, Failure, OpenAi, form_parts, params_api_key};
 use super::sdk::rejected;
 use super::{Calls, eden_failure};
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -30,6 +30,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_provider::gateway_provider_dispatch::context::EdenLookup;
 use secrecy::SecretString;
 use std::{collections::BTreeMap, sync::Arc};
@@ -218,10 +219,8 @@ pub(super) fn eden_id(provider: Option<&str>, id: &str) -> bool {
     match provider {
         Some(name) => name == PROVIDER,
         None => {
-            decode_video_id_with_provider(id)
-                .custom_llm_provider
-                .as_deref()
-                == Some(PROVIDER)
+            let decoded = decode_video_id_with_provider(id);
+            decoded.custom_llm_provider.as_deref() == Some(PROVIDER)
         }
     }
 }
@@ -260,6 +259,20 @@ impl Calls {
 }
 
 impl Eden {
+    pub(super) fn video_form(
+        &self,
+        model: &str,
+        prompt: &str,
+        base: &str,
+        params: &Params,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let options = transcode(params)?;
+        let upload = self.openai.upload.as_ref();
+        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
+        let form = edenai_videos::create_request(model, prompt, base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
+    }
+
     pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
         let body = &reply.raw_response.body;
         let video = edenai_videos::create_response(model, body, reply.custom_llm_provider)?;

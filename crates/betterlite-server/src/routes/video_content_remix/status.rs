@@ -104,15 +104,38 @@ impl VideoStatusProviders for Creators {
     }
 }
 
-impl VideoErrorClasses for OpenAi {
-    fn get_error_class(
-        &self,
-        error_message: &str,
-        status_code: u16,
-        headers: &Headers,
-    ) -> BaseLlmException {
-        error_class(error_message, status_code, headers)
-    }
+macro_rules! status_errors {
+    ($provider:ty) => {
+        impl VideoErrorClasses for $provider {
+            fn get_error_class(
+                &self,
+                error_message: &str,
+                status_code: u16,
+                headers: &Headers,
+            ) -> BaseLlmException {
+                error_class(error_message, status_code, headers)
+            }
+        }
+    };
+}
+
+status_errors!(OpenAi);
+status_errors!(Eden);
+
+macro_rules! openai_status_request {
+    () => {
+        // ast-grep-ignore: no-long-names
+        fn transform_video_status_retrieve_request(
+            &self,
+            video_id: &str,
+            context: VideoRequestContext<'_>,
+        ) -> Result<(String, Params), ProviderFailure> {
+            Ok((
+                path_url(video_id, context.api_base, "").map_err(provider_failure)?,
+                Params::new(),
+            ))
+        }
+    };
 }
 
 #[async_trait]
@@ -136,17 +159,7 @@ impl VideoStatusConfig for OpenAi {
         Ok(complete_url(api_base))
     }
 
-    // ast-grep-ignore: no-long-names
-    fn transform_video_status_retrieve_request(
-        &self,
-        video_id: &str,
-        context: VideoRequestContext<'_>,
-    ) -> Result<(String, Params), ProviderFailure> {
-        Ok((
-            path_url(video_id, context.api_base, "").map_err(provider_failure)?,
-            Params::new(),
-        ))
-    }
+    openai_status_request!();
 
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_response(
@@ -186,14 +199,8 @@ pub(super) async fn status(
 ) -> Result<JsonValue, VideoRouterError> {
     let (input, mut logging) = calls.prepare::<Status>(fields)?;
     let selected = eden_id(input.custom_llm_provider.as_deref(), &input.video_id);
-    let eden = calls
-        .eden(
-            selected,
-            &input.kwargs,
-            None,
-            input.kwargs.get("mock_response"),
-        )
-        .await?;
+    let mock = input.kwargs.get("mock_response");
+    let eden = calls.eden(selected, &input.kwargs, None, mock).await?;
     let env = calls.env();
     let (caller, request) = status_call(calls, input, eden, &env)?;
     let lookup = caller.avideo_status(request, None, logging.state()?);
@@ -242,12 +249,6 @@ fn status_call<'call>(
 
 type StatusCaller<'call> = VideoStatusCaller<Creators, VideoStatusHandler<'call, OpenAi>>;
 
-impl VideoErrorClasses for Eden {
-    fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> BaseLlmException {
-        error_class(message, status, headers)
-    }
-}
-
 #[async_trait]
 impl VideoStatusConfig for Eden {
     type SyncClient = NoBlockingClient;
@@ -263,18 +264,16 @@ impl VideoStatusConfig for Eden {
         .map_err(eden_error)
     }
 
-    fn get_complete_url(&self, _: &str, base: Option<&str>, _: &Params) -> StatusResult<String> {
-        Ok(endpoint_url(base, "videos", &self.env))
+    fn get_complete_url(
+        &self,
+        _: &str,
+        api_base: Option<&str>,
+        _: &Params,
+    ) -> StatusResult<String> {
+        Ok(endpoint_url(api_base, "videos", &self.env))
     }
 
-    // ast-grep-ignore: no-long-names
-    fn transform_video_status_retrieve_request(
-        &self,
-        id: &str,
-        ctx: VideoRequestContext<'_>,
-    ) -> Result<(String, Params), ProviderFailure> {
-        self.openai.transform_video_status_retrieve_request(id, ctx)
-    }
+    openai_status_request!();
 
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_response(

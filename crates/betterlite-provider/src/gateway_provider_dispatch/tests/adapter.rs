@@ -501,7 +501,7 @@ async fn eden_stream_frame_grown_past_the_cap_is_refused_downstream() {
     let listed = calls.join(",");
     let closing = "]}}],\"cost\":0.5}\n\n";
     let event = [opening, &padding, "\",\"tool_calls\":[", &listed, closing].concat();
-    assert_eq!(event.len(), 1_048_560);
+    assert_eq!(event.len(), 0x000F_FFF0);
     let (head, lease, _) = eden_served("data: [DONE]\n\n").await;
     let reads = [io::Result::Ok(event.into_bytes())];
     let source = StreamResponse::from_stream(head, lease, stream::iter(reads));

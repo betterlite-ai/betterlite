@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 
@@ -10,6 +11,7 @@ use crate::api::passthrough_call::{
     PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughReply,
     PassthroughRouterCalls,
 };
+use crate::api::user_router_ports::{UserConfigRefusal, UserRouterPorts};
 use crate::api::video_router_calls::route::VideoRouteView;
 use crate::dispatch::llm_passthrough::ports::{BlockedModels, PassthroughCallPort};
 use crate::dispatch::llm_passthrough::route::{PassthroughRouteInput, RouteFlag};
@@ -21,6 +23,7 @@ pub(super) struct Ports {
     pub(super) view: Option<Arc<dyn VideoRouteView + Send + Sync>>,
     pub(super) blocked: Arc<dyn BlockedModels>,
     pub(super) direct: Arc<dyn PassthroughCallPort>,
+    pub(super) users: Arc<FakeUsers>,
 }
 
 pub(super) fn call_args(model: &str) -> PassthroughCallArgs {
@@ -109,6 +112,7 @@ pub(super) enum Outcome {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecordedCall {
+    pub(super) json: Option<JsonValue>,
     pub(super) model: String,
     pub(super) extra: Object,
 }
@@ -125,7 +129,11 @@ impl Calls {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedCall { model, extra });
+            .push(RecordedCall {
+                model,
+                extra,
+                json: args.json.clone(),
+            });
     }
 
     pub(super) fn recorded(&self) -> Vec<RecordedCall> {
@@ -227,6 +235,56 @@ impl PassthroughCallPort for RecordingCallee {
     }
 }
 
+// the user router source: it records each config and hands back its port, or refuses
+pub(super) struct FakeUsers {
+    pub(super) configs: Mutex<Vec<Json>>,
+    pub(super) refusal: Option<UserConfigRefusal>,
+    pub(super) port: Arc<dyn PassthroughCallPort>,
+}
+
+impl FakeUsers {
+    pub(super) fn configs(&self) -> Vec<Json> {
+        self.configs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl UserRouterPorts<dyn PassthroughCallPort> for FakeUsers {
+    async fn for_config(
+        &self,
+        user_config: Json,
+    ) -> Result<Arc<dyn PassthroughCallPort>, UserConfigRefusal> {
+        self.configs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(user_config);
+        match &self.refusal {
+            Some(refusal) => Err(refusal.clone()),
+            None => Ok(Arc::clone(&self.port)),
+        }
+    }
+}
+
+pub(super) fn users(
+    trace: &Trace,
+    calls: &Calls,
+    refusal: Option<UserConfigRefusal>,
+) -> Arc<FakeUsers> {
+    Arc::new(FakeUsers {
+        configs: Mutex::new(Vec::new()),
+        refusal,
+        port: Arc::new(RecordingCallee {
+            label: "user",
+            trace: trace.clone(),
+            outcome: Outcome::Reply,
+            calls: calls.clone(),
+        }),
+    })
+}
+
 pub(super) struct SdkRouter {
     pub(super) trace: Trace,
 }
@@ -274,6 +332,7 @@ pub(super) fn ports_with(
         view: view.map(view_of),
         blocked: blocked_port,
         direct,
+        users: users(trace, calls, None),
     }
 }
 
@@ -289,6 +348,7 @@ pub(super) fn request(
         view: ports.view.clone(),
         blocked: Arc::clone(&ports.blocked),
         direct: Arc::clone(&ports.direct),
+        user_router: Arc::<FakeUsers>::clone(&ports.users),
     }
 }
 
@@ -324,6 +384,7 @@ pub(super) fn failing_router_request(
         view: Some(view),
         blocked,
         direct,
+        user_router: users(trace, calls, None),
     }
 }
 

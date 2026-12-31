@@ -11,7 +11,7 @@ use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoEnvironment,
+    Headers, Params, VideoEnvironment,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
@@ -39,25 +39,6 @@ use betterlite_core::api::video_remix_list_transport::{
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_openai::edenai_videos;
 use betterlite_openai::error::ProviderError;
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-
-use super::openai::{Failure, form_parts};
-
-impl Eden {
-    pub(super) fn video_form(
-        &self,
-        model: &str,
-        prompt: &str,
-        base: &str,
-        params: &Params,
-    ) -> Result<(Params, RequestFiles, String), Failure> {
-        let options = transcode(params)?;
-        let upload = self.openai.upload.as_ref();
-        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
-        let form = edenai_videos::create_request(model, prompt, base, &options, media);
-        form_parts(&form.fields, form.files, form.api_base)
-    }
-}
 
 // video_generation's declared arguments; every other key is one of its loose keywords
 #[derive(Deserialize)]
@@ -250,21 +231,22 @@ impl VideoRemixListConfig for Eden {
     fn get_complete_url(
         &self,
         model: &str,
-        base: Option<&str>,
-        params: &Params,
+        api_base: Option<&str>,
+        litellm_params: &Params,
     ) -> Result<String, ConfigFailure> {
-        self.url(model, base, params).map_err(config_failure)
+        self.url(model, api_base, litellm_params)
+            .map_err(config_failure)
     }
 
     fn transform_video_remix_request(
         &self,
-        id: &str,
+        video_id: &str,
         prompt: &str,
-        body: Option<&Params>,
+        extra_body: Option<&Params>,
         context: remix::VideoRequestContext<'_>,
     ) -> Result<(String, Params), ConfigFailure> {
         self.openai
-            .transform_video_remix_request(id, prompt, body, context)
+            .transform_video_remix_request(video_id, prompt, extra_body, context)
     }
 
     fn transform_video_remix_response(
@@ -291,7 +273,12 @@ impl VideoRemixListConfig for Eden {
         transcode(&list).map_err(config_failure)
     }
 
-    fn get_error_class(&self, message: &str, status: u16, headers: ErrorHeaders) -> ProviderError {
-        self.openai.get_error_class(message, status, headers)
+    fn get_error_class(
+        &self,
+        message: &str,
+        status_code: u16,
+        headers: ErrorHeaders,
+    ) -> ProviderError {
+        self.openai.get_error_class(message, status_code, headers)
     }
 }
