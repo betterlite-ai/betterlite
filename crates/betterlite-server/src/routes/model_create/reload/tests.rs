@@ -39,21 +39,34 @@ impl DeploymentSyncPort for CountingSync {
         Box::pin(pending())
     }
 
-    fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
+    fn add_with_outcome(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
         Box::pin(async move {
-            assert!(self.gate.try_lock().is_err());
-            assert_eq!(
-                self.calls.fetch_add(1, Ordering::SeqCst),
-                self.expected_evictions
-            );
-            if self.stalls {
-                pending::<()>().await;
-            }
-            ReconcileOutcome {
-                still_desired: Some(BTreeSet::from(["written".to_owned()])),
-                live_after: Some(BTreeSet::new()),
-            }
+            assert_eq!(self.expected_evictions, 0);
+            let _guard = self.gate.try_lock().unwrap();
+            self.reconcile().await
         })
+    }
+
+    fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
+        assert_eq!(self.expected_evictions, 1);
+        assert!(self.gate.try_lock().is_err());
+        Box::pin(self.reconcile())
+    }
+}
+
+impl CountingSync {
+    async fn reconcile(&self) -> ReconcileOutcome {
+        assert_eq!(
+            self.calls.fetch_add(1, Ordering::SeqCst),
+            self.expected_evictions
+        );
+        if self.stalls {
+            pending::<()>().await;
+        }
+        ReconcileOutcome {
+            still_desired: Some(BTreeSet::from(["written".to_owned()])),
+            live_after: Some(BTreeSet::new()),
+        }
     }
 }
 
