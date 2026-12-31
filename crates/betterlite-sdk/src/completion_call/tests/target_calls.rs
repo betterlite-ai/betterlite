@@ -2,7 +2,7 @@ use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call,
 use super::{USER, answer_choices, body_text, mapped as map_error};
 use crate::call_setup::{RequestMap, correlation::CallOutcome};
 use crate::call_wrapper::error::{CallError, class_name, class_status};
-use crate::call_wrapper::target::CallTarget as _;
+use crate::call_wrapper::target::CallTarget;
 use crate::completion_call::error::{CompletionCallError, into_call_error};
 use crate::completion_call::target::MAX_MODEL_LIST_DEPLOYMENTS;
 use crate::completion_call::{mock_pricing, request};
@@ -15,7 +15,7 @@ use crate::completion_request::error::CompletionRequestError::BillingModel;
 use crate::completion_request::error::PricingFailure::{Full, TooLarge};
 use crate::completion_request::error::{CompletionRequestError, PricingFailure};
 use crate::completion_request::ports::{MAX_REGISTERED_BYTES, MAX_REGISTERED_PRICES};
-use crate::completion_request::ports::{PricingRegistration as _, RetainedPricing};
+use crate::completion_request::ports::{PricingRegistration as _, RetainedPricing as Prices};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock::chat::{Rates, mock_prices};
 use betterlite_error::error::class_message;
@@ -23,8 +23,7 @@ use betterlite_http::error::HttpError;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::request_pricing::register::CustomPricingRequest;
-use betterlite_models::tool_signals::error::ToolSignalError;
-use betterlite_models::tool_signals::kwargs::get_web_search_options;
+use betterlite_models::tool_signals::{error::ToolSignalError, kwargs::get_web_search_options};
 use betterlite_models::{billed_tokens::BilledTokenError, decisions::Json};
 use betterlite_models::{price_fields::PriceFields, source::CatalogStore};
 use betterlite_streaming::provider_chunk_decode::chunk::as_object;
@@ -36,8 +35,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use std::error::Error as _;
-use std::time::Duration;
+use std::{error::Error as _, time::Duration};
 fn streaming_call() -> PreparedCall {
     let mut call = prepared_call("gpt-4o");
     call.stream = true;
@@ -260,9 +258,9 @@ async fn supplied_cache_breakdown(
     check_cost(&chunks[2], amount, scale);
 }
 fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
-    let usage = chunk.usage.as_ref().unwrap();
-    let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
-    assert_eq!(cost, Some(Decimal::new(amount, scale)));
+    let cost = chunk.usage.as_ref().unwrap().cost.as_ref();
+    let actual = cost.map(|value| resolve_provider_reported_cost(value).unwrap());
+    assert_eq!(actual, (amount > 0).then(|| Decimal::new(amount, scale)));
 }
 const GROQ_TOOLS: &str = r#""server_tool_use":{"web_search_requests":2,"browser_open_requests":3}"#;
 const GROQ_PROMPT: &str = r#""server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}"#;
@@ -466,7 +464,7 @@ async fn usage_alone_is_suppressed_until_the_end() {
 #[test]
 fn billing_lookup_preserves_catalog_prices() {
     let catalog = mock_prices(CatalogStore::bundled());
-    let pricing = RetainedPricing::default();
+    let pricing = Prices::default();
     let lookup = request::BillingLookup(&catalog, &pricing);
     let provider = Some("openai");
     let info = lookup.effective_model_info("gpt-4o", provider).unwrap();
@@ -478,13 +476,17 @@ const PAIR: &str = r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
 const EAST: &str = r#""metadata":{"model_info":{"id":"east"}}"#;
 const NUMERIC: &str = r#""litellm_metadata":{"model_info":{"id":12}}"#;
 const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7,"name":"standard"}]"#;
-const ALIAS: &str = r#""model":"openai/alias/priced-base","mock_response":[{"id":"sample","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}}]"#;
+const BASE: &[&str] = &[PAIR, r#""model":"priced-base""#];
+const ALIAS: &str = r#""model":"openai/alias/priced-base""#;
+const COUNTED: &str = r#""mock_response":[{"id":"sample","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}}]"#;
 #[rstest]
 #[case::direct(&[PAIR], &[], 56, 1)]
-#[case::requested_alias(&[PAIR, r#""model":"priced-base""#], &[ALIAS], 1, 0)]
-#[case::priced_deployment(&[PAIR, r#""model":"priced-base""#], &[ALIAS, EAST, r#""model_info":{"output_cost_per_token":0.4}"#], 4, 1)]
+#[case::requested_alias(BASE, &[ALIAS, COUNTED], 1, 0)]
+#[case::alias_unknown_base(BASE, &[ALIAS, COUNTED, r#""base_model":"custom""#], 0, 0)]
+#[case::alias_unknown_reported(BASE, &[ALIAS, r#""mock_response":[{"id":"sample","model":"custom","choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}}]"#], 0, 0)]
+#[case::priced_deployment(BASE, &[ALIAS, COUNTED, EAST, r#""model_info":{"output_cost_per_token":0.4}"#], 4, 1)]
 #[case::numeric_id(&[PAIR, NUMERIC], &[r#""metadata":{"model_info":{"id":"12"}}"#, r#""model_info":{"input_cost_per_token":0.2}"#], 56, 1)]
-#[case::registered_alias(&[PAIR, r#""model":"priced-base""#], &[r#""base_model":"alias/priced-base""#], 56, 1)]
+#[case::registered_alias(BASE, &[r#""base_model":"alias/priced-base""#], 56, 1)]
 #[case::router_isolated(&[PAIR, EAST], &[], 175, 6)]
 #[case::unknown_reported(&[PAIR], &[r#""base_model":"custom""#], 56, 1)]
 #[case::unknown_with_tiers(&[PAIR, TIER], &[r#""base_model":"custom""#], 259, 1)]
@@ -506,9 +508,10 @@ async fn retained_prices_follow_the_billed_entry(
     #[case] billed: &[&str],
     #[case] amount: i64,
     #[case] scale: u32,
+    #[values(true, false)] sync: bool,
 ) {
     let object = |parts: &[&str]| request(&format!("{{{}}}", parts.join(",")));
-    let (pricing, kwargs) = (RetainedPricing::default(), object(earlier));
+    let (pricing, kwargs) = (Prices::default(), object(earlier));
     let source = kwargs.get("model").and_then(as_text).unwrap_or("gpt-4o");
     register(&pricing, source, &kwargs).await.unwrap();
     let mut call = supplied_request(json(
@@ -519,16 +522,13 @@ async fn retained_prices_follow_the_billed_entry(
     let mut harness = Harness::new();
     let model = as_text(&call["model"]).unwrap();
     harness.metadata = FakeMetadata::resolving(model.trim_start_matches("openai/"));
-    let mut target = harness.target();
-    target.ports.pricing = &pricing;
+    let mut wrapper = harness.async_target();
+    wrapper.inner.ports.pricing = &pricing;
+    let target: &dyn CallTarget = if sync { &wrapper.inner } else { &wrapper };
     let chunks = mock_chunks(target.call(call, None).await.unwrap());
     check_cost(&chunks[2], amount, scale);
 }
-async fn register(
-    table: &RetainedPricing,
-    model: &str,
-    kwargs: &JsonObject,
-) -> Result<(), PricingFailure> {
+async fn register(table: &Prices, model: &str, kwargs: &JsonObject) -> Result<(), PricingFailure> {
     let entry = CustomPricingRequest {
         model,
         custom_llm_provider: "openai",
@@ -537,8 +537,8 @@ async fn register(
     };
     table.register_custom_pricing(&entry).await
 }
-async fn full_registry(fields: &JsonObject) -> RetainedPricing {
-    let pricing = RetainedPricing::default();
+async fn full_registry(fields: &JsonObject) -> Prices {
+    let pricing = Prices::default();
     for index in 0..MAX_REGISTERED_PRICES {
         let key = index.to_string();
         register(&pricing, &key, fields).await.unwrap();
@@ -556,7 +556,7 @@ async fn full_registry_refuses_only_a_new_key() {
 }
 #[tokio::test]
 async fn retained_bytes_cover_keys_and_nested_updates() {
-    let pricing = RetainedPricing::default();
+    let pricing = Prices::default();
     let too_large = |result| matches!(result, Err(TooLarge { limit: 0x0100_0000 }));
     let large = "0".repeat(MAX_REGISTERED_BYTES);
     let input = "input_cost_per_token".to_owned();

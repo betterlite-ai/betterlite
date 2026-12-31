@@ -132,13 +132,12 @@ pub(super) fn bill(
     check_billing_name("base_model", base.unwrap_or_default())?;
     check_billing_name("provider_response_model", reported.unwrap_or_default())?;
     let (request, fallback, custom) = billed_entries(call, provider, pricing);
-    let lookup = |name| resolve(name, provider, store, pricing);
     let requested = fallback.is_empty().then_some(model);
     let (selected, registered) = base
         .or(reported)
         .filter(|_| !custom)
-        .and_then(lookup)
-        .or_else(|| requested.and_then(lookup))
+        .or(requested)
+        .and_then(|name| resolve(name, provider, store, pricing))
         .map_or((None, fallback), |(key, entry)| (Some(key), entry));
     let params = &call.call.non_default_params;
     let options = get_web_search_options(params).map_err(CompletionRequestError::from)?;
