@@ -1,0 +1,9 @@
+task: B10714
+deviations:
+  - what: A Router reads litellm.cost_discount_config and litellm.cost_margin_config once, when it is built, so a change to either map after that leaves the routed text stream prices of that Router as they were. LiteLLM reads both module maps again on every cost calculation.
+    why: The router's shared cost engine is built with its deployments, and building a new engine for every priced chunk would repeat the whole catalog setup per stream. A caller sets both maps before it builds the Router, as the proxy config does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1876-L1899
+  - what: A cost_discount_config or cost_margin_config value that is not a provider adjustment map stops the Router from being built with an error that names the setting. LiteLLM accepts any map and reads its values only when a cost is computed.
+    why: The maps are read when the Router is built, and a wrong type is an error that names the field, as docs/compatibility.md says.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1193-L1207
+kept_bugs: []
