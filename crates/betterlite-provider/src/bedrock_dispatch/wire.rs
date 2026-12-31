@@ -29,11 +29,13 @@ use betterlite_bedrock::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderName, Method};
 use std::collections::BTreeMap;
 use std::mem::take;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -70,46 +72,69 @@ pub(crate) struct Signed {
     pub(crate) json_mode: Option<bool>,
     pub(crate) plan: Option<Box<CallPlan>>,
 }
-#[rustfmt::skip]
-pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
-    let runtime = inputs.runtime;
-    let settings = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
-    let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
-    let (request, json_mode, fake, warnings) = if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
-        let credentials = &runtime.credentials;
-        let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
-        let (signed, simulated) = agent::sign(inputs, settings, region_inputs, resolve).await?;
-        (signed, None, simulated, Vec::new())
-    } else {
-        let call = inputs.call;
-        let mantle = if call.target.is_none() {
-            Some(MantleEndpoint {
-                api_base: call.api_base.clone().ok_or_else(unavailable)?,
-                api_key: call.api_key.clone(),
-                base_model: call.model.clone(),
-            })
+pub(crate) async fn request(
+    shared: &AnthropicRuntime,
+    inputs: &Inputs<'_>,
+) -> Result<Signed, OperationError> {
+    let snapshot = shared.model_cost.load();
+    SignCall {
+        shared,
+        inputs,
+        snapshot: &snapshot,
+    }
+    .send()
+    .await
+}
+
+pub(super) struct SignCall<'call> {
+    pub(super) shared: &'call AnthropicRuntime,
+    pub(super) inputs: &'call Inputs<'call>,
+    pub(super) snapshot: &'call Arc<CatalogSnapshot>,
+}
+
+impl SignCall<'_> {
+    #[rustfmt::skip]
+    pub(super) async fn send(self) -> Result<Signed, OperationError> {
+        let Self { shared, inputs, snapshot } = self;
+        let runtime = inputs.runtime;
+        let settings = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
+        let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
+        let (request, json_mode, fake, warnings) = if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
+            let credentials = &runtime.credentials;
+            let resolve = |_: &AwsSettings, region: &str| credentials.resolve(settings.clone(), region.to_owned()).boxed();
+            let (signed, simulated) = agent::sign(inputs, settings, region_inputs, resolve).await?;
+            (signed, None, simulated, Vec::new())
         } else {
-            None
-        };
-        let mantle_url = mantle.as_ref().map(|endpoint| complete_url(Some(&endpoint.api_base)));
-        match shared.bedrock_payload(inputs, mantle).await? {
-            Payload::Body(mut body) => {
-                let warnings = take(&mut body.warnings);
-                let mode = body.json_mode;
-                let simulated = body.fake_stream;
-                let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
-                (signed, mode, simulated, warnings)
+            let call = inputs.call;
+            let mantle = if call.target.is_none() {
+                Some(MantleEndpoint {
+                    api_base: call.api_base.clone().ok_or_else(unavailable)?,
+                    api_key: call.api_key.clone(),
+                    base_model: call.model.clone(),
+                })
+            } else {
+                None
+            };
+            let mantle_url = mantle.as_ref().map(|endpoint| complete_url(Some(&endpoint.api_base)));
+            match shared.bedrock_payload(inputs, snapshot, mantle).await? {
+                Payload::Body(mut body) => {
+                    let warnings = take(&mut body.warnings);
+                    let mode = body.json_mode;
+                    let simulated = body.fake_stream;
+                    let signed = sign(inputs, settings, region_inputs, body, mantle_url.as_deref()).boxed().await?;
+                    (signed, mode, simulated, warnings)
+                }
+                Payload::Signed(signed) => return Ok(signed),
             }
-            Payload::Signed(signed) => return Ok(signed),
-        }
-    };
-    Ok(Signed {
-        request,
-        warnings,
-        plan: None,
-        fake,
-        json_mode,
-    })
+        };
+        Ok(Signed {
+            request,
+            warnings,
+            plan: None,
+            fake,
+            json_mode,
+        })
+    }
 }
 
 #[rustfmt::skip]

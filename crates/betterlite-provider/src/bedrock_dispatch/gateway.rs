@@ -205,8 +205,8 @@ impl Adapter for BedrockChat {
         let (shared, runtime, index) = deployment.bedrock()?;
         if inner.index != index || !ptr::addr_eq(shared, inner.shared.as_ref()) { return Err(unavailable()); }
         let live = platform::live_platform_environment(&shared.secrets, &inner.completion, runtime, index).await?;
-        let inputs = Inputs { snapshot: &inner.snapshot, runtime, index, chat: &inner.chat, call: &inner.completion, deployment, platform: &live };
-        let signed = wire::request(shared, &inputs).await?;
+        let inputs = Inputs { runtime, index, chat: &inner.chat, call: &inner.completion, deployment, platform: &live };
+        let signed = wire::SignCall { shared, inputs: &inputs, snapshot: &inner.snapshot }.send().await?;
         let request = wire::http(signed.request, deployment.timeout)?;
         let mut state = Carried { plan: signed.plan, json_mode: signed.json_mode, fake: None };
         let mut upstream = if simulation::uses_invoke(inputs.call) {

@@ -48,15 +48,6 @@ pub struct CatalogProvenance {
 
 pub type CatalogClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-#[must_use]
-pub fn packaged_cost_map() -> ModelCostMap {
-    let bundled = BundledCatalog::default();
-    (bundled.asset)()
-        .ok()
-        .and_then(|bytes| ModelCostMap::parse(&bytes).ok())
-        .unwrap_or_default()
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct CatalogSnapshot {
     pub catalog: Arc<ModelCatalog>,
@@ -66,6 +57,12 @@ pub struct CatalogSnapshot {
 }
 
 impl CatalogSnapshot {
+    #[must_use]
+    pub fn packaged() -> Arc<Self> {
+        let mut bundled = BundledCatalog::default();
+        Arc::new(Self::bundled(&mut bundled, CatalogProvenance::default()))
+    }
+
     // BundledCatalog::get turns an asset error into an empty catalog without a revision, so the raw map stays empty too
     pub fn bundled<F>(bundled: &mut BundledCatalog<F>, provenance: CatalogProvenance) -> Self
     where
@@ -124,9 +121,7 @@ impl CatalogStore {
     // a store no reload reaches, over the bundled asset: the SDK sessions and the server's tests seed it
     #[must_use]
     pub fn bundled() -> Self {
-        let snapshot =
-            CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
-        Self::from(Arc::new(snapshot))
+        Self::from(CatalogSnapshot::packaged())
     }
 
     #[must_use]

@@ -1,6 +1,6 @@
 use super::gateway::{classified, malformed, unavailable};
 use super::runtime::{call_values, regions};
-use super::transform::{Environment, Inputs};
+use super::transform::{CatalogLookup, Environment, Inputs};
 use super::wire::{Signed, signing};
 use betterlite_bedrock::{
     converse_call::{
@@ -142,8 +142,10 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
+    let lookup = CatalogLookup(environment.metadata.model_cost);
+    let packaged = environment.metadata.resolution.catalog;
     let assembly = ConverseAssembly {
-        environment, lookup: input, catalogs, packaged: &input.snapshot.catalog, model_cost: &call.price_map,
+        environment, lookup: &lookup, catalogs, packaged, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;

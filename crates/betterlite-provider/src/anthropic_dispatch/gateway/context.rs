@@ -8,11 +8,11 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNormalizers};
+use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::source::derived::CatalogDerived;
-use betterlite_models::source::{CatalogSnapshot, packaged_cost_map};
 use serde::de::IgnoredAny;
 use std::sync::Arc;
 
@@ -88,9 +88,10 @@ impl Catalogs<'_> {
     }
 }
 
-impl From<&ModelCostMap> for CapabilityCatalogs {
-    fn from(map: &ModelCostMap) -> Self {
-        let packaged = map
+impl From<Arc<CatalogSnapshot>> for CapabilityCatalogs {
+    fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
+        let packaged = snapshot
+            .cost_map
             .entries
             .iter()
             .map(|(model, raw)| {
@@ -102,13 +103,14 @@ impl From<&ModelCostMap> for CapabilityCatalogs {
         Self {
             raw: CatalogDerived::default(),
             packaged: Arc::new(packaged),
+            packaged_snapshot: snapshot,
         }
     }
 }
 
 impl Default for CapabilityCatalogs {
     fn default() -> Self {
-        Self::from(&packaged_cost_map())
+        Self::from(CatalogSnapshot::packaged())
     }
 }
 

@@ -19,11 +19,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::reload::CatalogInput;
-use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
@@ -75,6 +76,7 @@ pub struct RequestFlags {
 pub struct CapabilityCatalogs {
     pub raw: CatalogDerived<RawCatalog>,
     pub packaged: Arc<RawCatalog>,
+    pub(crate) packaged_snapshot: Arc<CatalogSnapshot>,
 }
 
 pub struct RuntimeCatalogs {
@@ -99,6 +101,8 @@ pub struct AnthropicRuntime {
     pub patterns: CandidatePatterns,
     pub model_cost: Arc<CatalogStore>,
     pub catalogs: Arc<CapabilityCatalogs>,
+    // The existing Mistral effort selector takes the packaged map by reference.
+    pub map: Arc<ModelCostMap>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -130,8 +134,8 @@ impl fmt::Debug for AnthropicRuntime {
 
 impl AnthropicRuntime {
     #[rustfmt::skip]
-    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let loaded = context::catalogs(self, Arc::clone(inputs.snapshot));
+    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, snapshot: &Arc<CatalogSnapshot>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
+        let loaded = context::catalogs(self, Arc::clone(snapshot));
         let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
@@ -165,6 +169,7 @@ impl AnthropicRuntime {
             beta,
             model_cost,
             patterns: CandidatePatterns::new()?,
+            map: Arc::clone(&capabilities.packaged_snapshot.cost_map),
             catalogs: capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),

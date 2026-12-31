@@ -198,7 +198,7 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
 
 #[test]
 fn the_raw_catalog_is_reused_until_the_snapshot_changes() {
-    let catalogs = CapabilityCatalogs::from(&ModelCostMap::default());
+    let catalogs = CapabilityCatalogs::from(Arc::<CatalogSnapshot>::default());
     let raw =
         ModelCostMap::parse(br#"{"old":{"supports_sampling_params":false},"malformed":null}"#)
             .unwrap();

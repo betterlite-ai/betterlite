@@ -31,12 +31,12 @@ use betterlite_bedrock::openai_invoke::{
 use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::error::ModelRecordError;
 use betterlite_models::full_model_metadata::record::ModelInfo;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
@@ -44,13 +44,12 @@ use betterlite_prompts::arguments::json::Object;
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Arc;
 
 pub(crate) type Environment<'call> = CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>;
 pub(crate) struct Inputs<'call> {
-    pub snapshot: &'call Arc<CatalogSnapshot>,
     pub runtime: &'call BedrockRuntime,
     pub index: usize,
     pub chat: &'call ChatOperation,
@@ -72,11 +71,13 @@ pub(crate) struct Body {
     pub warnings: Vec<PlatformWarning>,
 }
 
-impl ModelInfoLookup for Inputs<'_> {
+pub(super) struct CatalogLookup<'call>(pub(super) &'call IndexMap<String, Box<RawValue>>);
+
+impl ModelInfoLookup for CatalogLookup<'_> {
     type Error = ModelRecordError;
 #[rustfmt::skip]
     fn bedrock_model_info( &self, model: &str, ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
-        let entries = &self.snapshot.cost_map.entries;
+        let entries = self.0;
         let entry = entries
             .get(model)
             .or_else(|| entries.get(&format!("bedrock/{model}")))
@@ -125,8 +126,8 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
     let settings = call_settings(&effective, shared);
     #[rustfmt::skip]
     let data = match mapped.tag {
-        Tag::Moonshot | Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
-        Tag::Mantle if mapped.target.is_none() => openai(&effective, shared).boxed().await?,
+        Tag::Moonshot | Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared, env.metadata.resolution.catalog).boxed().await?,
+        Tag::Mantle if mapped.target.is_none() => openai(&effective, shared, env.metadata.resolution.catalog).boxed().await?,
         Tag::ClaudePlatform => {
             let body = platform(&effective, shared, env, catalogs, fake_stream).boxed().await?;
             return http_body(body, mapped.extra_body);
@@ -152,7 +153,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
 
 // Direct Mantle uses OpenAI chat content while the Bedrock mantle route uses Claude Invoke.
 #[rustfmt::skip]
-async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, ) -> Result<IndexMap<String, Json>, OperationError> {
+async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, models: &ModelCatalog, ) -> Result<IndexMap<String, Json>, OperationError> {
     let call = input.call;
     let options = convert(&call.optional)?;
     let parent = content(input, &options);
@@ -168,7 +169,7 @@ async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, ) -> Result<Inde
     };
 
     if call.tag == Tag::Moonshot {
-        let catalog = moonshot::Catalog { openai: &input.runtime.catalog, models: &input.snapshot.catalog };
+        let catalog = moonshot::Catalog { openai: &input.runtime.catalog, models };
         let body = moonshot::transform_request(&catalog, &ready, Mode::AsyncSubclass)
             .map_err(rejected)?;
         return convert(body);
@@ -206,7 +207,7 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
             values: convert(&call.headers)?,
         },
         defaults: &shared.defaults,
-        catalog: &input.snapshot.catalog,
+        catalog: &shared.catalogs.packaged_snapshot.catalog,
         default_chat_max_tokens: shared.max_tokens,
         modify_params: shared.request_flags.modify_params,
         global_drop_params: input.deployment.global_drop_params,
@@ -215,7 +216,8 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
 
 #[rustfmt::skip]
 async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<IndexMap<String, Json>, OperationError> {
-    let template = claude(input, shared)?;
+    let mut template = claude(input, shared)?;
+    template.catalog = env.metadata.resolution.catalog;
     let matrix = shared.beta.matrix().await;
     let prompts = PromptDeps {
         fetcher: &shared.fetcher,
@@ -225,8 +227,9 @@ async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut 
         new_id: &|| (input.runtime.sources.clock.next_id)().to_string(),
     };
     #[rustfmt::skip]
+    let lookup = CatalogLookup(env.metadata.model_cost);
     let mut sources = TransformSources { environment: env, catalogs, prompts: &prompts,
-        matrix: &matrix, lookup: input, packaged: &input.snapshot.catalog };
+        matrix: &matrix, lookup: &lookup, packaged: template.catalog };
     if input.call.tag == Tag::Mantle {
         return convert(
             request::transform_request(&template, &mut sources)

@@ -533,7 +533,6 @@ async fn agentcore_arn_is_not_faked() {
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let request = Inputs {
-        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,
@@ -647,7 +646,6 @@ async fn assert_unsupported(inputs: &Deployment, fields: &str, name: &str) {
     };
     let (shared, runtime, index) = inputs.bedrock().unwrap();
     let mapping = Inputs {
-        snapshot: &inner.snapshot,
         runtime,
         index,
         chat: &inner.chat,

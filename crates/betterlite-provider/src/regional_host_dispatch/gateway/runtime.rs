@@ -164,6 +164,7 @@ impl RegionalRuntime {
         ));
         let model_cost = catalog.into_store();
         let hosted = HostedSettings {
+            catalog: Arc::default(),
             keys: config.sections.hosted_platform_keys.clone(),
             experimental_handler: config.sections.openai_provider.experimental_handler,
             embedding_format: config.sections.openai_provider.embedding_format.clone(),

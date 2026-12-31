@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use betterlite_config::sections::hosted_platform_keys::Settings as SectionSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::Json;
@@ -75,6 +78,8 @@ impl HostedPlatform {
 // what RegionalRuntime keeps for the hosted arms: the key section and the handler flag
 #[derive(Debug, Clone)]
 pub struct HostedSettings {
+    // A standalone caller may provide a fixed catalog when the live source has no entries.
+    pub catalog: Arc<ModelCatalog>,
     pub keys: SectionSettings,
     pub experimental_handler: bool,
     // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, read by embedding()'s OpenAI branch

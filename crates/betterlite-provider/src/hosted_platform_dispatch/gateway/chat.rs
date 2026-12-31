@@ -170,13 +170,18 @@ fn resolve_call(
 ) -> Result<CompletionCall, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
     let snapshot = runtime.model_cost.load();
+    let models = if snapshot.catalog.entries.is_empty() {
+        &runtime.hosted.catalog
+    } else {
+        &snapshot.catalog
+    };
     let optional = params::optional_params(
         platform,
         &operation.request,
         params::Context {
             catalog,
             hosted: &runtime.hosted,
-            models: &snapshot.catalog,
+            models,
             deployment,
         },
     )?;
@@ -189,7 +194,7 @@ fn resolve_call(
         deployment,
         runtime,
         chat_call::Input {
-            models: &snapshot.catalog,
+            models,
             optional: &optional,
             messages: &messages,
             headers: headers.as_ref(),

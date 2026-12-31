@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::transform::Inputs;
+use super::super::transform::CatalogLookup;
 use super::super::{BedrockChat, BedrockChatPrepared, BedrockChatResult, Globals, compose};
 use super::execution::{deployment, prepare, signed_call};
 use super::replies::bytes_answer;
@@ -12,7 +12,6 @@ use crate::provider::Adapter as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
-use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -66,17 +65,8 @@ async fn catalog_route() {
         panic!("no Bedrock result")
     };
     shared.model_cost.store(Arc::default());
-    let (_, runtime, index) = inputs.bedrock().unwrap();
-    let request = Inputs {
-        snapshot: &inner.snapshot,
-        runtime,
-        index,
-        chat: &inner.chat,
-        call: &inner.completion,
-        deployment: &inputs,
-        platform: &PlatformEnvironment::default(),
-    };
-    let model = request.bedrock_model_info("catalog-model").await.unwrap();
+    let lookup = CatalogLookup(&inner.snapshot.cost_map.entries);
+    let model = lookup.bedrock_model_info("catalog-model").await.unwrap();
     assert!(model.fields.contains_key("litellm_provider"));
     assert_eq!(inner.completion.route, BedrockRoute::Converse);
     assert!(

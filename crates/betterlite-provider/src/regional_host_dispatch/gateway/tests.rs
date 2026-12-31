@@ -16,6 +16,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::lookup::resolve::split_model;
+use betterlite_models::params::ParameterError;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::{
@@ -25,9 +26,11 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
+use secrecy::SecretString;
 use url::Url;
 
 use crate::azure_dispatch::call::Composition;
+use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
@@ -296,6 +299,48 @@ fn regional_runtime_follows_a_swapped_cost_map() {
             .reasoning_flags("bare", "tencent")
             .supports_reasoning
     );
+}
+
+#[test]
+fn hosted_chat_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let mut runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::clone(&store),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .unwrap();
+    let source = r#"{"accounts/fireworks/models/fixture":{"litellm_provider":"fireworks_ai","mode":"chat","supports_function_calling":false}}"#;
+    runtime.hosted.catalog =
+        Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap());
+    let mut deployment = deployment();
+    deployment.model = String::from("accounts/fireworks/models/fixture");
+    deployment.api_key = Some(SecretString::from("fixture-key"));
+    deployment.regional = Some(Arc::new(runtime));
+    let request = OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup"}}]}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let provider = Provider::HostedPlatform(HostedPlatform::FireworksAi);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = provider.prepare(&request, &deployment, &catalog())
+    else {
+        panic!("the fixed fallback rejects tools");
+    };
+    assert_eq!(names, ["tools"]);
+    let updated = source.replace("false", "true");
+    let models = ModelCatalog::parse(updated.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(models))));
+    assert!(matches!(
+        provider.prepare(&request, &deployment, &catalog()).unwrap(),
+        PreparedRequest::HostedPlatform(_)
+    ));
 }
 
 // litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.

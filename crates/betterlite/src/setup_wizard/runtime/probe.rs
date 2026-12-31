@@ -122,7 +122,7 @@ fn calls(
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(environment.clone())),
         };
-        let capabilities = Arc::new(CapabilityCatalogs::from(snapshot.cost_map.as_ref()));
+        let capabilities = Arc::new(CapabilityCatalogs::from(Arc::clone(&snapshot)));
         Some(Arc::new(
             AnthropicRuntime::new(
                 config,
