@@ -4,6 +4,7 @@ use rstest::rstest;
 
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
+use crate::completion_call::request::chat_body;
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -56,22 +57,28 @@ async fn caller_extra_body_is_kept() {
 const OWNED_KEYS: &str = r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}","aws_region_name":"r","aws_secret_access_key":"s","aws_bedrock_project_id":"b","model_info":{"base_model":"gpt-4o"}}"#;
 
 #[rstest]
-#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#)]
-#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#)]
+#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#, &[])]
+#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#, &[])]
 #[case::vertex_ai(
     "vertex_ai",
-    r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}"}"#
+    r#"{"top_k":10,"vertex_project":"p"}"#,
+    &["vertex_credentials"]
 )]
 #[case::bedrock(
     "bedrock",
-    r#"{"top_k":10,"aws_region_name":"r","aws_secret_access_key":"s"}"#
+    r#"{"top_k":10,"aws_region_name":"r"}"#,
+    &["aws_secret_access_key"]
 )]
 #[tokio::test]
-async fn provider_owned_keys_stay_out(#[case] provider: &'static str, #[case] expected: &str) {
-    assert_eq!(
-        params_of(&prepared(provider, OWNED_KEYS)).await,
-        params(expected)
-    );
+async fn provider_owned_keys_stay_out(
+    #[case] provider: &'static str,
+    #[case] expected: &str,
+    #[case] credentials: &[&str],
+) {
+    let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
+    assert_eq!(options.params, params(expected));
+    let names: Vec<&str> = options.credentials.keys().map(String::as_str).collect();
+    assert_eq!(names, credentials);
 }
 
 #[rstest]
@@ -125,10 +132,18 @@ async fn caller_allowed_params_return(#[case] kwargs: &str, #[case] expected: &s
 
 #[tokio::test]
 async fn prepared_options_debug_hides_credentials() {
-    let kwargs = r#"{"top_k":10,"aws_secret_access_key":"s3cr3t"}"#;
+    let kwargs = r#"{"top_k":10,"aws_secret_access_key":"s3cr3t","aws_session_token":"s3cr3t"}"#;
     let call = call_of(run(&prepared("bedrock", kwargs)).await.unwrap());
-    assert!(call.options.params.contains_key("aws_secret_access_key"));
     assert!(call.kwargs.contains_key("aws_secret_access_key"));
+    let printed = format!("{:?} {:?}", call.options.params, call.options.credentials);
+    assert!(!printed.contains("s3cr3t"), "{printed}");
+    assert!(printed.contains("top_k"), "{printed}");
+    let body = String::from_utf8(chat_body(&call).unwrap()).unwrap();
+    assert!(
+        body.contains(r#""aws_secret_access_key":"s3cr3t""#),
+        "{body}"
+    );
+    assert!(body.contains(r#""aws_session_token":"s3cr3t""#), "{body}");
     let options = format!("{:?}", call.options);
     assert!(!options.contains("s3cr3t"), "{options}");
     assert!(options.contains("aws_secret_access_key"), "{options}");

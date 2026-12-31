@@ -18,8 +18,11 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ChatParameters, ParameterPolicy};
 use betterlite_prompts::builtin::Field;
 use betterlite_prompts::factory::custom::function_call_prompt;
+use secrecy::SecretString;
 use serde::Serialize;
 use std::mem::take;
+// a provider kwarg with one of these in its name, or ending in _token, is a credential that stays in a SecretString until chat_body
+const CREDENTIAL_MARKS: &[&str] = &["secret", "credential", "password", "api_key", "access_key"];
 fn override_field<T>(params: &mut JsonObject, name: &str, value: Option<&T>) -> RequestResult<()>
 where
     T: Serialize + ?Sized,
@@ -209,7 +212,19 @@ fn provider_params(
     passed.remove("base_model");
     let merged = add_chat_provider_params(take(&mut state.call.options.params), &passed, request)?;
     let overridden = apply_openai_param_overrides(merged, special, &inputs.allowed);
-    state.call.options.params = apply_nested_drop_params(overridden, &inputs.additional_drop)?;
+    let params = apply_nested_drop_params(overridden, &inputs.additional_drop)?;
+    let (credentials, plain): (Params, Params) = params.into_iter().partition(|(name, _)| {
+        name.ends_with("_token") || CREDENTIAL_MARKS.iter().any(|mark| name.contains(*mark))
+    });
+    state.call.options.params = plain;
+    for (name, value) in credentials {
+        let text = serde_json::to_string(&value)?;
+        state
+            .call
+            .options
+            .credentials
+            .insert(name, SecretString::from(text));
+    }
     Ok(())
 }
 fn processed_non_default(request: &PreProcessRequest<'_>) -> RequestResult<JsonObject> {
