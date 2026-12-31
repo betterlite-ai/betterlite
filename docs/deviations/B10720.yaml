@@ -37,4 +37,12 @@ deviations:
       Post-call logging masks object request bodies before updating additional_args. LiteLLM passes the original request data to post_call on a buffered Anthropic chat response. Proven by buffered_success_keeps_mcp_credentials_masked.
     why: A successful response must not restore a clear MCP authorization token to the logging state or expose it to callbacks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/chat/transformation.py#L2724-L2729
+  - what: >-
+      Azure Anthropic and compatible chat use a masked copy of the merged provider body for both logging phases, including streaming callbacks. LiteLLM logs the transformed request directly. Proven by promoted_credentials_stay_masked, raw_request_masks_merged_extra_body_credentials and stream_logs_the_masked_final_body.
+    why: A fresh logging state has no record of which fields came from extra_body. Carrying the masked copy prevents a nested provider API key from reaching callbacks even when the two phases use separate states.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/anthropic/handler.py#L77-L94
+  - what: >-
+      Responses masks credentials in object-valued tools and mcp_servers merged from extra_body. Only lists get per-entry MCP masking. LiteLLM records the merged body directly. Proven by merged_mcp_object_masks_authorization_and_keeps_function_schemas.
+    why: An object can hold a nested authorization_token. Masking it recursively keeps that value out of logs while preserving deep function schemas in tool lists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2585-L2636
 kept_bugs: []

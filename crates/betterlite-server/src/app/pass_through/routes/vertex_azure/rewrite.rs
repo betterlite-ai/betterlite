@@ -78,11 +78,13 @@ fn authorized_parts(form: FormParts, body: &JsonObject) -> Result<FormParts, Rew
         .ok_or(RewriteError::MissingCollection)?;
     let mut items = Vec::with_capacity(form.items.len());
     for (index, mut part) in form.items.into_iter().enumerate() {
-        if index == selected {
-            part.value = PartValue::Text(name.to_owned());
+        part.value = if index == selected {
+            PartValue::Text(name.to_owned())
         } else if matches!(part.name.as_str(), COLLECTION | "collectionName[]") {
             continue;
-        }
+        } else {
+            part.value
+        };
         items.push(part);
     }
     Ok(FormParts { items })

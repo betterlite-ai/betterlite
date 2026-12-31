@@ -43,13 +43,16 @@ pub(crate) struct ArmedStream {
 }
 
 impl NativeLog {
-    pub(crate) async fn arm<Data: Serialize>(
+    pub(crate) async fn arm<Data>(
         &self,
         server: &Arc<ServerState>,
         counter: Option<&Arc<Counter>>,
         key: &UserAPIKeyAuth,
         data: &Data,
-    ) -> Option<ArmedStream> {
+    ) -> Option<ArmedStream>
+    where
+        Data: Serialize,
+    {
         // Startup supplies both ports. Standalone generators can run without the server's logging runtime.
         let runtime = server.shared.pass_through_logging.get()?;
         let tokens = counter?;
