@@ -46,6 +46,7 @@ use self::vertex::embedding_mocks_resolve;
 
 mod cached;
 mod failed;
+mod provider;
 mod provider_route;
 mod read_through;
 mod stepped;

@@ -1,4 +1,5 @@
 pub mod failure;
+pub(crate) mod single;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,7 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     generic: Arc<RouterGeneric>,
+    single: Option<single::Single>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -52,6 +54,7 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         generic,
+        single: None,
     })
 }
 
@@ -135,6 +138,11 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        if let Some(single) = &self.single {
+            return single
+                .call(self.route_type, request, specific_deployment)
+                .await;
+        }
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }

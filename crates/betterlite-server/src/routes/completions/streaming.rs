@@ -119,12 +119,21 @@ pub(super) async fn render(
     if let Some(step) = &call.stepped {
         step.hooks.stream_headers(&step.data, &mut headers).await;
     }
+    frames(answer, headers, call.include_call_id, exits).await
+}
+
+pub(super) async fn frames(
+    answer: TextStreamResult,
+    headers: HeaderMap,
+    include: bool,
+    exits: Option<Arc<StreamExits>>,
+) -> Response {
     let chunks = ChunkFrames {
         body: answer.body,
         end: exits,
     };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
-    first_answer(pump.boxed(), &headers, call.include_call_id).await
+    first_answer(pump.boxed(), &headers, include).await
 }
 
 // The completions suite pumps a bare ChatChunks, so the trait keeps the plain form its wrapper-free reader needs.

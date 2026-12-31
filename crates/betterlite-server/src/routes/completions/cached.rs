@@ -14,6 +14,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_response::CompletionResponse;
 use chrono::Utc;
@@ -73,17 +74,32 @@ async fn completion_attempt(
     call: &RouteCall<'_>,
 ) -> Option<Box<CacheAttempt>> {
     let stepped = call.stepped.as_ref()?;
+    lookup(
+        state,
+        deployment,
+        &stepped.data,
+        Arc::clone(&stepped.logging),
+    )
+    .await
+}
+
+pub(super) async fn lookup(
+    state: &CompletionState,
+    deployment: &ChatDeployment,
+    data: &JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
+) -> Option<Box<CacheAttempt>> {
     let step = cache_step(&state.cache, &state.state).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::AtextCompletion,
         target: CallTarget::Routed(deployment),
-        data: &stepped.data,
-        logging: Some(Arc::clone(&stepped.logging)),
+        data,
+        logging: Some(logging),
     })
 }
 
 // The cache recorded the assembled answer before replay. Only the log gets its hidden cache verdict.
-fn log_hit(
+pub(super) fn log_hit(
     exit: &SuccessExit,
     logging: &Arc<Mutex<LoggingState>>,
     hidden: JsonObject,
@@ -107,13 +123,13 @@ fn log_hit(
 }
 
 // A replay has no upstream stream to finish. Log its cached chat response only when the client drains it.
-fn replay_stream(
+pub(super) fn replay_stream(
     chunks: Vec<JsonObject>,
-    call: &RouteCall<'_>,
+    exit: Option<SuccessExit>,
+    logging: Option<Arc<Mutex<LoggingState>>>,
     hidden: JsonObject,
 ) -> TextStreamResult {
-    let logging = call.stepped.as_ref().map(|step| Arc::clone(&step.logging));
-    let start = (chunks.into_iter(), call.exit.clone(), logging, hidden);
+    let start = (chunks.into_iter(), exit, logging, hidden);
     let replayed = stream::unfold(start, |(mut pending, exit, state, params)| async move {
         if let Some(chunk) = pending.next() {
             let item = Ok::<Json, StreamError>(Json::Object(chunk));
@@ -141,7 +157,8 @@ async fn hit_response(
     let body = match answer.shape {
         AnswerShape::Body(body) => body,
         AnswerShape::Chunks(chunks) => {
-            let stream = replay_stream(chunks, &call, answer.hidden);
+            let logging = call.stepped.as_ref().map(|step| Arc::clone(&step.logging));
+            let stream = replay_stream(chunks, call.exit.clone(), logging, answer.hidden);
             return streaming::render(stream, deployment, &call, None).await;
         }
         // only an Anthropic Messages call replays cached stream events

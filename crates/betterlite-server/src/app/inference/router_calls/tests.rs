@@ -71,7 +71,7 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
-const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: embed-two\n    model_info:\n      id: embed-two\n    litellm_params:\n      model: openai/text-embedding-3-large\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
+pub(super) const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: embed-two\n    model_info:\n      id: embed-two\n    litellm_params:\n      model: openai/text-embedding-3-large\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const DEPLOYMENT_ONLY: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n";
 const EMBEDDINGS: &str = r#"{"object":"list","usage":{"total_tokens":2,"prompt_tokens":2},"model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 const PASSTHROUGH_ARGS: &str = r#"{"model":"primary","method":"POST","endpoint":"chat/completions","json":{"model":"primary","messages":[{"role":"user","content":"hi"}]}}"#;
@@ -111,7 +111,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     ))
 }
 
-fn installed(source: &str) -> Arc<ServerState> {
+pub(super) fn installed(source: &str) -> Arc<ServerState> {
     let state = state_from(source);
     assert!(
         state
@@ -162,7 +162,7 @@ fn text_of<'map>(map: &'map JsonMap, key: &str) -> Option<&'map str> {
     map.get(key).and_then(JsonValue::as_str)
 }
 
-fn caller() -> UserAPIKeyAuth {
+pub(super) fn caller() -> UserAPIKeyAuth {
     let fields = BTreeMap::from([
         (
             String::from("user_id"),
@@ -176,7 +176,7 @@ fn caller() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-// The aembedding call type no production executor serves yet: it records each call and answers two vectors.
+// A scripted aembedding executor records the arguments the embedder hands to the router.
 struct FakeEmbeddings {
     failure: Option<ErrorClass>,
     seen: Mutex<Vec<RequestMap>>,
@@ -354,6 +354,7 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
+
 #[tokio::test]
 async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     let state = installed(EMBED_CONFIG);

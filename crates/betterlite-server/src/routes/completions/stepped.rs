@@ -18,7 +18,7 @@ use super::cached::cached_call;
 use super::error::{internal_failure, render, request_failure};
 use super::failed::pre_call_failed;
 use super::options::parse_input;
-use super::{CompletionState, read_through};
+use super::{CompletionState, provider, routed};
 
 const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
     provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
@@ -51,7 +51,7 @@ pub(super) async fn stepped_completion(
     };
     let outcome = state.step.pre_call(input).await;
     match outcome {
-        Ok(output) => Box::pin(routed_completion(state, request, hooks, output, caller)).await,
+        Ok(output) => Box::pin(routed_completion(state, request, hooks, output)).await,
         Err(error) => {
             let path = request.parts.uri.path();
             Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
@@ -65,19 +65,21 @@ async fn routed_completion(
     request: StepRequest<'_>,
     hooks: RouteHooks,
     output: PreCallOutput,
-    caller: &IntakeCaller,
 ) -> Response {
     let include = state.include_call_id;
     let (call_id, hooked) = hooks.attach(output);
-    let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let deployment = match read_through::route(&state.state, model, caller).await {
-        Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, Some(&call_id), include),
-    };
     let controls = CUSTOM_PROMPT_PARAMS
         .into_iter()
         .chain(TEXT_CONTROLS.split_whitespace());
     let mut fields = provider_body(&request.data, &hooked.data, controls);
+    if state.state.shared.router.get().is_some() {
+        return Box::pin(routed::completion(state, request, hooked, call_id, fields)).await;
+    }
+    let model = hooked.data.get("model").and_then(JsonValue::as_str);
+    let deployment = match provider::direct(&state.state, model).await {
+        Ok(deployment) => deployment,
+        Err(answer) => return render(&answer, Some(&call_id), include),
+    };
     // The request overrides the deployment default, but the global flag always enables dropping.
     let call_drop = match fields.get("drop_params") {
         None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),

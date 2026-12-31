@@ -1,5 +1,4 @@
-use crate::api::request_intake::IntakeCaller;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -20,6 +19,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -28,6 +28,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
 
+use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -53,7 +54,8 @@ mod cached;
 mod error;
 mod failed;
 mod options;
-mod read_through;
+mod provider;
+mod routed;
 mod stepped;
 pub(crate) mod streaming;
 mod success_log;
@@ -100,9 +102,7 @@ struct CompletionState {
     execution: Arc<CompletionExecutor>,
     dispatch: Arc<Dispatch>,
     include_call_id: bool,
-    // the token counter the application shares with the chat route, so an output-limit reply counts as it does
     counter: Option<Arc<Counter>>,
-    // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     cache: CacheStepSlot,
@@ -203,7 +203,7 @@ async fn completions(
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
+    let deployment = match provider::direct(&state.state, model.as_deref()).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
@@ -234,7 +234,9 @@ async fn execute(
     // only a logged stream keeps the chat chunks its end of stream assembles
     let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
     let endpoint = state.execution.endpoint(deployment);
-    let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
+    let logging = call.stepped.as_ref().map(|step| Arc::clone(&step.logging));
+    let context = (call.id, logging);
+    let operation = dispatch_operation(state, request, deployment, context, exits.clone());
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
@@ -248,10 +250,11 @@ async fn execute(
             return render(&failure_answer(unbuilt), Some(call.id), include);
         }
         Err(CallFailure::Call(error)) => {
-            return Box::pin(call_failed(error, &call, failure.as_deref())).await;
+            let raised = failure_answer(error);
+            return Box::pin(call_failed(raised, &call, failure.as_deref())).await;
         }
         Err(CallFailure::Hook(error)) => {
-            return Box::pin(hook_answer(error, streaming, deployment, call)).await;
+            return Box::pin(hook_answer(error, streaming, Some(deployment), call)).await;
         }
     };
     store_completion(attempt.as_deref(), &result);
@@ -267,7 +270,7 @@ fn dispatch_operation(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call: &RouteCall<'_>,
+    (id, logging): (&str, Option<Arc<Mutex<LoggingState>>>),
     exits: Option<Arc<StreamExits>>,
 ) -> Operation {
     let calls = Arc::new(CompletionCalls {
@@ -279,12 +282,12 @@ fn dispatch_operation(
     });
     let streaming = request.stream == Some(true);
     let operation = TextCompletionRequest {
-        call_id: call.id.to_owned(),
+        call_id: id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         dispatch: Arc::clone(&state.dispatch),
         calls,
-        logging: call.stepped.as_ref().map(|step| Arc::clone(&step.logging)),
+        logging,
     };
     if streaming {
         Operation::TextStream(operation)

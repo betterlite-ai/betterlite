@@ -14,6 +14,7 @@ pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
+pub(crate) mod text_executors;
 mod vector;
 
 use self::assistants::AssistantAdapter;
@@ -48,6 +49,7 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
+use self::text_executors::text_executors;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
@@ -85,6 +87,7 @@ pub struct RouterCalls {
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
+    pub(crate) text: Option<Arc<dyn GenericCallExecutor>>,
     // The cache has a single-text executor and shares the live router's clients and limits.
     pub semantic: Arc<dyn RoutedEmbeddings>,
     pub embedding: Arc<dyn GenericCallExecutor>,
@@ -121,6 +124,7 @@ pub(crate) fn calls_over(
     .map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
+    executors.extend(text_executors(state, seam, &assembled.completion)?);
     executors.extend(passthrough(state)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
@@ -145,6 +149,10 @@ fn assemble(
     listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
+    let text = executors
+        .iter()
+        .find(|(name, _)| name == text_executors::COMPLETION)
+        .map(|(_, entry)| Arc::clone(entry));
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
@@ -171,12 +179,13 @@ fn assemble(
         generic,
         call_types: table,
         single,
+        text,
         semantic,
         embedding,
     })
 }
 
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+fn text_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     let executor = &seam.calls.executor;
     let runtimes = state.embedding_runtimes();
     let rows = Arc::new(RowInputs::new(
@@ -185,12 +194,18 @@ fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn Generic
         Arc::clone(&executor.model_cost),
         Arc::clone(runtimes.azure),
     ));
-    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
-    let deployments = Arc::new(ChatTarget {
+    ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
         rows,
         leg: Leg::Async,
-    });
+    }
+}
+
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+    let executor = &seam.calls.executor;
+    let runtimes = state.embedding_runtimes();
+    let deployments = Arc::new(text_target(state, seam));
+    let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
         Arc::clone(executor),
         state.shared.cache_reinit.deps.vertex.clone(),

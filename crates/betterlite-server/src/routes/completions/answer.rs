@@ -25,14 +25,23 @@ pub(super) async fn completion_answer(
     deployment: &ChatDeployment,
     call: RouteCall<'_>,
 ) -> Response {
-    let include = call.include_call_id;
     let (upstream, body) = match encoded(&result, endpoint, &call) {
         Ok(encoded) => encoded,
         Err(response) => return *response,
     };
     let elapsed = call.started.elapsed();
     let upstream_time = result.upstream_time;
-    let mut headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
+    let headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
+    finish(body, headers, Some(deployment), call).await
+}
+
+pub(super) async fn finish(
+    body: Vec<u8>,
+    mut headers: HeaderMap,
+    deployment: Option<&ChatDeployment>,
+    call: RouteCall<'_>,
+) -> Response {
+    let include = call.include_call_id;
     let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         return (headers, body).into_response();
