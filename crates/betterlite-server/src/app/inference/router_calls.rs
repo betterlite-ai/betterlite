@@ -52,7 +52,7 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
-use self::realtime_executors::realtime_executors;
+use self::realtime_executors::{credential_order::declared_order, realtime_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
@@ -105,7 +105,7 @@ pub(crate) fn load_credentials(state: &ServerState, fields: &mut RequestMap) {
         tracing::warn!(credential_name = name, "no matching credential found");
         return;
     };
-    for (key, value) in snapshot(&[item]).values(name) {
+    for (key, value) in declared_order(state, name, snapshot(&[item]).values(name)) {
         fields.entry(key).or_insert(value);
     }
 }

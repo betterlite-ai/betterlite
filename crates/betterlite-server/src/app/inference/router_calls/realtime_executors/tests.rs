@@ -14,6 +14,7 @@ use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::api::realtime_http_transport::error::{RealtimeHttpError, StatusFailure};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -26,6 +27,7 @@ use tracing::subscriber::with_default;
 
 use super::super::tests::{answering_upstream, failing_upstream, fallback_config, installed};
 use super::AttemptFailure;
+use super::credential_order::declared_order;
 use crate::api::realtime_secret_routes::call::Chosen;
 use crate::api::realtime_secret_routes::errors::Route;
 use crate::app::inference::router_calls::{load_credentials, router_calls};
@@ -533,4 +535,76 @@ pub(crate) fn assert_provider_cooldown(state: &ServerState) {
     assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
     let seconds = runtime.cooldowns.local_min_cooldown(&ids).unwrap();
     assert!((36.99_f64..37.01_f64).contains(&seconds), "{seconds}");
+}
+
+#[rstest]
+#[case::secret("acreate_realtime_client_secret", r#""session":{}"#)]
+#[case::transcription(
+    "acreate_realtime_transcription_session",
+    r#""transcription_session":{}"#
+)]
+#[case::webrtc(
+    "arealtime_calls",
+    r#""sdp_body":"dj0wDQo=","openai_ephemeral_key":"ephemeral""#
+)]
+#[tokio::test]
+async fn named_credential_headers_keep_their_written_order(
+    #[case] route: &'static str,
+    #[case] payload: &str,
+) {
+    let upstream = answering_upstream("{}");
+    let source = format!(
+        "credential_list:
+  - credential_name: tenant
+    credential_info: {{}}
+    credential_values:
+      extra_headers: {{x-tenant: First, X-Tenant: Second}}
+model_list:
+  - model_name: voice
+    litellm_params:
+      model: openai/gpt-realtime
+      api_key: configured-key
+      api_base: http://{}
+      litellm_credential_name: tenant
+",
+        upstream.address
+    );
+    let server = installed(&source);
+    let fields = serde_json::from_str(&format!(r#"{{"model":"voice",{payload}}}"#)).unwrap();
+    let answer = realtime::send(&server, route, &fields, None).await.unwrap();
+    assert_eq!(answer.status, 200);
+    let head = upstream.finish().unwrap().head;
+    let tenants: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter_map(|(key, value)| key.eq_ignore_ascii_case("x-tenant").then_some(value))
+        .collect();
+    assert_eq!(tenants, ["First", "Second"]);
+}
+
+#[rstest]
+#[case::written_first("tenant", &["b", "a", "c"])]
+#[case::other_credential("other", &["a", "c", "b"])]
+fn credential_headers_follow_the_written_order_then_the_rest(
+    #[case] name: &str,
+    #[case] expected: &[&str],
+) {
+    let source = "credential_list:
+  - credential_name: tenant
+    credential_info: {}
+    credential_values:
+      extra_headers: {b: two, a: one, gone: none}
+";
+    let server = state_for(&signed_config(source));
+    let values = serde_json::from_str(
+        r#"{"api_key":"key","extra_headers":{"a":"one","c":"three","b":"two"}}"#,
+    )
+    .unwrap();
+    let ordered = declared_order(&server, name, values);
+    let Some(Json::Object(headers)) = ordered.get("extra_headers") else {
+        panic!("the credential keeps its extra_headers");
+    };
+    let keys: Vec<_> = headers.keys().map(String::as_str).collect();
+    assert_eq!(keys, expected);
+    assert_eq!(ordered.get("api_key"), Some(&Json::Text("key".to_owned())));
 }

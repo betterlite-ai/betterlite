@@ -1,3 +1,4 @@
+pub(super) mod credential_order;
 pub(crate) mod tests;
 
 use std::sync::{Arc, Weak};
