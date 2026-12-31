@@ -274,10 +274,12 @@ impl CacheInvalidator for FakeCaches {
     }
 }
 
+type RegistryEdit = fn(&mut ServerRegistry, &str);
+
 #[derive(Default)]
 struct HydratorState {
     result: bool,
-    live_edit: Option<(SharedRegistry, fn(&mut ServerRegistry, &str))>,
+    live_edit: Option<(SharedRegistry, RegistryEdit)>,
     renew: Option<Generations>,
     calls: Vec<String>,
 }
@@ -299,7 +301,7 @@ impl FakeHydrator {
         }
     }
 
-    fn editing(self, registry: &SharedRegistry, edit: fn(&mut ServerRegistry, &str)) -> Self {
+    fn editing(self, registry: &SharedRegistry, edit: RegistryEdit) -> Self {
         self.state.lock().unwrap().live_edit = Some((Arc::clone(registry), edit));
         self
     }
