@@ -1,4 +1,4 @@
-use super::{CHAT, ENDPOINT, REPLY, launch, root};
+use super::{CHAT, ENDPOINT, Enabled, MODEL, REPLY, Recording, launch, root};
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use async_trait::async_trait;
@@ -18,8 +18,9 @@ use opentelemetry::{
     Context, KeyValue,
     baggage::BaggageExt as _,
     global,
-    trace::{Span as _, TraceContextExt as _, Tracer as _},
+    trace::{Span as _, SpanId, SpanKind, TraceContextExt as _, Tracer as _},
 };
+use rstest::rstest;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, OnceCell};
@@ -47,24 +48,28 @@ impl CallbackLogger for Queued {
     }
 }
 
+#[rstest]
+#[case::anchored(Enabled)]
+#[case::excluded(Recording::ExcludeChat)]
 #[tokio::test]
-async fn queued_callback_identity() {
+async fn queued_callback_identity(#[case] recording: Recording) {
     let provider = serve(
         reply("200 OK", &[("Content-Type", "application/json")], REPLY),
         Duration::ZERO,
     )
     .unwrap();
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         &provider.address.to_string(),
         "otel",
         "NO_CONTENT",
-        true,
+        recording,
     )
     .await;
     let probe = Arc::new(Queued::default());
     record_successes(&boot.state, &probe);
-    let response = boot.request("/v1/chat/completions", CHAT, true).await;
+    let (slot, response) =
+        request_slot_scope(boot.request("/v1/chat/completions", CHAT, true)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     provider.finish().unwrap();
@@ -80,8 +85,34 @@ async fn queued_callback_identity() {
         .iter()
         .find(|span| span.name == "queued callback")
         .unwrap();
-    let server = root(&spans);
-    assert_eq!(child.parent_span_id, server.span_context.span_id());
+    if matches!(recording, Recording::ExcludeChat) {
+        assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Server));
+        assert_eq!(child.parent_span_id, SpanId::INVALID);
+    } else {
+        assert_eq!(child.parent_span_id, root(&spans).span_context.span_id());
+    }
+    let restored = boot
+        .state
+        .shared
+        .http
+        .tracker
+        .spawn_blocking(move || enter_request_slot_sync(Some(slot), Context::current))
+        .await
+        .unwrap();
+    assert_eq!(
+        restored
+            .baggage()
+            .get("litellm.api_key.hash")
+            .unwrap()
+            .as_str(),
+        "litellm_proxy_master_key"
+    );
+    assert!(
+        Context::current()
+            .baggage()
+            .get("litellm.api_key.hash")
+            .is_none()
+    );
     assert!(
         child
             .attributes
@@ -113,7 +144,7 @@ async fn empty_slot_keeps_the_callers_context() {
 
 #[tokio::test]
 async fn blocking_worker_restores_previous_context() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let parent = global::tracer("test").start("logging parent");
     let context = parent.span_context().clone();
     let root = AnchoredSpan {

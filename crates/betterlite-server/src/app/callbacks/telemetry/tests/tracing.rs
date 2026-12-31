@@ -2,12 +2,10 @@ use super::super::auth::RequestState;
 use super::super::request::{Capture, mount};
 use betterlite_core::routes::CallType;
 
+use self::Recording::{Enabled, Unreachable};
+use self::mask::Mask;
 use super::super::boundary::Source;
 use super::{REMOTE, TRACE};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
-};
 use crate::proxy_logging::state::callbacks::{self, add_proxy_callbacks};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -45,6 +43,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
@@ -61,11 +60,13 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
 
+const MODEL: &str = "openai/gpt-4o";
 const CHAT: &str = r#"{"model":"tracing-chat","messages":[{"role":"user","content":"greet me"}]}"#;
 const REPLY: &str = r#"{"id":"chatcmpl-a","created":101,"object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
 const ENDPOINT: &str = "http://127.0.0.1:1";
 const LANGFUSE: &str = "http://127.0.0.1:1/api/public/otel";
 
+mod mask;
 mod queued;
 mod shutdown;
 
@@ -75,7 +76,19 @@ struct Boot {
     sinks: Arc<RecordingSinks>,
 }
 
-async fn launch(model: &str, upstream: &str, callback: &str, capture: &str, record: bool) -> Boot {
+#[derive(Clone, Copy, Debug)]
+enum Recording {
+    Enabled,
+    Unreachable,
+    ExcludeChat,
+}
+
+fn settings(
+    model: &str,
+    upstream: &str,
+    callback: &str,
+    capture: &str,
+) -> (Config, BTreeMap<String, String>) {
     let mut environment = BTreeMap::from([
         ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
         ("LANGFUSE_HOST".to_owned(), ENDPOINT.to_owned()),
@@ -97,14 +110,31 @@ async fn launch(model: &str, upstream: &str, callback: &str, capture: &str, reco
     }
     .load(&yaml)
     .unwrap();
+    (config, environment)
+}
+
+async fn launch(
+    model: &str,
+    upstream: &str,
+    callback: &str,
+    capture: &str,
+    recording: Recording,
+) -> Boot {
+    let (config, environment) = settings(model, upstream, callback, capture);
     let (chat, mut shared) = executor_and_shared(&config, environment, None);
     let sinks = RecordingSinks::new();
-    if record {
+    if !matches!(recording, Unreachable) {
         shared.trace_exporters = Some(sinks.factories());
     }
     let tasks = TaskTracker::new();
     let (router, state) = temp_env::async_with_vars(
-        [("LITELLM_OTEL_V2", Some("true"))],
+        [
+            ("LITELLM_OTEL_V2", Some("true")),
+            (
+                "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
+                matches!(recording, Recording::ExcludeChat).then_some("^/v1/chat/completions$"),
+            ),
+        ],
         application(&config, chat, Arc::new(shared), &tasks),
     )
     .await
@@ -193,11 +223,11 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
     )
     .unwrap();
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         &provider.address.to_string(),
         callback,
         "NO_CONTENT",
-        true,
+        Enabled,
     )
     .await;
     let response = boot.request("/v1/chat/completions", CHAT, true).await;
@@ -274,21 +304,38 @@ async fn remote_chat_span_graph(#[case] callback: &str) {
     );
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Credential {
+    Missing,
+    Present,
+    Transformed,
+}
+
 #[rstest]
-#[case::missing_key(false, CHAT, StatusCode::UNAUTHORIZED, "otel")]
-#[case::malformed(true, "{", StatusCode::BAD_REQUEST, "otel")]
-#[case::deferred(false, "{", StatusCode::BAD_REQUEST, "otel")]
-#[case::wrapped_deferred(false, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
-#[case::wrapped_missing(false, CHAT, StatusCode::UNAUTHORIZED, "langfuse_otel")]
-#[case::wrapped_malformed(true, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
+#[case::missing_key(Credential::Missing, CHAT, StatusCode::UNAUTHORIZED, "otel")]
+#[case::transformed(Credential::Transformed, CHAT, StatusCode::FORBIDDEN, "otel")]
+#[case::malformed(Credential::Present, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::deferred(Credential::Missing, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::deferred_after_hook(Credential::Transformed, "{", StatusCode::BAD_REQUEST, "otel")]
+#[case::wrapped_deferred(Credential::Missing, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
+#[case::wrapped_missing(Credential::Missing, CHAT, StatusCode::UNAUTHORIZED, "langfuse_otel")]
+#[case::wrapped_malformed(Credential::Present, "{", StatusCode::BAD_REQUEST, "langfuse_otel")]
+#[case::wrapped_transformed(Credential::Transformed, CHAT, StatusCode::FORBIDDEN, "langfuse_otel")]
 #[tokio::test]
 async fn rejected_before_provider(
-    #[case] authorized: bool,
+    #[case] key: Credential,
     #[case] body: &'static str,
     #[case] status: StatusCode,
     #[case] callback: &str,
 ) {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", callback, "NO_CONTENT", true).await;
+    let authorized = matches!(key, Credential::Present);
+    let boot = launch(MODEL, "127.0.0.1:1", callback, "NO_CONTENT", Enabled).await;
+    if matches!(key, Credential::Transformed) {
+        add_proxy_callbacks(
+            &boot.state.shared.proxy_logging,
+            Arc::new(Source(Arc::new(Mask))),
+        );
+    }
     let response = boot.request("/v1/chat/completions", body, authorized).await;
     assert_eq!(response.status(), status);
     let _body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -299,43 +346,46 @@ async fn rejected_before_provider(
     });
     assert!(!spans.iter().any(|span| span.span_kind == SpanKind::Client));
     let server = root(&spans);
-    assert!(matches!(server.status, Status::Error { .. }));
-    assert_eq!(
-        server
-            .events
-            .iter()
-            .filter(|event| event.name == "exception")
-            .count(),
-        1
-    );
-    let class = if status == StatusCode::BAD_REQUEST {
+    let original = if authorized {
         "ProxyException"
     } else {
         "Exception"
     };
-    assert!(
-        server
-            .attributes
-            .iter()
-            .any(|kv| kv.key.as_str() == "error.type" && kv.value.to_string() == class)
-    );
-    assert!(
-        server
-            .attributes
-            .iter()
-            .any(|kv| kv.key.as_str() == "litellm.provider.error.code"
-                && kv.value.to_string() == status.as_str())
-    );
+    assert_rejection(server, original, status);
     let auth = spans
         .iter()
         .find(|span| span.name == "auth /v1/chat/completions")
         .unwrap();
-    assert_eq!(matches!(auth.status, Status::Error { .. }), !authorized);
-    if !authorized {
-        assert!(auth.attributes.iter().any(|entry| {
-            entry.key.as_str() == "litellm.provider.error.code" && entry.value.to_string() == "401"
-        }));
+    if authorized {
+        assert!(!matches!(auth.status, Status::Error { .. }));
+        assert!(!auth.events.iter().any(|event| event.name == "exception"));
+    } else {
+        assert_rejection(auth, "ProxyException", status);
+        assert!(auth.end_time <= server.end_time);
     }
+}
+
+fn assert_rejection(span: &SpanData, event_class: &str, status: StatusCode) {
+    assert!(matches!(span.status, Status::Error { .. }));
+    let mut exceptions = span.events.iter().filter(|event| event.name == "exception");
+    let event = exceptions.next().unwrap();
+    assert!(exceptions.next().is_none());
+    assert!(event.attributes.iter().any(|entry| {
+        entry.key.as_str() == "exception.type" && entry.value.to_string() == event_class
+    }));
+    assert!(event.attributes.iter().any(|entry| {
+        entry.key.as_str() == "exception.message" && entry.value.to_string() == "request rejected"
+    }));
+    let values = |name: &str| {
+        span.attributes
+            .iter()
+            .filter(|entry| entry.key.as_str() == name)
+            .map(|entry| entry.value.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("error.type"), ["ProxyException"]);
+    assert_eq!(values("error.message"), ["request rejected"]);
+    assert_eq!(values("litellm.provider.error.code"), [status.as_str()]);
 }
 
 #[tokio::test]
@@ -346,11 +396,11 @@ async fn failed_export_keeps_success() {
     )
     .unwrap();
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         &provider.address.to_string(),
         "otel",
         "NO_CONTENT",
-        false,
+        Unreachable,
     )
     .await;
     let response = boot.request("/v1/chat/completions", CHAT, true).await;
@@ -386,7 +436,7 @@ async fn messages_stream_root_output(
         &provider.address.to_string(),
         "langfuse_otel",
         capture,
-        true,
+        Enabled,
     )
     .await;
     let response = boot.request("/v1/messages", REQUEST_BODY, true).await;
@@ -460,11 +510,11 @@ async fn langfuse_chat_io(#[case] streaming: bool) {
     )
     .unwrap();
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         &provider.address.to_string(),
         "langfuse_otel",
         "SPAN_AND_EVENT",
-        true,
+        Enabled,
     )
     .await;
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
@@ -545,7 +595,7 @@ async fn startup_rejects_bad_runtime() {
 #[tokio::test]
 async fn observer_preserves_body() {
     let json = r#"{"messages":[]}"#;
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let request = Request::get("/v1/models")
         .extension(Arc::clone(&boot.state))
         .body(Body::empty())
@@ -573,42 +623,6 @@ fn capture_budget(#[case] extra: usize, #[case] captured: bool) {
     assert_eq!(capture.0.is_some(), captured);
 }
 
-struct Mask;
-#[async_trait]
-impl ProxyCallback for Mask {
-    fn overrides(&self) -> HookOverrides {
-        let mut hooks = HookOverrides::default();
-        hooks.request.pre_call = true;
-        hooks
-    }
-    fn class_name(&self) -> &str {
-        "Mask"
-    }
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
-    }
-    async fn pre_call(
-        &self,
-        _auth: &UserAPIKeyAuth,
-        data: &mut JsonMap,
-        _kind: HookCallType,
-    ) -> Result<PreCallReturn, ProxyHookError> {
-        let masked: JsonValue =
-            serde_json::from_str(r#"[{"role":"user","content":"masked"}]"#).unwrap();
-        data.insert("messages".to_owned(), masked);
-        Ok(PreCallReturn::Data(data.clone()))
-    }
-}
-
 #[rstest]
 #[case::azure("/openai/deployments/tracing-chat/chat/completions")]
 #[case::engine("/engines/tracing-chat/chat/completions")]
@@ -621,11 +635,11 @@ async fn masked_alias_and_trace_controls(#[case] path: &str) {
     )
     .unwrap();
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         &provider.address.to_string(),
         "langfuse_otel",
         "SPAN_AND_EVENT",
-        true,
+        Enabled,
     )
     .await;
     add_proxy_callbacks(
@@ -685,7 +699,7 @@ async fn masked_alias_and_trace_controls(#[case] path: &str) {
 
 #[tokio::test]
 async fn cancelled_server_before_headers() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
     let callback = runtime.registered.registered_v2_logger().unwrap();
     let tracer = global::tracer("test");
@@ -719,7 +733,7 @@ impl SpanExporter for Records {
 
 #[tokio::test]
 async fn shutdown_drains_batch() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
     let records = Records::default();
     let provider = SdkTracerProvider::builder()
@@ -739,7 +753,7 @@ async fn phase_and_stream_context() {
     use futures_util::stream;
     use opentelemetry::baggage::BaggageExt as _;
     use std::convert::Infallible;
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let request = Request::post("/v1/messages")
         .extension(Arc::clone(&boot.state))
         .body(Body::empty())
@@ -805,11 +819,11 @@ async fn capture_only_on_inference(
     #[case] expected: bool,
 ) {
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         "127.0.0.1:1",
         "langfuse_otel",
         "SPAN_AND_EVENT",
-        true,
+        Enabled,
     )
     .await;
     let active = Arc::new(RequestState::default());
@@ -838,7 +852,7 @@ async fn capture_only_on_inference(
 
 #[tokio::test]
 async fn abandoned_registered_root() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
     let callback = runtime.registered.registered_v2_logger().unwrap();
     let tracer = global::tracer("test");
@@ -869,7 +883,7 @@ impl MasterKeyResolver for VirtualKey {
 #[case::virtual_key("/v1/models", "sk-virtual", hash_token("sk-virtual"))]
 #[tokio::test]
 async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] identity: String) {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     *lock(&boot.state.master_database_auth.resolver) = Some(Arc::new(VirtualKey));
     let request = Request::get(path)
         .header("traceparent", REMOTE)
@@ -900,11 +914,11 @@ async fn authenticated_routes(#[case] path: &str, #[case] key: &str, #[case] ide
 async fn cancel_after_boundary() {
     use tokio::sync::OnceCell;
     let boot = launch(
-        "openai/gpt-4o",
+        MODEL,
         "127.0.0.1:1",
         "langfuse_otel",
         "SPAN_AND_EVENT",
-        true,
+        Enabled,
     )
     .await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();

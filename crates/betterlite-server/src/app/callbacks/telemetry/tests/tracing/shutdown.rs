@@ -1,4 +1,4 @@
-use super::{launch, lock, telemetry};
+use super::{Enabled, MODEL, launch, lock, telemetry};
 use opentelemetry::Context;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{SdkTracerProvider, Span as SdkSpan, SpanData, SpanProcessor};
@@ -27,7 +27,7 @@ impl SpanProcessor for SlowDrain {
 
 #[tokio::test(start_paused = true)]
 async fn join_slow_shutdown() {
-    let boot = launch("openai/gpt-4o", "127.0.0.1:1", "otel", "NO_CONTENT", true).await;
+    let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
     let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
     let started = Arc::new(Notify::new());
     let (release, rx) = mpsc::sync_channel(1);
