@@ -101,6 +101,11 @@ description: >-
   error.type, error.param and error.code, and ignore error.message, Python's AttributeError text).
 scope:
   paths:
+    - "crates/betterlite-sdk/src/router_single_calls.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/**"
+    - "crates/betterlite-sdk/src/completion_call/**"
+    - "crates/betterlite-sdk/src/router_completion/**"
+    - "crates/betterlite-openai/src/chat/response.rs"
     - crates/betterlite-server/src/messages_call.rs
     - crates/betterlite-server/src/messages_call/batch.rs
     - crates/betterlite-server/src/messages_call/batch/**
@@ -183,5 +188,5 @@ pitfalls:
   - "routes/chat/tests.rs is at 1000 lines; the new tests go in routes/chat/tests/batch.rs."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0
