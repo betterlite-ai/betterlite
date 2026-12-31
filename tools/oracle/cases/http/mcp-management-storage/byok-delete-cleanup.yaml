@@ -1,0 +1,110 @@
+name: mcp-management-storage-byok-delete-cleanup
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-byok
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+upstream: []
+database:
+  seed:
+    users: [{user_id: storage-byok-user}]
+    keys:
+      - {token: sk-storage-byok-user, user_id: storage-byok-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin_json {authorization: Bearer sk-mcp-byok, content-type: application/json}
+      body: &server
+        server_id: storage-byok
+        server_name: storage_byok
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: api_key
+        is_byok: true
+        allow_all_keys: true
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps its own insert}
+        - {pointer: /updated_at, why: Each database timestamps its own write}
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-byok/user-credential
+      headers: {authorization: Bearer sk-storage-byok-user, content-type: application/json}
+      body: {credential: byok-secret}
+    captures:
+      - {name: stored, source: {body: {pointer: /server_id}}}
+    compare: &full
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: &user {authorization: Bearer sk-storage-byok-user}
+      body: null
+    captures:
+      - {name: with_key, source: {body: {pointer: /0/server_id}}}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: The registry carries the local insert time}
+        - {pointer: /0/updated_at, why: The registry carries the local write time}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-byok/user-credentials
+      headers: &admin {authorization: Bearer sk-mcp-byok}
+      body: null
+    captures:
+      - {name: key_owner, source: {body: {pointer: /0/user_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/updated_at, why: Each database timestamps the user's key write independently}
+
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/storage-byok
+      headers: *admin
+      body: null
+    compare: *full
+
+  # Reuse both IDs so an orphaned key would reappear in both views.
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin_json
+      body: *server
+    captures:
+      - {name: recreated, source: {body: {pointer: /server_id}}}
+    compare: *written
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-byok/user-credentials
+      headers: *admin
+      body: null
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server
+      headers: *user
+      body: null
+    captures:
+      - {name: without_key, source: {body: {pointer: /0/server_id}}}
+    compare: *listed
