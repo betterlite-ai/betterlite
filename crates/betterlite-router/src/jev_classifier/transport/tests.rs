@@ -1,20 +1,20 @@
 #![cfg(test)]
 
-use std::error::Error;
 use std::time::Duration;
 
-use betterlite_core::api::decisions_send::error::DecisionsSendError;
-use betterlite_core::decisions::DecisionsEntryError;
-use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
 use indexmap::IndexMap;
 
-use super::decisions::{decisions_args, entry_error};
+use super::decisions::decisions_request;
 use super::http::transport_error;
 use super::{JevDispatch, JevTransportError};
 use crate::jev_classifier::wire::{ChoiceType, JevChoiceQuestion};
+
+fn text(request: &RequestMap, key: &str) -> String {
+    serde_json::to_string(request.get(key).unwrap()).unwrap()
+}
 
 // the dispatch RouterJevClassifierClient builds for one call, with every field distinguishable
 fn jev_dispatch() -> JevDispatch {
@@ -57,107 +57,64 @@ fn jev_dispatch() -> JevDispatch {
 }
 
 #[test]
-fn decisions_args_carries_the_model_timeout_state_and_metadata() {
-    let dispatch = jev_dispatch();
-    let args = decisions_args(&dispatch).unwrap();
-    assert_eq!(args.model, "jev-latest");
-    assert_eq!(args.timeout, Some(Duration::from_millis(3000)));
+fn decisions_request_keys_follow_litellm_order() {
+    let request = decisions_request(&jev_dispatch()).unwrap();
+    let keys: Vec<&str> = request.keys().map(String::as_str).collect();
     assert_eq!(
-        args.kwargs.get("state"),
-        Some(&Json::Text("api".to_owned()))
-    );
-    assert_eq!(
-        args.kwargs.get("internal_call_origin"),
-        Some(&Json::Text("autorouter_classifier".to_owned()))
+        keys,
+        [
+            "model",
+            "state",
+            "questions",
+            "timeout",
+            "num_retries",
+            "disable_fallbacks",
+            "metadata",
+            "proxy_server_request",
+            "turn_off_message_logging",
+            "litellm_session_id",
+            "litellm_trace_id",
+        ]
     );
 }
 
 #[test]
-fn decisions_args_carries_the_proxy_request_logging_flag_and_session_keys() {
+fn decisions_request_carries_the_model_state_timeout_and_controls() {
     let dispatch = jev_dispatch();
-    let args = decisions_args(&dispatch).unwrap();
+    let request = decisions_request(&dispatch).unwrap();
+    assert_eq!(text(&request, "model"), r#""jev-latest""#);
+    assert_eq!(text(&request, "state"), r#""api""#);
+    assert_eq!(text(&request, "timeout"), "3.0");
+    assert_eq!(text(&request, "num_retries"), "0");
+    assert_eq!(text(&request, "disable_fallbacks"), "true");
     assert_eq!(
-        args.kwargs.get("proxy_server_request"),
+        text(&request, "metadata"),
+        r#"{"internal_call_origin":"autorouter_classifier"}"#
+    );
+    assert_eq!(
+        request.get("proxy_server_request"),
         Some(&dispatch.proxy_server_request)
     );
-    assert_eq!(
-        args.kwargs.get("turn_off_message_logging"),
-        Some(&Json::Bool(true))
-    );
-    assert_eq!(
-        args.kwargs.get("litellm_session_id"),
-        Some(&Json::Text("session-7".to_owned()))
-    );
-    assert_eq!(
-        args.kwargs.get("litellm_trace_id"),
-        Some(&Json::Text("trace-9".to_owned()))
-    );
+    assert_eq!(text(&request, "turn_off_message_logging"), "true");
+    assert_eq!(text(&request, "litellm_session_id"), r#""session-7""#);
+    assert_eq!(text(&request, "litellm_trace_id"), r#""trace-9""#);
 }
 
 #[test]
 fn an_absent_logging_flag_projects_to_null() {
     let mut dispatch = jev_dispatch();
     dispatch.turn_off_message_logging = None;
-    let args = decisions_args(&dispatch).unwrap();
-    assert_eq!(
-        args.kwargs.get("turn_off_message_logging"),
-        Some(&Json::Null)
-    );
+    let request = decisions_request(&dispatch).unwrap();
+    assert_eq!(text(&request, "turn_off_message_logging"), "null");
 }
 
 #[test]
-fn decisions_args_carries_the_typed_questions() {
-    let dispatch = jev_dispatch();
-    let args = decisions_args(&dispatch).unwrap();
-    let Some(Json::Object(questions)) = &args.questions else {
-        panic!("the Jev questions must project to an object");
-    };
-    let Some(Json::Object(question)) = questions.get("tier") else {
-        panic!("the tier question must be present");
-    };
-    assert_eq!(question.get("type"), Some(&Json::Text("choice".to_owned())));
+fn decisions_request_carries_the_typed_questions_in_field_order() {
+    let request = decisions_request(&jev_dispatch()).unwrap();
     assert_eq!(
-        question.get("instructions"),
-        Some(&Json::Text("Pick a tier".to_owned()))
+        text(&request, "questions"),
+        r#"{"tier":{"type":"choice","instructions":"Pick a tier","criteria":{"cheap":"small tasks"}}}"#
     );
-    let Some(Json::Object(criteria)) = question.get("criteria") else {
-        panic!("the Jev criteria must project to an object");
-    };
-    assert_eq!(
-        criteria.get("cheap"),
-        Some(&Json::Text("small tasks".to_owned()))
-    );
-}
-
-#[test]
-fn a_timeout_entry_error_becomes_a_transport_timeout() {
-    let error = DecisionsEntryError::Send(DecisionsSendError::Mapped {
-        class: ErrorClass::Timeout(Box::new(TimeoutDetails {
-            context: ErrorContext {
-                message: "the Jev call timed out".to_owned(),
-                model: None,
-                provider: None,
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            },
-            original_status: TimeoutStatus::default(),
-        })),
-        message: "the Jev call timed out".to_owned(),
-        source: Box::<dyn Error + Send + Sync>::from("the Jev call timed out"),
-    });
-    assert!(matches!(entry_error(&error), JevTransportError::Timeout));
-}
-
-#[test]
-fn another_entry_error_becomes_a_transport_failure() {
-    let error = DecisionsEntryError::ResponseFormat { format: "openai" };
-    assert!(matches!(
-        entry_error(&error),
-        JevTransportError::Failed { .. }
-    ));
 }
 
 #[test]

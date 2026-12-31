@@ -31,6 +31,8 @@ pub struct JevLogRecord {
     pub url_route: String,
     pub custom_llm_provider: &'static str,
     pub response_model: Option<String>,
+    // the parsed JSON object the typesafe normalizer reads the usage and model from
+    pub response_body: IndexMap<String, Json>,
     pub status: u16,
     pub started_at: SystemTime,
     pub finished_at: SystemTime,
@@ -87,6 +89,7 @@ impl JevLogRecord {
             url_route: reply.url.clone(),
             custom_llm_provider: "typesafe",
             response_model: response_model(fields),
+            response_body: fields.clone(),
             status: reply.status,
             started_at,
             finished_at,
