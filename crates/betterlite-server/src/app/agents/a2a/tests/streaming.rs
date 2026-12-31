@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::io;
+use std::io::{self, Write};
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,6 +11,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_a2a::completion_bridge::dispatch::BridgeError;
 use betterlite_a2a::pydantic_ai_handler::HandlerError;
 use betterlite_a2a::pydantic_ai_provider::ProviderError;
+use betterlite_a2a::pydantic_ai_submit::error::SubmitError;
 use betterlite_a2a::streaming_iterator::DEFAULT_MAX_RETAINED_BYTES;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::loader::ConfigLoader;
@@ -35,7 +36,7 @@ use super::{
     keyed_state, route_state, routes, state_for, state_in, with_key_auth,
 };
 use crate::app::agents::a2a::events::check_history;
-use crate::app::agents::a2a_ports::error::A2aProviderError;
+use crate::app::agents::a2a_ports::error::{A2aPortError, A2aProviderError};
 use crate::app::inference::shared_stream_ports::stream_ptu;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
@@ -276,6 +277,16 @@ async fn bridge_framing_redacts_before_the_generator_logs_the_failure() {
     assert!(frames.next().await.is_none());
 }
 
+fn bridge_request(id: &str) -> Request<Body> {
+    Request::post("/a2a/bridge")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(format!(
+            r#"{{"jsonrpc":"2.0","id":"{id}","method":"message/stream","params":{PARAMS}}}"#
+        )))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
     let state = keyed_state();
@@ -291,14 +302,10 @@ async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&hooks),
     );
-    let request = Request::post("/a2a/bridge")
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {MASTER_KEY}"))
-        .body(Body::from(format!(
-            r#"{{"jsonrpc":"2.0","id":"stream-id","method":"message/stream","params":{PARAMS}}}"#
-        )))
+    let response = application
+        .oneshot(bridge_request("stream-id"))
+        .await
         .unwrap();
-    let response = application.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let mut frames = response.into_body().into_data_stream();
     let frame = frames.next().await.unwrap().unwrap();
@@ -319,7 +326,7 @@ async fn message_stream_bridge_failure_runs_the_failure_hook_once() {
 #[derive(Clone, Default)]
 struct CapturedLog(Arc<Mutex<Vec<u8>>>);
 
-impl io::Write for CapturedLog {
+impl Write for CapturedLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.lock().unwrap().write(bytes)
     }
@@ -338,9 +345,16 @@ async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_debug() {
     let built = route_state(&keyed_state()).unwrap();
     let mut messages = built.upstream.source.messages(pydantic_open(Some(url)));
     let failure = messages.next().await.unwrap().unwrap_err();
+    let MessageError::Bridge(BridgeError::Provider(A2aProviderError::PydanticAI(provider))) =
+        &failure
+    else {
+        panic!("the connection failure must reach the Pydantic AI provider");
+    };
     assert!(matches!(
-        &failure,
-        MessageError::Bridge(BridgeError::Provider(A2aProviderError::PydanticAI(_)))
+        **provider,
+        ProviderError::Handler(HandlerError::Submit(SubmitError::Transport(
+            A2aPortError::Transport(_)
+        )))
     ));
     let debug = format!("{failure:?}");
     assert!(!debug.contains(secret));
@@ -377,15 +391,8 @@ async fn a_failed_bridge_connection_keeps_the_url_credential_out_of_logs_and_fra
         .with_writer(move || writer.clone())
         .finish();
     let guard = set_default(subscriber);
-    let request = Request::post("/a2a/bridge")
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {MASTER_KEY}"))
-        .body(Body::from(format!(
-            r#"{{"jsonrpc":"2.0","id":"leak-id","method":"message/stream","params":{PARAMS}}}"#
-        )))
-        .unwrap();
     let response = with_key_auth(routes(&state), &state)
-        .oneshot(request)
+        .oneshot(bridge_request("leak-id"))
         .await
         .unwrap();
     let frames: Vec<_> = response.into_body().into_data_stream().collect().await;
