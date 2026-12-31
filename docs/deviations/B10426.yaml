@@ -1,0 +1,9 @@
+task: B10426
+deviations:
+  - what: The tokenizer selector picks the Anthropic or Cohere tokenizer for a model the current cost map lists under that provider, where LiteLLM checks litellm.anthropic_models and litellm.cohere_models, which keep every model an earlier map listed.
+    why: ModelSets folds only the OpenAI chat, OpenAI text-completion and AI21 sets append-only, so a model a swap drops goes back to the default tokenizer until the store also folds the Anthropic and Cohere sets.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2403-L2440
+  - what: The Anthropic and self-hosted provider runtimes count tokens over a store that holds the one catalog their caller hands them, so a reload does not reach their counters.
+    why: Their constructors still take an Arc<ModelCatalog> from callers outside this task's scope; B10413 moves those callers to the server's store.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+kept_bugs: []
