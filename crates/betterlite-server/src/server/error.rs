@@ -1,6 +1,7 @@
 use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::chat_setup::provider_call::CallError;
 use betterlite_core::operation::chat::ChatFailure;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::tls::TlsPolicyError;
@@ -237,8 +238,12 @@ fn written(
 ) -> ErrorResponse {
     let init = ProxyExceptionInit {
         message: message.to_owned(),
+        error_type: String::new(),
+        param: None,
         code: ExceptionCode::Status(i64::from(status)),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     };
     let error = ErrorObject {
         message: String::from(STREAM_FAILURE_MESSAGE),

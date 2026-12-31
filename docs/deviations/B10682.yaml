@@ -12,4 +12,7 @@ deviations:
   - what: A credential in the error frame's type or param text is replaced by the redactor's mask before the frame is written, for a raw failure the mapper classified and for one a mapper had already classified. LiteLLM's ProxyException.to_dict writes type and param as the exception holds them.
     why: The stream already drops the provider's message; a key echoed into type or param would otherwise reach the client, so this is a leak fix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4361-L4371
+  - what: An error object embedded in a Gemini stream chunk after content still ends the chat relay as a broken read, without its own status. LiteLLM raises it as a VertexAIError under the chunk's code, so a 429 RESOURCE_EXHAUSTED ends on a 429 frame.
+    why: crates/betterlite-provider/src/vertex_dispatch/gemini.rs stream_failure turns GeminiStreamError::Chunk into VertexChatFailure::Rejected with status 500 before the relay sees it, and that file is outside this task's scope. Once it returns VertexChatFailure::Provider with the embedded status, the relay's vertex_failure maps it with no other change.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/gemini/vertex_and_google_ai_studio_gemini.py#L3105-L3128
 kept_bugs: []
