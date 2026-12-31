@@ -71,6 +71,15 @@ impl fmt::Debug for ChatRequest {
     }
 }
 
+// Incoming headers and Azure credentials are still in the passthrough before deployment selection.
+impl fmt::Debug for EmbeddingRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingRequest")
+            .field("passthrough", &self.passthrough.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
     let bytes = headers.iter().fold(0_usize, |total, (name, value)| {
         total.saturating_add(name.len()).saturating_add(value.len())

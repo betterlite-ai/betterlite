@@ -522,6 +522,17 @@ fn a_client_format_other_than_float_or_base64_waits_in_the_passthrough(
 }
 
 #[test]
+fn embedding_debug_never_shows_incoming_credentials() {
+    let body = br#"{"input":"a","azure_ad_token":"call-token","headers":{"Authorization":"Bearer client-secret"},"api_key":"key-value"}"#;
+    let request = EmbeddingRequest::parse(body).unwrap();
+    let printed = format!("{request:?}");
+    assert!(printed.contains("headers"));
+    assert!(!printed.contains("client-secret"));
+    assert!(!printed.contains("key-value"));
+    assert!(!printed.contains("call-token"));
+}
+
+#[test]
 fn an_absent_client_format_stays_absent() {
     let request = super::embedding_request(br#"{"input":"hi","custom":1}"#).unwrap();
     assert_eq!(request.encoding_format, None);
