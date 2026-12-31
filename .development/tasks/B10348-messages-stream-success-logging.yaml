@@ -68,6 +68,9 @@ description: >-
   stop_workers returns, and a job offered after it is rejected.
 scope:
   paths:
+    - "crates/betterlite-server/src/passthrough_runtime/graph.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/parts.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs"
     - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging/**
