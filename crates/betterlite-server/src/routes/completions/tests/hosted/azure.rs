@@ -592,10 +592,18 @@ fn catalog_snapshot(source: &str) -> Arc<CatalogSnapshot> {
     "azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true},
     "azure/gpt-5-ADAPTER":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false}
 }"#,false)]
+#[case::forward_order(r#"{
+    "azure/gpt-5-ADAPTER":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false},
+    "azure/gpt-5-adapter":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true}
+}"#,true)]
 #[case::aliases(r#"{
     "azure/a":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true,"aliases":["azure/gpt-5-adapter"]},
     "azure/b":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false,"aliases":["azure/gpt-5-ADAPTER"]}
 }"#,false)]
+#[case::reversed_aliases(r#"{
+    "azure/b":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":false,"aliases":["azure/gpt-5-ADAPTER"]},
+    "azure/a":{"litellm_provider":"azure","mode":"chat","supports_xhigh_reasoning_effort":true,"aliases":["azure/gpt-5-adapter"]}
+}"#,true)]
 #[tokio::test]
 async fn azure_chat_uses_the_startup_catalog(#[case] source: &str, #[case] enabled: bool) {
     let response = reply(
