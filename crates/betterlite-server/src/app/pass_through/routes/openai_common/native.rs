@@ -18,7 +18,7 @@ const NOT_READ_OR_DELETE: MethodFilter = MethodFilter::POST
     .or(MethodFilter::PUT)
     .or(MethodFilter::PATCH);
 
-pub(super) const ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
+pub(crate) const ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "PATCH"];
 const FILE_METHODS: [&str; 2] = ["GET", "DELETE"];
 const BATCH_METHODS: [&str; 2] = ["GET", "POST"];
 

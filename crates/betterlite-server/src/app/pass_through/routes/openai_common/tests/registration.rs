@@ -311,7 +311,7 @@ async fn nvidia_route_rejects_a_path_with_no_model_group(
     assert_eq!(rejection.detail.error, NIM_REJECTION);
 }
 
-// with model groups named v1/files and v1/batches, a method the native routes refuse on those paths reaches the NIM relay, which forwards the endpoint after the group to the group's deployment
+// with model groups named v1/files and v1/batches, a method the native routes refuse on those paths reaches the NIM relay, which strips the group and forwards only the endpoint after it to the group's deployment
 #[rstest]
 #[case::file_group(Method::POST, "/nvidia_nim/v1/files/v1/infer")]
 #[case::batch_group(Method::POST, "/nvidia_nim/v1/batches/v1/infer")]
@@ -341,12 +341,7 @@ async fn nvidia_groups_named_like_files_or_batches_reach_their_deployment(
     assert_eq!(relayed.status, StatusCode::OK);
     assert_eq!(String::from_utf8(relayed.body).unwrap(), answer);
     let sent = upstream.finish().unwrap();
-    assert!(
-        sent.line.starts_with(&format!("{method} /")),
-        "{}",
-        sent.line
-    );
-    assert!(sent.line.contains("/v1/infer "), "{}", sent.line);
+    assert_eq!(sent.line, format!("{method} /v1/infer HTTP/1.1"));
 }
 
 // axum matches the raw path, so a provider prefix spelled with percent escapes names none of the relays (deviation)

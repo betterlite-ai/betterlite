@@ -22,7 +22,7 @@ use serde::Deserialize;
 use tokio::net::TcpListener as AsyncListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::super::{MASTER_KEY, MISSING_OPENAI_KEY, built, error_message, master_state, send};
@@ -124,6 +124,27 @@ async fn head_is_refused_before_any_handler_runs(
     assert!(body.is_empty());
     let accepted = listener.accept().unwrap_err();
     assert_eq!(accepted.kind(), ErrorKind::WouldBlock);
+}
+
+// axum answers HEAD through the GET handler this task mounts on a template the application shares, so route_match refuses it before key auth waits on a body that never ends
+#[rstest]
+#[case::responses("/openai/v1/responses")]
+#[case::deployment("/openai/deployments/gpt/chat/completions")]
+#[tokio::test(start_paused = true)]
+async fn head_on_a_shared_template_never_waits_for_its_body(#[case] path: &str) {
+    let app = router(master_state("", &[]), Router::new(), Router::new());
+    let unending = pending::<Result<Bytes, io::Error>>();
+    let mut request = HttpRequest::builder()
+        .method(Method::HEAD)
+        .uri(path)
+        .body(Body::from_stream(unending))
+        .unwrap();
+    let value = HeaderValue::try_from(format!("Bearer {MASTER_KEY}")).unwrap();
+    request.headers_mut().insert(AUTHORIZATION, value);
+    let answered = timeout(Duration::from_secs(1), app.oneshot(request)).await;
+    let response = answered.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(ALLOW).unwrap(), FIVE);
 }
 
 // the socket port refuses the oneshot upgrade, which carries no connection to take over, with its own 400

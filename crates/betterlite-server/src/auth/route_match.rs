@@ -9,7 +9,7 @@ use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::openai_common::native::is_encoded_prefix;
+use crate::app::pass_through::routes::openai_common::native::{ROUTE_METHODS, is_encoded_prefix};
 use crate::app::pass_through::routes::openai_common::sockets::shares_intake;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
 use crate::auth::auth_errors::raised_exception;
@@ -18,6 +18,7 @@ use crate::error_body::json_error;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
+use axum::http::Method;
 use axum::http::header::ALLOW;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
@@ -143,8 +144,13 @@ enum Intake {
 
 fn pass_through_admission(request: &Request) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        if shares_intake(path.as_str(), request.method()) {
+        let template = path.as_str();
+        if shares_intake(template, request.method()) {
             return Some(Intake::Accepted);
+        }
+        // axum answers HEAD through the pass-through GET handler of a shared template, where refuse_head runs only after key auth has read the body
+        if request.method() == Method::HEAD && shares_intake(template, &Method::GET) {
+            return Some(Intake::WrongMethod(ROUTE_METHODS.join(", ")));
         }
         let allowed = pass_through::INTAKE_ROUTES
             .iter()
