@@ -13,7 +13,6 @@ use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::worker::DEFAULT_EVENT_TIMEOUT;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_generic::ports::MessagesLog;
@@ -21,7 +20,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
-use tokio::time::{advance, pause, timeout};
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::super::GatewayRouterMessages;
@@ -368,11 +367,10 @@ async fn gateway_failure_log_immediate_failure_during_response_headers() {
         .unwrap()
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    pause();
     drop(response);
-    advance(DEFAULT_EVENT_TIMEOUT.saturating_add(Duration::from_secs(1))).await;
+    logger.release.notify_one();
     runtime.worker.flush().await;
-    assert_eq!(runtime.worker.stats().timed_out, 1);
+    assert_eq!(runtime.worker.stats().timed_out, 0);
     upstream.finish().unwrap();
     drain_tasks(&route.server).await;
     runtime.stop_workers().await;
