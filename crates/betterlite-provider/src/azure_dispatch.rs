@@ -15,12 +15,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::params::{ParameterError, ParameterPolicy};
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::{Json, Object};
 use error::AzureProviderError;
 use futures_executor::block_on;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -94,43 +94,35 @@ pub fn prepared(
     composition: &call::Composition,
     mut request: call::Request,
 ) -> Result<PreparedRequest, OperationError> {
-    if let call::Request::Chat(chat) = &mut request {
-        map_base(composition, chat)?;
+    if let call::Request::Chat(chat) = &mut request
+        && let Some(policy) = overrides::take_policy(&mut chat.optional)
+            .map_err(|source| OperationError::Encode { source })?
+    {
+        let credentials = &mut chat.credentials;
+        let model = credentials.base_model.as_deref().unwrap_or(&chat.model);
+        let operation = call::Operation::Chat;
+        let resolved = resolve::resolve(composition, credentials.clone(), operation, Some(model))?;
+        let version = resolved.api_version.as_deref();
+        let settings = mapping::MapPolicy {
+            model,
+            api_version: version.unwrap_or(&resolved.default_api_version),
+            drop_params: policy.drop_params,
+            global_drop_params: false,
+        };
+        let mapped = &mut chat.optional;
+        let input = overrides::take_standard(mapped);
+        mapping::map_openai_params(&input, mapped, &settings)
+            .map_err(|error| unsupported(model, &ChatParamsError::from(error)))?;
+        overrides::restore(mapped, input, &policy);
+        if let Some(extra) = credentials.extra_body.take() {
+            mapped.insert("extra_body".to_owned(), extra);
+        }
+        body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
+        credentials.extra_body = mapped.shift_remove("extra_body");
     }
-    let built = compose::prepare(composition, request)?;
-    Ok(compose::prepared_request(built))
-}
-fn map_base(
-    composition: &call::Composition,
-    chat: &mut call::ChatCall,
-) -> Result<(), OperationError> {
-    let Some(policy) = overrides::take_policy(&mut chat.optional)
-        .map_err(|source| OperationError::Encode { source })?
-    else {
-        return Ok(());
-    };
-    let credentials = &mut chat.credentials;
-    let model = credentials.base_model.as_deref().unwrap_or(&chat.model);
-    let operation = call::Operation::Chat;
-    let resolved = resolve::resolve(composition, credentials.clone(), operation, Some(model))?;
-    let version = resolved.api_version.as_deref();
-    let settings = mapping::MapPolicy {
-        model,
-        api_version: version.unwrap_or(&resolved.default_api_version),
-        drop_params: policy.drop_params,
-        global_drop_params: false,
-    };
-    let mapped = &mut chat.optional;
-    let input = overrides::take_standard(mapped);
-    mapping::map_openai_params(&input, mapped, &settings)
-        .map_err(|error| unsupported(model, &ChatParamsError::from(error)))?;
-    overrides::restore(mapped, input, &policy);
-    if let Some(extra) = credentials.extra_body.take() {
-        mapped.insert("extra_body".to_owned(), extra);
-    }
-    body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
-    credentials.extra_body = mapped.shift_remove("extra_body");
-    Ok(())
+    compose::prepare(composition, request)
+        .map(compose::prepared_request)
+        .map_err(OperationError::from)
 }
 // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
 fn call_request(
@@ -254,18 +246,30 @@ fn embedding_call(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<call::EmbeddingCall, OperationError> {
-    let mut request = embedding.request.clone();
-    let options: IndexMap<_, _> = EMBEDDING_KEYS
-        .split(' ')
-        .filter_map(|name| request.passthrough.shift_remove_entry(name))
-        .collect();
-    let mut passthrough = body::convert(options)?;
+    let mut request: EmbeddingRequest = embedding.request.clone();
+    let mut passthrough = Object::new();
+    for name in EMBEDDING_KEYS.split(' ') {
+        if let Some(value) = request.passthrough.shift_remove(name) {
+            let parsed: Json = serde_json::from_value(value)
+                .map_err(|source| OperationError::Encode { source })?;
+            passthrough.insert(name.to_owned(), parsed);
+        }
+    }
     let credentials = credentials(&mut passthrough, deployment)?;
     Ok(call::EmbeddingCall {
         model: embedding.model.clone(),
         request,
         credentials,
     })
+}
+fn options(optional: &mut Object) -> Result<CallOptions, OperationError> {
+    let mut values = Object::new();
+    for name in OPTION_KEYS.split(' ') {
+        if let Some(value) = optional.shift_remove(name) {
+            values.insert(name.to_owned(), value);
+        }
+    }
+    resolve::convert(&Json::Object(values)).map_err(OperationError::from)
 }
 fn credentials(
     optional: &mut Object,
@@ -274,11 +278,7 @@ fn credentials(
     for name in DISCARDED_KEYS.split(' ') {
         optional.shift_remove(name);
     }
-    let values: Object = OPTION_KEYS
-        .split(' ')
-        .filter_map(|name| optional.shift_remove_entry(name))
-        .collect();
-    let options: CallOptions = resolve::convert(&values)?;
+    let options = options(optional)?;
     Ok(call::Credentials {
         // a deployment that names no base carries an empty one, so Azure's own chain picks the base
         api_base: options
