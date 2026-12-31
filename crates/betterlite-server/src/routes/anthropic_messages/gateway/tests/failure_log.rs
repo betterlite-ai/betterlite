@@ -32,6 +32,12 @@ const CUT_STREAM: &str = concat!(
     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
 );
 
+// the second chunk after the fixture's first one carries the usage, then the upstream sends a frame no parser reads
+const BRIDGED_CUT: &str = concat!(
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1730000000,\"model\":\"gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":31,\"completion_tokens\":4,\"total_tokens\":35}}\n\n",
+    "data: invalid\n\n"
+);
+
 fn rejecting(body: &str) -> Serving {
     serve(
         reply(
@@ -133,11 +139,12 @@ async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_sta
 }
 
 #[tokio::test]
-async fn gateway_failure_log_a_bridged_stream_error_logs_once_on_the_requests_state() {
-    let (run, frames) = streamed("data: invalid\n\n", false).await;
+async fn gateway_failure_log_a_bridged_stream_cut_after_two_chunks_logs_their_usage() {
+    let (run, frames) = streamed(BRIDGED_CUT, false).await;
     assert!(frames.contains("event: error"), "{frames}");
     assert!(run.logged().await.is_empty());
     assert_eq!(run.failures.call_ids(), vec![Some(CALL_ID.to_owned())]);
+    assert_eq!(run.failures.total_tokens(), vec![35_i64]);
 }
 
 #[tokio::test]
