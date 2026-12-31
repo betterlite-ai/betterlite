@@ -337,3 +337,25 @@ async fn router_direct_voice_validation() {
     let body = body_json(response).await;
     assert_eq!(body["error"]["message"], "the speech request has no voice");
 }
+
+#[tokio::test]
+async fn router_keeps_trusted_target() {
+    let upstream = serve_each(vec![reply(
+        "200 OK",
+        &[("content-type", "audio/mpeg")],
+        "ID3",
+    )])
+    .unwrap();
+    let (state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
+    let mut request = authenticated_request(SPEECH, AUTH);
+    *request.body_mut() = Body::from(
+        r#"{"model":"tts","input":"hello","voice":"alloy","model_info":{"id":"spare"},"api_base":"http://127.0.0.1:1/v1","_betterlite_startup_index":1,"litellm_call_id":"spoofed"}"#,
+    );
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let requests = upstream.finish().unwrap();
+    assert!(requests[0].body.contains("\"tts-1\""));
+    assert_eq!(response.headers()["x-litellm-model-id"], "spoken");
+    assert_released(&state, &response);
+    assert_eq!(body_bytes(response).await, b"ID3");
+}
