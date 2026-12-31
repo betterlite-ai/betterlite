@@ -138,6 +138,7 @@ where
     }
 }
 fn log_failure(facts: ReplyFacts<'_>, message: &str, logging: LogContext<'_, '_>) {
+    let LogContext { state, env } = logging;
     let call = PostCall {
         input: Json::List(facts.call.messages),
         original_response: Json::Text(message.to_owned()),
@@ -150,7 +151,7 @@ fn log_failure(facts: ReplyFacts<'_>, message: &str, logging: LogContext<'_, '_>
             passthrough: IndexMap::new(),
         },
     };
-    post_call(logging.state, &call, logging.env);
+    post_call(state, &call, env);
 }
 // httpx decodes the body with replacement characters; a body that is not text at all still needs a message
 fn text_of(body: Vec<u8>) -> String {
