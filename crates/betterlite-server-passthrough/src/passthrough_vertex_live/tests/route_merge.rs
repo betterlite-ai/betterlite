@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogSnapshot;
 
 use crate::passthrough_openai_routes::tests::testing::user_key;
 use crate::passthrough_vertex_live::registration::live_args;
@@ -119,6 +122,36 @@ async fn route_merge_unsupported_configured_region_moves_to_the_model_region() {
     assert_eq!(
         call.target,
         format!("wss://aiplatform.googleapis.com{BIDI}")
+    );
+}
+
+// the store is read on each socket, so a cost map reload moves the model's region without a restart
+#[tokio::test]
+async fn route_merge_region_reads_the_reloaded_cost_map() {
+    let live = harness(setup(&[]));
+    let key = user_key().expect("the test key builds");
+    let query = live_args("model=qwen/qwen3-235b-a22b-instruct-2507-maas&vertex_project=p");
+    vertex_live_route(&live.deps, &query, &connected(), &key)
+        .await
+        .expect("the first socket relays");
+    live.deps
+        .model_cost
+        .store(Arc::new(CatalogSnapshot::from(bundled())));
+    vertex_live_route(&live.deps, &query, &connected(), &key)
+        .await
+        .expect("the second socket relays");
+    let targets: Vec<String> = live
+        .relay
+        .calls()
+        .into_iter()
+        .map(|call| call.target)
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            format!("wss://us-central1-aiplatform.googleapis.com{BIDI}"),
+            format!("wss://aiplatform.googleapis.com{BIDI}"),
+        ]
     );
 }
 

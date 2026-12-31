@@ -20,16 +20,19 @@ type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
-pub(super) fn register<Embedder: RouteEmbedder + 'static>(
+pub(super) fn register<Embedder>(
     registration: &StrategyRegistration<Embedder>,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
-) -> Result<Rejected, CatalogError> {
+) -> Result<Rejected, CatalogError>
+where
+    Embedder: RouteEmbedder + 'static,
+{
     let Some(installed) = catalog else {
         return register_configured(registration, &declarations(config)?, &[]);
     };
     let models = &installed.models;
-    if !models.iter().any(|spec| strategy_model(spec).is_some()) {
+    if strategy_rows(models).next().is_none() {
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
@@ -48,15 +51,22 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     )
 }
 
-fn register_configured<Embedder: RouteEmbedder + 'static>(
+fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &DeploymentSpec)> {
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| strategy_model(spec).is_some())
+}
+
+fn register_configured<Embedder>(
     registration: &StrategyRegistration<Embedder>,
     declared: &Declarations,
     models: &[DeploymentSpec],
-) -> Result<Rejected, CatalogError> {
-    let mut rows = models
-        .iter()
-        .enumerate()
-        .filter(|(_, spec)| strategy_model(spec).is_some());
+) -> Result<Rejected, CatalogError>
+where
+    Embedder: RouteEmbedder + 'static,
+{
+    let mut rows = strategy_rows(models);
     // Dedicated entries take precedence over complexity companions.
     let (dedicated, others): (Vec<_>, Vec<_>) = declared
         .markers
