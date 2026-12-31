@@ -310,7 +310,7 @@ fn manager_call_without_a_base_reads_the_base_names(
 ) {
     let server = serve(reply("200 OK", &[], SKILL), Duration::ZERO).unwrap();
     let base = format!("http://{}", server.address);
-    let vault = object("Vault", &[(KEY, MANAGER_KEY), (answered, &base)]);
+    let vault = object("Vault", &[(KEY, MANAGER_KEY), (answered, base.as_str())]);
     let request = format!(r#"{{"skill_id": "skill_1"{base_field}}}"#);
     get_runtime()
         .block_on(vault_session(&vault).skill(SkillAction::Get, arguments(&request)))
