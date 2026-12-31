@@ -253,9 +253,8 @@ fn isolated(
     let source = &shared.executor;
     let rng = &source.random;
     let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
-    let completion = CompletionExecutor::new(client.clone(), Arc::clone(&source.model_cost));
     let executor = ChatExecutor {
-        client,
+        client: client.clone(),
         mock,
         deployments: Vec::new(),
         random: Mutex::new(random),
@@ -271,7 +270,7 @@ fn isolated(
     };
     ChatCalls {
         executor: Arc::new(executor),
-        completion,
+        completion: CompletionExecutor::new(client, Arc::clone(&source.model_cost)),
         counter: Arc::clone(&shared.counter),
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
