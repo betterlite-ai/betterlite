@@ -188,6 +188,7 @@ async fn own_call_start_records_the_id_and_dispatch_writes_it_into_the_arguments
     let id = Json::Text(kept.litellm_call_id.clone());
     assert_eq!(kept.litellm_params.get("litellm_call_id"), Some(&id));
     assert_eq!(kept.call_type, "acompletion");
+    drop(kept);
     assert!(!request.contains_key("litellm_call_id"));
     assert!(started.deferred.lock().unwrap().is_none());
     let mut dispatched = arguments("");
