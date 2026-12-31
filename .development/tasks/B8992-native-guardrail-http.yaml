@@ -65,6 +65,8 @@ description: >-
   route owners retain all mounts, and existing decoders retain fuzz ownership.
 scope:
   paths:
+    - "crates/betterlite-server-guardrails/src/guardrails/a2a_translation/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/a2a_translation/tests/**"
     - tools/oracle/cases/guardrails/native-http/**
   lint_tables: false
 references:
