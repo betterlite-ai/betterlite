@@ -33,7 +33,10 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::ser::Error as _;
 use serde_json::Number;
-use std::{iter::once, sync::Arc, sync::PoisonError, time::Duration, time::SystemTime};
+use std::iter::once;
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 const MAX_MOCK_TIERS: usize = 128;
 const MAX_TIER_BYTES: usize = 64 * 1024;
@@ -128,13 +131,13 @@ pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallEr
 }
 pub fn chat_body(call: &PreparedCall) -> Result<Vec<u8>, CompletionCallError> {
     let mut fields = IndexMap::new();
-    for (name, value) in call.options.body_params()? {
+    for (name, value) in &call.options.body_params()? {
         // the OpenAI client pops max_retries as its own retry setting, and call.max_retries carries it here
         if name == "max_retries" {
             continue;
         }
-        let encoded = serde_json::to_value(&value)?;
-        fields.insert(name, serde_json::from_value(encoded)?);
+        let encoded = serde_json::to_value(value)?;
+        fields.insert(name.clone(), serde_json::from_value(encoded)?);
     }
     let messages = serde_json::to_value(&call.messages)?;
     fields.insert(String::from("model"), Json::Text(call.model.clone()));

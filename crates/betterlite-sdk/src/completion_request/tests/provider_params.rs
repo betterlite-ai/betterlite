@@ -2,11 +2,12 @@ use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
+use secrecy::SecretString;
 
 use super::run;
 use super::support::{Fixture, call_of, json, mapping_with};
 use crate::completion_call::request::chat_body;
-use crate::completion_request::call::CredentialStep;
+use crate::completion_request::call::PreparedOptionalParams;
 use crate::completion_request::error::CompletionRequestError;
 
 fn prepared(provider: &'static str, kwargs: &str) -> Fixture {
@@ -59,49 +60,51 @@ async fn caller_extra_body_is_kept() {
 const OWNED_KEYS: &str = r#"{"top_k":10,"vertex_project":"p","vertex_credentials":"{}","aws_region_name":"r","aws_secret_access_key":"s","aws_bedrock_project_id":"b","model_info":{"base_model":"gpt-4o"}}"#;
 
 #[rstest]
-#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#, &[])]
-#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#, &[])]
+#[case::openai("openai", r#"{"extra_body":{"top_k":10}}"#, 0)]
+#[case::azure("azure", r#"{"extra_body":{"top_k":10}}"#, 0)]
 #[case::vertex_ai(
     "vertex_ai",
-    r#"{"top_k":10,"vertex_project":"p"}"#,
-    &["vertex_credentials"]
+    r#"{"top_k":10,"vertex_project":"p","vertex_credentials":null}"#,
+    1
 )]
 #[case::bedrock(
     "bedrock",
-    r#"{"top_k":10,"aws_region_name":"r"}"#,
-    &["aws_secret_access_key"]
+    r#"{"top_k":10,"aws_region_name":"r","aws_secret_access_key":null}"#,
+    1
 )]
 #[tokio::test]
 async fn provider_owned_keys_stay_out(
     #[case] provider: &'static str,
     #[case] expected: &str,
-    #[case] credentials: &[&str],
+    #[case] sealed: usize,
 ) {
     let options = call_of(run(&prepared(provider, OWNED_KEYS)).await.unwrap()).options;
     assert_eq!(options.params, params(expected));
-    let paths: Vec<Vec<CredentialStep>> = options
-        .credentials
-        .iter()
-        .map(|credential| credential.path.clone())
-        .collect();
-    let expected_paths: Vec<Vec<CredentialStep>> = credentials
-        .iter()
-        .map(|name| vec![CredentialStep::Field((*name).to_owned())])
-        .collect();
-    assert_eq!(paths, expected_paths);
+    assert_eq!(options.credentials.len(), sealed);
+}
+
+#[test]
+fn credential_without_its_place_is_an_error() {
+    let options = PreparedOptionalParams {
+        params: params(r#"{"top_k":10}"#),
+        credentials: vec![SecretString::from(r#""s3cr3t""#)],
+        dropped_fields: Vec::new(),
+    };
+    let error = options.body_params().unwrap_err();
+    assert_eq!(error.to_string(), "a sealed credential lost its place");
 }
 
 #[rstest]
 #[case::azure_ad_token(
     "azure",
     r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#,
-    r#"{"extra_body":{"top_k":10}}"#,
+    r#"{"extra_body":{"top_k":10,"azure_ad_token":null}}"#,
     r#"{"top_k":10,"azure_ad_token":"s3cr3t"}"#
 )]
 #[case::provider_api_key(
     "openai",
     r#"{"extra_body":{"providers":[{"name":"p","api_key":"s3cr3t"}]}}"#,
-    r#"{"extra_body":{"providers":[{"name":"p"}]}}"#,
+    r#"{"extra_body":{"providers":[{"name":"p","api_key":null}]}}"#,
     r#"{"providers":[{"name":"p","api_key":"s3cr3t"}]}"#
 )]
 #[tokio::test]
