@@ -126,7 +126,13 @@ fn parameter_policy(state: &Preparation<'_>, inputs: &MappingInputs) -> Paramete
         || drop_params_flag(&state.kwargs).unwrap_or(false);
     ParameterPolicy {
         drop_params: dropped,
-        additional_drop_params: inputs.additional_drop.clone(),
+        // the mapper refuses nested paths, and provider_params deletes them once the mapping is done
+        additional_drop_params: inputs
+            .additional_drop
+            .iter()
+            .filter(|name| !name.contains(['.', '[']))
+            .cloned()
+            .collect(),
         allowed_openai_params: inputs.allowed.clone(),
     }
 }
