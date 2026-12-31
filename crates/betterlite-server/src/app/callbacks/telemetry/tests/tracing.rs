@@ -1,7 +1,9 @@
 use super::super::request::{Capture, Observed, TelemetryInputs};
 use super::{REMOTE, TRACE};
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_logging::registry::phases::CallbackPhase;
 use betterlite_models::decisions::Json;
+use betterlite_models::key_digest::hashing::hash_token;
 use futures_util::stream;
 use http_body::Body as _;
 use opentelemetry::{
@@ -51,14 +53,21 @@ struct Boot {
 }
 
 async fn launch(model: &str, upstream: &str, callback: &str, capture: &str, record: bool) -> Boot {
-    let environment = BTreeMap::from([
+    let mut environment = BTreeMap::from([
         ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
         ("LANGFUSE_HOST".to_owned(), ENDPOINT.to_owned()),
         ("LANGFUSE_PUBLIC_KEY".to_owned(), "pk-test".to_owned()),
         ("LANGFUSE_SECRET_KEY".to_owned(), "sk-test".to_owned()),
     ]);
+    let master = if callback.is_empty() {
+        environment.insert("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned());
+        environment.insert("OTEL_ENDPOINT".to_owned(), ENDPOINT.to_owned());
+        ""
+    } else {
+        "general_settings:\n  master_key: sk-master\n"
+    };
     let yaml = format!(
-        "model_list:\n  - model_name: tracing-chat\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n      api_base: http://{upstream}/v1\ngeneral_settings:\n  master_key: sk-master\nlitellm_settings:\n  callbacks: [{callback}]\ncallback_settings:\n  otel:\n    exporter: otlp_http\n    endpoint: {ENDPOINT}\n    capture_message_content: {capture}\n"
+        "model_list:\n  - model_name: tracing-chat\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n{master}litellm_settings:\n  callbacks: [{callback}]\ncallback_settings:\n  otel:\n    exporter: otlp_http\n    endpoint: {ENDPOINT}\n    capture_message_content: {capture}\n"
     );
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -94,11 +103,22 @@ fn verify_logger(state: &ServerState, callback: &str, capture: &str) {
         panic!("expected only the catalog logger")
     };
     let catalog = state.callback_loggers.catalog.in_memory_loggers();
-    assert!(
+    assert_eq!(
         catalog
             .iter()
-            .any(|logger| Arc::ptr_eq(&selected.callback, logger))
+            .any(|logger| Arc::ptr_eq(&selected.callback, logger)),
+        !callback.is_empty()
     );
+    let registry = state.shared.callbacks.read().unwrap();
+    assert!(CallbackPhase::ALL.iter().all(|phase| {
+        registry
+            .loggers(*phase)
+            .iter()
+            .filter(|logger| Arc::ptr_eq(&selected.callback, logger))
+            .count()
+            == 1
+    }));
+    drop(registry);
     assert_eq!(
         matches!(&selected.hooks, Some(CallbackHooks::LangfuseContent(_))),
         callback == "langfuse_otel" && capture == "SPAN_AND_EVENT"
@@ -139,8 +159,11 @@ fn root(spans: &[SpanData]) -> &SpanData {
     server
 }
 
+#[rstest]
+#[case::configured("otel")]
+#[case::fallback_without_master_key("")]
 #[tokio::test]
-async fn remote_chat_span_graph() {
+async fn remote_chat_span_graph(#[case] callback: &str) {
     let provider = serve(
         reply("200 OK", &[("Content-Type", "application/json")], REPLY),
         Duration::ZERO,
@@ -149,7 +172,7 @@ async fn remote_chat_span_graph() {
     let boot = launch(
         "openai/gpt-4o",
         &provider.address.to_string(),
-        "otel",
+        callback,
         "NO_CONTENT",
         true,
     )
@@ -180,6 +203,17 @@ async fn remote_chat_span_graph() {
     .await
     .unwrap();
     let server = root(&spans);
+    if callback.is_empty() {
+        let digest = hash_token("sk-master");
+        assert!(
+            server
+                .attributes
+                .iter()
+                .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
+                    && entry.value.to_string() == digest)
+        );
+        assert!(!format!("{spans:?}").contains("sk-master"));
+    }
     let children: Vec<_> = spans
         .iter()
         .filter(|span| span.span_kind == SpanKind::Client)

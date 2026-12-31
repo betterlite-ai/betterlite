@@ -262,6 +262,7 @@ pub(crate) fn start(state: &ServerState) {
         }
         Ok(selected) => selected,
     };
+    published::register(state, &selected);
     if let Some(CallbackHooks::Generic(callback)) = &selected.hooks {
         runtime.registered.register(callback);
     }

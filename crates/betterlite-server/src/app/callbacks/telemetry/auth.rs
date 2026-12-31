@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_errors::request_state::RequestTelemetry;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
+use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycle;
@@ -22,6 +24,7 @@ use betterlite_logging::otel::v2_callback::identity::IdentitySeed;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
 use betterlite_logging::otel::v2_callback::proxy;
+use betterlite_models::key_digest::{hashing::hash_token, is_valid_sha256_hash};
 use chrono::{DateTime, Utc};
 use opentelemetry::baggage::BaggageExt as _;
 use opentelemetry::trace::{Status, TraceContextExt as _, Tracer as _, TracerProvider as _};
@@ -161,9 +164,22 @@ impl AuthScopes for V2 {
 
 impl IdentitySeal for V2 {
     fn seal(&self, auth: &UserAPIKeyAuth, model: Option<&str>) {
-        let Ok(projected) = serde_json::to_value(auth).and_then(serde_json::from_value::<Auth>)
+        let Ok(mut projected) = serde_json::to_value(auth).and_then(serde_json::from_value::<Auth>)
         else {
             return;
+        };
+        // A constructed identity can retain the bearer credential even if it looks like a digest.
+        projected.key_hash = if source_identity(auth).via_virtual_key {
+            key_identity(auth)
+                .token_hash
+                .filter(|token| is_valid_sha256_hash(token))
+                .map(str::to_owned)
+        } else {
+            projected
+                .key_hash
+                .as_deref()
+                .filter(|key| !key.is_empty())
+                .map(hash_token)
         };
         let seed = IdentitySeed {
             auth: &projected,

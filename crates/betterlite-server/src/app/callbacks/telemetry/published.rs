@@ -1,5 +1,12 @@
+use crate::state::ServerState;
+use betterlite_logging::otel::logger_runtime::types::V2Logger;
+use betterlite_logging::otel::v2_callback::registry::CALLBACK_LISTS;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::live::registered_loggers;
+use betterlite_logging::registry::sink::CallbackSink;
+use indexmap::IndexMap;
 use std::borrow::Cow;
-use std::sync::Weak;
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::SystemTime;
 
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
@@ -82,5 +89,29 @@ impl Span for SharedSpan {
     }
     fn end_with_timestamp(&mut self, timestamp: SystemTime) {
         self.0.lock().end_with_timestamp(timestamp);
+    }
+}
+
+// A named callback may already cover several phases. Include the OTEL_* fallback in the same live lists.
+pub(super) fn register(state: &ServerState, selected: &V2Logger) {
+    let mut registry = state
+        .shared
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for list in CALLBACK_LISTS {
+        if list.phases().iter().all(|phase| {
+            registered_loggers(&registry, *phase)
+                .iter()
+                .any(|entry| Arc::ptr_eq(entry, &selected.callback))
+        }) {
+            continue;
+        }
+        let identity = CallbackIdentity {
+            class_name: selected.callback.callback_name().to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let sink = CallbackSink::Logger(Arc::clone(&selected.callback));
+        let _registration = registry.register(identity, sink, list);
     }
 }
