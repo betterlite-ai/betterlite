@@ -7,12 +7,14 @@ use crate::routing_groups::error::RoutingGroupError;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_groups::priority::{group_row, prioritized};
 use crate::strategy_dispatch::args::SelectorArgs;
+use crate::strategy_dispatch::error::StrategyDispatchError;
 use crate::strategy_dispatch::groups::{GroupStrategy, RoutingGroupRoute, RoutingGroups};
+use crate::strategy_dispatch::selector::SelectorId;
 use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // Router._routing_groups plus the names that shadow a same-named group.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoutingGroupIndex {
     groups: IndexMap<String, RoutingGroup>,
     shadowing: BTreeSet<String>,
@@ -127,6 +129,25 @@ impl RoutingGroupIndex {
             });
         }
         Ok(RoutingGroups::new(routes)?)
+    }
+
+    // _replace_routing_groups registers each strategy group's own selector beside the default one, a priority group building none
+    pub fn register_group_selectors(
+        &self,
+        dispatch: &mut StrategyDispatch,
+    ) -> Result<Vec<SelectorId>, StrategyDispatchError> {
+        let mut registered = Vec::new();
+        for group in self.groups.values() {
+            let GroupStrategy::Routing(strategy) = group.routing_strategy else {
+                continue;
+            };
+            // routing_strategy_args are not decoded per group yet, as the per-call dispatch_groups runs them
+            if let Some(selector) = dispatch.build_group_selector(strategy, None)? {
+                dispatch.register_selector(selector)?;
+                registered.push(selector);
+            }
+        }
+        Ok(registered)
     }
 
     // routing_group_has_alternatives: the alias target names the group, and each member's deployment count.

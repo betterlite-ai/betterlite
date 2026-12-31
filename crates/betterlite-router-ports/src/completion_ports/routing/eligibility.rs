@@ -1,6 +1,7 @@
 use super::RoutingAdapter;
 use super::route_inputs::{RouteShape, prepared_route, route_context};
 use crate::completion_ports::error_classes::{context, selection_error};
+use crate::completion_ports::strategy_switch::settle;
 use async_trait::async_trait;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::ErrorClass;
@@ -10,6 +11,7 @@ use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
 use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::router_core::pipeline::healthy;
@@ -50,6 +52,9 @@ impl RouteServices for SyncRouteServices {
     }
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         self.0.least_busy()
+    }
+    fn latency(&self) -> Option<Arc<LatencyObservations>> {
+        self.0.latency()
     }
 }
 // ComplexityRouter._model_group_can_serve asks the same lookup the route asks, flagged as a health probe
@@ -92,6 +97,7 @@ async fn healthy_deployments(
         affinity: None,
         kind,
         synchronous: false,
+        settled: settle(&adapter.config, &router)?,
     };
     let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape).await?;
     let request = route.request();

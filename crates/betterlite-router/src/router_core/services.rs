@@ -1,6 +1,6 @@
 use std::future::{Future, ready};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
@@ -8,15 +8,21 @@ use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::generalization_integration::model_generalizations::ModelGeneralizations;
+use crate::latency_observations::LatencyObservations;
 use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::responses_affinity::config::AffinitySettings;
+use crate::router_runtime_settings::applied::AppliedStrategy;
 use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
+use crate::routing_groups::index::RoutingGroupIndex;
 use crate::routing_plugins::RoutingPlugin;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use crate::strategy_dispatch::selector::{SelectorId, SelectorState};
+use crate::strategy_dispatch::service::StrategyDispatch;
+use crate::strategy_dispatch::strategy::RoutingStrategy;
 use crate::tag_routing::service::TagPolicy;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
@@ -31,6 +37,27 @@ pub type CoolingDeploymentsFuture<'read> =
     Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
 
 pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
+
+// The seam a selection hands its dispatch's selectors to after a routing_strategy switch, so the state a new kind reads exists
+pub trait SelectorChanges: Send + Sync {
+    fn changed(&self, state: &SelectorState);
+}
+
+// update_settings' selectors as one router keeps them between calls, with the applied strategy and routing groups they reflect
+pub struct KeptDispatch {
+    pub strategy: RoutingStrategy,
+    // None until a runtime update names a strategy, and a router rebuilt with none keeps what it had
+    pub applied: Option<AppliedStrategy>,
+    pub groups: RoutingGroupIndex,
+    pub group_selectors: Vec<SelectorId>,
+    pub dispatch: StrategyDispatch,
+}
+
+// The kept dispatch, absent before the first selection, and where its changes go
+pub struct StrategySwitch {
+    pub kept: Mutex<Option<KeptDispatch>>,
+    pub changes: Arc<dyn SelectorChanges>,
+}
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -139,6 +166,18 @@ pub trait RouteServices: Send + Sync {
     // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates
     #[must_use]
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        None
+    }
+
+    // update_settings re-inits the selectors this keeps, absent on a router that builds its dispatch per call
+    #[must_use]
+    fn strategy_switch(&self) -> Option<&StrategySwitch> {
+        None
+    }
+
+    // LowestLatencyLoggingHandler's samples in Router.cache, absent until a latency selector appears
+    #[must_use]
+    fn latency(&self) -> Option<Arc<LatencyObservations>> {
         None
     }
 
