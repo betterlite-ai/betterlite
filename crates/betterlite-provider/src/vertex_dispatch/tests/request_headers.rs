@@ -8,6 +8,7 @@ use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -18,16 +19,74 @@ use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatRequest};
 use betterlite_openai::openai_base_config::Object;
 
-use super::client;
 use super::execution::{composed, dispatch_settings, request, resolution};
+use super::{client, model_catalog};
 use crate::vertex_dispatch::{convert, gemini, partner};
 
 pub(super) const ANSWER: &str = r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#;
 const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+
+#[tokio::test]
+async fn gemini_dispatch_follows_a_swapped_cost_map() {
+    let runtime = composed();
+    let transport = client();
+    let mut call = request("gemini-live", false);
+    call.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"system","content":"instructions"},{"role":"user","content":"hi"}]}"#,
+    ).unwrap();
+    let sends_instruction = async || {
+        let (base, server) = recorded(ANSWER);
+        let given = call_resolution(&call, Route::Gemini, base);
+        let answer = gemini::dispatch(&runtime, &call, &given, &transport, &dispatch_settings())
+            .await
+            .unwrap();
+        assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
+        let (_, body) = wire_parts(&server.finish().unwrap());
+        body.contains_key("system_instruction")
+    };
+    assert!(!sends_instruction().await);
+    let catalog = model_catalog(r#"{"vertex_ai/Gemini-Live":{"supports_system_messages":true}}"#);
+    runtime
+        .capabilities
+        .catalog
+        .store(Arc::new(CatalogSnapshot::from(catalog)));
+    assert!(sends_instruction().await);
+}
+
+#[tokio::test]
+async fn claude_dispatch_follows_a_swapped_cost_map() {
+    let runtime = composed();
+    let transport = client();
+    let call = request("claude-sonnet-4-6", false);
+    let response = r#"{"type":"message","id":"msg_test","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}"#;
+    let sent_limit = async || {
+        let (base, server) = recorded(response);
+        let given = call_resolution(&call, Route::Partner, base);
+        let answer = partner::dispatch(&runtime, &call, given, &transport)
+            .await
+            .unwrap();
+        assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
+        let (_, body) = wire_parts(&server.finish().unwrap());
+        body.get("max_tokens").unwrap().as_u64().unwrap()
+    };
+    assert_eq!(sent_limit().await, 4096);
+    let source = r#"{"claude-sonnet-4-6":{"litellm_provider":"vertex_ai","mode":"chat","max_output_tokens":733}}"#;
+    runtime
+        .capabilities
+        .catalog
+        .store(Arc::new(CatalogSnapshot {
+            catalog: model_catalog(source),
+            cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+            provenance: CatalogProvenance::default(),
+        }));
+    assert_eq!(sent_limit().await, 733);
+}
 
 fn supplied(model: &str, first: &str, second: &str, auth: &str) -> VertexChatRequest {
     let mut call = request(model, false);

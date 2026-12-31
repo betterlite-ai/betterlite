@@ -13,9 +13,11 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_core::operation::embedding::{EmbeddingCallInput, EmbeddingFailure};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
@@ -39,7 +41,7 @@ use tokio_util::task::TaskTracker;
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
 use super::vertex_credential_cache;
-use super::{VertexEmbeddingSetupError, vertex_embedding_calls, vertex_mesh};
+use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -191,27 +193,38 @@ fn a_config_without_a_vertex_deployment_builds_no_call() {
     assert!(calls.is_none());
 }
 
-#[test]
-fn vertex_embedding_mesh_follows_a_swapped_cost_map() {
-    let config = load_config(VERTEX);
+#[tokio::test]
+async fn vertex_embedding_mesh_follows_a_swapped_cost_map() {
+    // The text API reaches authentication. embedContent rejects tokens before authentication.
+    let config = load_config(&format!("{VERTEX}      vertex_credentials: garbage\n"));
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mesh = vertex_mesh(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
-    let present = || {
-        mesh.model_cost
-            .load()
-            .catalog
-            .metadata("vertex_ai/added")
-            .is_some()
+    let tasks = TaskTracker::new();
+    let calls = vertex_embedding_calls(&config, &chat, &tasks, &chain(&[]))
+        .unwrap()
+        .unwrap();
+    let request = EmbeddingRequest::parse(br#"{"model":"embed","input":[1,2]}"#).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    let input = || EmbeddingCallInput {
+        deployment: deployment.clone(),
+        request: &request,
     };
-    assert!(!present());
+    let Err(EmbeddingFailure::Internal { message }) = calls.embed(input()).await else {
+        panic!("text embeddings should attempt to load the pinned credentials");
+    };
+    assert!(message.contains("Vertex embedding credentials"));
     let catalog = ModelCatalog::parse(
-        br#"{"vertex_ai/added":{"mode":"embedding","litellm_provider":"vertex_ai"}}"#,
+        br#"{"vertex_ai/text-embedding-004":{"mode":"embedding","litellm_provider":"vertex_ai","uses_embed_content":true}}"#,
         UnknownFields::Reject,
     )
     .unwrap();
     chat.model_cost
         .store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
-    assert!(present());
+    let Err(EmbeddingFailure::Route(EmbeddingError::Unsupported { name })) =
+        calls.embed(input()).await
+    else {
+        panic!("embedContent should reject token input");
+    };
+    assert_eq!(name, "input");
 }
 
 #[test]
