@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::{Next, from_fn};
@@ -37,7 +38,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
@@ -51,6 +52,7 @@ use super::send::{A2aSend, EntryError, port_failure};
 use super::state::route_state;
 use super::stream::{A2aUpstream, stream_call, stream_error};
 use crate::app::agents::a2a_ports::error::A2aProviderError;
+use crate::app::agents::mount;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::app::agents::services::tests::{Groups, access_reads};
 use crate::app::inference::chat_stream::tests::logging_state;
@@ -168,6 +170,12 @@ async fn route_state_is_built_over_the_shared_registry_and_settings() {
     ));
 }
 
+fn keyed_state() -> Arc<ServerState> {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER_KEY));
+    state_for(&config)
+}
+
 #[rstest]
 #[case::card("GET", "/a2a/agent-1/.well-known/agent-card.json")]
 #[case::legacy_card("GET", "/a2a/agent-1/.well-known/agent.json")]
@@ -176,13 +184,14 @@ async fn route_state_is_built_over_the_shared_registry_and_settings() {
 #[case::v1_send("POST", "/v1/a2a/agent-1/message/send")]
 #[tokio::test]
 async fn mounted_routes_refuse_a_request_without_a_key(#[case] method: &str, #[case] path: &str) {
-    let state = state_for(&empty_config());
+    let state = keyed_state();
+    let application = with_key_auth(mount(Router::new(), &state), &state);
     let request = Request::builder()
         .method(method)
         .uri(path)
         .body(Body::empty())
         .unwrap();
-    let response = routes(&state).oneshot(request).await.unwrap();
+    let response = application.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -549,12 +558,7 @@ async fn stamp(request: Request<Body>, next: Next) -> Response {
 async fn a_stream_dropped_before_its_first_event_releases_the_reservation_once() {
     let agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let agent_url = format!("http://{}/agent", agent_listener.local_addr().unwrap());
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!("general_settings:\n  master_key: {MASTER_KEY}\n"))
-    .unwrap();
-    let state = state_for(&config);
+    let state = keyed_state();
     let registered = format!(
         r#"{{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{{"name":"helper","url":"{agent_url}"}}}}"#
     );

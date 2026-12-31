@@ -25,6 +25,7 @@ use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern}
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::LEGACY_CARD_PATH;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -100,7 +101,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
-    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
+    // LiteLLM's permission tables omit access groups and the legacy agent card and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
@@ -113,7 +114,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if matched.is_some_and(|path| {
         let pattern = path.as_str();
-        matches!(pattern, LIST_PATH | GET_PATH)
+        matches!(pattern, LIST_PATH | GET_PATH | LEGACY_CARD_PATH)
             && route_matches_pattern(&RouteValue::Text(&route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
