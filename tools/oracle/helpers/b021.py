@@ -205,5 +205,7 @@ def run(input_value: Input) -> Trace:
     router = RecordingRouter(model_list=input_value["model_list"])
     router.sent = []
     router.cancel_first = input_value["mode"] == "cancel_first"
-    router.barrier = asyncio.Barrier(_CONCURRENT_TURNS) if input_value["mode"] == "concurrent" else None
+    router.barrier = (
+        asyncio.Barrier(_CONCURRENT_TURNS) if input_value["mode"] == "concurrent" else None
+    )
     return asyncio.run(drive(router, router.cache, input_value))
