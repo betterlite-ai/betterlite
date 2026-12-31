@@ -888,6 +888,13 @@ async fn router_speech_fallback_credentials() {
     "/v1/audio/speech",
     "authorization: bearer replacement"
 )]
+#[case::to_openai(
+    "mistral/voxtral-mini-tts-2603",
+    ", custom_llm_provider: openai",
+    reply("200 OK", &[("content-type", "audio/mpeg")], "abc"),
+    "/audio/speech",
+    "authorization: bearer replacement"
+)]
 #[case::to_voxtral(
     "tts-1",
     ", custom_llm_provider: mistral",
