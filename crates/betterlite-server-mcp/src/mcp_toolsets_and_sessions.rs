@@ -27,8 +27,6 @@ use betterlite_server_management::management_effects::wrapper::{
 };
 use betterlite_server_management::management_payload::otel_span::ManagementSpanDeps;
 
-use crate::mcp::session_registry::SessionRegistry;
-
 use self::error::RouteError;
 use self::session::delete_mcp_gateway_sessions as delete_sessions;
 use self::session::get::get_mcp_gateway_sessions;
@@ -93,21 +91,9 @@ pub struct ToolsetState {
 // The report and terminate ports the two session routes read; B9950 builds this over its registry
 #[derive(Clone)]
 pub struct SessionState {
-    pub(crate) report: Arc<dyn ports::SessionReport>,
-    pub(crate) terminate: Arc<dyn ports::SessionTermination>,
-    pub(crate) span: SpanEffects,
-}
-
-impl SessionState {
-    // Both ports are the one registry the mounted /mcp transport fills, so a second registry can't slip in
-    #[must_use]
-    pub fn over(registry: Arc<SessionRegistry>, span: SpanEffects) -> Self {
-        Self {
-            report: Arc::<SessionRegistry>::clone(&registry),
-            terminate: registry,
-            span,
-        }
-    }
+    pub report: Arc<dyn ports::SessionReport>,
+    pub terminate: Arc<dyn ports::SessionTermination>,
+    pub span: SpanEffects,
 }
 
 // B865's wrapper around one handler: the injected span hooks and the request's parent span, no alert, no key eviction
