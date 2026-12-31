@@ -235,6 +235,9 @@ async fn the_key_auth_stage_ends_the_intake(#[case] ended: bool, #[case] status:
     let app = with_key_auth(routes, &state).route_layer(from_fn(bounded_intake));
     let reply = send(app, sent(Method::POST, "/cohere/v1/chat", &[], true)).await;
     assert_eq!(reply.status, status);
+    if status == StatusCode::OK {
+        assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
+    }
 }
 
 async fn echo_role(request: Request) -> String {
