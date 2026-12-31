@@ -1,11 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::ptr;
-use std::str;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use std::{ptr, str};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -18,7 +17,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::responses_create::bridge::StampedResponse;
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_state::correlation::{
@@ -35,8 +34,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::StreamLogging as _;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -493,7 +491,7 @@ impl StreamCleanup<UserAPIKeyAuth> for SeenCleanup {
     }
 }
 
-pub(crate) fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
+pub(crate) fn sse<Failure>(frames: &[&str]) -> Vec<Result<Vec<u8>, Failure>> {
     frames
         .iter()
         .map(|frame| Ok(frame.as_bytes().to_vec()))
@@ -507,7 +505,10 @@ pub(crate) fn item_source(
     tracker: &TaskTracker,
 ) -> UpstreamItems {
     UpstreamItems {
-        upstream: stream::iter(upstream).chain(stream::pending()).boxed(),
+        upstream: stream::iter(upstream)
+            .map_err(StreamReadError::from)
+            .chain(stream::pending())
+            .boxed(),
         model: "chat".to_owned(),
         include_usage: false,
         counter: Arc::clone(&state.chat_calls().unwrap().counter),
@@ -895,20 +896,6 @@ async fn provider_error_ends_items(#[case] event: &str, #[case] status: Option<u
 }
 
 #[tokio::test]
-async fn transport_error_ends_items() {
-    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
-    let log = ChunkLog::default();
-    let mut upstream = sse(&[FIRST]);
-    upstream.push(Err(HttpError::Timeout));
-    upstream.extend(sse(&[LAST]));
-    let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
-        .collect()
-        .await;
-    assert_eq!(items.len(), 2, "{items:?}");
-    assert_relay_failure(items.last(), Some(500));
-}
-
-#[tokio::test]
 async fn slot_release_without_slot() {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let release = ProxySlotRelease {
@@ -996,5 +983,6 @@ fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str
     let applied = headers.get("x-litellm-applied-guardrails");
     assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
 }
+mod provider;
 mod relay;
 pub(crate) mod relay_fixture;

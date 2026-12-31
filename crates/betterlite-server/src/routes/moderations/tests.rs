@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod handler_hooks;
+mod routed_failures;
+mod routed_http;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -12,6 +14,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -27,7 +30,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
@@ -88,7 +91,18 @@ fn state_with(guard_base: &str, other_base: &str, extra: &str) -> Arc<ServerStat
     let source = format!(
         "{extra}model_list:\n  - model_name: guard\n    litellm_params: {{model: openai/omni-moderation-latest, api_base: '{guard_base}', api_key: oracle-key}}\n  - model_name: other\n    litellm_params: {{model: openai/other-moderation, api_base: '{other_base}', api_key: other-key}}\n"
     );
-    state_for(&config(&source))
+    installed(state_for(&config(&source)))
+}
+
+// the proxy builds llm_router from the model_list at startup, which state_for leaves out
+fn installed(state: Arc<ServerState>) -> Arc<ServerState> {
+    let built = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, RouterConstruction::default())
+        .expect("the router installs");
+    assert!(built, "the config has a model_list");
+    state
 }
 
 fn request(path: &str, body: &str) -> Request<Body> {
@@ -593,16 +607,21 @@ async fn model_required() {
     assert_eq!(error.code, "moderation_model_required");
 }
 
+// route_request hands a model outside the router to router.amoderation; the openai fallback for an unnamed provider is B015's
 async fn unknown_model() {
-    let reply = refused_case(r#"{"model":"ghost","input":"hello"}"#).await;
-    let error = error_details(&reply);
-    assert!(
-        error
-            .message
-            .contains("no model_list entry serves the model ghost"),
-        "{}",
-        body_text(&reply)
-    );
+    let reply = call(
+        "",
+        "/v1",
+        "/v1/moderations",
+        r#"{"model":"ghost","input":"hello"}"#,
+        vec![(200, answer("0.5"))],
+    )
+    .await;
+    let text = body_text(&reply);
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{text}");
+    assert_eq!(error_details(&reply).code, "400", "{text}");
+    assert_eq!(call_id(&reply), Some("caller-id"));
+    assert!(reply.sent.is_empty(), "{:?}", reply.sent);
 }
 
 async fn request_supplied_destination() {
@@ -766,7 +785,7 @@ async fn decimal_score() {
     );
     assert_eq!(
         body_text(&reply),
-        r#"{"error":{"message":"the category_scores value for harassment is not exactly representable as a Decimal: Scale exceeds the maximum precision allowed: 29 > 28","type":"bad_gateway","param":"category_scores","code":"decimal_out_of_range"}}"#
+        r#"{"error":{"message":"the category_scores value for harassment is not exactly representable as a Decimal: Scale exceeds the maximum precision allowed: 29 > 28","type":"bad_gateway","param":"category_scores","code":"502"}}"#
     );
 }
 
@@ -892,7 +911,7 @@ async fn deployment_timeout() {
     let source = format!(
         "model_list:\n  - model_name: guard\n    litellm_params: {{model: openai/omni-moderation-latest, api_base: 'http://{address}/v1', api_key: oracle-key, timeout: 0.2}}\n"
     );
-    let state = state_for(&config(&source));
+    let state = installed(state_for(&config(&source)));
     let started = Instant::now();
     let reply = exchange(
         routes(&state),
@@ -916,4 +935,61 @@ async fn deployment_timeout() {
         "the deployment timeout bounds the call: {:?}",
         started.elapsed()
     );
+}
+
+// a model outside the model_list still takes route_request's router branch, where litellm.amoderation reads the OpenAI environment
+#[tokio::test]
+async fn router_moderation_outside_the_model_list_reaches_the_router_branch() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let environment = BTreeMap::from([
+        (
+            String::from("OPENAI_BASE_URL"),
+            format!("http://{address}/env/v1"),
+        ),
+        (String::from("OPENAI_API_KEY"), String::from("env-key")),
+    ]);
+    let source = "model_list:\n  - model_name: guard\n    litellm_params: {model: openai/other-moderation, api_base: 'http://127.0.0.1:1/v1', api_key: oracle-key}\n";
+    // the loader reads OPENAI_API_KEY and OPENAI_BASE_URL into the completion client's credentials
+    let loaded = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .expect("config");
+    let state = installed(state_in(&loaded, environment));
+    let reply = exchange(
+        routes(&state),
+        request(
+            "/v1/moderations",
+            r#"{"model":"omni-moderation-latest","input":"hello"}"#,
+        ),
+        record_requests(listener, vec![(200, answer("0.5"))]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", body_text(&reply));
+    let sent = reply.sent.first().expect("provider request");
+    assert!(sent.starts_with("POST /env/v1/moderations "), "{sent}");
+    assert!(sent.contains("Bearer env-key"), "{sent}");
+    assert!(
+        sent.contains(r#""model":"omni-moderation-latest""#),
+        "{sent}"
+    );
+    // response_metadata names a model id only for a deployment the router picked
+    assert_eq!(header_text(&reply, "x-litellm-model-id"), None);
+}
+
+// router.amoderation calls the SDK once, so a 500 ends after the SDK's own two retries even with router retries set
+#[tokio::test]
+async fn router_moderation_500_is_answered_without_a_router_retry() {
+    let replies = vec![(500, String::from(PROVIDER_500)); 4];
+    let reply = call(
+        "router_settings: {num_retries: 2}\n",
+        "/v1",
+        "/v1/moderations",
+        r#"{"model":"guard","input":"hello"}"#,
+        replies,
+    )
+    .await;
+    assert_eq!(reply.sent.len(), 3, "the SDK's three attempts and no more");
+    assert_provider_error(500, &reply);
 }
