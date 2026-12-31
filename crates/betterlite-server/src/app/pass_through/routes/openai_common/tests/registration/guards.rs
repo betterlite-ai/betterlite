@@ -302,10 +302,13 @@ async fn the_key_auth_stage_ends_the_intake(
     }
 }
 
-fn native_application(state: &Arc<ServerState>, application: Router) -> Router {
-    let ps = PassThroughState::new(state).unwrap();
+fn native_application(
+    state: &Arc<ServerState>,
+    ps: &PassThroughState,
+    application: Router,
+) -> Router {
     guarded(
-        with_key_auth(mount(application, &ps), state),
+        with_key_auth(mount(application, ps), state),
         &state.config,
         &state.shared,
     )
@@ -324,7 +327,8 @@ async fn a_native_route_answers_after_the_intake_ends(#[case] path: &str) {
         .route("/{provider}/v1/files", post(outlives_the_intake))
         .route("/{provider}/v1/batches", post(outlives_the_intake))
         .route("/openai/v1/responses", post(outlives_the_intake));
-    let app = native_application(&state, application);
+    let ps = PassThroughState::new(&state).unwrap();
+    let app = native_application(&state, &ps, application);
     let reply = send(app, sent(Method::POST, path, &[], true)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(String::from_utf8(reply.body).unwrap(), "served");
@@ -342,7 +346,8 @@ async fn an_application_handler_gets_its_body_within_the_intake(
 ) {
     let state = master_state("", &[]);
     let application = Router::new().route(template, post(outlives_the_intake));
-    let app = native_application(&state, application);
+    let ps = PassThroughState::new(&state).unwrap();
+    let app = native_application(&state, &ps, application);
     let unending = pending::<Result<Bytes, io::Error>>();
     let mut request = HttpRequest::builder()
         .method(Method::POST)
@@ -583,17 +588,12 @@ async fn answered_over_http() -> &'static str {
 
 const RESPONSE_ITEM: &str = "/openai/v1/%72esponses/resp-1";
 
-fn item_application(state: &Arc<ServerState>, ps: &PassThroughState) -> Router {
+fn item_routes() -> Router {
     let answered = get(answered_over_http).delete(answered_over_http);
-    let application = Router::new()
+    Router::new()
         .route("/openai/v1/responses/{response_id}", answered.clone())
         .route("/openai/v1/responses/{response_id}/input_items", answered)
-        .route("/openai/v1/realtime", get(answered_over_http));
-    guarded(
-        with_key_auth(mount(application, ps), state),
-        &state.config,
-        &state.shared,
-    )
+        .route("/openai/v1/realtime", get(answered_over_http))
 }
 
 // only a GET upgrade on a response item leaves the application, so a plain read, a DELETE with upgrade headers and the realtime upgrade still reach its handlers
@@ -609,7 +609,7 @@ async fn other_requests_on_a_response_item_stay_with_the_application(
 ) {
     let state = master_state("", &[]);
     let ps = PassThroughState::new(&state).unwrap();
-    let app = item_application(&state, &ps);
+    let app = native_application(&state, &ps, item_routes());
     let reply = send(app, sent(method, path, headers, true)).await;
     assert_eq!(String::from_utf8(reply.body).unwrap(), "over http");
 }
@@ -619,7 +619,7 @@ async fn other_requests_on_a_response_item_stay_with_the_application(
 async fn an_upgrade_on_a_response_item_takes_a_socket_session() {
     let state = master_state("  max_in_flight_requests_per_worker: 1\n", &[]);
     let ps = PassThroughState::new(&state).unwrap();
-    let app = item_application(&state, &ps);
+    let app = native_application(&state, &ps, item_routes());
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let mounted = listener.local_addr().unwrap();
     let mut serving = JoinSet::new();
