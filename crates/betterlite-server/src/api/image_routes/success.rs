@@ -66,17 +66,21 @@ pub(super) async fn execute(
     });
     let executed = match state.dispatch.execute(operation, &context).await {
         Ok(CallResult::ImageGeneration(mut generated)) => {
-            let cost = reported_cost(&mut generated.body);
-            Ok((generated.body, cost))
+            let headers = provider_headers(&mut generated.body);
+            // image_generation hands get_custom_headers no additional_headers, only the cost they report
+            Ok((generated.body, reported_cost(&headers), IndexMap::new()))
         }
-        Ok(CallResult::ImageEdit(edited)) => Ok((edited.body, None)),
+        Ok(CallResult::ImageEdit(mut edited)) => {
+            let headers = provider_headers(&mut edited.body);
+            Ok((edited.body, reported_cost(&headers), headers))
+        }
         Ok(_other) => Err(DispatchError::NotBuilt {
             entry: answer.entry,
         }),
         Err(source) => Err(source),
     };
     match executed {
-        Ok((reply, cost)) => complete(state, answer, reply, cost).await,
+        Ok((reply, cost, headers)) => complete(state, answer, reply, cost, &headers).await,
         Err(source) => {
             let failure = error::dispatch_failure(&source);
             failure_response(state, &answer.data, &failure, answer.call_id).await
@@ -89,6 +93,7 @@ async fn complete(
     answer: &Answer<'_>,
     reply: Json,
     cost: Option<JsonValue>,
+    provider: &IndexMap<String, Json>,
 ) -> Response {
     let hooks = state.hooks.as_ref();
     hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));
@@ -98,7 +103,7 @@ async fn complete(
             return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
-    let mut headers = route_headers(state, answer, cost);
+    let mut headers = route_headers(state, answer, cost, provider);
     headers.extend(hooks.response_headers(&answer.data, &final_body).await);
     (StatusCode::OK, headers, AxumJson(final_body)).into_response()
 }
@@ -135,19 +140,30 @@ pub(super) async fn failure_response(
 }
 
 // Only the internal provider response carries _hidden_params. Remove it before the hooks and public body.
-fn reported_cost(reply: &mut Json) -> Option<JsonValue> {
+fn provider_headers(reply: &mut Json) -> IndexMap<String, Json> {
     if let Json::Object(body) = reply
-        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
-        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
-        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
+        && let Some(Json::Object(mut hidden)) = body.shift_remove("_hidden_params")
+        && let Some(Json::Object(headers)) = hidden.shift_remove("additional_headers")
     {
+        return headers;
+    }
+    IndexMap::new()
+}
+
+fn reported_cost(headers: &IndexMap<String, Json>) -> Option<JsonValue> {
+    if let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER) {
         return Some(JsonValue::Number(cost.clone()));
     }
     None
 }
 
 // image_endpoints calls get_custom_headers with the deployment's identity as the response's hidden params
-fn route_headers(state: &ImageState, answer: &Answer<'_>, cost: Option<JsonValue>) -> HeaderMap {
+fn route_headers(
+    state: &ImageState,
+    answer: &Answer<'_>,
+    cost: Option<JsonValue>,
+    provider: &IndexMap<String, Json>,
+) -> HeaderMap {
     let mut hidden = JsonMap::new();
     hidden.insert(
         String::from("model_id"),
@@ -160,6 +176,12 @@ fn route_headers(state: &ImageState, answer: &Answer<'_>, cost: Option<JsonValue
     let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
     let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    // base_process_llm_request spreads the provider's additional_headers into get_custom_headers
+    for (name, value) in provider {
+        if let Ok(text) = serde_json::to_value(value) {
+            input.extra.push((name.clone(), text));
+        }
+    }
     custom_headers(&input, state.detailed_timing)
 }
 
