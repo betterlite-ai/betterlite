@@ -1,6 +1,5 @@
 use betterlite_a2a::streaming_iterator::DEFAULT_MAX_RETAINED_BYTES;
 use betterlite_models::decisions::Json;
-use betterlite_proxy::agent_endpoints::a2a_stream::framing::INTERNAL_ERROR;
 
 use crate::app::inference::router_routing::failure::stream_failure;
 use crate::sse_data_generator::types::StreamFailure;
@@ -28,16 +27,4 @@ pub(crate) fn check_history(item: &StreamItem, retained: usize) -> Result<(), St
         )));
     }
     Ok(())
-}
-
-// The message SDK raises internal errors. A subscription, by contrast, relays its upstream error objects unchanged.
-pub(crate) fn message_result(item: StreamItem) -> Result<StreamItem, StreamFailure> {
-    if let StreamItem::Chunk(chunk) = &item
-        && let Some(Json::Object(error)) = chunk.body.get("error")
-        && matches!(error.get("code"), Some(Json::Number(code)) if code.as_i64() == Some(INTERNAL_ERROR))
-        && let Some(Json::Text(message)) = error.get("message")
-    {
-        return Err(stream_failure(message.clone()));
-    }
-    Ok(item)
 }

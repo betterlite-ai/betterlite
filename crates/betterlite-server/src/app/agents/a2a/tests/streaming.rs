@@ -225,30 +225,35 @@ fn hook_history_counts_the_edited_chunk_shape(
 }
 
 #[rstest]
-#[case::message("message/stream", -32_603, true)]
-#[case::v1("SendStreamingMessage", -32_603, true)]
-#[case::invalid_params("message/stream", -32_602, false)]
-#[case::subscription("tasks/resubscribe", -32_603, false)]
+#[case::message("message/stream")]
+#[case::v1("SendStreamingMessage")]
+#[case::subscription("tasks/resubscribe")]
 #[tokio::test]
-async fn subscriptions_keep_upstream_error_events(
-    #[case] method: &str,
-    #[case] code: i64,
-    #[case] failed: bool,
-) {
-    let built = route_state(&state_for(&empty_config())).unwrap();
+async fn streams_relay_agentcore_error_events_unchanged(#[case] method: &str) {
+    let state = state_for(&empty_config());
+    let built = route_state(&state).unwrap();
+    let iterator = StreamingHooks {
+        chunk: false,
+        iterator: true,
+    };
+    let callback = CallbackEntry::Built(Arc::new(Callback(iterator)));
+    state
+        .shared
+        .proxy_logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(callback);
+    built.generator.hooks.prepare().await;
+    assert!(built.generator.hooks.needs_iterator_wrap());
     let data = JsonObject::from([("method".to_owned(), Json::Text(method.to_owned()))]);
-    let body = format!(r#"{{"error":{{"code":{code},"message":"provider failed"}}}}"#);
+    let body = r#"{"jsonrpc":"2.0","id":"agentcore-7","error":{"code":-32603,"message":"provider failed","data":{"retryable":false}}}"#;
     let event = StreamItem::Chunk(StreamChunk {
         kind: ChunkKind::Plain,
-        body: serde_json::from_str(&body).unwrap(),
+        body: serde_json::from_str(body).unwrap(),
         hidden: JsonObject::new(),
     });
     let items = stream::iter([Ok(event.clone())]).boxed();
     let mut wrapped = built.generator.hooks.wrap_iterator(items, &key(), &data);
-    let result = wrapped.next().await.unwrap();
-    if failed {
-        assert!(result.unwrap_err().message.contains("provider failed"));
-    } else {
-        assert_eq!(result.unwrap(), event);
-    }
+    assert_eq!(wrapped.next().await.unwrap().unwrap(), event);
 }

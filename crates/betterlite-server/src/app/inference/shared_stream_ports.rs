@@ -26,7 +26,7 @@ use super::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use super::stream_generator::hooks::ProxyStreamHooks;
 use super::stream_generator::proxy_stream_hooks;
 use crate::api::anthropic_messages_routes::state::MessagesStreams;
-use crate::app::agents::a2a::events::{check_history, message_result};
+use crate::app::agents::a2a::events::check_history;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::proxy_logging::state::{callbacks, listed_callbacks};
 use crate::shared_stream::call::{SharedCall, StreamAbort};
@@ -114,7 +114,7 @@ pub(crate) async fn stream_ptu(state: &ServerState) -> bool {
 }
 
 impl PerStreamHooks {
-    // The mount is synchronous. Resolve the injector before the first generator poll, under the request deadline.
+    // The mount is synchronous. Resolve the injector before the first generator poll.
     pub(crate) async fn prepare(&self) {
         let _listed = callbacks::callbacks(&self.state.shared.proxy_logging).await;
         if self.state.config.sections.stream_usage_cost.enabled {
@@ -169,15 +169,9 @@ impl StreamHooks<UserAPIKeyAuth> for PerStreamHooks {
         let state = Arc::clone(&self.state);
         let caller = key.clone();
         let data = request_data.clone();
-        let source = if matches!(data.get("method"), Some(Json::Text(method)) if matches!(method.as_str(), "message/stream" | "SendStreamingMessage"))
-        {
-            items.map(|item| item.and_then(message_result)).boxed()
-        } else {
-            items
-        };
         stream! {
             let hooks = proxy_stream_hooks(&state, None).await;
-            let mut wrapped = hooks.wrap_iterator(source, &caller, &data);
+            let mut wrapped = hooks.wrap_iterator(items, &caller, &data);
             while let Some(item) = wrapped.next().await {
                 yield item;
             }
