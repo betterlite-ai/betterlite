@@ -392,13 +392,13 @@ fn vertex_sdk_fields_keep_flat_bodies_and_ignore_non_objects() {
     let fields = body_of(br#"{"message":"try later"}"#);
     let mut response = ClassResponse {
         body: fields.clone(),
-        wire: None,
+        provider: Some((ResponseOrigin::Vertex, Box::default())),
         headers: BTreeMap::new(),
         llm_provider: Some("vertex_ai".to_owned()),
         model: None,
     };
     assert_eq!(response.sdk_fields(), None);
-    response.llm_provider = None;
+    response.provider = Some((ResponseOrigin::Sdk, Box::default()));
     assert_eq!(Json::Object(response.sdk_fields().unwrap().clone()), fields);
     response.body = body_of(br#"{"error":"slow down","param":"ignored"}"#);
     assert_eq!(response.sdk_fields(), None);
@@ -427,7 +427,10 @@ fn vertex_http_error_masks_keys_before_dispatch(#[case] text: &str) {
         "https://vertex.test/?key=[REDACTED_API_KEY]&retry=1"
     );
     assert_eq!(raised.status, Some(503));
-    let bytes = raised.response.unwrap().wire.unwrap().bytes;
+    let Some((ResponseOrigin::Vertex, wire)) = raised.response.unwrap().provider else {
+        panic!("the Vertex response lost its origin");
+    };
+    let bytes = wire.bytes;
     assert!(!String::from_utf8(bytes).unwrap().contains("private-value"));
 }
 

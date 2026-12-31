@@ -2,6 +2,7 @@ use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_provider::api::fine_tuning_dispatch::error::ResponseOrigin;
 use betterlite_provider::api::fine_tuning_dispatch::failure::{
     FailureView, TuningFailure, failure_view,
 };
@@ -52,15 +53,17 @@ impl ServiceFailure {
             body_code: fields.and_then(|data| text_of(data, "code")),
         };
         // PermissionDenied checks deployment count without selecting AuthenticationErrorRetries.
-        let class = match (response.wire, raised.class) {
-            (None, _) => ErrorClass::BadRequest(Box::new(ResponseDetails::from(context))),
-            (Some(_), "AuthenticationError" | "PermissionDeniedError") => {
+        let class = match response.provider {
+            None => ErrorClass::BadRequest(Box::new(ResponseDetails::from(context))),
+            Some((ResponseOrigin::Sdk, _)) if matches!(status, 401 | 403) => {
                 ErrorClass::PermissionDenied(Box::new(ResponseDetails::with_status(
                     context,
                     Some(status),
                 )))
             }
-            (Some(_), _) => ErrorClass::Api(Box::new(ApiDetails { status, context })),
+            Some((ResponseOrigin::Sdk | ResponseOrigin::Vertex, _)) => {
+                ErrorClass::Api(Box::new(ApiDetails { status, context }))
+            }
         };
         GenericError::from(class).with_response_headers(response.headers.into_iter().collect())
     }

@@ -52,7 +52,7 @@ pub struct RaisedClass {
 #[derive(Debug, Clone)]
 pub struct ClassResponse {
     pub body: Json,
-    pub wire: Option<Box<WireResponse>>,
+    pub provider: Option<(ResponseOrigin, Box<WireResponse>)>,
     pub headers: BTreeMap<String, String>,
     // The provider and model when the exception names them.
     pub llm_provider: Option<String>,
@@ -63,7 +63,8 @@ impl ClassResponse {
     // OpenAI raises with the inner error dictionary. The Vertex HTTP error carries the whole response.
     #[must_use]
     pub fn sdk_fields(&self) -> Option<&Extra> {
-        let (None, Json::Object(fields)) = (&self.llm_provider, &self.body) else {
+        let (Some((ResponseOrigin::Sdk, _)), Json::Object(fields)) = (&self.provider, &self.body)
+        else {
             return None;
         };
         let Json::Object(error) = fields.get("error").unwrap_or(&self.body) else {
@@ -101,7 +102,7 @@ const fn plain(class: &'static str, message: String) -> FailureView {
 fn unsupported(provider: &str, message: String) -> FailureView {
     let response = ClassResponse {
         body: Json::Text(UNSUPPORTED_BODY.to_owned()),
-        wire: None,
+        provider: None,
         headers: BTreeMap::new(),
         llm_provider: Some(provider.to_owned()),
         model: Some(UNSUPPORTED_MODEL.to_owned()),
@@ -203,7 +204,7 @@ fn provider_failure(
         status: Some(status),
         response: Some(ClassResponse {
             body: body.clone(),
-            wire: Some(Box::new(wire.clone())),
+            provider: Some((origin, Box::new(wire.clone()))),
             headers: headers.clone(),
             llm_provider,
             model: None,

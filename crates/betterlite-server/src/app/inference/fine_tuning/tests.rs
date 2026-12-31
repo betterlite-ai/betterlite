@@ -11,6 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::fine_tuning_create::FineTuningCreateError;
+use betterlite_error::error::ErrorClass;
 use betterlite_error::error::retry_policy::RetryFamily;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -613,6 +614,10 @@ fn router_provider_errors_have_no_retry_family(
     let tuning = TuningFailure::Create(FineTuningCreateError::Dispatch(dispatch));
     let error = ServiceFailure::Tuning(tuning).generic(provider);
     assert_eq!(RetryFamily::from(&error.class()), RetryFamily::None);
+    assert_eq!(
+        matches!(error.class(), ErrorClass::PermissionDenied(_)),
+        matches!((origin, status), (ResponseOrigin::Sdk, 401 | 403))
+    );
     let (class, message, code) = failure(TuningError::from(Raised::from(error)));
     assert_eq!(class, name);
     assert_eq!(code, Some(status));

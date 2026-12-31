@@ -28,7 +28,7 @@ fn raised(view: FailureView) -> Raised {
                         response.headers,
                         response.llm_provider,
                         response.model,
-                        response.wire,
+                        response.provider.map(|(_, wire)| wire),
                     )
                 },
             );
