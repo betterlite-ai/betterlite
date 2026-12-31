@@ -1,13 +1,13 @@
 id: B10696
 milestone: R2 bug fixes
 title: Keep the selected row's AWS credentials out of JSON when signing Bedrock chat streams
-status: todo
+status: done
 depends_on: [B10670]
 file: tasks/B10696-bedrock-stream-credentials.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5025
