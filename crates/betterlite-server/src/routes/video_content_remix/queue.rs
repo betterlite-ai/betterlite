@@ -1,6 +1,7 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
 use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
+use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -17,14 +18,20 @@ use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoReply,
+    Headers, Params, RequestFiles, VideoEnvironment, VideoReply,
 };
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
-use secrecy::SecretString;
+use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
+use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
+use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
+
+type VideoUrl = Result<String, Failure>;
+
 pub(super) enum Job {
     Fal(OnceCell<Box<StatusRequest>>),
     Runway,
@@ -69,6 +76,10 @@ impl Creators {
                     .map_err(|error| AuthorizationError::Runway(Arc::new(error))),
             ),
             openai: Creator::OpenAi(hosted.openai.clone()),
+            eden: Creator::Eden(Eden {
+                openai: hosted.openai.clone(),
+                env: hosted.eden.env.clone(),
+            }),
             hosted: Creator::Hosted(hosted),
         }
     }
@@ -96,7 +107,7 @@ impl Queue {
         headers.extend(auth.clone());
         Ok(headers)
     }
-    pub(super) fn base(&self, base: Option<&str>) -> Result<String, Failure> {
+    pub(super) fn base(&self, base: Option<&str>) -> VideoUrl {
         self.auth.as_ref().map_err(Clone::clone)?;
         Ok(match &self.job {
             Job::Fal(_) => settings::complete_url(base),
@@ -152,12 +163,7 @@ impl Queue {
         };
         Ok(transcode(&video)?)
     }
-    pub(super) fn content_url(
-        &self,
-        id: &str,
-        variant: Option<&str>,
-        base: &str,
-    ) -> Result<String, Failure> {
+    pub(super) fn content_url(&self, id: &str, variant: Option<&str>, base: &str) -> VideoUrl {
         if let Job::Fal(_) = &self.job {
             return Ok(urls::job_urls(id, base)?.content);
         }
@@ -194,5 +200,54 @@ pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
         status: raw.status,
         headers: content::joined_headers(&raw.headers),
         body: raw.body.clone(),
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Eden {
+    pub(super) openai: OpenAi,
+    pub(super) env: EdenAiEnv,
+}
+
+impl Eden {
+    pub(super) fn configured(openai: &OpenAi, config: &Config) -> Self {
+        let settings = DispatchSettings::from(&config.sections.gateway_provider_keys);
+        let mut env = EdenAiEnv::from(settings);
+        let configured = &config.environment_variables;
+        if let Some(key) = configured.get("EDENAI_API_KEY") {
+            env.api_key.clone_from(key);
+        }
+        if let Some(base) = configured.get("EDENAI_API_BASE") {
+            env.api_base = base.as_ref().map(|value| value.expose_secret().to_owned());
+        }
+        Self {
+            openai: openai.clone(),
+            env,
+        }
+    }
+
+    pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
+        let body = &reply.raw_response.body;
+        let video = edenai_videos::create_response(model, body, reply.custom_llm_provider)?;
+        Ok(transcode(&video)?)
+    }
+
+    pub(super) fn headers(&self, call: VideoEnvironment<'_>) -> Result<Headers, EdenAiVideoError> {
+        let plan = edenai_videos::plan(&PlanInput {
+            model: call.model,
+            headers: &call.headers.clone().into_iter().collect(),
+            api_key: call.api_key,
+            litellm_params_api_key: params_api_key(call.litellm_params).as_ref(),
+            api_base: None,
+            env: &self.env,
+        })?;
+        Ok(plan.headers.into_iter().collect())
+    }
+
+    // The creation and list header traits are infallible. Reject missing credentials here before the send.
+    pub(super) fn url(&self, model: &str, base: Option<&str>, params: &Params) -> VideoUrl {
+        let key = params_api_key(Some(params));
+        require_api_key(key.as_ref(), model, &self.env).map_err(EdenAiVideoError::from)?;
+        Ok(endpoint_url(base, "videos", &self.env))
     }
 }

@@ -25,6 +25,7 @@ use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::routing_read_batch::local::DEFAULT_MAX_LAST_READS;
 use betterlite_router::routing_value_store::Clock;
 use serde_json::Number;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -267,6 +268,7 @@ fn settings(routing: bool) -> RouterSettings {
         enable_health_check_routing: routing,
         staleness_threshold: 600.0,
         ignore_transient_errors: false,
+        read_batch_capacity: DEFAULT_MAX_LAST_READS,
     }
 }
 

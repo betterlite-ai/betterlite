@@ -1,7 +1,15 @@
 #![cfg(test)]
 
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::video_content_remix_routes::tests::captured;
 use crate::proxy_router::router::ProxyRouter;
@@ -34,6 +42,53 @@ use crate::app::inference::router_calls::router_calls;
 use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
+
+#[derive(Default)]
+pub(crate) struct FlagReads(pub(crate) Mutex<Vec<String>>);
+
+impl CustomSecretManager for FlagReads {
+    fn secret_manager_name(&self) -> &'static str {
+        "flag-reads"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        Ok(match secret_name {
+            PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
+            _ => None,
+        })
+    }
+}
+
+pub(crate) fn record_secret_reads(state: &ServerState) -> Arc<FlagReads> {
+    let recorder = Arc::new(FlagReads::default());
+    let manager = Arc::clone(&recorder);
+    *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(manager),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    recorder
+}
 
 #[derive(Clone, Copy)]
 enum Deployment<'name> {
@@ -115,27 +170,19 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
 }
 
 #[rstest]
-#[case::edit(VideoCallKind::Edit, "old")]
-#[case::rotation(VideoCallKind::Extension, "fixed")]
-#[case::character_create(VideoCallKind::CreateCharacter, "old")]
-#[case::character_get(VideoCallKind::GetCharacter, "fixed")]
+#[case::edit(VideoCallKind::Edit, "old", JOB)]
+#[case::rotation(VideoCallKind::Extension, "fixed", JOB)]
+#[case::character_create(VideoCallKind::CreateCharacter, "old", CHARACTER)]
+#[case::character_get(VideoCallKind::GetCharacter, "fixed", CHARACTER)]
 #[tokio::test]
-async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] original_id: &str) {
-    let result = if matches!(
-        kind,
-        VideoCallKind::CreateCharacter | VideoCallKind::GetCharacter
-    ) {
-        CHARACTER
-    } else {
-        JOB
-    };
-    let answer = reply("200 OK", &[("content-type", "application/json")], result);
+async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] id: &str, #[case] body: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], body);
     let stale = serve(answer.clone(), Duration::ZERO).unwrap();
     let next = serve(answer, Duration::ZERO).unwrap();
     let original = format!("http://{}", stale.address);
     let mut source = config(&original, Deployment::OpenAi("first"), "");
     let row = source.model_list.first_mut().unwrap();
-    row.model_info.id = Some(original_id.to_owned());
+    row.model_info.id = Some(id.to_owned());
     row.litellm_params.api_key = Some(SecretString::from("old-key"));
     if kind == VideoCallKind::GetCharacter {
         source.sections.provider_resolution.deployments = vec![Some("azure".to_owned())];

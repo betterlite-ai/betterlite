@@ -11,6 +11,7 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -64,15 +65,18 @@ pub(super) async fn execute(
         privacy: false,
     });
     let executed = match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::ImageGeneration(generated)) => Ok(generated.body),
-        Ok(CallResult::ImageEdit(edited)) => Ok(edited.body),
+        Ok(CallResult::ImageGeneration(mut generated)) => {
+            let cost = reported_cost(&mut generated.body);
+            Ok((generated.body, cost))
+        }
+        Ok(CallResult::ImageEdit(edited)) => Ok((edited.body, None)),
         Ok(_other) => Err(DispatchError::NotBuilt {
             entry: answer.entry,
         }),
         Err(source) => Err(source),
     };
     match executed {
-        Ok(reply) => complete(state, answer, reply).await,
+        Ok((reply, cost)) => complete(state, answer, reply, cost).await,
         Err(source) => {
             let failure = error::dispatch_failure(&source);
             failure_response(state, &answer.data, &failure, answer.call_id).await
@@ -80,7 +84,12 @@ pub(super) async fn execute(
     }
 }
 
-async fn complete(state: &ImageState, answer: &Answer<'_>, reply: Json) -> Response {
+async fn complete(
+    state: &ImageState,
+    answer: &Answer<'_>,
+    reply: Json,
+    cost: Option<JsonValue>,
+) -> Response {
     let hooks = state.hooks.as_ref();
     hooks.success_status(answer.call_id, Some(&answer.incoming.tasks));
     let final_body = match hooks.post_success(&answer.data, reply).await {
@@ -89,7 +98,7 @@ async fn complete(state: &ImageState, answer: &Answer<'_>, reply: Json) -> Respo
             return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
-    let mut headers = route_headers(state, answer);
+    let mut headers = route_headers(state, answer, cost);
     headers.extend(hooks.response_headers(&answer.data, &final_body).await);
     (StatusCode::OK, headers, AxumJson(final_body)).into_response()
 }
@@ -125,8 +134,20 @@ pub(super) async fn failure_response(
     error::render(failure, call_id, state.include_call_id)
 }
 
+// Only the internal provider response carries _hidden_params. Remove it before the hooks and public body.
+fn reported_cost(reply: &mut Json) -> Option<JsonValue> {
+    if let Json::Object(body) = reply
+        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
+        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
+        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
+    {
+        return Some(JsonValue::Number(cost.clone()));
+    }
+    None
+}
+
 // image_endpoints calls get_custom_headers with the deployment's identity as the response's hidden params
-fn route_headers(state: &ImageState, answer: &Answer<'_>) -> HeaderMap {
+fn route_headers(state: &ImageState, answer: &Answer<'_>, cost: Option<JsonValue>) -> HeaderMap {
     let mut hidden = JsonMap::new();
     hidden.insert(
         String::from("model_id"),
@@ -137,7 +158,7 @@ fn route_headers(state: &ImageState, answer: &Answer<'_>) -> HeaderMap {
         JsonValue::String(answer.deployment.api_base.clone()),
     );
     let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
-    let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, None);
+    let mut input = header_input(key, Some(answer.call_id), &hidden, &answer.data, cost);
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     custom_headers(&input, state.detailed_timing)
 }

@@ -24,6 +24,7 @@ use tokio::sync::OnceCell;
 
 use self::creation::HostedVllm;
 use self::openai::OpenAi;
+use self::queue::Eden;
 use self::sdk::Calls;
 use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
@@ -138,6 +139,7 @@ fn bind(
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
         hosted: HostedVllm {
             openai: caller.providers.clone(),
+            eden: Eden::configured(&caller.providers, &state.config),
             environment: state.shared.environment.clone(),
             allowed_hosts: url_policy.user_url_allowed_hosts.clone(),
         },

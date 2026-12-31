@@ -67,7 +67,9 @@ impl<'call> Provider<'call> {
                 Backend::Hosted(SecretString::from(key_text))
             }
             Ok(Some(Tag::Azure)) => azure_backend(server, key, base.clone(), &args.extra).await?,
-            Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
+            Ok(
+                Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi | Tag::EdenAi) | None,
+            ) => {
                 let source = VideoSelectionError::Unavailable {
                     provider: name.to_owned(),
                 };

@@ -288,8 +288,8 @@ impl ConfigOrigin {
     }
 
     #[must_use]
-    pub fn installed(&self, registry: &ServerRegistry, id: &str) -> bool {
-        registry.config_servers.get(id).is_some_and(|server| {
+    pub fn installed<'reg>(&self, held: &'reg ServerRegistry, id: &str) -> Option<&'reg MCPServer> {
+        held.config_servers.get(id).filter(|server| {
             server.fields.url.is_some()
                 && *self == Self::from_fields(&server.fields, server.fields.alias.as_deref())
         })

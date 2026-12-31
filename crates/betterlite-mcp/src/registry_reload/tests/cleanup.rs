@@ -156,8 +156,8 @@ async fn config_checks_upstream_headers() {
     let source = ConfigOrigin::from_config(&entries, None).pop().unwrap();
     fixture.put_config_server(docs.clone()).await;
     let held = fixture.registry.read().await;
-    assert!(source.installed(&held, "id"));
-    assert!(!source.installed(&held, "missing"));
+    assert!(source.installed(&held, "id").is_some());
+    assert!(source.installed(&held, "missing").is_none());
     drop(held);
     docs.fields.static_headers = Some(BTreeMap::from([(
         "X-Tenant".to_owned(),
@@ -165,12 +165,12 @@ async fn config_checks_upstream_headers() {
     )]));
     fixture.put_config_server(docs.clone()).await;
     let replacement = fixture.registry.read().await;
-    assert!(!source.installed(&replacement, "id"));
+    assert!(source.installed(&replacement, "id").is_none());
     drop(replacement);
     docs.fields.static_headers = None;
     fixture.put_config_server(docs).await;
     let removed = fixture.registry.read().await;
-    assert!(!source.installed(&removed, "id"));
+    assert!(source.installed(&removed, "id").is_none());
 }
 
 #[tokio::test]
@@ -493,4 +493,390 @@ async fn reversed_rows_keep_handler() {
     fixture.settle().await;
     assert_eq!(verify(), "shared");
     tasks.shutdown().await;
+}
+
+use crate::config_loader::config::McpServerConfig;
+use crate::config_loader::error::ConfigError;
+use crate::config_loader::loader::ConfigLoader;
+use crate::config_loader::ports::ServerDefinitionCaches;
+use crate::openapi_tools::tool::OpenApiTool;
+use crate::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use crate::server_build::BuildError;
+use crate::tool_registry::openapi_handler::OpenApiToolHandler;
+use indexmap::IndexMap;
+
+type Rival = Option<(SharedRegistry, MCPServer)>;
+
+// Mirrors the server's configuration load: stage each definition's handlers, then publish once.
+struct ConfigStage {
+    transport: Arc<ProxiedTransport>,
+    staged: Mutex<StagedTools>,
+    rival: Mutex<Rival>,
+    watched: Option<SharedRegistry>,
+    // The URL each invalidation saw, and whether a reader could get in at that moment.
+    seen: Mutex<Vec<(Option<String>, bool)>>,
+}
+
+impl ConfigStage {
+    fn new(rival: Rival) -> Self {
+        Self {
+            transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
+            staged: Mutex::default(),
+            rival: Mutex::new(rival),
+            watched: None,
+            seen: Mutex::default(),
+        }
+    }
+}
+
+impl OpenApiToolSink for ConfigStage {
+    fn register_tool(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) {
+        // An overlapping load installs its server while this load registers its first entry's tools.
+        let rival = self.rival.lock().unwrap().take();
+        if let Some((registry, server)) = rival {
+            let mut held = registry.try_write().unwrap();
+            held.config_servers
+                .insert(server.fields.server_id.clone(), server);
+        }
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
+        let handler = OpenApiToolHandler {
+            tool: OpenApiTool::new(config),
+            transport,
+        };
+        let tool = LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(handler),
+        };
+        let mut staged = self.staged.lock().unwrap();
+        let (_, tools) = staged.last_mut().unwrap();
+        tools.insert(name.to_owned(), Arc::new(tool));
+    }
+
+    fn set_tool_owner(&self, _: &str, _: &str) {}
+
+    fn rebuild_tool_name_mapping(&self) {}
+}
+
+impl ServerDefinitionCaches for ConfigStage {
+    type Revision = ();
+
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
+        let url = held.config_servers[server_id].fields.url.clone();
+        let watched = self.watched.as_ref();
+        let readable = watched.is_some_and(|registry| registry.try_read().is_ok());
+        self.seen.lock().unwrap().push((url, readable));
+        let mut staged = self.staged.lock().unwrap();
+        staged.insert(server_id.to_owned(), ServerTools::new());
+    }
+}
+
+async fn spec_upstream(tasks: &mut JoinSet<()>, reply: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/spec.json",
+            get(|| async { r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"# }),
+        )
+        .route("/tool", get(move || async move { reply }));
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+fn spec_entries(entries: &[(&str, &str, &str)]) -> String {
+    let fields: Vec<String> = entries
+        .iter()
+        .map(|(name, server_id, upstream)| {
+            format!(
+                r#""{name}":{{"server_id":"{server_id}","transport":"http","url":"{upstream}","spec_path":"{upstream}/spec.json"}}"#
+            )
+        })
+        .collect();
+    format!("{{{}}}", fields.join(","))
+}
+
+async fn vacate_config_two(fixture: &Fixture) {
+    let vacating =
+        r#"{"server_id":"config-2","name":"vacating","transport":"http","short_prefix":"HwV"}"#;
+    fixture.put_db_server(server(vacating)).await;
+    let previous =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(previous)).await;
+    let mut removed = row(PLAIN_ROW);
+    removed.server_id = "config-2".to_owned();
+    let builder = fixture.builder();
+    fixture.mutator(&builder).remove(&removed).await;
+    assert!(fixture.db_ids().await.is_empty());
+}
+
+async fn load_stage(
+    fixture: &Fixture,
+    stage: &ConfigStage,
+    source: &str,
+) -> Result<(), ConfigError> {
+    let config: IndexMap<String, McpServerConfig> = serde_json::from_str(source).unwrap();
+    let builder = fixture.builder();
+    let loader = ConfigLoader {
+        builder: &builder,
+        slots: &fixture.discovery,
+        registry: Arc::clone(&fixture.registry),
+        dcr: &fixture.hydrator,
+        tools: stage,
+        instructions: &fixture.instructions,
+        caches: stage,
+        spec_fetcher: &fixture.spec_fetcher,
+        client: &fixture.client,
+        id_jag_gap: None,
+    };
+    loader.load(&config, None).await
+}
+
+async fn publish_stage(fixture: &Fixture, stage: ConfigStage, prefixes: &[(&str, &str)]) {
+    let held = fixture.registry.read().await;
+    for (id, prefix) in prefixes {
+        let server = &held.config_servers[*id];
+        assert_eq!(server.fields.short_prefix.as_deref(), Some(*prefix));
+    }
+    let specs = stage.staged.into_inner().unwrap();
+    let change = ToolChange::Configure(specs, server_names(&held, &fixture.prefixes));
+    fixture.tools.publish_tools(change, &fixture.owners);
+}
+
+async fn reply_of(fixture: &Fixture, name: &str) -> String {
+    let tool = fixture.tools.registry.get_tool(name).unwrap();
+    let context = OpenApiCallContext::default();
+    let output = tool.handler.call(&Object::new(), &context).await.unwrap();
+    let OpenApiToolOutput::Text(text) = output else {
+        panic!("expected text from {name}")
+    };
+    text
+}
+
+fn assert_owners(fixture: &Fixture, owned: &[(&str, &str)], unowned: &str) {
+    let owners = fixture.owners.read().unwrap();
+    for (name, prefix) in owned {
+        assert_eq!(owners.mapping[*name], *prefix);
+    }
+    assert!(!owners.mapping.contains_key(unowned));
+}
+
+#[tokio::test]
+async fn config_reuses_vacated_prefix() {
+    let mut tasks = JoinSet::new();
+    let first = spec_upstream(&mut tasks, "first upstream").await;
+    let second = spec_upstream(&mut tasks, "second upstream").await;
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    assert_eq!(compute_short_server_prefix("config-129", 0).unwrap(), "HwV");
+    assert_eq!(
+        compute_short_server_prefix("config-129#1", 1).unwrap(),
+        "kzJ"
+    );
+    vacate_config_two(&fixture).await;
+    let stage = ConfigStage::new(None);
+    let source = spec_entries(&[
+        ("first", "config-129", first.as_str()),
+        ("second", "config-129#1", second.as_str()),
+    ]);
+    load_stage(&fixture, &stage, &source).await.unwrap();
+    let prefixes = [("config-129", "HwV"), ("config-129#1", "o5V")];
+    publish_stage(&fixture, stage, &prefixes).await;
+    assert_eq!(reply_of(&fixture, "HwV-read").await, "first upstream");
+    assert_eq!(reply_of(&fixture, "o5V-read").await, "second upstream");
+    assert!(fixture.tools.registry.get_tool("kzJ-read").is_none());
+    let owned = [("HwV-read", "HwV"), ("o5V-read", "o5V"), ("read", "o5V")];
+    assert_owners(&fixture, &owned, "kzJ-read");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_rechecks_prefix_at_install() {
+    let mut tasks = JoinSet::new();
+    let lead = spec_upstream(&mut tasks, "lead upstream").await;
+    let fast = spec_upstream(&mut tasks, "fast upstream").await;
+    let slow = spec_upstream(&mut tasks, "slow upstream").await;
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    // config-2 takes HwV after this load started and before config-129 installs.
+    let rival =
+        server(r#"{"server_id":"config-2","name":"slow","transport":"http","short_prefix":"HwV"}"#);
+    let stage = ConfigStage::new(Some((Arc::clone(&fixture.registry), rival)));
+    let first = spec_entries(&[
+        ("lead", "lead-id", lead.as_str()),
+        ("fast", "config-129", fast.as_str()),
+    ]);
+    load_stage(&fixture, &stage, &first).await.unwrap();
+    let second = spec_entries(&[("slow", "config-2", slow.as_str())]);
+    load_stage(&fixture, &stage, &second).await.unwrap();
+    let prefixes = [
+        ("lead-id", "u2l"),
+        ("config-129", "o5V"),
+        ("config-2", "HwV"),
+    ];
+    publish_stage(&fixture, stage, &prefixes).await;
+    assert_eq!(reply_of(&fixture, "o5V-read").await, "fast upstream");
+    assert_eq!(reply_of(&fixture, "HwV-read").await, "slow upstream");
+    let owned = [("o5V-read", "o5V"), ("HwV-read", "HwV")];
+    assert_owners(&fixture, &owned, "kzJ-read");
+    tasks.shutdown().await;
+}
+
+async fn second_takes_o5v(fixture: &Fixture, rival: Rival) {
+    let mut tasks = JoinSet::new();
+    let lead = spec_upstream(&mut tasks, "lead upstream").await;
+    let second = spec_upstream(&mut tasks, "second upstream").await;
+    let stage = ConfigStage::new(rival);
+    let source = spec_entries(&[
+        ("lead", "lead-id", lead.as_str()),
+        ("second", "config-129#1", second.as_str()),
+    ]);
+    load_stage(fixture, &stage, &source).await.unwrap();
+    publish_stage(fixture, stage, &[("config-129#1", "o5V")]).await;
+    assert_eq!(reply_of(fixture, "o5V-read").await, "second upstream");
+    assert!(fixture.tools.registry.get_tool("kzJ-read").is_none());
+    assert_owners(fixture, &[("o5V-read", "o5V")], "kzJ-read");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_takes_freed_prefix() {
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let holder =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(holder)).await;
+    // The competing replacement moves config-129 off o5V after this load started.
+    let replacement =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"HwV"}"#;
+    let rival = (Arc::clone(&fixture.registry), server(replacement));
+    second_takes_o5v(&fixture, Some(rival)).await;
+    let held = fixture.registry.read().await;
+    let first = &held.config_servers["config-129"];
+    assert_eq!(first.fields.short_prefix.as_deref(), Some("HwV"));
+}
+
+#[tokio::test]
+async fn config_ignores_shadowed_prefix() {
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let hidden =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(hidden)).await;
+    let row =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"HwV"}"#;
+    fixture.put_db_server(server(row)).await;
+    second_takes_o5v(&fixture, None).await;
+}
+
+fn db_row(server_id: &str, short_prefix: Option<String>) -> MCPServer {
+    let mut row = server(r#"{"server_id":"row","name":"database","transport":"http"}"#);
+    row.fields.server_id = server_id.to_owned();
+    row.fields.short_prefix = short_prefix;
+    row
+}
+
+#[tokio::test]
+async fn exhausted_prefix_keeps_handler() {
+    let mut tasks = JoinSet::new();
+    let previous = spec_upstream(&mut tasks, "previous upstream").await;
+    let next = spec_upstream(&mut tasks, "next upstream").await;
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let stage = ConfigStage::new(None);
+    let first = spec_entries(&[("first", "config-129", previous.as_str())]);
+    load_stage(&fixture, &stage, &first).await.unwrap();
+    publish_stage(&fixture, stage, &[("config-129", "HwV")]).await;
+    // Database rows hold every prefix config-129 can hash to.
+    let rows = (0..1024_u32).map(|attempt| {
+        let prefix = compute_short_server_prefix("config-129", attempt).unwrap();
+        let row = db_row(&format!("blocker-{attempt}"), Some(prefix));
+        (row.fields.server_id.clone(), row)
+    });
+    fixture.registry.write().await.db_servers.extend(rows);
+    let retry = ConfigStage::new(None);
+    let second = spec_entries(&[("first", "config-129", next.as_str())]);
+    let error = load_stage(&fixture, &retry, &second).await.unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigError::Build(BuildError::PrefixExhausted { attempts: 1024, .. })
+    ));
+    assert!(retry.staged.lock().unwrap().is_empty());
+    assert_eq!(reply_of(&fixture, "HwV-read").await, "previous upstream");
+    let held = fixture.registry.read().await;
+    let kept = &held.config_servers["config-129"];
+    assert_eq!(kept.fields.url.as_deref(), Some(previous.as_str()));
+    drop(held);
+    tasks.shutdown().await;
+}
+
+use crate::config_loader::id::generate_stable_server_id;
+use betterlite_db::mcp_stored_contracts::MCPTransport;
+
+const OAUTH_DOCS: &str = r#"{"docs":{"server_id":"docs-id","transport":"http","url":"https://mcp.test","auth_type":"oauth2","oauth2_flow":"authorization_code"}}"#;
+
+// Deferred discovery runs on the slots' own tasks, and the fake fetcher answers at once.
+async fn probed_urls(fixture: &Fixture) -> Vec<String> {
+    sleep(Duration::from_millis(100)).await;
+    fixture.fetcher.calls()
+}
+
+#[tokio::test]
+async fn config_invalidates_before_readers() {
+    let fixture = test_fixture();
+    let old =
+        r#"{"server_id":"docs-id","name":"docs","transport":"http","url":"https://old.test"}"#;
+    fixture.put_config_server(server(old)).await;
+    let mut stage = ConfigStage::new(None);
+    stage.watched = Some(Arc::clone(&fixture.registry));
+    let source = r#"{"docs":{"server_id":"docs-id","transport":"http","url":"https://new.test"}}"#;
+    load_stage(&fixture, &stage, source).await.unwrap();
+    let seen = stage.seen.into_inner().unwrap();
+    assert_eq!(seen, [(Some("https://new.test".to_owned()), false)]);
+}
+
+// The caller primes discovery once the whole load is published.
+#[tokio::test]
+async fn config_load_stays_passive() {
+    let fixture = test_fixture();
+    let stage = ConfigStage::new(None);
+    load_stage(&fixture, &stage, OAUTH_DOCS).await.unwrap();
+    assert!(fixture.discovery.slot_exists("docs-id"));
+    assert!(probed_urls(&fixture).await.is_empty());
+}
+
+fn generated_id(server_name: &str, url: &str) -> String {
+    let auth = Some(MCPAuth::Oauth2);
+    generate_stable_server_id(server_name, url, Some(MCPTransport::Http), auth, None)
+}
+
+#[tokio::test]
+async fn database_row_keeps_slot() {
+    let fixture = test_fixture();
+    let plain = generated_id("docs", "https://docs.test");
+    let pending = generated_id("wiki", "https://wiki.test");
+    fixture.put_db_server(db_row(&plain, None)).await;
+    fixture.put_db_server(db_row(&pending, None)).await;
+    // Only the wiki row waits for discovery of its own.
+    fixture.discovery.set_deferred(&pending, true);
+    let source = r#"{
+        "docs":{"transport":"http","url":"https://docs.test","auth_type":"oauth2","oauth2_flow":"authorization_code"},
+        "wiki":{"transport":"http","url":"https://wiki.test","auth_type":"oauth2","oauth2_flow":"authorization_code"}
+    }"#;
+    let stage = ConfigStage::new(None);
+    load_stage(&fixture, &stage, source).await.unwrap();
+    let held = fixture.registry.read().await;
+    assert!(held.config_servers.contains_key(&plain));
+    assert!(held.config_servers.contains_key(&pending));
+    drop(held);
+    assert!(!fixture.discovery.slot_exists(&plain));
+    assert!(fixture.discovery.slot_exists(&pending));
+    assert!(probed_urls(&fixture).await.is_empty());
 }
