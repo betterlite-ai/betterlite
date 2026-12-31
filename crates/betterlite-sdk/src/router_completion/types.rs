@@ -182,10 +182,12 @@ pub struct Selection<'request>(
     pub Option<&'request dyn CallCompaction>,
 );
 
-// A pick and the request keys the route assigned while it picked, which Python's filters make in place on request_kwargs.
+// A pick and the request keys the route assigned or dropped while it picked, which Python's filters and pre-routing hook make in place on request_kwargs.
 pub struct Picked {
     pub deployment: Deployment,
     pub edits: RequestMap,
+    // the keys the tier pins and the ceiling restore took off the request, which an edit of the same key puts back
+    pub removed: Vec<String>,
 }
 
 impl Picked {
@@ -193,6 +195,9 @@ impl Picked {
     pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
         if let Some(edited) = self.edits.get("messages") {
             messages.clone_from(edited);
+        }
+        for key in &self.removed {
+            drop(request.shift_remove(key));
         }
         request.extend(self.edits);
         self.deployment
