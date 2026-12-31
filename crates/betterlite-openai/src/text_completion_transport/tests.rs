@@ -712,6 +712,28 @@ fn iteration_boundaries() {
     }
 }
 
+#[rstest]
+#[case::text(r#"{"error":{"message":"refused"}}"#, "refused")]
+#[case::empty(r#"{"error":{"message":""}}"#, "text completion stream failed")]
+#[case::missing(r#"{"error":{}}"#, "text completion stream failed")]
+fn message_only_stream_error(#[case] body: &str, #[case] message: &str) {
+    let event = serde_json::from_str(body).unwrap();
+    let (transport, _constructor) = support::transport(Answer::stream(vec![event]));
+    let request = text_request(vec![("stream", Value::Bool(true))]);
+    let (outcome, _logger) = finish(&transport, begin_send(&transport, request));
+    let TextCompletionOutcome::Stream(mut chunks) = outcome else {
+        panic!("expected a stream");
+    };
+    let error = run(chunks.next()).unwrap().unwrap_err();
+    assert_eq!(error.status, ErrorStatus::Missing);
+    assert_eq!(error.message, message);
+    assert!(matches!(
+        error.source.as_ref(),
+        ErrorSource::Sdk(source) if matches!(source.as_ref(), SdkError::Other { .. })
+    ));
+    assert!(run(chunks.next()).is_none());
+}
+
 // CustomStreamWrapper reads litellm_params["model_info"]["id"] into the hidden params
 fn hidden_model_id() {
     let hidden_id = |params: Vec<(&str, Json)>| {

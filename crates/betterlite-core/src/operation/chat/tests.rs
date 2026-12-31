@@ -76,9 +76,12 @@ fn text_failure_keeps_the_status(#[case] status: ErrorStatus, #[case] expected: 
 #[case::numeric(r#""code":429"#, Some(429), None)]
 #[case::decimal(r#""code":"429""#, Some(429), Some("429"))]
 #[case::below(r#""code":399"#, None, None)]
+#[case::lowest(r#""code":400"#, Some(400), None)]
 #[case::highest(r#""code":"599""#, Some(599), Some("599"))]
 #[case::above(r#""code":"600""#, None, Some("600"))]
 #[case::vendor(r#""code":"rate_limit_exceeded""#, None, Some("rate_limit_exceeded"))]
+#[case::invalid_status(r#""status_code":true,"code":429"#, Some(429), None)]
+#[case::type_and_param_only(r#""extra":"ignored""#, None, None)]
 #[tokio::test]
 async fn text_failure_keeps_the_sdk_body(
     #[case] fields: &str,

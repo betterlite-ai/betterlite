@@ -74,14 +74,9 @@ fn provider_chunk(
         .map_err(|source| PumpError::Chunk(ProviderChunkError::InvalidChunk { source }))?;
     if let JsonValue::Object(fields) = &value {
         if let Some(JsonValue::Object(error)) = fields.get("error") {
-            let message = error
-                .get("message")
-                .and_then(JsonValue::as_str)
-                .filter(|text| !text.is_empty())
-                .unwrap_or("text completion stream failed");
-            return Err(PumpError::Sdk(Box::new(SdkError::Other {
-                message: message.to_owned(),
-            })));
+            return Err(PumpError::Sdk(Box::new(SdkError::from_stream_fields(
+                error,
+            ))));
         }
         // Capture reports before StreamWrapper strips usage for the caller.
         if let (Some(history), Some(JsonValue::Object(usage))) = (reports, fields.get("usage")) {

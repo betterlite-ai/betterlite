@@ -1,12 +1,53 @@
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
+use http::HeaderMap;
 use thiserror::Error;
 
 use super::logging::SecretHeaders;
-use super::sdk::SdkError;
+use super::sdk::{SdkError, StatusError};
 use crate::fireworks_ai_text_completion::FireworksCompletionError;
 use crate::text_completion_policy::prompt::PromptError;
 use crate::together_ai_completion::TogetherCompletionError;
+
+impl SdkError {
+    pub(super) fn from_stream_fields(fields: &JsonObject) -> Self {
+        let text = |name| fields.get(name).and_then(JsonValue::as_str);
+        let message = text("message")
+            .filter(|value| !value.is_empty())
+            .unwrap_or("text completion stream failed")
+            .to_owned();
+        let status = ["status_code", "code"]
+            .into_iter()
+            .find_map(|name| fields.get(name).and_then(stream_status));
+        let error_type = text("type").map(str::to_owned);
+        let param = text("param").map(str::to_owned);
+        let code = text("code").map(str::to_owned);
+        // A message alone leaves the SDK status unset for callers that supply their own default.
+        if let (None, None, None, None) = (status, &error_type, &param, &code) {
+            return Self::Other { message };
+        }
+        Self::Status(Box::new(StatusError {
+            status,
+            message,
+            headers: HeaderMap::new(),
+            error_type,
+            param,
+            code,
+        }))
+    }
+}
+
+fn stream_status(field: &JsonValue) -> Option<u16> {
+    let status = match field {
+        JsonValue::Number(number) => u16::try_from(number.as_u64()?).ok()?,
+        JsonValue::String(text) => text.parse().ok()?,
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            return None;
+        }
+    };
+    (400..=599).contains(&status).then_some(status)
+}
 
 // status_code as the caught exception carries it: absent is 500, an explicit None stays None
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

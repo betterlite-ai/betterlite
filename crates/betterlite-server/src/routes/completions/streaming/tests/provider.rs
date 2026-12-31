@@ -62,7 +62,7 @@ const DECIMAL: &str =
 const MESSAGE_ONLY: &str = "data: {\"error\":{\"message\":\"Rate limit reached\"}}\n\n";
 const BARE_429: &str = "data: {\"error\":{\"message\":\"429\"}}\n\n";
 const NATIVE_FIRST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" good\",\"index\":0,\"logprobs\":null,\"finish_reason\":null}]}\n\n";
-const NATIVE_ERROR: &str = "data: {\"error\":{\"message\":\"Rate limit reached sk-private-provider-text\",\"type\":\"requests\",\"param\":\"model\",\"code\":\"rate_limit_exceeded\"}}\n\n";
+const NATIVE_ERROR: &str = "data: {\"error\":{\"message\":\"refused sk-private-provider-text\",\"type\":\"requests\",\"param\":\"model\",\"status_code\":429,\"code\":\"rate_limit_exceeded\"}}\n\n";
 const NATIVE_LAST: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"text\":\" bye\",\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
 // one chat provider stream read through ChatChunks under the route's redacting executor
