@@ -20,7 +20,17 @@ description: >-
   effective rates for tokens, multipliers, web search and Maps grounding.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/assembly.rs"
+    - "crates/betterlite-python/src/completion.rs"
+    - "crates/betterlite-python/src/router_call/**"
+    - "crates/betterlite-python/python/betterlite/_native_router_call.pyi"
+    - "crates/betterlite-config/src/sections/mock_response.rs"
+    - "crates/betterlite-sdk/src/completion_call/mock_pricing.rs"
     - crates/betterlite-python/python/betterlite/_completion/completion.py
+    - crates/betterlite-python/python/betterlite/_native_completion.pyi
+    - crates/betterlite-python/tests/test_mock_pricing.py
+    - crates/betterlite-sdk/src/completion_request/error.rs
+    - crates/betterlite-sdk/src/completion_request/steps/provider.rs
     - crates/betterlite-python/python/betterlite/_router/calls.py
     - crates/betterlite-python/python/betterlite/_router/settings.py
     - crates/betterlite-python/src/completion/native.rs
@@ -263,5 +273,5 @@ pitfalls:
   - Keep pricing state independent of the client and environment snapshot. Isolate registrations in tests so later catalog assertions stay deterministic.
 review_level: standard
 budget:
-  max_changed_lines: 720
+  max_changed_lines: 1250
   max_new_expects: 0

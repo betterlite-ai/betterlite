@@ -171,7 +171,7 @@ impl DeploymentPick for ChatTarget {
         } else {
             wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
         };
-        let change = self.resolution_override(request, matching);
+        let change = r#override::resolution_override(self, request, matching);
         let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
             r#override::for_attempt(found, request)?
         } else {
