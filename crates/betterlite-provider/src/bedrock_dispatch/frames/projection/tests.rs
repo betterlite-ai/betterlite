@@ -258,14 +258,12 @@ fn mcp_follow_up_round_sends_each_finish_reason_once() {
         r#"{"content":"done"}"#,
         r#"{},"finish_reason":"stop""#,
     ];
-    let mut frames = Vec::new();
-    for delta in deltas {
+    let relayed = deltas.map(|delta| {
         let event = relay_event(delta);
-        let (shown, _) = accumulator
-            .push(event.as_bytes(), "", UsageMode::Typed)
-            .unwrap();
-        frames.extend(shown);
-    }
+        let pushed = accumulator.push(event.as_bytes(), "", UsageMode::Typed);
+        pushed.unwrap().0
+    });
+    let mut frames: Vec<JsonObject> = relayed.into_iter().flatten().collect();
     let counter = CollectedCounter::bundled().unwrap();
     frames.extend(
         accumulator
