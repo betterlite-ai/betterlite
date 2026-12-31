@@ -118,8 +118,8 @@ fn stepped_prepared(
     let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
         replay(&view, &parsed).map_err(|rejected| Box::new(intake_failure(&rejected, call)))?;
-    // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
-    replayed.model.clone_from(&client_model);
+    // The same cache entry can serve clients requesting the alias or the raw provider model.
+    replayed.model = None;
     let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
     let prepared = PreparedChat {
         request: replayed,

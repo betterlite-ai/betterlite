@@ -19,7 +19,6 @@ use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::hooks::failure_deployment_hook;
-use betterlite_sdk::call_wrapper::error::plain_error;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
@@ -91,6 +90,9 @@ async fn logged_failure(
         plain.error_type = status.error_type.map(redact).or(plain.error_type.take());
         plain.param = status.param.map(redact).or(plain.param.take());
         plain.openai_code = status.code.map(redact);
+    }
+    if let Some(sdk) = &step.sdk {
+        notify(sdk, &plain, call).await;
     }
     let report = FailureReport {
         exception: Arc::new(call_exception(&plain.message, plain.status, &upstream)),
@@ -244,53 +246,41 @@ fn raised_failure(
 }
 
 pub(super) async fn finish(
-    sdk: Option<&Selected>,
+    sdk: &mut Option<Box<Selected>>,
     result: Result<CallResult, DispatchError>,
 ) -> Result<CallResult, DispatchError> {
-    let Some(selected) = sdk else {
-        return result;
-    };
-    if let Err(error) = &result {
-        notify(selected, error).await;
+    // A dispatch failure leaves the SDK attempt for logged_failure. Settlement owns every successful send.
+    match (result?, sdk.take()) {
+        (CallResult::Chat(ChatResult::Completion(answer)), Some(selected)) => {
+            let settled = selected
+                .answer(answer)
+                .await
+                .map_err(|error| ChatFailure::Internal {
+                    message: error.to_string(),
+                })?;
+            Ok(CallResult::Chat(settled))
+        }
+        (sent, _) => Ok(sent),
     }
-    let sent = result?;
-    let CallResult::Chat(ChatResult::Completion(answer)) = sent else {
-        return Ok(sent);
-    };
-    let completed = selected.answer(answer).await;
-    let settled = completed.map_err(|error| ChatFailure::Internal {
-        message: error.to_string(),
-    })?;
-    Ok(CallResult::Chat(settled))
 }
 
-async fn notify(sdk: &Selected, error: &DispatchError) {
-    let class = if let DispatchError::Chat {
-        source: ChatFailure::Route(ChatError::Provider { response }),
-    } = error
-    {
-        let deployment = &sdk.gateway.deployment;
-        let status = StatusError::from_response(response.status, &response.body);
-        let message = extract_facts(&response.body, Some(status.status))
-            .message
-            .unwrap_or(status.message);
-        map_openai_sdk_status(&OpenaiExceptionInput {
-            model: deployment.litellm_model.clone(),
-            custom_llm_provider: Provider::slug(deployment).to_owned(),
-            error_str: message.clone(),
-            status_code: Some(status.status),
-            status_code_is_synthesized: false,
-            message: Some(message.clone()),
-            body: Some(OpenaiErrorBody {
-                kind: status.error_type,
-                param: status.param,
-                code: status.code,
-                message: Some(message),
-                error: None,
-            }),
-        })
-    } else {
-        plain_error(&error.to_string())
-    };
+async fn notify(sdk: &Selected, failure: &PlainFailure, call: &CallContext<'_>) {
+    let deployment = &sdk.gateway.deployment;
+    let redact = |value: &str| call.errors.redactor.redact_internal_details(value);
+    let message = redact(&failure.message);
+    let class = map_openai_sdk_status(&OpenaiExceptionInput {
+        model: deployment.litellm_model.clone(),
+        custom_llm_provider: Provider::slug(deployment).to_owned(),
+        error_str: message.clone(),
+        status_code: failure.status,
+        status_code_is_synthesized: false,
+        message: Some(message),
+        body: Some(OpenaiErrorBody {
+            kind: failure.error_type.as_deref().map(redact),
+            param: failure.param.as_deref().map(redact),
+            code: failure.openai_code.as_deref().map(redact),
+            ..OpenaiErrorBody::default()
+        }),
+    });
     failure_deployment_hook(&sdk.gateway.hooks.deployment, &sdk.request, &class, CALL).await;
 }

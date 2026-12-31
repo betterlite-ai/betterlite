@@ -231,26 +231,26 @@ fn plan_failure(error: CompletionCallError) -> CallFailure<DispatchError> {
     }
     CallFailure::Call(DispatchError::from(mcp_failure(error)))
 }
-
-async fn dispatch_chat(
+async fn execute_chat(
     state: &ChatRouteState,
-    prepared: &mut PreparedChat,
+    mut prepared: PreparedChat,
     deployment: &ChatDeployment,
-    call_id: &str,
-) -> Result<CallResult, CallFailure<DispatchError>> {
+    call: &CallContext<'_>,
+) -> Response {
     // Dispatch must resolve the request's routed deployment, including intake overrides.
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
-    let calls = ChatMcpCall::select(prepared, deployment, &state.calls)
-        .await
-        .map_err(plan_failure)?;
+    let planned = ChatMcpCall::select(&prepared, deployment, &state.calls).await;
     let stepped = prepared.stepped.as_ref();
     let operation = Operation::Chat(DispatchChatRequest {
-        call_id: call_id.to_owned(),
+        call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
-        calls,
+        calls: match planned.map_err(plan_failure) {
+            Ok(calls) => calls,
+            Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
+        },
         logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });
     if let Some(step) = stepped {
@@ -258,20 +258,10 @@ async fn dispatch_chat(
         let logging = &step.hooked.logging;
         step.exit.defer_for_guardrails(logging, streaming).await;
     }
-    let hooked = prepared
-        .stepped
-        .as_mut()
-        .map(|step| (&mut step.hooked, step.sdk.as_deref()));
-    dispatch_with(&dispatch, operation, call_id, hooked).await
-}
-
-async fn execute_chat(
-    state: &ChatRouteState,
-    mut prepared: PreparedChat,
-    deployment: &ChatDeployment,
-    call: &CallContext<'_>,
-) -> Response {
-    match dispatch_chat(state, &mut prepared, deployment, call.id).await {
+    let step = prepared.stepped.as_mut();
+    let hooked = step.map(|entry| (&mut entry.hooked, &mut entry.sdk));
+    let result = dispatch_with(&dispatch, operation, call.id, hooked).await;
+    match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await

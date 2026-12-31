@@ -115,7 +115,9 @@ impl GatewayContinuation {
             fake_stream: fake,
         };
         let running = maybe_run_chat_agentic_loop(&call, &self.hooks.agentic, &ports);
-        let result = running.await.map_err(|e| plain_error(&e.to_string()))?;
+        let result = running
+            .await
+            .map_err(|error| plain_error(&error.to_string()))?;
         match result {
             None => outcome,
             Some(ChatLoopResult::Response(raw)) => Ok(CallOutcome::Response(converted(raw)?)),

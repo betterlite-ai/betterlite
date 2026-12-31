@@ -67,12 +67,12 @@ pub(super) async fn completion_response(
 }
 
 fn client_body(mut body: JsonValue, step: &Stepped) -> JsonValue {
-    if let (Some(sdk), JsonValue::Object(fields)) = (&step.sdk, &mut body) {
+    if let JsonValue::Object(fields) = &mut body {
         let hidden = fields.remove("_hidden_params").unwrap_or(JsonValue::Null);
         let empty = Object::new();
         let meta = hidden.as_object().unwrap_or(&empty);
         let model = step.client_model.as_deref();
-        override_model(fields, meta, &sdk.cache_data, model);
+        override_model(fields, meta, &step.hooked.data, model);
     }
     body
 }

@@ -74,20 +74,16 @@ pub(crate) async fn dispatch_call(
     call_id: &str,
     hooked: Option<&mut Hooked>,
 ) -> Result<CallResult, CallFailure<DispatchError>> {
-    dispatch_with(
-        dispatch,
-        operation,
-        call_id,
-        hooked.map(|step| (step, None)),
-    )
-    .await
+    let mut sdk = None;
+    let attempt = hooked.map(|step| (step, &mut sdk));
+    dispatch_with(dispatch, operation, call_id, attempt).await
 }
 
 pub(super) async fn dispatch_with(
     dispatch: &Dispatch,
     operation: Operation,
     call_id: &str,
-    hooked: Option<(&mut Hooked, Option<&Selected>)>,
+    hooked: Option<(&mut Hooked, &mut Option<Box<Selected>>)>,
 ) -> Result<CallResult, CallFailure<DispatchError>> {
     let context = DispatchContext::start(CallInputs {
         now: SystemTime::now,

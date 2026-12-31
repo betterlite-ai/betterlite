@@ -145,7 +145,9 @@ impl ContinuationExecutor for Loop<'_> {
         match &self.port {
             Follow::Direct(state, port) => {
                 let next = port.attempt(state, self.hooks, converted(args)?);
-                let sent = next.await.map_err(|e| plain_error(&e.to_string()))?;
+                let sent = next
+                    .await
+                    .map_err(|error| plain_error(&error.to_string()))?;
                 if let MessagesOutcome::Message { body, .. } = sent {
                     return Ok(converted(body)?);
                 }

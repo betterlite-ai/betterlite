@@ -1,6 +1,7 @@
 use super::{
-    ASK, AsyncAnswer, CacheParams, Mode, PATH, Script, Status, drain_tasks, fixture, hooked_app,
-    install, logging, posted, probe, router_completion, upstream,
+    ASK, AsyncAnswer, CacheParams, Duration, ErrorClass, Mode, PATH, Script, Status, TcpListener,
+    drain_tasks, fixture, hooked_app, install, logging, posted, probe, router_completion, timeout,
+    upstream,
 };
 use rstest::rstest;
 use std::sync::atomic::Ordering;
@@ -92,4 +93,87 @@ async fn chat_malformed_provider_reply() {
     provider.finish().unwrap();
     assert_eq!(hook.failures.lock().unwrap().len(), 1);
     drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn chat_failure_hides_credentials() {
+    let secret = "sk-credential-echo-01234567890123456789";
+    let error = format!(
+        r#"{{"error":{{"message":"echo {secret}","type":"{secret}","param":"{secret}","code":"{secret}"}}}}"#
+    );
+    let provider = upstream("400 Bad Request", &error);
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    let hook = install(&state, Script::Listen);
+    let response = app.oneshot(posted(PATH, ASK)).await.unwrap();
+    assert_eq!(response.status(), Status::BAD_REQUEST);
+    provider.finish().unwrap();
+    drain_tasks(&state).await;
+    let failures = hook.failures.lock().unwrap();
+    let [ErrorClass::BadRequest(details)] = failures.as_slice() else {
+        panic!("expected one bad request");
+    };
+    assert!(!format!("{failures:?}").contains(secret));
+    assert!(details.message.contains("echo REDACTED"));
+    assert_eq!(details.body_type.as_deref(), Some("REDACTED"));
+    assert_eq!(details.body_param.as_deref(), Some("REDACTED"));
+    assert_eq!(details.body_code.as_deref(), Some("REDACTED"));
+}
+
+#[tokio::test]
+async fn chat_timeout_notifies_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (app, state, _logging) =
+        hooked_app("openai/gpt-4o-mini", address, "      timeout: 0.1\n").await;
+    let hook = install(&state, Script::Listen);
+    let reply = timeout(Duration::from_secs(5), app.oneshot(posted(PATH, ASK)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.status(), Status::REQUEST_TIMEOUT);
+    drain_tasks(&state).await;
+    let failures = hook.failures.lock().unwrap();
+    let [error @ ErrorClass::Timeout(_)] = failures.as_slice() else {
+        panic!("expected one timeout, got {failures:?}");
+    };
+    assert_eq!(error.metadata().status_code, 408);
+}
+
+#[rstest]
+#[case::removed(true)]
+#[case::installed(false)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_cache_hook_reload(#[case] warm_with_hooks: bool) {
+    let test = fixture(Status::OK, false).await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    assert!(
+        test.state
+            .shared
+            .cache_reinit
+            .init_cache_usage(&params)
+            .unwrap()
+            .is_none()
+    );
+    if warm_with_hooks {
+        install(&test.state, Script::Listen);
+    }
+    let body = ASK.replacen('{', r#"{"caching":true,"stream":false,"#, 1);
+    let first = test.read(PATH, &body, Status::OK).await;
+    assert!(first.contains(r#""model":"routed""#), "{first}");
+    test.state.shared.cache_writes.wait_idle().await;
+    if warm_with_hooks {
+        test.state.sdk_callbacks.replace("scripted", None).unwrap();
+    } else {
+        install(&test.state, Script::Listen);
+    }
+    let cached = test.read(PATH, &body, Status::OK).await;
+    assert!(cached.contains(r#""model":"routed""#), "{cached}");
+    let raw = body.replacen(
+        '{',
+        r#"{"metadata":{"_complexity_router_return_raw_model_name":true},"#,
+        1,
+    );
+    let original = test.post(PATH, &raw, Status::OK).await;
+    assert!(original.contains(r#""model":"gpt-4o-mini""#), "{original}");
+    assert_eq!(test.sent.lock().unwrap().len(), 1);
 }
