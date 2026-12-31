@@ -83,8 +83,8 @@ impl Errors {
                 };
                 (wrapped.message, code, None, headers)
             }
-            TextCompletionFailure::Raw(SdkError::Status(details)) => {
-                let message = details.stream_message();
+            TextCompletionFailure::Raw(SdkError::Status(mut details)) => {
+                let _body = details.response(&self.redactor);
                 let headers = ResponseHeaders::from(&details.headers);
                 let body = ErrorBody {
                     kind: details.error_type,
@@ -93,7 +93,7 @@ impl Errors {
                     message: None,
                     error: None,
                 };
-                (message, details.status, Some(body), Some(headers))
+                (details.message, details.status, Some(body), Some(headers))
             }
             TextCompletionFailure::Raw(source) => (source.to_string(), None, None, None),
         };

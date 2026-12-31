@@ -8,13 +8,15 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_logging::logging_privacy::credentials::scrub_value;
 use betterlite_models::decisions::Json;
-use betterlite_redact::secret::Redactor;
-use encoding_rs::UTF_8;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use encoding_rs::mem::{decode_latin1, encode_latin1_lossy};
+use encoding_rs::{Encoding, UTF_8};
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
 use http::HeaderMap;
+use http::header::CONTENT_TYPE;
+use mime_guess::Mime;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -56,7 +58,7 @@ impl fmt::Debug for StatusError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StatusError")
             .field("status", &self.status)
-            .field("message", &self.message)
+            .field("message", &self.diagnostic())
             .finish_non_exhaustive()
     }
 }
@@ -64,7 +66,7 @@ impl fmt::Debug for StatusError {
 // What the OpenAI SDK raises: an API status error carries the response facts, Other is text an SDK implementation hands over.
 #[derive(Debug, Error)]
 pub enum SdkError {
-    #[error("{}", .0.message)]
+    #[error("{}", .0.diagnostic())]
     Status(Box<StatusError>),
     #[error("the answer is not a completion: {0}")]
     Decode(#[source] serde_json::Error),
@@ -96,12 +98,30 @@ pub enum ParsedCompletion {
     Stream(ByteStream),
 }
 
+// The transport already limits the body. Logging's aggregate work limit would discard large messages.
+fn scrub_value(value: &mut Value, keys: &SensitiveDataMasker, redactor: &Redactor) {
+    match value {
+        Value::Object(fields) => fields.iter_mut().for_each(|(key, field)| {
+            if !field.is_null() && keys.is_sensitive_key(key, &[]) {
+                *field = Value::String(REDACTED.to_owned());
+            } else {
+                scrub_value(field, keys, redactor);
+            }
+        }),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| scrub_value(item, keys, redactor)),
+        Value::String(text) => *text = redactor.redact_string(text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 // The SDK reads type, param and code from body["error"] when it is a mapping and from the body otherwise
-fn error_fields(body: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
-    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
+fn error_fields(body: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let Value::Object(fields) = body else {
         return (None, None, None);
     };
-    let data = match fields.remove("error") {
+    let data = match fields.get("error") {
         Some(Value::Object(inner)) => inner,
         Some(_other) => return (None, None, None),
         None => fields,
@@ -110,73 +130,68 @@ fn error_fields(body: &[u8]) -> (Option<String>, Option<String>, Option<String>)
     (text("type"), text("param"), text("code"))
 }
 
-fn decoded(headers: &HeaderMap, body: &[u8]) -> String {
-    body_text(headers, body)
-        .unwrap_or_else(|_source| UTF_8.decode_without_bom_handling(body).0.into_owned())
+fn charset(headers: &HeaderMap) -> Option<&'static Encoding> {
+    let content_type = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    let mime = content_type.parse::<Mime>().ok()?;
+    Encoding::for_label(mime.get_param("charset")?.as_str().as_bytes())
 }
 
 impl StatusError {
-    // The string slot in the transport holds one code point per octet until the SDK decodes it.
-    fn stream_body(&self) -> (Vec<u8>, String) {
-        let bytes = encode_latin1_lossy(&self.message).into_owned();
-        let text = decoded(&self.headers, &bytes);
-        (bytes, text)
+    // The SDK's string slot carries one code point per octet until the stream's redactor is available.
+    fn diagnostic(&self) -> &str {
+        if self.message.starts_with('\0') {
+            REDACTED
+        } else {
+            &self.message
+        }
     }
 
-    #[must_use]
-    pub fn redacted_body(&self, redactor: &Redactor) -> (Vec<u8>, Json) {
-        let (mut content, text) = self.stream_body();
-        let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-            let safe = redactor.redact_string(&text);
-            if safe != text {
-                content = safe.as_bytes().to_vec();
-            }
-            return (content, Json::Text(safe));
+    pub fn response(&mut self, redactor: &Redactor) -> (Vec<u8>, Json) {
+        let (Some(status), Some(raw)) = (self.status, self.message.strip_prefix('\0')) else {
+            return (Vec::new(), Json::Null);
         };
-        let mut safe = parsed.clone();
-        scrub_value(&mut safe, redactor);
-        if safe != parsed {
-            content = safe.to_string().into_bytes();
+        let mut content = encode_latin1_lossy(raw).into_owned();
+        let text = body_text(&self.headers, &content)
+            .unwrap_or_else(|_source| UTF_8.decode_without_bom_handling(&content).0.into_owned());
+        let parsed = serde_json::from_str::<Value>(&text);
+        let json = parsed.is_ok();
+        let original = parsed.unwrap_or_else(|_source| Value::String(text));
+        let mut safe = original.clone();
+        scrub_value(&mut safe, &SensitiveDataMasker::default(), redactor);
+        (self.error_type, self.param, self.code) = error_fields(&safe);
+        let plain = safe.as_str().filter(|_| !json);
+        let rendered = plain.map_or_else(|| safe.to_string(), str::to_owned);
+        if original != safe {
+            let codec = charset(&self.headers).unwrap_or(UTF_8);
+            content = codec.encode(&rendered).0.into_owned();
         }
-        let body = serde_json::from_value(safe).unwrap_or(Json::Null);
-        (content, body)
-    }
-
-    // Async provider refusals carry raw content, while redirects and local deadlines already have an SDK diagnostic.
-    #[must_use]
-    pub fn stream_message(&self) -> String {
-        match self.status {
-            Some(408) if self.headers.is_empty() => self.message.clone(),
-            Some(status @ 400..) => format!("Error code: {status} - {}", self.stream_body().1),
-            Some(_) | None => self.message.clone(),
-        }
+        self.message = format!("Error code: {status} - {rendered}");
+        (content, serde_json::from_value(safe).unwrap_or(Json::Null))
     }
 }
 
 #[must_use]
 pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    let text = decoded(&headers, body);
-    let message = format!("Error code: {status} - {text}");
-    response_error(status, headers, body, message)
+    let mut error = stream_error(status, headers, body);
+    if let SdkError::Status(details) = &mut error {
+        if let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH) {
+            let _body = details.response(&redactor);
+        } else {
+            details.message = REDACTED.to_owned();
+        }
+    }
+    error
 }
 
 #[must_use]
 pub fn stream_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    if status < 400 {
-        return status_error(status, headers, body);
-    }
-    response_error(status, headers, body, decode_latin1(body).into_owned())
-}
-
-fn response_error(status: u16, headers: HeaderMap, body: &[u8], message: String) -> SdkError {
-    let (error_type, param, code) = error_fields(body);
     SdkError::Status(Box::new(StatusError {
         status: Some(status),
-        message,
+        message: format!("\0{}", decode_latin1(body)),
         headers,
-        error_type,
-        param,
-        code,
+        error_type: None,
+        param: None,
+        code: None,
     }))
 }
 

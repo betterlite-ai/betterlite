@@ -66,7 +66,6 @@ class ChatWire(BaseModel):
 class StreamPayload(errors.ErrorPayload):
     provider_headers: NotRequired[list[tuple[str, str]]]
     response_content: NotRequired[list[int]]
-
 PAYLOAD: Final[TypeAdapter[StreamPayload]] = TypeAdapter(StreamPayload)
 
 class ChunksWire(BaseModel):
@@ -75,13 +74,11 @@ class ChunksWire(BaseModel):
     model: str | None = None
     provider: str | None = None
     error: StreamPayload | None = None
-
 @runtime_checkable
 class StreamError(Protocol):
     model: str | None
     @override
     def __setattr__(self, name: str, value: CallValue) -> None: ...
-
 AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
 ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
 
@@ -160,29 +157,35 @@ def passing_arguments(values: Mapping[str, CallValue]) -> dict[str, CallValue]:
         if value is not None and name not in SKIPPED_KWARGS
     }
 
+def chat_arguments(
+    values: Mapping[str, CallValue], messages: list[JsonValue]
+) -> dict[str, CallValue]:
+    arguments = passing_arguments(values)
+    arguments["messages"] = messages
+    return arguments
+
+
 def sync_answer(
     answer: JsonValue, values: Mapping[str, CallValue]
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     match ANSWER.validate_python(answer):
         case ChatWire(messages=messages):
-            arguments = passing_arguments(values)
-            arguments["messages"] = messages
-            outcome = completion_from_arguments(arguments)
+            outcome = completion_from_arguments(chat_arguments(values, messages))
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
-        case ChunksWire(chunks=chunks, model=None):
-            return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
-        case ChunksWire() as row:
+        case ChunksWire() as row if row.model is not None:
             return live_stream(ChunkList(row.chunks), values, row.model, row.provider, row.error)
+        case ChunksWire(chunks=chunks):
+            return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
 async def async_answer(
     answer: JsonValue, values: Mapping[str, CallValue]
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     match ANSWER.validate_python(answer):
         case ChatWire(messages=messages):
-            arguments = passing_arguments(values)
-            arguments.update(messages=messages, acompletion=True)
+            arguments = chat_arguments(values, messages)
+            arguments["acompletion"] = True
             settled = await settle_outcome(completion_from_arguments(arguments))
             return sync_outcome(settled, values)
         case TextWire() | ChunksWire():
@@ -215,7 +218,6 @@ class LiveChunks:
         self.source, self.model, self.provider = source, model, provider
         self.close, self.aclose = source.close, source.aclose
         self.error: StreamPayload | None = None
-
     def next_chunk(self) -> str | None:
         try:
             chunk = self.source.next_chunk()
@@ -226,7 +228,6 @@ class LiveChunks:
             payload, self.error = self.error, None
             raise stream_error(payload, self.model, self.provider)
         return chunk
-
     async def anext_chunk(self) -> str | None:
         if self.error is not None:
             return self.next_chunk()
@@ -249,9 +250,8 @@ def stream_error(payload: StreamPayload, model: str | None, provider: str | None
     fields = payload.get("provider_headers") or payload.get("response_headers")
     if provider is not None:
         payload.pop("response_headers", None)
-    error: BaseException
     if payload["type"] == "ContextWindowExceededError" and "response_content" in payload:
-        error = ContextWindowExceededError(
+        error: BaseException = ContextWindowExceededError(
             _text_value(payload.get("message")), _text_value(model),
             _text_value(payload.get("llm_provider")), _response(payload),
         )
@@ -273,8 +273,7 @@ def stream_error(payload: StreamPayload, model: str | None, provider: str | None
     return error
 
 def buffered_text(wire: TextResponseWire) -> TextCompletionResponse:
-    choices = [TextChoices(c.get("finish_reason"), c["index"], c.get("text"), c.get("logprobs"))
-               for c in wire["choices"]]
+    choices = [TextChoices(**choice) for choice in wire["choices"]]
     usage = wire.get("usage")
     return TextCompletionResponse(
         id=wire["id"], created=wire["created"], model=wire.get("model"), choices=choices,
@@ -285,8 +284,10 @@ def buffered_text(wire: TextResponseWire) -> TextCompletionResponse:
 def text_from_chat(chat: ModelResponse) -> TextCompletionResponse:
     choices = [
         TextChoices(
-            index=choice.index, text=choice.message.content,
-            finish_reason=choice.finish_reason, logprobs=None,
+            index=choice.index,
+            text=choice.message.content,
+            finish_reason=choice.finish_reason,
+            logprobs=None,
         )
         for choice in chat.choices
     ]

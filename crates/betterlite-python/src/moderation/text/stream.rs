@@ -12,7 +12,7 @@ use betterlite_openai::text_completion_execution::{
 };
 use betterlite_openai::text_completion_transport::{
     error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
-    sdk::{SdkError, StatusError},
+    sdk::SdkError,
     stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
 };
 use betterlite_redact::secret::Redactor;
@@ -41,8 +41,20 @@ pub(super) fn refused(
 ) -> (CallFailure, Failure) {
     let mut error = match failure {
         TextCompletionFailure::Wrapped(error) => error,
-        TextCompletionFailure::Raw(SdkError::Status(details)) => {
-            return status_failure(*details, named, redactor);
+        TextCompletionFailure::Raw(SdkError::Status(mut details)) => {
+            let body = details.response(redactor);
+            let completion = CompletionFailure {
+                message: details.message,
+                status: details.status.unwrap_or(500),
+                error_type: details.error_type,
+                param: details.param,
+            };
+            let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
+            let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
+            payload.set_body(&mapped.0, body);
+            payload.set_headers(&details.headers);
+            payload.provider_status = details.status;
+            return (mapped, Box::new(payload));
         }
         TextCompletionFailure::Raw(source) => TextCompletionError {
             status: ErrorStatus::Null,
@@ -58,32 +70,16 @@ pub(super) fn refused(
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
     payload.provider_status = status;
+    set_headers(&mut payload, error);
+    (mapped, Box::new(payload))
+}
+
+fn set_headers(payload: &mut NativeTextErrorPayload, error: TextCompletionError) {
     if let Some(headers) = status_headers(&error) {
         payload.set_headers(headers);
     } else {
         payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
     }
-    (mapped, Box::new(payload))
-}
-
-fn status_failure(
-    details: StatusError,
-    named: &CallFacts<'_>,
-    redactor: &Redactor,
-) -> (CallFailure, Failure) {
-    let body = details.redacted_body(redactor);
-    let completion = CompletionFailure {
-        message: details.stream_message(),
-        status: details.status.unwrap_or(500),
-        error_type: details.error_type,
-        param: details.param,
-    };
-    let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
-    let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-    payload.set_body(&mapped.0, body);
-    payload.provider_status = details.status;
-    payload.set_headers(&details.headers);
-    (mapped, Box::new(payload))
 }
 
 // The inner stream maps the raw failure as text-completion-openai, then handler.py's OpenAIError hands that status to the caller's mapping
@@ -189,11 +185,9 @@ impl Reader {
         let settings = loads_stream_duration_settings(&session.environment)
             .map_err(|error| internal_failure(&error, facts))?;
         let deadline = Duration::try_from_secs_f64(request.timeout).unwrap_or(Duration::MAX);
-        let include_usage = request
-            .optional_params
-            .get("stream_options")
-            .and_then(|options| options.get("include_usage"))
-            .is_some_and(|flag| flag.as_bool() == Some(true));
+        let options = request.optional_params.get("stream_options");
+        let usage = options.and_then(|value| value.get("include_usage"));
+        let include_usage = usage.is_some_and(|flag| flag.as_bool() == Some(true));
         let pending = prepare(session, deployment, transport)
             .map_err(|failure| refused(failure, facts, &session.redactor).0)?;
         Ok(Self {

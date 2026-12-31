@@ -6,6 +6,7 @@ use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, NativeTextError};
 use crate::moderation::session::TextSession;
 use crate::moderation::{native::stream_error, register};
+use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
@@ -110,9 +111,11 @@ fn iteration_status(
 }
 
 fn stream_status(status: u16, headers: HeaderMap, bytes: &[u8]) -> StatusError {
-    let SdkError::Status(details) = sdk::stream_error(status, headers, bytes) else {
+    let SdkError::Status(mut details) = sdk::stream_error(status, headers, bytes) else {
         panic!("expected an SDK status error")
     };
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let _body = details.response(&session.redactor);
     *details
 }
 
@@ -212,7 +215,7 @@ fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
         .unwrap()
         .redactor;
     let original = if let TextCompletionFailure::Raw(SdkError::Status(details)) = &failure {
-        Some(details.message.clone())
+        Some(details.message.strip_prefix('\0').unwrap().to_owned())
     } else {
         None
     };
@@ -471,14 +474,10 @@ fn output_limits() {
 #[test]
 fn stream_diagnostic() {
     let response = stream_status(429, HeaderMap::new(), br#"{"message":"slow"}"#);
-    assert_eq!(
-        response.stream_message(),
-        r#"Error code: 429 - {"message":"slow"}"#
-    );
-    assert_eq!(response.message, r#"{"message":"slow"}"#);
+    assert_eq!(response.message, r#"Error code: 429 - {"message":"slow"}"#);
     let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
     let upstream = stream_status(408, once(retry).collect(), b"slow upstream");
-    assert_eq!(upstream.stream_message(), "Error code: 408 - slow upstream");
+    assert_eq!(upstream.message, "Error code: 408 - slow upstream");
 }
 
 #[rstest]
@@ -491,13 +490,12 @@ fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
     } else {
         sdk::stream_error(status, HeaderMap::new(), message.as_bytes())
     };
-    let SdkError::Status(details) = error else {
+    let SdkError::Status(mut details) = error else {
         panic!("expected an SDK status error")
     };
-    assert_eq!(
-        details.stream_message(),
-        format!("Error code: {status} - {message}")
-    );
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let _body = details.response(&session.redactor);
+    assert_eq!(details.message, format!("Error code: {status} - {message}"));
 }
 
 fn assert_native_error(py: Python<'_>, error: &PyErr, kind: &str) {
@@ -517,10 +515,11 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let cookie = HeaderValue::from_static("session=fixture-only");
     let headers = once((SET_COOKIE, cookie)).collect();
-    let error = sdk::stream_error(401, headers, b"unauthorized");
+    let body = br#"{"error":{"session_token":"fixture-only"}}"#;
     let failure = if asynchronous {
-        TextCompletionFailure::Raw(error)
+        TextCompletionFailure::Raw(sdk::stream_error(401, headers, body))
     } else {
+        let error = sdk::status_error(401, headers, body);
         TextCompletionFailure::Wrapped(TextCompletionError {
             status: ErrorStatus::Code(401),
             message: error.to_string(),
@@ -558,16 +557,70 @@ fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] ex
     assert_eq!(payload.response_content.as_deref(), Some(bytes));
 }
 
-#[test]
-fn iteration_status_plaintext() {
+fn provider_body(fields: &str) -> Vec<u8> {
+    let json =
+        format!(r#"{{ "error": {{"type":"vendor","param":"prompt","code":"busy",{fields}}} }}"#);
+    json.chars()
+        .map(|symbol| u8::try_from(symbol).unwrap())
+        .collect()
+}
+
+#[rstest]
+#[case::latin1(
+    "application/json; charset=iso-8859-1",
+    &provider_body("\"message\":\"\u{a3} Bearer fixture-only\""),
+    Some("\"message\":\"\u{a3} REDACTED\"")
+)]
+#[case::session(
+    "application/json",
+    &provider_body(r#""session_token":"fixture-only""#),
+    Some(r#""session_token":"REDACTED""#)
+)]
+#[case::large(
+    "application/json",
+    &provider_body(&format!(r#""message":"{}""#, "x".repeat(600_000))),
+    None
+)]
+#[case::plain(
+    "text/plain",
+    b"Authorization: Bearer fixture-only",
+    Some("Authorization: REDACTED")
+)]
+fn iteration_status_body(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: Option<&str>) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-    let bytes = b"Authorization: Bearer abcdefghij1234567890==";
-    let failure = TextCompletionFailure::Raw(sdk::stream_error(429, HeaderMap::new(), bytes));
+    let headers: HeaderMap = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
+    let error = sdk::stream_error(429, headers.clone(), bytes);
+    assert!(!format!("{error:?}").contains("fixture-only"));
+    assert!(!error.to_string().contains("fixture-only"));
+    let failure = TextCompletionFailure::Raw(error);
     let payload = refused(failure, &NAMED, &session.redactor).1;
-    let safe = "Authorization: REDACTED";
-    assert_eq!(payload.body, Some(Json::Text(safe.to_owned())));
-    assert_eq!(payload.response_content.as_deref(), Some(safe.as_bytes()));
-    assert!(!payload.message.contains("abcdefghij"));
+    assert_failure(&payload, "RateLimitError", 429);
+    assert!(!payload.message.contains("fixture-only"));
+    let content = payload.response_content.unwrap();
+    let text = body_text(&headers, &content).unwrap();
+    assert!(!text.contains("fixture-only"));
+    if let Some(safe) = expected {
+        assert!(payload.message.contains(safe));
+        assert!(text.contains(safe));
+    } else {
+        assert_eq!(content, bytes);
+    }
+    if mime == "text/plain" {
+        assert_eq!(text, "Authorization: REDACTED");
+        assert_eq!(payload.body, Some(Json::Text(text)));
+        return;
+    }
+    let details = stream_status(429, headers, bytes);
+    assert_eq!(details.error_type.as_deref(), Some("vendor"));
+    assert_eq!(details.param.as_deref(), Some("prompt"));
+    assert_eq!(details.code.as_deref(), Some("busy"));
+    let raw: BTreeMap<String, Json> = serde_json::from_str(&text).unwrap();
+    assert_eq!(raw.get("error"), payload.body.as_ref());
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("expected a structured provider body");
+    };
+    assert_eq!(fields["code"], Json::Text("busy".to_owned()));
+    assert_eq!(fields["param"], Json::Text("prompt".to_owned()));
 }
 
 #[rstest]
