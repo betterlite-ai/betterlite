@@ -1,17 +1,12 @@
-use betterlite_config::types::Config;
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
-    LegacyLifecycle, LegacyLifecycleOptions,
-};
+use super::{Config, LegacyLifecycle, LegacyMetricsError, attributes::AttributeSettings};
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::LegacyLifecycleOptions;
 use betterlite_logging::otel::legacy_metrics::{
-    error::LegacyMetricsError, events::SemanticEventEmitter, filter::MetricFilterState,
-    recorder::LegacyMetricRecorder,
+    events::SemanticEventEmitter, filter::MetricFilterState, recorder::LegacyMetricRecorder,
 };
 use betterlite_logging::otel::legacy_policy::semconv_attrs::semconv_latest_experimental;
 use betterlite_logging::otel::plumbing::events::SystemClock;
 use betterlite_logging::otel_provider_assembly::legacy_otel_init::LegacyOtel;
-use betterlite_logging::registry::catalog::otel::{
-    attributes::AttributeSettings, env::logger_name,
-};
+use betterlite_logging::registry::catalog::otel::env::logger_name;
 use chrono::{Offset as _, Utc};
 use opentelemetry::logs::LoggerProvider as _;
 use std::collections::BTreeMap;
@@ -23,18 +18,13 @@ pub(super) fn lifecycle(
     config: &Config,
     env: &BTreeMap<String, String>,
 ) -> Result<LegacyLifecycle, LegacyMetricsError> {
-    let view = Arc::new(AttributeSettings::from_settings(
-        &config.sections.otel_settings,
-    ));
+    let settings = &config.sections.otel_settings;
+    let view = Arc::new(AttributeSettings::from_settings(settings));
     let mut options = LegacyLifecycleOptions::default();
     if let Some(signal) = otel.metrics.take() {
-        options.metrics = Some(LegacyMetricRecorder::new(
-            signal.instruments,
-            &otel.config,
-            None,
-            view,
-            Utc.fix(),
-        )?);
+        let instruments = signal.instruments;
+        let recorder = LegacyMetricRecorder::new(instruments, &otel.config, None, view, Utc.fix())?;
+        options.metrics = Some(recorder);
     } else {
         MetricFilterState::new(otel.config.attributes.clone(), None, view)?;
     }
