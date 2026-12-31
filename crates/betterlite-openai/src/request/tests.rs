@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
@@ -447,4 +448,49 @@ fn strips_router_settings_override() {
         ChatRequest::parse(br#"{"messages":[],"router_settings_override":{},"keep":1}"#).unwrap();
     assert_eq!(request.passthrough.len(), 1);
     assert!(request.passthrough.contains_key("keep"));
+}
+
+fn embedding_passthrough(body: &str) -> IndexMap<String, Value> {
+    serde_json::from_str(body).unwrap()
+}
+
+#[test]
+fn an_embedding_passthrough_merges_both_maps_and_the_extra_map_wins() {
+    let passthrough = embedding_passthrough(
+        r#"{"headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-extra":"2"},"custom":3}"#,
+    );
+    let headers = super::passthrough_headers(&passthrough).unwrap().unwrap();
+    assert_eq!(headers.get("x-shared").map(String::as_str), Some("extra"));
+    assert_eq!(headers.get("x-base").map(String::as_str), Some("1"));
+    assert_eq!(headers.get("x-extra").map(String::as_str), Some("2"));
+    assert_eq!(headers.len(), 3);
+}
+
+#[rstest]
+#[case::absent(r#"{"custom":3}"#)]
+#[case::both_null(r#"{"headers":null,"extra_headers":null}"#)]
+fn an_embedding_passthrough_without_maps_has_no_headers(#[case] body: &str) {
+    let passthrough = embedding_passthrough(body);
+    assert_eq!(super::passthrough_headers(&passthrough).unwrap(), None);
+}
+
+#[rstest]
+#[case::not_text(r#"{"extra_headers":{"x":1}}"#)]
+#[case::not_a_map(r#"{"headers":"x"}"#)]
+fn an_embedding_passthrough_refuses_malformed_maps(#[case] body: &str) {
+    let passthrough = embedding_passthrough(body);
+    super::passthrough_headers(&passthrough).unwrap_err();
+}
+
+#[test]
+fn an_embedding_passthrough_keeps_the_chat_size_limit() {
+    let entries: IndexMap<String, String> = (0..1025_u32)
+        .map(|index| (format!("x-{index}"), String::from("v")))
+        .collect();
+    let mut passthrough = IndexMap::new();
+    passthrough.insert(
+        String::from("extra_headers"),
+        serde_json::to_value(entries).unwrap(),
+    );
+    super::passthrough_headers(&passthrough).unwrap_err();
 }

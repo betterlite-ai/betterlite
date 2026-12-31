@@ -170,6 +170,19 @@ impl ChatRequest {
     }
 }
 
+// An embedding body carries the same two maps, so it reads them through the chat request's own merge and limits.
+pub fn passthrough_headers(
+    passthrough: &IndexMap<String, Value>,
+) -> Result<Option<Headers>, serde_json::Error> {
+    let mut carrier: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#)?;
+    for name in ["headers", "extra_headers"] {
+        if let Some(value) = passthrough.get(name) {
+            carrier.passthrough.insert(name.to_owned(), value.clone());
+        }
+    }
+    carrier.supplied_headers()
+}
+
 #[must_use]
 pub fn is_credential_header(name: &str) -> bool {
     CREDENTIAL_HEADERS.split(' ').any(|known| known == name)
