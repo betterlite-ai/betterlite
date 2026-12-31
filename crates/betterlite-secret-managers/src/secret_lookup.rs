@@ -31,13 +31,6 @@ pub enum SecretValue {
 }
 
 impl SecretValue {
-    fn into_text(self) -> Option<SecretString> {
-        match self {
-            Self::Text(text) => Some(text),
-            Self::Bool(_) => None,
-        }
-    }
-
     fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(flag) => Some(*flag),
@@ -151,10 +144,10 @@ impl SecretLookup {
         name: &str,
         fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        Ok(self
-            .get_secret(environment, name, fallback)
-            .await?
-            .and_then(SecretValue::into_text))
+        match self.get_secret(environment, name, fallback).await? {
+            Some(SecretValue::Text(text)) => Ok(Some(text)),
+            Some(SecretValue::Bool(_)) | None => Ok(None),
+        }
     }
 
     pub async fn get_secret_bool(
@@ -164,8 +157,10 @@ impl SecretLookup {
         default_value: Option<bool>,
     ) -> Result<Option<bool>, SecretLookupError> {
         let fallback = default_value.map(SecretValue::Bool);
-        let value = self.get_secret(env, name, fallback).await?;
-        Ok(value.as_ref().and_then(SecretValue::as_bool))
+        let Some(value) = self.get_secret(env, name, fallback).await? else {
+            return Ok(None);
+        };
+        Ok(value.as_bool())
     }
 }
 
