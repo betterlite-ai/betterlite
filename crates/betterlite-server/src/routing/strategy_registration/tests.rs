@@ -89,6 +89,56 @@ fn with_catalog(entries: &str) -> Arc<ServerState> {
     state
 }
 
+#[rstest]
+#[case::database(true, "")]
+#[case::file(false, "")]
+#[case::unknown_path(true, r#","unknown_penalty_option":true"#)]
+#[tokio::test]
+async fn catalog_start_invalid_complexity_penalty(#[case] database: bool, #[case] extra: &str) {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"good","model_info":{{"id":"a","db_model":true}},
+              "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
+            {{"model_name":"broken","model_info":{{"id":"b","db_model":{database}}},
+              "litellm_params":{{"model":"auto_router/complexity_router",
+                "complexity_router_config":{{"tiers":{{"SIMPLE":"small"}},"tier_distance_penalty":-1.0{extra}}}}}}}]"#
+    ));
+    let result = start(&state).await;
+    if database && extra.is_empty() {
+        result.unwrap();
+        let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+        assert_eq!(catalog.models.len(), 1);
+        assert_eq!(catalog.id_index.get("a"), Some(&0));
+        assert!(!catalog.id_index.contains_key("b"));
+        let live = state.shared.strategies.get().unwrap();
+        let held = live.registration.published.load().adaptive_snapshots();
+        assert_eq!(held[0][0].router_name, "good");
+    } else {
+        let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
+            result.unwrap_err()
+        else {
+            panic!("expected the loader error");
+        };
+        if extra.is_empty() {
+            let CatalogError::Config(ConfigError::InvalidScalar { path, .. }) = *source else {
+                panic!("expected a typed scalar error");
+            };
+            assert_eq!(
+                path,
+                "model_list.1.litellm_params.complexity_router_config.tier_distance_penalty"
+            );
+        } else {
+            let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
+                panic!("expected an unsupported configuration key");
+            };
+            assert_eq!(
+                paths,
+                ["model_list.1.litellm_params.complexity_router_config.unknown_penalty_option"]
+            );
+        }
+        assert!(state.shared.strategies.get().is_none());
+    }
+}
+
 #[tokio::test]
 async fn catalog_start_bad_adaptive() {
     let state = with_catalog(

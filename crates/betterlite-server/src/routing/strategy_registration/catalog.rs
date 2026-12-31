@@ -55,8 +55,8 @@ impl From<CatalogError> for ServerError {
 }
 
 #[derive(Serialize)]
-struct Document<'spec> {
-    model_list: Vec<Row<'spec>>,
+struct Document<Rows> {
+    model_list: Rows,
 }
 
 #[derive(Serialize)]
@@ -145,7 +145,7 @@ where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
 {
     let mut lookup = process_environment();
-    let model_list = specs
+    let model_list: Vec<_> = specs
         .into_iter()
         .map(|spec| Row {
             model_name: literal(&spec.model_name, &mut lookup),
@@ -171,17 +171,15 @@ pub(super) fn adaptive_error(
     } else {
         (Cow::Borrowed(&empty), &spec.model_info)
     };
-    let row = Row {
+    let model_list = [Row {
         model_name: Cow::Borrowed(spec.model_name.as_str()),
         litellm_params,
         model_info,
-    };
-    let text = serde_json::to_string(&Document {
-        model_list: vec![row],
-    })
-    .map_err(RegistrationError::from)?;
-    let result = Raw::parse(&text).and_then(|(raw, _)| raw.convert(&lookup));
-    Ok(result.err())
+    }];
+    let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
+    Ok(Raw::parse(&text)
+        .and_then(|(raw, _)| raw.convert(&lookup))
+        .err())
 }
 
 pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<(&str, StrategyRouterKind)> {

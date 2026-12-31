@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
+use betterlite_config::loader::ConfigError;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -28,32 +29,45 @@ pub(super) fn register<E>(
 where
     E: RouteEmbedder + 'static,
 {
-    let declared = if let Some(installed) = catalog {
-        if !installed
-            .models
-            .iter()
-            .any(|spec| strategy_model(spec).is_some())
-        {
-            return Ok(Rejected::new());
-        }
-        let current = registration.published.load_full();
-        let prepared = prepare(&installed.models, &current.adaptive)?;
-        if !prepared.failures.is_empty() {
-            let failures = prepared
-                .failures
-                .into_iter()
-                .map(|(index, error)| {
-                    let row = installed.models.get(index).map(|spec| (index, spec));
-                    (row, error)
-                })
-                .collect();
-            return rejected_rows(failures);
-        }
-        prepared.declared
-    } else {
-        declarations(config)?
+    let Some(installed) = catalog else {
+        return register_configured(registration, &declarations(config)?, None);
     };
-    register_configured(registration, &declared, catalog)
+    let models = &installed.models;
+    if !models.iter().any(|spec| strategy_model(spec).is_some()) {
+        return Ok(Rejected::new());
+    }
+    let current = registration.published.load_full();
+    let failures = match prepare(models, &current.adaptive) {
+        Ok(prepared) if prepared.failures.is_empty() => {
+            return register_configured(registration, &prepared.declared, catalog);
+        }
+        Ok(prepared) => prepared.failures,
+        Err(error) => match failed_index(&error) {
+            Some(index) => BTreeMap::from([(index, error)]),
+            None => return Err(error),
+        },
+    };
+    rejected_rows(
+        failures
+            .into_iter()
+            .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
+            .collect(),
+    )
+}
+
+// Section conversion runs after the loader checks for unsupported paths.
+fn failed_index(error: &CatalogError) -> Option<usize> {
+    let CatalogError::Config(
+        ConfigError::InvalidScalar { path, .. }
+        | ConfigError::InvalidFloat { path, .. }
+        | ConfigError::InvalidInteger { path, .. }
+        | ConfigError::MissingEnvironment { path, .. },
+    ) = error
+    else {
+        return None;
+    };
+    let (index, _) = path.strip_prefix("model_list.")?.split_once('.')?;
+    index.parse().ok()
 }
 
 fn register_configured<E>(
@@ -110,12 +124,11 @@ fn quality_conflicts<'row>(candidates: &[(&MarkerDeployment, Row<'row>)]) -> Vec
         let Marker::Quality(quality) = &deployment.marker else {
             continue;
         };
-        // A missing default fails construction before the router can claim the slot.
-        let configured = quality
-            .config
+        let default = quality
+            .default_model
             .as_ref()
-            .and_then(|config| config.default_model.as_ref());
-        if quality.default_model.as_ref().or(configured).is_none() {
+            .or_else(|| quality.config.as_ref()?.default_model.as_ref());
+        if default.is_none() {
             continue;
         }
         let key = &deployment.key;
@@ -146,31 +159,28 @@ fn pending(deployment: &MarkerDeployment) -> bool {
 }
 
 fn rejected_rows(failures: Vec<Failure<'_>>) -> Result<Rejected, CatalogError> {
-    let mut rejected = Rejected::new();
     // Quality indexes read every matching row. Retry those errors once the other invalid rows are gone.
-    let rebuild = failures.iter().any(|(_, error)| {
-        !matches!(
+    let (quality, other): (Vec<_>, Vec<_>) = failures.into_iter().partition(|(_, error)| {
+        matches!(
             error,
             CatalogError::Registration(RegistrationError::Quality(_))
         )
     });
-    for (row, error) in failures {
-        if rebuild
-            && matches!(
-                error,
-                CatalogError::Registration(RegistrationError::Quality(_))
-            )
-        {
-            continue;
-        }
-        let Some((index, id)) = row
-            .filter(|(_, spec)| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
-            .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
-        else {
-            return Err(error);
-        };
-        tracing::warn!(%error, id, "dropping invalid database router");
-        rejected.insert(index, id.to_owned());
-    }
-    Ok(rejected)
+    let relevant = if other.is_empty() { quality } else { other };
+    relevant
+        .into_iter()
+        .map(|(row, error)| {
+            let Some((index, id)) = row
+                .filter(|(_, spec)| {
+                    spec.model_info.get("db_model") == Some(&Json::Bool(true))
+                        && strategy_model(spec).is_some()
+                })
+                .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
+            else {
+                return Err(error);
+            };
+            tracing::warn!(%error, id, "dropping invalid database router");
+            Ok((index, id.to_owned()))
+        })
+        .collect()
 }

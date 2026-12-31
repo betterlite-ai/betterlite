@@ -19,7 +19,7 @@ pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 
 mod tests;
 
-// The router also loads this view from catalog rows with database metadata and parameter defaults.
+// The model_info keys ModelInfo declares for PTU terms; the router checks their bounds, so the load only checks their types.
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -55,10 +55,14 @@ struct RawInfo {
     updated_at: Option<String>,
     created_by: Option<String>,
     updated_by: Option<String>,
-    output_cost_per_token: Option<String>,
-    input_cost_per_character: Option<String>,
-    output_cost_per_character: Option<String>,
-    cache_read_input_token_cost: Option<String>,
+    #[serde(rename = "output_cost_per_token")]
+    output_token: Option<String>,
+    #[serde(rename = "input_cost_per_character")]
+    input_character: Option<String>,
+    #[serde(rename = "output_cost_per_character")]
+    output_character: Option<String>,
+    #[serde(rename = "cache_read_input_token_cost")]
+    cache_read: Option<String>,
     #[serde(rename = "cache_creation_input_token_cost")]
     cache_creation: Option<String>,
     tiered_pricing: Option<Vec<MirroredTier>>,
@@ -117,19 +121,10 @@ impl RawInfo {
             resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
         };
         Ok(MirroredPrices {
-            output_token: rate("output_cost_per_token", self.output_cost_per_token.take())?,
-            input_character: rate(
-                "input_cost_per_character",
-                self.input_cost_per_character.take(),
-            )?,
-            output_character: rate(
-                "output_cost_per_character",
-                self.output_cost_per_character.take(),
-            )?,
-            cache_read: rate(
-                "cache_read_input_token_cost",
-                self.cache_read_input_token_cost.take(),
-            )?,
+            output_token: rate("output_cost_per_token", self.output_token.take())?,
+            input_character: rate("input_cost_per_character", self.input_character.take())?,
+            output_character: rate("output_cost_per_character", self.output_character.take())?,
+            cache_read: rate("cache_read_input_token_cost", self.cache_read.take())?,
             cache_creation: rate(
                 "cache_creation_input_token_cost",
                 self.cache_creation.take(),
