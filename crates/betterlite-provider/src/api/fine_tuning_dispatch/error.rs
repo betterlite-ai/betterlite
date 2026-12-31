@@ -49,6 +49,7 @@ pub enum FineTuningDispatchError {
         origin: ResponseOrigin,
         status: u16,
         body: Json,
+        content: Box<[u8]>,
         headers: BTreeMap<String, String>,
     },
     #[error("the provider request failed: {source}")]

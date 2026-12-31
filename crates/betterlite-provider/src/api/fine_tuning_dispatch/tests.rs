@@ -824,6 +824,7 @@ fn error_provider_error_keeps_status_body_and_headers() {
         status,
         body: kept_body,
         headers: kept_headers,
+        ..
     } = provider_error(&response, ResponseOrigin::Sdk)
     else {
         panic!("the provider error carries the answer");

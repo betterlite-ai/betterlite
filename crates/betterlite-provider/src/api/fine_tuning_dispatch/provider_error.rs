@@ -4,6 +4,7 @@ use std::str::from_utf8;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_models::decisions::Json;
+use betterlite_openai::aleph_alpha::adapter::mask_sensitive_info;
 use betterlite_openai::request::is_credential_header;
 use betterlite_redact::structured::REDACTED;
 use http::header::{HeaderMap, HeaderValue};
@@ -16,19 +17,38 @@ pub fn provider_error(
     origin: ResponseOrigin,
 ) -> FineTuningDispatchError {
     let headers = response_headers(&response.headers);
-    let body = serde_json::from_slice::<Json>(&response.body).unwrap_or_else(|_source| {
-        Json::Text(
-            from_utf8(&response.body)
-                .map(str::to_owned)
-                .unwrap_or_default(),
-        )
+    let content = match origin {
+        ResponseOrigin::Sdk => response.body.clone(),
+        ResponseOrigin::Vertex => masked_content(&response.body),
+    };
+    let body = serde_json::from_slice::<Json>(&content).unwrap_or_else(|_source| {
+        Json::Text(from_utf8(&content).map(str::to_owned).unwrap_or_default())
     });
     FineTuningDispatchError::Provider {
         origin,
         status: response.status,
         body,
+        content: content.into_boxed_slice(),
         headers,
     }
+}
+
+// Apply the HTTP handler's mask to each query value, keeping JSON delimiters and following fields.
+pub(super) fn masked_content(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    if !text.contains("key=") {
+        return bytes.to_vec();
+    }
+    text.split('"')
+        .map(|part| {
+            part.split('&')
+                .map(mask_sensitive_info)
+                .collect::<Vec<_>>()
+                .join("&")
+        })
+        .collect::<Vec<_>>()
+        .join("\"")
+        .into_bytes()
 }
 
 pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {

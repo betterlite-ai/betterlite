@@ -36,7 +36,7 @@ use serde_json::Number;
 use url::Url;
 
 use super::super::failure::{ClassResponse, FailureView, dispatch_view};
-use super::super::provider_error::response_headers;
+use super::super::provider_error::{provider_error, response_headers};
 use super::dispatch::{client, request_header};
 use super::{body_of, data, field, openai_timeout};
 use crate::api::fine_tuning_dispatch::error::{FineTuningDispatchError, ResponseOrigin};
@@ -273,27 +273,22 @@ async fn vertex_provider_error_preserves_status_body_and_headers(
         status,
         body,
         headers,
+        ..
     } = error
     else {
         panic!("a failed POST must preserve the provider response");
     };
     assert_eq!(status, expected);
-    assert_eq!(
-        headers.get("set-cookie").map(String::as_str),
-        Some("REDACTED")
-    );
-    assert_eq!(headers.get("x-debug").map(String::as_str), Some("one, two"));
+    assert_eq!(headers.get("set-cookie").unwrap(), "REDACTED");
+    assert_eq!(headers.get("x-debug").unwrap(), "one, two");
     assert_eq!(body, body_of(body_text.as_bytes()));
-    assert_eq!(
-        headers.get("x-request-id").map(String::as_str),
-        Some("vertex-42")
-    );
+    assert_eq!(headers.get("x-request-id").unwrap(), "vertex-42");
     upstream.finish().unwrap();
 }
 
 #[tokio::test]
 async fn vertex_a_failed_create_keeps_the_status_in_its_text() {
-    let (transport, upstream) = fixture("201 Created", "bad dataset");
+    let (transport, upstream) = fixture("201 Created", "bad dataset?key=private-value");
     let error = tuning(Some("vertex-token"))
         .create(&transport, &vertex_call(None))
         .await
@@ -306,7 +301,8 @@ async fn vertex_a_failed_create_keeps_the_status_in_its_text() {
         TuningExecutionError::Http { status: 201, .. }
     ));
     assert_eq!(source.status_code(), 500);
-    assert!(source.to_string().contains("bad dataset"));
+    let reason = source.to_string();
+    assert!(reason.contains("bad dataset?key=[REDACTED_API_KEY]"));
     upstream.finish().unwrap();
 }
 
@@ -377,28 +373,13 @@ fn vertex_headers_decode_all_values_and_mask_secrets() {
         HeaderValue::from_static("session=private-cookie"),
     );
     let headers = response_headers(&raw);
-    assert_eq!(
-        headers.get("llm_provider-set-cookie").map(String::as_str),
-        Some("REDACTED")
-    );
-    assert_eq!(
-        headers.get("x-note").map(String::as_str),
-        Some("\u{e9}, again")
-    );
-    assert_eq!(
-        headers.get("x-private").map(String::as_str),
-        Some("REDACTED")
-    );
-    assert_eq!(
-        headers.get("authorization").map(String::as_str),
-        Some("REDACTED")
-    );
+    for name in ["llm_provider-set-cookie", "x-private", "authorization"] {
+        assert_eq!(headers.get(name).unwrap(), "REDACTED");
+    }
+    assert_eq!(headers.get("x-note").unwrap(), "\u{e9}, again");
     raw.append("x-note", HeaderValue::from_bytes(b"\xff").unwrap());
     let latin = response_headers(&raw);
-    assert_eq!(
-        latin.get("x-note").map(String::as_str),
-        Some("\u{c3}\u{a9}, again, \u{ff}")
-    );
+    assert_eq!(latin.get("x-note").unwrap(), "\u{c3}\u{a9}, again, \u{ff}");
 }
 
 #[test]
@@ -406,29 +387,35 @@ fn vertex_sdk_fields_keep_flat_bodies_and_ignore_non_objects() {
     let fields = body_of(br#"{"message":"try later"}"#);
     let mut response = ClassResponse {
         body: fields.clone(),
+        content: None,
         headers: BTreeMap::new(),
         llm_provider: Some("vertex_ai".to_owned()),
         model: None,
     };
-    assert_eq!(
-        response.sdk_fields().cloned().map(Json::Object),
-        Some(fields)
-    );
+    assert_eq!(response.sdk_fields(), None);
+    response.llm_provider = None;
+    assert_eq!(Json::Object(response.sdk_fields().unwrap().clone()), fields);
     response.body = Json::Text("try later".to_owned());
     assert_eq!(response.sdk_fields(), None);
 }
 
-#[test]
-fn vertex_plain_text_http_error_keeps_the_message() {
-    let error = FineTuningDispatchError::Provider {
-        origin: ResponseOrigin::Vertex,
+#[rstest]
+#[case::text("https://vertex.test/?key=private-value&retry=1")]
+#[case::json(r#"{"error":{"message":"https://vertex.test/?key=private-value&retry=1"},"links":["?key=private-value"]}"#)]
+fn vertex_http_error_masks_keys_before_dispatch(#[case] text: &str) {
+    let response = UpstreamResponse {
         status: 503,
-        body: Json::Text("maintenance".to_owned()),
-        headers: BTreeMap::new(),
+        body: text.as_bytes().to_vec(),
+        headers: HeaderMap::new(),
     };
+    let error = provider_error(&response, ResponseOrigin::Vertex);
+    assert!(!format!("{error:?}").contains("private-value"));
     let FailureView::Class(raised) = dispatch_view(&error) else {
         panic!("a Vertex HTTP error carries a status");
     };
-    assert_eq!(raised.message, "maintenance");
+    assert_eq!(
+        raised.message,
+        "https://vertex.test/?key=[REDACTED_API_KEY]&retry=1"
+    );
     assert_eq!(raised.status, Some(503));
 }

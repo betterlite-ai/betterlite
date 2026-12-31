@@ -144,12 +144,9 @@ async fn dispatch_create_answers_the_azure_job() {
 
 #[tokio::test]
 async fn dispatch_create_answers_the_provider_error() {
+    let reply_headers = [("content-type", "application/json"), ("retry-after", "1")];
     let serving = serve(
-        reply(
-            "429 Too Many Requests",
-            &[("content-type", "application/json"), ("retry-after", "1")],
-            ERROR_BODY,
-        ),
+        reply("429 Too Many Requests", &reply_headers, ERROR_BODY),
         Duration::ZERO,
     )
     .expect("the fixture server starts");
@@ -166,14 +163,14 @@ async fn dispatch_create_answers_the_provider_error() {
         .expect_err("the provider refused the create");
     let FineTuningDispatchError::Provider {
         origin: ResponseOrigin::Sdk,
-        status,
+        status: 429,
         body,
         headers,
+        ..
     } = error
     else {
         panic!("the provider answer is a provider error");
     };
-    assert_eq!(status, 429);
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("1"));
     let Json::Object(fields) = body else {
         panic!("the provider body is an object");

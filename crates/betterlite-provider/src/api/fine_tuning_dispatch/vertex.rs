@@ -20,7 +20,7 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::OnceCell;
 
 use super::error::{FineTuningDispatchError, ResponseOrigin};
-use super::provider_error::provider_error;
+use super::provider_error::{masked_content, provider_error};
 use super::requests::deadline;
 
 // The Vertex helper reduces a failed POST to status and text. Keep the provider response for this attempt only.
@@ -34,11 +34,13 @@ where
     Transport: TuningTransport,
 {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        let response = self.transport.send(request).await?;
+        let mut response = self.transport.send(request).await?;
         if !(200..300).contains(&response.status) {
             let _first = self
                 .failure
                 .set(provider_error(&response, ResponseOrigin::Vertex));
+        } else if response.status != 200 {
+            response.body = masked_content(&response.body);
         }
         Ok(response)
     }
@@ -95,10 +97,9 @@ impl VertexTuning {
         create_tuning_job(&exchange, &request, |_, _| lookup)
             .await
             .map_err(|source| {
-                exchange.failure.into_inner().unwrap_or_else(|| {
-                    FineTuningDispatchError::VertexTuning {
-                        source: Box::new(source),
-                    }
+                let failed = exchange.failure.into_inner();
+                failed.unwrap_or_else(|| FineTuningDispatchError::VertexTuning {
+                    source: Box::new(source),
                 })
             })
     }
