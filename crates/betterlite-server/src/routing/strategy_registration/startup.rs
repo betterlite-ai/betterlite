@@ -5,6 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::quality_router::error::QualityRouterError;
 use betterlite_router::semantic_router::service::RouteEmbedder;
 use betterlite_router::strategy_registration::StrategyRegistration;
 use betterlite_router::strategy_registration::declarations::{
@@ -20,10 +21,12 @@ type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
+// origin holds each row's catalog index from before earlier rounds removed rows, for error paths.
 pub(super) fn register<Embedder: RouteEmbedder + 'static>(
     registration: &StrategyRegistration<Embedder>,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
+    origin: &[usize],
 ) -> Result<Rejected, CatalogError> {
     let Some(installed) = catalog else {
         let indexed = register_configured(registration, &declarations(config)?, &[], true)?;
@@ -34,10 +37,11 @@ pub(super) fn register<Embedder: RouteEmbedder + 'static>(
         return Ok(Rejected::new());
     }
     let current = registration.published.load_full();
-    let (declared, failures) = match prepare(models, Some(&current.adaptive)) {
-        Ok(prepared) => (Some(prepared.declared), prepared.failures),
-        Err(error) => (None, config_failures(models, error)?),
-    };
+    let (declared, failures) =
+        match prepare(origin.iter().copied().zip(models), Some(&current.adaptive)) {
+            Ok(prepared) => (Some(prepared.declared), prepared.failures),
+            Err(error) => (None, config_failures(models, error)?),
+        };
     let deferred: Vec<_> = failures
         .into_iter()
         .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
@@ -143,14 +147,21 @@ fn rejected_rows<'row>(
     indexed: Vec<Failure<'row>>,
     deferred: Vec<Failure<'row>>,
 ) -> Result<Rejected, CatalogError> {
-    // Quality indexes and adaptive routers read every matching row, so retry them once invalid rows are gone.
-    let (quality, other): (Vec<_>, Vec<_>) = indexed.into_iter().partition(|(_, error)| {
+    let failing: BTreeSet<&str> = indexed
+        .iter()
+        .chain(&deferred)
+        .filter_map(|(row, _)| row.map(|(_, spec)| spec.model_name.as_str()))
+        .collect();
+    // A quality index missing a failing row's preferences waits until that row is gone, like adaptive routers.
+    let (waiting, independent): (Vec<_>, Vec<_>) = indexed.into_iter().partition(|(_, error)| {
         matches!(
             error,
-            CatalogError::Registration(RegistrationError::Quality(_))
+            CatalogError::Registration(RegistrationError::Quality(
+                QualityRouterError::MissingPreferences { model }
+            )) if failing.contains(model.as_str())
         )
     });
-    let relevant = [other, deferred, quality]
+    let relevant = [independent, deferred, waiting]
         .into_iter()
         .find(|group| !group.is_empty())
         .unwrap_or_default();

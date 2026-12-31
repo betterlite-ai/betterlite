@@ -9,16 +9,27 @@ use crate::routing::strategy_registration::catalog::CatalogError;
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
+use crate::state::ServerState;
 
+const CONFIGURED: &str = r#"{"model_name":"configured","model_info":{"id":"file"},
+    "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}"#;
+
+const UNSET_TIER: &str = r#"{"model_name":"small","model_info":{"id":"backend","db_model":true,
+    "adaptive_router_preferences":{"quality_tier":"os.environ/BETTERLITE_B10716_UNSET_TIER"}},
+    "litellm_params":{"model":"openai/gpt-4o"}}"#;
+
+// Its absent available model rejects it on its own, before the consumer reads the next small.
+const QUALITY_SMALL: &str = r#"{"model_name":"small","model_info":{"id":"quality","db_model":true,
+    "adaptive_router_preferences":{"quality_tier":4}},
+    "litellm_params":{"model":"auto_router/quality_router",
+      "quality_router_config":{"available_models":["absent"],"default_model":"small"}}}"#;
+
+#[rstest]
+#[case::direct(&[CONFIGURED, UNSET_TIER], 1)]
+#[case::after_rejected_row(&[CONFIGURED, QUALITY_SMALL, UNSET_TIER], 2)]
 #[tokio::test]
-async fn catalog_start_backend_error_index() {
-    let state = with_catalog(
-        r#"[{"model_name":"configured","model_info":{"id":"file"},
-              "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
-            {"model_name":"small","model_info":{"id":"backend","db_model":true,
-              "adaptive_router_preferences":{"quality_tier":"os.environ/BETTERLITE_B10716_UNSET_TIER"}},
-              "litellm_params":{"model":"openai/gpt-4o"}}]"#,
-    );
+async fn catalog_start_backend_error_index(#[case] rows: &[&str], #[case] index: usize) {
+    let state = with_catalog(&format!("[{}]", rows.join(",")));
     let ServerError::SharedState(SharedStateError::StrategyConfig(source)) =
         start(&state).await.unwrap_err()
     else {
@@ -29,9 +40,43 @@ async fn catalog_start_backend_error_index() {
     };
     assert_eq!(
         path,
-        "model_list.1.model_info.adaptive_router_preferences.quality_tier"
+        format!("model_list.{index}.model_info.adaptive_router_preferences.quality_tier")
     );
     assert!(state.shared.strategies.get().is_none());
+}
+
+#[tokio::test]
+async fn catalog_start_next_quality() {
+    let state = with_catalog(&format!(
+        r#"[{{"model_name":"choice","model_info":{{"id":"consumer","db_model":true}},
+              "litellm_params":{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":["small"]}}}}}},
+            {QUALITY_SMALL},
+            {{"model_name":"small","model_info":{{"id":"backend","db_model":true,"adaptive_router_preferences":{{"quality_tier":3}}}},
+              "litellm_params":{{"model":"openai/gpt-4o-mini"}}}}]"#
+    ));
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("consumer"), Some(&0));
+    assert_eq!(catalog.id_index.get("backend"), Some(&1));
+    assert_tier_three(&state);
+}
+
+fn assert_tier_three(state: &ServerState) {
+    let live = state.shared.strategies.get().unwrap();
+    let snapshots = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    let preferences = AdaptiveRouterPreferences {
+        quality_tier: 3,
+        strengths: Vec::new(),
+    };
+    let expected = initial_cell(&preferences, RequestType::General).unwrap();
+    let general = snapshots[0][0]
+        .cells
+        .iter()
+        .find(|cell| cell.request_type == RequestType::General)
+        .unwrap();
+    assert_eq!(general.alpha.to_bits(), expected.alpha.to_bits());
 }
 
 #[rstest]
@@ -59,21 +104,15 @@ async fn catalog_start_next_complexity(#[case] invalid: &str) {
     assert_eq!(catalog.id_index.get("consumer"), Some(&0));
     assert_eq!(catalog.id_index.get("backend"), Some(&2));
     let live = state.shared.strategies.get().unwrap();
-    let published = live.registration.published.load_full();
-    assert!(published.complexity.entries.is_empty());
-    let snapshots = published.adaptive_snapshots();
-    assert_eq!(snapshots.len(), 1);
-    let preferences = AdaptiveRouterPreferences {
-        quality_tier: 3,
-        strengths: Vec::new(),
-    };
-    let expected = initial_cell(&preferences, RequestType::General).unwrap();
-    let general = snapshots[0][0]
-        .cells
-        .iter()
-        .find(|cell| cell.request_type == RequestType::General)
-        .unwrap();
-    assert_eq!(general.alpha.to_bits(), expected.alpha.to_bits());
+    assert!(
+        live.registration
+            .published
+            .load()
+            .complexity
+            .entries
+            .is_empty()
+    );
+    assert_tier_three(&state);
 }
 
 #[tokio::test]

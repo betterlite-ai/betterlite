@@ -106,14 +106,28 @@ fn install(
     let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
     let router = state.shared.router.get();
     let live = Arc::new(live_strategies(state, tasks));
+    let mut origin: Vec<usize> = (0..router
+        .as_ref()
+        .map_or(0, |installed| installed.catalog_snapshot().models.len()))
+        .collect();
     loop {
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected = startup::register(&live.registration, &state.config, snapshot.as_deref())?;
+        let rejected = startup::register(
+            &live.registration,
+            &state.config,
+            snapshot.as_deref(),
+            &origin,
+        )?;
         if rejected.is_empty() {
             break;
         }
+        origin = origin
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, label)| (!rejected.contains_key(&index)).then_some(label))
+            .collect();
         remove_rejected(state, &live, &rejected);
     }
     if state.shared.strategies.set(Arc::clone(&live)).is_err() {

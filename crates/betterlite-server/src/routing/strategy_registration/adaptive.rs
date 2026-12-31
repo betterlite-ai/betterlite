@@ -11,16 +11,13 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::adaptive_classification::config::{
     AdaptiveRouterConfig, AdaptiveRouterPreferences,
 };
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::complexity_scoring::config::{Config as Scoring, TierModelValue};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::router_predicates::kinds::joins_adaptive_routing;
 use betterlite_router::strategy_registration::declarations::{
     CatalogFacts, Declarations, Marker, declarations,
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
-use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
 use super::catalog::{COMPLEXITY_CONFIG, CatalogError, catalog_config, strategy_model};
 use super::deferral::defer;
@@ -41,6 +38,7 @@ impl Prepared {
 
 #[derive(Default)]
 struct Deferred {
+    origin: Vec<usize>,
     routers: BTreeMap<usize, ConfigError>,
     preferences: BTreeMap<usize, ConfigError>,
 }
@@ -51,10 +49,13 @@ pub(super) fn prepare<'spec, Specs>(
     adaptive: Option<&Registry<AdaptiveEntry>>,
 ) -> Result<Prepared, CatalogError>
 where
-    Specs: IntoIterator<Item = &'spec DeploymentSpec>,
+    Specs: IntoIterator<Item = (usize, &'spec DeploymentSpec)>,
 {
-    let rows: Vec<_> = specs.into_iter().collect();
-    let mut deferred = Deferred::default();
+    let (origin, rows): (Vec<_>, Vec<_>) = specs.into_iter().unzip();
+    let mut deferred = Deferred {
+        origin,
+        ..Deferred::default()
+    };
     let mut loaded = deferred.load(&rows)?;
     // The global resolver validates every row. Only a new slot needs its adaptive settings.
     let settings = mem::take(&mut loaded.sections.adaptive_classification);
@@ -85,25 +86,6 @@ where
         }
     }
     Ok(Prepared { declared, failures })
-}
-
-// upsert_deployment runs the adaptive pass only when the new or the replaced deployment takes part in it
-pub(super) fn participates(
-    published: &DeploymentCatalog,
-    spec: &DeploymentSpec,
-    replaced: Option<&usize>,
-) -> bool {
-    let previous = replaced.and_then(|index| published.models.get(*index));
-    [Some(spec), previous].into_iter().flatten().any(|row| {
-        joins_adaptive_routing(
-            &row.litellm_params,
-            |model| match classify_strategy_router_model(model) {
-                Some(StrategyRouterKind::Adaptive) => Some("adaptive"),
-                Some(StrategyRouterKind::Complexity) => Some("complexity"),
-                Some(StrategyRouterKind::Semantic | StrategyRouterKind::Quality) | None => None,
-            },
-        )
-    })
 }
 
 pub(super) fn config_failures(
@@ -200,16 +182,17 @@ impl Deferred {
             )) => error,
             result => return result,
         };
-        // Defer only malformed database settings. Reload all rows so unsupported paths keep their indices.
+        // Defer only malformed database settings, each error naming its row's original index. Reload all rows.
         let mut catalog: Vec<_> = specs.iter().copied().cloned().collect();
         for (index, probe) in catalog.iter_mut().enumerate() {
             if probe.model_info.get("db_model") != Some(&Json::Bool(true)) {
                 continue;
             }
-            if let Some(error) = defer(probe, index, true)? {
+            let label = self.origin.get(index).copied().unwrap_or(index);
+            if let Some(error) = defer(probe, label, true)? {
                 self.routers.insert(index, error);
             }
-            if let Some(error) = defer(probe, index, false)? {
+            if let Some(error) = defer(probe, label, false)? {
                 self.preferences.insert(index, error);
             }
         }

@@ -1,10 +1,16 @@
+use std::borrow::Cow;
+
 use betterlite_config::loader::ConfigError;
+use betterlite_config::loader::startup::process_environment;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::adaptive_classification::Raw;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::strategy_registration::error::RegistrationError;
 use serde_json::Number;
 
-use super::catalog::{CatalogError, adaptive_error};
+use super::catalog::{CatalogError, Document, Row, parameters};
 
 // The loader checks unknown keys only once every view parses, so a deferred object keeps them beside stand-ins.
 pub(super) fn defer(
@@ -68,4 +74,29 @@ const fn fields(spec: &mut DeploymentSpec, router: bool) -> &mut JsonObject {
     } else {
         &mut spec.model_info
     }
+}
+
+// Diagnose just the failing adaptive view, behind blank rows so its paths keep the row's catalog index.
+fn adaptive_error(
+    spec: &DeploymentSpec,
+    index: usize,
+    router: bool,
+) -> Result<Option<ConfigError>, CatalogError> {
+    let empty = JsonObject::new();
+    let mut lookup = process_environment();
+    let (litellm_params, model_info) = if router {
+        (parameters(spec, &mut lookup), &empty)
+    } else {
+        (Cow::Borrowed(&empty), &spec.model_info)
+    };
+    let mut model_list = vec![Row::default(); index];
+    model_list.push(Row {
+        model_name: Cow::Borrowed(spec.model_name.as_str()),
+        litellm_params,
+        model_info: Cow::Borrowed(model_info),
+    });
+    let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
+    Ok(Raw::parse(&text)
+        .and_then(|(raw, _)| raw.convert(&lookup))
+        .err())
 }
