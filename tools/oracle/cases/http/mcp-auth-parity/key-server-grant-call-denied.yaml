@@ -1,38 +1,52 @@
 # B4669: a key granted only alpha calling a tool on beta gets the REST route's 403 access_denied and no upstream call
-kind: http_scenario
 name: mcp-auth-parity-key-server-grant-call-denied
 config: |-
   model_list: []
-  general_settings: {master_key: oracle-master, database_url: "{{postgres}}", user_url_validation: false}
+  general_settings: {master_key: oracle-master, user_url_validation: false}
   mcp_servers:
     alpha: {server_id: test-alpha, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json", access_groups: [group-a]}
     beta: {server_id: test-beta, url: "{{upstream}}", auth_type: none, spec_path: "{{upstream}}/openapi.json"}
-env: {}
+env: {ORACLE_CASE_GROUP: mcp-auth-parity-key-server-grant-call-denied}
+database: {seed: {}}
+# both gateways fetch each server's spec, fixtures/openapi.json, from the mock at startup
+upstream:
+  - &spec
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      openapi: "3.0.3"
+      info: {title: oracle tools, version: "1.0.0"}
+      paths:
+        /echo: {post: {operationId: echo, summary: Echo the text, requestBody: &text {required: true, content: {application/json: {schema: {type: object, properties: {text: {type: string}}, required: [text]}}}}, responses: {"200": {description: The echoed text}}}}
+        /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
+  - *spec
 steps:
-  # both gateways fetch each server's spec, fixtures/openapi.json, from the mock at startup
-  - name: generate-key
-    request:
+  - request:
       method: POST
       path: /key/generate
       headers: {authorization: Bearer oracle-master, content-type: application/json}
       body: {object_permission: {mcp_servers: [test-alpha]}}
-    upstream:
-      - &spec
-        status: 200
-        headers: {content-type: application/json}
-        body:
-          openapi: "3.0.3"
-          info: {title: oracle tools, version: "1.0.0"}
-          paths:
-            /echo: {post: {operationId: echo, summary: Echo the text, requestBody: &text {required: true, content: {application/json: {schema: {type: object, properties: {text: {type: string}}, required: [text]}}}}, responses: {"200": {description: The echoed text}}}}
-            /other: {post: {operationId: other, summary: Another text tool, requestBody: *text, responses: {"200": {description: The other text}}}}
-      - *spec
-    capture: [{name: key, pointer: /body/key}]
-    compare: {headers: [content-type, www-authenticate]}
-  - name: call-beta
-    request:
+    captures: [{name: key, source: {body: {pointer: /key}}, secret: true}]
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each gateway mints its own key}
+        - {pointer: /key_name, why: each gateway mints its own key}
+        - {pointer: /token, why: each gateway mints its own key}
+        - {pointer: /token_id, why: each gateway mints its own key}
+        - {pointer: /object_permission_id, why: each gateway allocates its own permission id}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+        - {pointer: /router_settings, why: B770 preserves the supplied object while LiteLLM expands router defaults}
+  - request:
       method: POST
-      path: /mcp-rest/tools/call
-      headers: {authorization: "Bearer ${capture.key}", content-type: application/json}
+      path: "/mcp-rest/tools/call"
+      headers: {authorization: "Bearer {{capture:key:raw}}", content-type: application/json}
       body: {server_id: test-beta, name: echo, arguments: {text: hi}}
-    compare: {body: whole, headers: [content-type, www-authenticate]}
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

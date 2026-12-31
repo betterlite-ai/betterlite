@@ -34,7 +34,7 @@ upstream:
   - *challenge
 compare:
   headers: [content-type, www-authenticate]
-  headers_present: []
-  upstream_headers: []
+  headers_present: [www-authenticate]
+  upstream_headers: [accept, authorization]
   ignore:
-    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/0/body/params/clientInfo, why: each MCP client reports its own name and version at initialization}

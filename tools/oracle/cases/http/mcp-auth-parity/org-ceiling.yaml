@@ -29,12 +29,14 @@ steps:
       method: POST
       path: /organization/new
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {organization_id: mcp-org, organization_alias: mcp-org, object_permission: {mcp_servers: [test-alpha]}}
+      body: {organization_alias: mcp-org, object_permission: {mcp_servers: [test-alpha]}}
+    captures: [{name: org, source: {body: {pointer: /organization_id}}}]
     compare:
       headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
+        - {pointer: /organization_id, why: each proxy mints its own organization id}
         - {pointer: /budget_id, why: each proxy mints its own budget id}
         - {pointer: /object_permission_id, why: each proxy mints its own permission id}
         - {pointer: /litellm_budget_table/budget_id, why: each proxy mints its own budget id}
@@ -44,12 +46,15 @@ steps:
       method: POST
       path: /team/new
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: mcp-team, organization_id: mcp-org}
+      body: {team_alias: mcp-team, organization_id: "{{capture:org:raw}}"}
+    captures: [{name: team, source: {body: {pointer: /team_id}}}]
     compare:
       headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:
+        - {pointer: /team_id, why: each proxy mints its own team id}
+        - {pointer: /organization_id, why: each proxy mints its own organization id}
         - {pointer: /created_at, why: each server stamps the row with its own clock}
         - {pointer: /updated_at, why: each server stamps the row with its own clock}
       expected_difference:
@@ -62,7 +67,7 @@ steps:
       method: POST
       path: /key/generate
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: mcp-team, organization_id: mcp-org, object_permission: {mcp_servers: [test-alpha, test-beta]}}
+      body: {team_id: "{{capture:team:raw}}", organization_id: "{{capture:org:raw}}", object_permission: {mcp_servers: [test-alpha, test-beta]}}
     captures:
       - {name: key, source: {body: {pointer: /key}}, secret: true}
     compare:
@@ -74,6 +79,8 @@ steps:
         - {pointer: /key_name, why: each proxy mints its own key}
         - {pointer: /token, why: each proxy mints its own key}
         - {pointer: /token_id, why: each proxy mints its own key}
+        - {pointer: /team_id, why: each proxy mints its own team id}
+        - {pointer: /organization_id, why: each proxy mints its own organization id}
         - {pointer: /object_permission_id, why: each proxy mints its own permission id}
         - {pointer: /created_at, why: independent database clocks}
         - {pointer: /updated_at, why: independent database clocks}

@@ -7,7 +7,7 @@ config: |-
     obo:
       server_id: test-obo
       transport: http
-      url: "https://test.invalid/mcp"
+      url: "{{upstream}}/mcp"
       available_on_public_internet: true
       auth_type: oauth2_token_exchange
       token_exchange_endpoint: "{{upstream}}/token"
@@ -25,4 +25,8 @@ request:
     mcp-protocol-version: "2025-03-26"
   body: {jsonrpc: "2.0", id: 1, method: initialize, params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: oracle-client, version: "1"}}}
 upstream: []
-compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [], ignore: []}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: [www-authenticate]
+  upstream_headers: []
+  ignore: []

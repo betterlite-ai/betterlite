@@ -7,7 +7,7 @@ config: |-
     obo:
       server_id: test-obo
       transport: http
-      url: "https://test.invalid/mcp"
+      url: "{{upstream}}/mcp"
       available_on_public_internet: true
       auth_type: oauth2_token_exchange
       token_exchange_endpoint: "{{upstream}}/token"
@@ -29,4 +29,8 @@ upstream:
   - status: 400
     headers: {content-type: application/json}
     body: {error: interaction_required, claims: '{"access_token":{"acrs":{"essential":true,"value":"c1"}}}'}
-compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [accept, authorization, content-type], ignore: []}
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: [www-authenticate]
+  upstream_headers: [accept, authorization, content-type]
+  ignore: []
