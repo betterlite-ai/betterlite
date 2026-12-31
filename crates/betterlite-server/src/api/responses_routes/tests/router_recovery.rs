@@ -15,6 +15,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
+use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::failure_log::recorded_state;
@@ -482,7 +483,7 @@ async fn empty_backup_replays_the_primary_lifecycle_before_failure() {
 async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
     let failed = FAILED.replace(
         r#""output":[]"#,
-        r#""output":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}"#,
+        r#""output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}"#,
     );
     let primary = serve(
         reply("200 OK", &[SSE], &format!("data: {failed}\n\n")),
@@ -494,13 +495,9 @@ async fn failed_response_usage_is_added_to_the_backup_terminal_event() {
     let response = streamed(routed_server(primary.address, Some(backup.address))).await;
     let frames = parse_events(&content(response).await);
     let usage = super::terminal_usage(&frames);
-    for (name, value) in [
-        ("input_tokens", 4_i64),
-        ("output_tokens", 4),
-        ("total_tokens", 8),
-    ] {
-        assert_eq!(usage[name], Json::Number(serde_json::Number::from(value)));
-    }
+    assert_eq!(usage["input_tokens"], Json::Number(Number::from(3_i64)));
+    assert_eq!(usage["output_tokens"], Json::Number(Number::from(5_i64)));
+    assert_eq!(usage["total_tokens"], Json::Number(Number::from(8_i64)));
     primary.finish().unwrap();
     backup.finish().unwrap();
 }
