@@ -1,37 +1,27 @@
-use std::convert::Infallible;
 use std::sync::{Arc, PoisonError};
 
 use async_stream::stream;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::CONTENT_TYPE;
 use axum::middleware::Next;
 use axum::response::Response;
-use betterlite_a2a::send_params::build_message_send_params;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::agents::json::AgentJson;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_proxy::agent_endpoints::a2a_stream::MEDIA_TYPE;
 use betterlite_proxy::agent_endpoints::a2a_stream::keepalive::PING;
-use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
-use betterlite_server_management::management_effects::wrapper::default_management_auth;
-use betterlite_server_mcp::agent_endpoints::a2a_routes::Invocation;
-use betterlite_server_mcp::agent_endpoints::a2a_routes::request::read_call;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::stream_hooks::StreamKey;
 use futures_util::StreamExt as _;
-use futures_util::stream::iter;
+use opentelemetry::{Context, context::FutureExt as _};
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 
+use super::setup::Setup;
 use crate::app::inference::shared_stream_ports::PerStreamHooks;
 use crate::app::inference::shared_stream_ports::release::ProxyReservationRelease;
 use crate::app::pass_through::routes::deps::HeldReservation;
 use crate::budget_services::BudgetReleaser;
 use crate::shared_stream::ports::ReservationRelease as _;
 use crate::spend::settlement::ports::ReservationSettlement;
-
-// the most the invoke handler reads of a body
-const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 pub(super) struct StreamBudget {
     pub(super) settlement: Arc<dyn ReservationSettlement>,
@@ -49,34 +39,25 @@ struct Pending {
 // The generator starts on first poll. The response owns the reservation even if the body is never polled.
 pub(super) async fn hold_for_stream(
     State((budget, hooks)): State<(Arc<StreamBudget>, Arc<PerStreamHooks>)>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let extensions = request.extensions();
-    let slot = extensions
+    let slot = request
+        .extensions()
         .get::<ReservationSlot<ReservationHandle>>()
         .cloned();
-    let caller = extensions
-        .get::<AuthContext>()
-        .and_then(|auth| auth.principal.source_key.0.clone());
-    let (received, bytes) = intake(request).await;
-    // before the handler, so the setup deadline covers it and a generator never waits on it
-    hooks.prepare().await;
-    let response = next.run(received).await;
-    if response
-        .headers()
-        .get(CONTENT_TYPE)
-        .is_none_or(|value| value != MEDIA_TYPE)
-    {
-        return response;
-    }
-    let Ok(key) = default_management_auth(caller.as_ref()) else {
+    let stream = Arc::new(OnceCell::new());
+    request
+        .extensions_mut()
+        .insert(StreamKey::<UserAPIKeyAuth>(Arc::clone(&stream)));
+    let context = Context::current_with_value(Setup::default());
+    let response = next.run(request).with_context(context).await;
+    let Some(key) = stream.get() else {
         return response;
     };
-    if prebuilt_answer(&bytes, key.clone()) {
-        return response;
-    }
-    hand_over(response, slot.as_ref(), key, budget)
+    // The generator is lazy. Prepare its hooks under the setup deadline before exposing its body.
+    hooks.prepare().await;
+    hand_over(response, slot.as_ref(), key.clone(), budget)
 }
 
 fn hand_over(
@@ -103,47 +84,23 @@ fn hand_over(
     response.map(|body| pending.attach(body))
 }
 
-// Key auth buffered the upload; the handler reads it again and the layer keeps a copy to classify the answer
-async fn intake(request: Request) -> (Request, Bytes) {
-    let (parts, body) = request.into_parts();
-    match to_bytes(body, MAX_BODY_BYTES).await {
-        Ok(bytes) => (Request::from_parts(parts, Body::from(bytes.clone())), bytes),
-        // the handler answers the read failure itself
-        Err(error) => {
-            let failed = Body::from_stream(iter([Err::<Bytes, _>(error)]));
-            (Request::from_parts(parts, failed), Bytes::new())
-        }
-    }
-}
-
-// relay_message_stream answers params it cannot read with one frame and no generator, so the edge keeps that reservation
-fn prebuilt_answer(bytes: &[u8], key: UserAPIKeyAuth) -> bool {
-    let (parts, _empty) = Request::new(Body::empty()).into_parts();
-    let mut call = Invocation {
-        agent_id: String::new(),
-        key,
-        parts,
-        data: JsonMap::new(),
-        body_id: AgentJson::Null,
-    };
-    read_call::<Infallible>(&mut call, bytes).is_ok_and(|rpc| {
-        rpc.method == "message/stream" && build_message_send_params(&rpc.params).is_err()
-    })
-}
-
 impl Pending {
     fn attach(mut self, body: Body) -> Body {
         let mut frames = body.into_data_stream();
         Body::from_stream(stream! {
             while let Some(frame) = frames.next().await {
                 // an error frame ends the body through the failure branch, not as a cancellation
-                if !frame.as_ref().is_ok_and(|bytes| bytes.as_ref() == PING.as_bytes()) {
-                    self.waiting = false;
-                }
+                self.observe(frame.as_deref().ok());
                 yield frame;
             }
-            self.waiting = false;
+            self.observe(None);
         })
+    }
+
+    fn observe(&mut self, frame: Option<&[u8]>) {
+        if frame != Some(PING.as_bytes()) {
+            self.waiting = false;
+        }
     }
 }
 

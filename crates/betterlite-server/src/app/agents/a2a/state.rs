@@ -12,7 +12,7 @@ use super::hooks::A2aLogging;
 use super::lookup::A2aAccess;
 use super::runtime::a2a_runtime;
 use super::send::A2aSend;
-use super::setup::SetupDeadline;
+use super::setup::{Backend, PushPolicy, SetupDeadline};
 use super::stream::A2aUpstream;
 use crate::app::agents::a2a_backend_auth::databricks::DatabricksAppAuth;
 use crate::app::agents::a2a_backend_auth::entra::EntraHopAuth;
@@ -26,8 +26,8 @@ pub(crate) struct ServerA2a;
 
 impl A2aServices for ServerA2a {
     type Upstream = FramedMessages<A2aUpstream>;
-    type App = DatabricksAppAuth;
-    type Hop = EntraHopAuth;
+    type App = Backend<DatabricksAppAuth>;
+    type Hop = Backend<EntraHopAuth>;
     type Hooks = PerStreamHooks;
 }
 
@@ -59,8 +59,8 @@ pub(crate) fn route_state(
             source: A2aUpstream { runtime },
             redactor: Arc::clone(&state.redactor),
         },
-        app_auth,
-        hop_auth,
+        app_auth: Backend(app_auth),
+        hop_auth: Backend(hop_auth),
         custom_urls: CustomUrls {
             proxy_base_url: state.config.sections.proxy_base_url.proxy_base_url.clone(),
         },
@@ -99,9 +99,11 @@ fn push_urls(state: &ServerState) -> UrlValidator<SystemResolver> {
         Some(VerifySetting::Bool(false)) => Verification::Disabled,
         None | Some(VerifySetting::Bool(true) | VerifySetting::Path(_)) => Verification::Enabled,
     };
-    UrlValidator::new(
-        SystemResolver,
-        &state.config.sections.user_url_policy.user_url_allowed_hosts,
-        &verification,
-    )
+    let hosts = state
+        .config
+        .sections
+        .user_url_policy
+        .user_url_allowed_hosts
+        .clone();
+    UrlValidator::live(SystemResolver, Arc::new(PushPolicy(hosts)), &verification)
 }

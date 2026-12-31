@@ -4,16 +4,18 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_stream::stream;
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::post;
+use axum::{Extension, Router};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_proxy::agent_endpoints::a2a_stream::MEDIA_TYPE;
 use betterlite_proxy::agent_endpoints::a2a_stream::keepalive::PING;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::INVOKE_PATH;
+use betterlite_server_mcp::agent_endpoints::a2a_routes::stream_hooks::StreamKey;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -21,7 +23,7 @@ use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::{
-    MASTER_KEY, Settlements, StreamBudget, drain_tasks, keyed_state, route_state, routes,
+    MASTER_KEY, Settlements, StreamBudget, drain_tasks, key, keyed_state, route_state, routes,
     with_key_auth,
 };
 use crate::app::agents::a2a::reservation::hold_for_stream;
@@ -40,15 +42,20 @@ fn budget_route(
     };
     let built = route_state(state).unwrap();
     let ports = (Arc::new(budget), Arc::clone(&built.generator.hooks));
-    let handler = post(move || async move {
-        let body = Body::from_stream(stream! {
-            sleep(Duration::from_secs(31)).await;
-            if let Some(frame) = event {
-                yield frame.map(|text| Bytes::from_static(text.as_bytes())).map_err(io::Error::other);
+    let handler = post(
+        move |Extension(stream): Extension<StreamKey<UserAPIKeyAuth>>| async move {
+            if media == MEDIA_TYPE {
+                stream.0.set(key()).unwrap();
             }
-        });
-        ([("content-type", media)], body)
-    });
+            let body = Body::from_stream(stream! {
+                sleep(Duration::from_secs(31)).await;
+                if let Some(frame) = event {
+                    yield frame.map(|text| Bytes::from_static(text.as_bytes())).map_err(io::Error::other);
+                }
+            });
+            ([("content-type", media)], body)
+        },
+    );
     let application = Router::new()
         .route(INVOKE_PATH, handler)
         .route_layer(from_fn_with_state(ports, hold_for_stream));

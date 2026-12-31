@@ -57,6 +57,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 mod budget;
+mod setup;
 mod streaming;
 
 use super::hooks::{A2aLogging, hook_failure};
@@ -393,24 +394,19 @@ impl AgentFinder for StalledAgents {
 
 #[rstest]
 #[case::agent_lookup(false)]
-#[case::stream_hook_preparation(true)]
+#[case::backend_auth(true)]
 #[tokio::test(start_paused = true)]
-async fn a_stalled_setup_answers_408_at_the_intake_deadline(#[case] priced: bool) {
-    let mut config = empty_config();
-    config.general_settings.master_key = Some(SecretString::from(MASTER_KEY));
-    config.sections.stream_usage_cost.enabled = priced;
-    let state = state_for(&config);
+async fn a_stalled_setup_answers_408_at_the_intake_deadline(#[case] backend: bool) {
+    let state = keyed_state();
     state.shared.agents.registry.register_agent(agent(AGENT));
     let mut built = route_state(&state).unwrap();
-    if !priced {
+    let isolated = keyed_state();
+    if backend {
+        built.hop_auth.0.secrets = isolated.shared.live_secrets.clone();
+    } else {
         built.agents = Arc::new(StalledAgents);
     }
-    let environment = &state.shared.live_secrets.environment;
-    let _held = if priced {
-        Some(environment.lock().await)
-    } else {
-        None
-    };
+    let _held = isolated.shared.live_secrets.environment.lock().await;
     let application = mounted_state(&state, built);
     let response = timeout(Duration::from_secs(91), application.oneshot(send_request()))
         .await

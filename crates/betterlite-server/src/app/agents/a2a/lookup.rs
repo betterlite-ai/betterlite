@@ -7,6 +7,7 @@ use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_mcp::agent_endpoints::a2a_routes::ports::{AgentFinder, AgentGate};
 
+use super::setup::record_protocol;
 use crate::app::agents::services::ServerAccess;
 use crate::app::agents::services::access_groups::ServerAccessGroupReads;
 use crate::registry_read_through::Resync;
@@ -19,7 +20,9 @@ where
     Resyncs: Resync + 'static,
 {
     async fn agent(&self, agent_id: &str) -> Option<AgentResponse> {
-        get_agent_with_read_through(self, self.read_through.as_ref(), agent_id).await
+        get_agent_with_read_through(self, self.read_through.as_ref(), agent_id)
+            .await
+            .inspect(record_protocol)
     }
 }
 

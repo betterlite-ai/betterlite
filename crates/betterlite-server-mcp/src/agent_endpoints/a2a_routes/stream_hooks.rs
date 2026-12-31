@@ -22,6 +22,7 @@ use betterlite_server_management::sse_data_generator::types::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
+use tokio::sync::OnceCell;
 
 pub struct FramedMessages<Source> {
     pub source: Source,
@@ -51,6 +52,10 @@ pub struct A2aStreamHooks<Key, H> {
     pub request_data: JsonObject,
     pub parts: Parts,
 }
+
+// Only serve enters the generator. A prebuilt invalid-params frame leaves this request extension empty.
+#[derive(Clone)]
+pub struct StreamKey<Key>(pub Arc<OnceCell<Key>>);
 
 // What the A2A serializers hand back: an event to relay, or the exception message both error serializers read
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +101,9 @@ where
     H: GeneratorHooks<Key> + 'static,
 {
     fn serve(&self, events: JsonStream) -> HookedStream {
+        if let Some(stream) = self.parts.extensions.get::<StreamKey<Key>>() {
+            let _stored = stream.0.set(self.key.clone());
+        }
         let call = SharedCall {
             source: SharedSource {
                 items: events.map(stream_item).boxed(),
