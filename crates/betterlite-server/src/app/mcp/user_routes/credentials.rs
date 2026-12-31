@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use betterlite_auth::auth_invalidation::transport::PubSubTransport;
+use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
 use betterlite_auth::auth_pubsub::endpoint::{AuthPubSub, RedisAuthPubSub};
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -27,9 +27,10 @@ use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_mcp::mcp::ops_scoping::ancillary::invalidate_byok;
+use betterlite_server_mcp::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
 use betterlite_server_mcp::mcp_user_credential_routes::UserCredentialRoutesState;
 use betterlite_server_mcp::mcp_user_credential_routes::ports::{
-    ByokCredentialInvalidation, ServerBatchRead, UserCredentialStore,
+    ByokCredentialInvalidation, OAuthTokenCache, ServerBatchRead, UserCredentialStore,
 };
 use betterlite_server_mcp::mcp_user_credential_routes::router::routes as credential_routes;
 use chrono::{DateTime, Utc};
@@ -137,8 +138,7 @@ fn peer_transport<Endpoint: AuthPubSub + 'static>(
     peers
 }
 
-// LiteLLM's _invalidate_byok_cred_cache: this worker's entry first, then the key to every peer
-struct ByokDrop {
+struct CredentialDrop {
     cache: Arc<ByokCredentialCache>,
     endpoint: Option<Arc<RedisAuthPubSub>>,
     server: TaskTracker,
@@ -146,18 +146,55 @@ struct ByokDrop {
     tokens: Arc<Caches>,
 }
 
-#[async_trait]
-impl ByokCredentialInvalidation for ByokDrop {
-    async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError> {
-        let peers = self
-            .peers
+impl CredentialDrop {
+    async fn transport(&self) -> &PubSubTransport<RedisAuthPubSub> {
+        self.peers
             .get_or_init(|| ready(peer_transport(self.endpoint.clone(), &self.server)))
-            .await;
-        invalidate_byok(&self.cache, peers.as_ref(), user_id, server_id).await;
-        // A BYOK write or delete can replace or remove an OAuth grant at the same database key.
+            .await
+            .as_ref()
+    }
+}
+
+#[async_trait]
+impl OAuthTokenCache for CredentialDrop {
+    async fn invalidate(&self, user_id: &str, server_id: &str) {
         invalidate_user_token_cache(self.tokens.as_ref(), user_id, server_id).await;
+        let key = format!("{PER_USER_TOKEN_KEY_PREFIX}{user_id}:{server_id}");
+        self.transport().await.publish(&key, None, None).await;
+    }
+}
+
+#[async_trait]
+impl ByokCredentialInvalidation for CredentialDrop {
+    async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError> {
+        invalidate_byok(&self.cache, self.transport().await, user_id, server_id).await;
+        // A BYOK write or delete can replace or remove an OAuth grant at the same database key.
+        OAuthTokenCache::invalidate(self, user_id, server_id).await;
         Ok(())
     }
+}
+
+fn invalidation(mcp: &McpState, state: &ServerState) -> Arc<CredentialDrop> {
+    let server = state
+        .shared
+        .audit
+        .tasks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let coordination = state.shared.redis.usage.as_ref();
+    let endpoint = coordination.map(|cache| {
+        Arc::new(RedisAuthPubSub {
+            cache: Arc::clone(cache),
+        })
+    });
+    Arc::new(CredentialDrop {
+        cache: Arc::clone(&state.shared.mcp_registry.byok_credentials),
+        endpoint,
+        server,
+        peers: OnceCell::new(),
+        tokens: Arc::clone(&mcp.tokens.caches),
+    })
 }
 
 pub(super) fn routes(
@@ -167,35 +204,16 @@ pub(super) fn routes(
     rows: &Arc<Rows>,
 ) -> Router {
     let registry = &state.shared.mcp_registry;
-    let server = state
-        .shared
-        .audit
-        .tasks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let coordination = state.shared.redis.usage.as_ref();
-    let endpoint = coordination.map(|cache| {
-        Arc::new(RedisAuthPubSub {
-            cache: Arc::clone(cache),
-        })
-    });
+    let eviction = invalidation(mcp, state);
     credential_routes(UserCredentialRoutesState {
         database: state.shared.db.clone(),
         store: Arc::new(Store {
             rows: Arc::clone(rows),
             clock: Arc::clone(&clock),
         }),
-        byok: Arc::new(ByokDrop {
-            cache: Arc::clone(&registry.byok_credentials),
-            endpoint,
-            server,
-            peers: OnceCell::new(),
-            tokens: Arc::clone(&mcp.tokens.caches),
-        }),
-        // the per-user token store the tool calls read, so a revoked token is not served from it afterwards
-        tokens: Arc::<Caches>::clone(&mcp.tokens.caches),
+        byok: Arc::<CredentialDrop>::clone(&eviction),
+        tokens: eviction,
         servers: Arc::<Rows>::clone(rows),
         registry: Arc::clone(&registry.servers),
         db_lookup: Arc::<Rows>::clone(rows),

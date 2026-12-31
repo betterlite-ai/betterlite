@@ -1,16 +1,23 @@
 #![cfg(test)]
 
 use std::future::{Future, pending, ready};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
+use betterlite_auth::auth_pubsub::clock::TokioClock;
 use betterlite_auth::auth_pubsub::endpoint::{
     AuthPubSub, AuthPubSubSubscription as _, RedisAuthPubSub, RedisAuthSubscription, TransportError,
 };
+use betterlite_auth::auth_pubsub::subscriber::CacheInvalidationSubscriber;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_db::mcp_user_credentials::types::StoreOAuthCredential;
+use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_mcp::mcp_user_credential_routes::ports::{
@@ -25,11 +32,14 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{Store, peer_transport};
+use crate::app::mcp::state::McpState;
 use crate::app::mcp::user_routes::Rows;
-use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, install, send};
+use crate::app::mcp::user_routes::tests::{ADMIN_USER, Mounted, install, send, worker};
 use crate::budget_services::tests::support::redis_cache;
+use crate::state::ServerState;
 
 const OAUTH_PATH: &str = "/v1/mcp/server/docs/oauth-user-credential";
+const BYOK_PATH: &str = "/v1/mcp/server/docs/user-credential";
 const VAULT: &str = r#"{"server_id":"vault","server_name":"vault","transport":"http","url":"https://mcp.example.test/vault/mcp","is_byok":true}"#;
 
 #[derive(Deserialize)]
@@ -172,10 +182,109 @@ async fn a_byok_change_evicts_the_previous_oauth_grant(#[case] method: &str, #[c
     let tokens = &mounted.mcp.tokens.caches.oauth;
     let cached = tokens.fetch(ADMIN_USER, "docs").await.unwrap().unwrap();
     assert_eq!(cached.access_token.expose_secret(), "original-token");
-    let path = "/v1/mcp/server/docs/user-credential";
-    send(&mounted.app, method, path, body, StatusCode::OK).await;
+    send(&mounted.app, method, BYOK_PATH, body, StatusCode::OK).await;
     assert!(tokens.fetch(ADMIN_USER, "docs").await.unwrap().is_none());
     mounted.close().await;
+}
+
+async fn seed_grant(mounted: &Mounted, user_id: &str) {
+    // Seed the row directly so a delayed publication from setup cannot evict the peer's grant.
+    let store = Store {
+        rows: Arc::new(rows(mounted)),
+        clock: Arc::new(SystemClock),
+    };
+    let request = StoreOAuthCredential {
+        user_id,
+        server_id: "docs",
+        access_token: &SecretString::from("original-token"),
+        refresh_token: None,
+        expires_in: Some(3600),
+        scopes: None,
+        skip_byok_guard: false,
+        identity_binding_proof: None,
+    };
+    store.store_oauth(&request).await.unwrap();
+}
+
+type Subscriber =
+    CacheInvalidationSubscriber<RedisAuthPubSub, TokioClock, DualCache<LocalMemoryOps>>;
+
+async fn subscribe(peer: &ServerState, redis: &Arc<RedisCache>) -> Arc<Subscriber> {
+    let shared = &peer.shared;
+    let subscriber = Arc::new(Subscriber {
+        endpoint: Arc::new(RedisAuthPubSub {
+            cache: Arc::clone(redis),
+        }),
+        clock: TokioClock,
+        user_cache: Arc::clone(&shared.auth_cache),
+        additional: vec![Arc::clone(&shared.spend_counter_cache.in_memory_cache)],
+        evictions: vec![Arc::<ByokCredentialCache>::clone(
+            &shared.mcp_registry.byok_credentials,
+        )],
+        session: Mutex::default(),
+    });
+    subscriber.start();
+    let channel = subscriber.endpoint.channel();
+    let publisher = redis.transport.pubsub_client().await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while publisher.publish(&channel, "{}").await.unwrap() == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    subscriber
+}
+
+#[rstest]
+#[case::delete("DELETE", BYOK_PATH, "")]
+#[case::replace("POST", BYOK_PATH, r#"{"credential":"replacement-key"}"#)]
+#[case::revoke("DELETE", OAUTH_PATH, "")]
+#[tokio::test]
+async fn peer_drops_revoked_grant(#[case] method: &str, #[case] path: &str, #[case] body: &str) {
+    let fixture = RedisFixture::start().await.unwrap();
+    let usage = redis_cache(&fixture).await;
+    let mut server = docs();
+    server.fields.is_byok = true;
+    let mounted = Mounted::over(server.clone(), Some(Arc::clone(&usage))).await;
+    seed_grant(&mounted, ADMIN_USER).await;
+    seed_grant(&mounted, "other-user").await;
+    let peer = worker(&mounted.database, Some(Arc::clone(&usage))).await;
+    let mcp = McpState::shared(&peer);
+    install(&mcp, vec![server]).await;
+    let tokens = &mcp.tokens.caches.oauth;
+    assert!(tokens.fetch("other-user", "docs").await.unwrap().is_some());
+    let cached = tokens.fetch(ADMIN_USER, "docs").await.unwrap().unwrap();
+    assert_eq!(cached.access_token.expose_secret(), "original-token");
+    let cache = &peer.shared.cache;
+    let key = "mcp:per_user_token:default_user_id:docs";
+    let other = "mcp:per_user_token:other-user:docs";
+    assert!(cache.get_cache(key, true).is_some());
+    assert!(usage.async_get_cache(key).await.unwrap().is_some());
+    let subscriber = subscribe(&peer, &usage).await;
+    send(&mounted.app, method, path, body, StatusCode::OK).await;
+    let evicted = timeout(Duration::from_secs(5), async {
+        while cache.get_cache(key, true).is_some() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    subscriber.stop().await;
+    evicted.unwrap();
+    assert!(cache.get_cache(other, true).is_some());
+    assert!(usage.async_get_cache(key).await.unwrap().is_none());
+    assert!(tokens.fetch(ADMIN_USER, "docs").await.unwrap().is_none());
+    mounted.close().await;
+}
+
+async fn publication(subscription: &mut RedisAuthSubscription) -> Vec<u8> {
+    subscription
+        .next_message(Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap()
+        .data
+        .unwrap()
 }
 
 // LiteLLM's _invalidate_byok_cred_cache drops only the target user's entry here and sends its key to every peer over the coordination redis
@@ -191,8 +300,7 @@ async fn a_byok_delete_drops_only_the_targets_cached_credential() {
     let cache = &mounted.mcp.core.registry.byok_credentials;
     cache.cache_byok_credential(ADMIN_USER, "docs", Some(SecretString::from("cached")));
     cache.cache_byok_credential("other-user", "docs", Some(SecretString::from("kept")));
-    let path = "/v1/mcp/server/docs/user-credential";
-    let deleted = send(&mounted.app, "DELETE", path, "", StatusCode::OK).await;
+    let deleted = send(&mounted.app, "DELETE", BYOK_PATH, "", StatusCode::OK).await;
     assert_eq!(&*deleted, br#"{"server_id":"docs","has_credential":false}"#);
     assert!(
         cache
@@ -204,13 +312,14 @@ async fn a_byok_delete_drops_only_the_targets_cached_credential() {
             .get_cached_byok_credential("other-user", "docs")
             .is_some()
     );
-    let published = subscription
-        .next_message(Duration::from_secs(5))
-        .await
-        .unwrap()
-        .unwrap();
-    let eviction = br#"{"cache_key":"mcp_byok_credential:default_user_id:docs"}"#;
-    assert_eq!(published.data, Some(eviction.to_vec()));
+    let mut published = [
+        publication(&mut subscription).await,
+        publication(&mut subscription).await,
+    ];
+    published.sort_unstable();
+    let grant = br#"{"cache_key":"mcp:per_user_token:default_user_id:docs"}"#;
+    let byok = br#"{"cache_key":"mcp_byok_credential:default_user_id:docs"}"#;
+    assert_eq!(published, [grant.to_vec(), byok.to_vec()]);
     mounted.close().await;
 }
 

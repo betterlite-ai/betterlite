@@ -31,6 +31,7 @@ use tokio_util::task::TaskTracker;
 
 #[cfg(any(test, feature = "testing"))]
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::mcp::token_cache_memory;
 use crate::budget_services::BudgetServices;
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::{ProductionBudget, build};
@@ -38,7 +39,6 @@ use crate::budget_services::production::{ProductionBudget, build};
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
-use crate::routing::routing_value_store::wall_clock;
 use crate::routing::strategy_registration::catalog::CatalogError;
 use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
@@ -106,10 +106,10 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     let aws_credentials =
         AwsCredentialChain::from_environment(environment, &values.client, secrets)
             .map_err(|source| SharedStateError::AwsCredentials(Box::new(source)))?;
-    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
-        .map_err(|source| SharedStateError::Cache(Box::new(source)))?;
+    let memory =
+        token_cache_memory(startup).map_err(|source| SharedStateError::Cache(Box::new(source)))?;
     let settings = DualCacheSettings::from_environment(&values.environment);
-    let cache = DualCache::new(Arc::new(memory), startup.redis.usage.clone(), settings);
+    let cache = DualCache::new(memory, startup.redis.usage.clone(), settings);
     let budget = build(ProductionBudget {
         db: startup.db.clone(),
         auth_cache: Arc::clone(&startup.auth_cache),

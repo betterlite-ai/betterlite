@@ -24,7 +24,8 @@ use tower::ServiceExt as _;
 
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
-use crate::routes::tests::{executor_and_shared, router, state_for};
+use crate::routes::tests::{router, state_for, state_from};
+use crate::server::inputs::StartupOutputs;
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 
@@ -80,20 +81,25 @@ pub(super) struct Mounted {
     tasks: TaskTracker,
 }
 
+pub(super) async fn worker(
+    database: &AgentDatabase,
+    usage: Option<Arc<RedisCache>>,
+) -> Arc<ServerState> {
+    let mut loaded = config();
+    loaded.general_settings.cipher.signing_key = Some(SecretString::from("user-routes-key"));
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    let writer = Arc::new(database.store());
+    startup.db = Some(Arc::clone(&writer));
+    startup.routed_db = Some(RoutedStores::writer_only(writer));
+    startup.redis.usage = usage;
+    state_from(&loaded, startup).await
+}
+
 impl Mounted {
     // the app over a fixture database, with one registry server the master key may manage and the coordination redis, if any
     pub(super) async fn over(server: MCPServer, usage: Option<Arc<RedisCache>>) -> Self {
         let database = AgentDatabase::start().await;
-        let mut loaded = config();
-        loaded.general_settings.cipher.signing_key = Some(SecretString::from("user-routes-key"));
-        let stores = RoutedStores::writer_only(Arc::new(database.store()));
-        let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), Some(stores));
-        shared.redis.usage = usage;
-        let state = Arc::new(ServerState::new(
-            &loaded,
-            Arc::new(executor),
-            Arc::new(shared),
-        ));
+        let state = worker(&database, usage).await;
         let mcp = McpState::shared(&state);
         install(&mcp, vec![server]).await;
         let tasks = state.shared.audit.tasks.lock().unwrap().clone();
