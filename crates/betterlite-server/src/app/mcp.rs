@@ -36,14 +36,10 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
-    let deadline = mcp.oauth.flows.0.auth.form.deadline;
-    let oauth = oauth_routes::router(&mcp, state)
-        .route_layer(from_fn_with_state(
-            Arc::clone(state),
-            oauth_routes::key_for_introspection,
-        ))
-        .route_layer(from_fn_with_state(deadline, oauth_routes::serve));
-    router.merge(oauth)
+    let oauth = oauth_routes::router(&mcp, state);
+    let serve = from_fn_with_state(mcp.oauth.flows.0.auth.form.deadline, oauth_routes::serve);
+    let auth = from_fn_with_state(Arc::clone(state), oauth_routes::key_for_introspection);
+    router.merge(oauth.route_layer(auth).route_layer(serve))
 }
 
 pub async fn start(state: &Arc<ServerState>) {

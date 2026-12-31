@@ -121,6 +121,7 @@ async fn form_read_limit(#[case] size: usize, #[case] status: StatusCode) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_redemption() {
+    const ATTEMPTS: usize = 8;
     let routes = mount_public(Router::new(), &state_for(&configured()));
     let code = consent_code(&routes).await;
     let wrong = format!("grant_type=authorization_code&code={code}&code_verifier=wrong");
@@ -131,20 +132,21 @@ async fn concurrent_redemption() {
     let failed = routes.clone().oneshot(request).await.unwrap();
     assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
 
-    let barrier = Arc::new(Barrier::new(8));
-    let mut tasks = JoinSet::new();
-    for _ in 0..8_u8 {
-        let client = routes.clone();
-        let pending = code.clone();
-        let ready = Arc::clone(&barrier);
-        tasks.spawn(async move {
-            ready.wait().await;
-            redeem(&client, &pending).await.status()
-        });
-    }
+    let barrier = Arc::new(Barrier::new(ATTEMPTS));
+    let tasks: JoinSet<_> = (0..ATTEMPTS)
+        .map(|_| {
+            let client = routes.clone();
+            let pending = code.clone();
+            let ready = Arc::clone(&barrier);
+            async move {
+                ready.wait().await;
+                redeem(&client, &pending).await.status()
+            }
+        })
+        .collect();
     let mut statuses = tasks.join_all().await;
     statuses.sort_unstable();
-    let mut expected = [StatusCode::BAD_REQUEST; 8];
+    let mut expected = [StatusCode::BAD_REQUEST; ATTEMPTS];
     expected[0] = StatusCode::OK;
     assert_eq!(statuses, expected);
 }
