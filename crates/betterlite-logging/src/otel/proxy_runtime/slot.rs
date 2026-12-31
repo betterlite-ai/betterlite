@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 use opentelemetry::trace::TraceContextExt as _;
+use tokio::sync::OnceCell;
 use tokio::task_local;
 
 use crate::otel::config::destination::OtelDestination;
@@ -23,9 +24,17 @@ task_local! {
 pub struct RequestSlot {
     trace: Mutex<RequestTraceContext>,
     live_root: Mutex<Context>,
+    sealed: OnceCell<Context>,
 }
 
 impl RequestSlot {
+    fn logging_context(&self) -> Option<Context> {
+        self.sealed.get().cloned().or_else(|| {
+            let root = self.live_root().clone();
+            root.has_active_span().then_some(root)
+        })
+    }
+
     pub(crate) fn trace(&self) -> MutexGuard<'_, RequestTraceContext> {
         match self.trace.lock() {
             Ok(guard) => guard,
@@ -38,6 +47,13 @@ impl RequestSlot {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+}
+
+// An excluded HTTP route has authenticated baggage even though the instrumentor never opened a span.
+pub fn seal_logging_context(context: Context) {
+    if let Ok(slot) = ACTIVE_REQUEST_SLOT.try_with(Arc::clone) {
+        let _first = slot.sealed.set(context);
     }
 }
 
@@ -79,9 +95,9 @@ where
 {
     match slot {
         Some(active) => {
-            let context = active.live_root().clone();
+            let sealed = active.logging_context();
             let scoped = ACTIVE_REQUEST_SLOT.scope(active, future);
-            if context.has_active_span() {
+            if let Some(context) = sealed {
                 scoped.with_context(context).await
             } else {
                 scoped.await
@@ -98,8 +114,7 @@ where
 {
     match slot {
         Some(active) => {
-            let context = active.live_root().clone();
-            let _guard = context.has_active_span().then(|| context.attach());
+            let _guard = active.logging_context().map(Context::attach);
             ACTIVE_REQUEST_SLOT.sync_scope(active, body)
         }
         None => body(),

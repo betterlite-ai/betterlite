@@ -23,7 +23,7 @@ use betterlite_logging::otel::model::baggage::promoted_baggage;
 use betterlite_logging::otel::model::metadata::request_identity::from_auth::from_user_api_key_auth;
 use betterlite_logging::otel::model::metadata::wire::payload::Auth;
 use betterlite_logging::otel::plumbing::context::baggage_context::set_request_baggage;
-use betterlite_logging::otel::proxy_runtime::slot::anchor_request_root;
+use betterlite_logging::otel::proxy_runtime::slot::{anchor_request_root, seal_logging_context};
 use betterlite_logging::otel::v2_callback::identity::IdentitySeed;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
@@ -190,9 +190,7 @@ impl IdentitySeal for V2 {
             .unwrap_or_else(|| self.wrapper_identity(&seed));
         if let Some(state) = RequestState::current() {
             let _saved = state.sealed.set(sealed.clone());
-            if let Some(root) = trace.root {
-                anchor_request_root(root, sealed.clone());
-            }
+            seal_logging_context(sealed.clone());
             ATTACHED.set(Some(sealed.attach()));
         }
     }
