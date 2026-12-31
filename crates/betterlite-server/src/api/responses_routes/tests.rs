@@ -846,6 +846,8 @@ fn assert_stream_headers(response: &Response, early: bool) {
     }
     let id = if early { "backup-id" } else { "primary-id" };
     assert_eq!(response.headers()["x-litellm-model-id"], id);
+    let group = if early { "backup" } else { "primary" };
+    assert_eq!(response.headers()["x-litellm-model-group"], group);
 }
 
 struct InspectCreate {

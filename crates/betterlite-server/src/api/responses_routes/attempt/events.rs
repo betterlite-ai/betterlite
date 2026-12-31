@@ -133,14 +133,11 @@ impl Events {
 }
 
 async fn error_body(
-    mut fields: HiddenParams,
+    fields: HiddenParams,
     steps: Option<&Attempts>,
 ) -> Result<HiddenParams, GenericError> {
     if text(fields.get("type")) != Some("response.failed") {
-        if let Some(Json::Object(error)) = fields.shift_remove("error") {
-            return Ok(error);
-        }
-        return Ok(fields);
+        return Ok(object_or_empty(fields.get("error")));
     }
     let mut response = object_or_empty(fields.get("response"));
     let error = object_or_empty(response.get("error"));

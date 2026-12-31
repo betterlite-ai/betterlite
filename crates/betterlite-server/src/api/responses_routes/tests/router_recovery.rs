@@ -210,12 +210,15 @@ async fn stream_preserves_provider_headers_and_unset_event_fields() {
     upstream.finish().unwrap();
 }
 
-const LIMIT: &str = r#"{"type":"error","code":"rate_limit_exceeded","message":"slow down","param":null,"sequence_number":2}"#;
+const LIMIT: &str = r#"{"type":"error","error":{"code":"rate_limit_exceeded","message":"slow down","param":null},"sequence_number":2}"#;
+const FLAT: &str =
+    r#"{"type":"error","code":"invalid_prompt","message":"bad","sequence_number":1}"#;
 const FAILED: &str = r#"{"type":"response.failed","sequence_number":2,"response":{"id":"resp_b","object":"response","status":"failed","error":{"code":"server_error","message":"overloaded"},"model":"gpt-4o","output":[]}}"#;
 const CUT: &str = r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_first","object":"response","status":"in_progress","model":"gpt-4o","output":[],"metadata":{"origin":"discarded"}}}"#;
 
 #[rstest]
 #[case::early_limit("", LIMIT)]
+#[case::flat_error("", FLAT)]
 #[case::late_limit(TEXT_DELTA, LIMIT)]
 #[case::server("", FAILED)]
 #[case::absent("", r#"{"type":"response.failed","response":{"status":"failed"}}"#)]
@@ -249,6 +252,7 @@ async fn stream_recovers_and_logs_the_failed_attempt_once(
     if prefix.is_empty() {
         assert_eq!(response.headers()["x-litellm-attempted-fallbacks"], "1");
         assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+        assert_eq!(response.headers()["x-litellm-model-group"], "backup");
     }
     let body = content(response).await;
     assert!(body.contains("response.completed"), "{body}");
@@ -475,7 +479,7 @@ async fn stream_retry_exposes_the_router_counts() {
 #[rstest]
 #[case::rate_limit(LIMIT, "rate_limit_exceeded")]
 #[case::invalid_prompt(
-    r#"{"type":"error","code":"invalid_prompt","message":"bad input"}"#,
+    r#"{"type":"error","error":{"code":"invalid_prompt","message":"bad input"}}"#,
     "invalid_prompt"
 )]
 #[tokio::test]
