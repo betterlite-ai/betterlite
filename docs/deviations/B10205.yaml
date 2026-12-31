@@ -1,0 +1,9 @@
+task: B10205
+deviations:
+  - what: A Vault or CyberArk manager built over the reqwest HTTP exchange answers its sync read with the exchange's NoBlockingClient error instead of a blocking HTTP call; every lookup path (get_secret, get_secret_str, get_secret_bool and the manager dispatch) awaits the async read instead.
+    why: The lookup is async now, so no caller needs the blocking client, and a blocking HTTP call on a Tokio thread stalls every connection on it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L433
+  - what: The proxy server resolves its sandbox tool references through the async lookup when a code interpreter hook reads the registry, so a manager-held api_key or api_base is read again for each call instead of once when the tools are registered.
+    why: The server's hook registry is sync and the lookup is async; reading at use keeps the sync hook without a block_on on a runtime thread. The Python SDK keeps LiteLLM's register-time read through register_tools.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/sandbox/sandbox_tools.py#L49-L51
+kept_bugs: []
