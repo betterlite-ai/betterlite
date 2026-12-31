@@ -1,3 +1,4 @@
+use betterlite_bedrock::aws_endpoints::live_reads::{AttemptKeys, AwsEnvironment};
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use std::collections::VecDeque;
 use std::io;
@@ -58,6 +59,22 @@ pub(crate) enum StreamUsage {
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
     pub(crate) runtimes: Runtimes<'runtime>,
+    // the selected Bedrock attempt's keys, which reach the signer on the call's deployment and never in the request
+    pub(crate) aws_keys: Option<&'runtime AttemptKeys>,
+}
+
+// the credentials stage keeps these keys and fills every live read around them
+fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvironment> {
+    keys.map(|attempt| AwsEnvironment {
+        region_name: None,
+        region: None,
+        runtime_endpoint: None,
+        bearer_token: None,
+        mantle_region: None,
+        mantle_api_base: None,
+        mantle_api_key: None,
+        attempt_keys: Some(attempt.clone()),
+    })
 }
 
 // The chat endpoint reached for a chat-catalog deployment; routes/chat.rs keeps its streaming module private
@@ -68,7 +85,9 @@ pub(crate) async fn provider_stream(
     control: ControlOptions,
     route: StreamRoute<'_>,
 ) -> Result<(OperationResult, HeaderMap), CallError<ChatError>> {
-    let StreamRoute { usage, runtimes } = route;
+    let StreamRoute {
+        usage, runtimes, ..
+    } = route;
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => {
@@ -77,6 +96,7 @@ pub(crate) async fn provider_stream(
         }
     };
     let mut inputs = runtimes.inputs(deployment);
+    inputs.aws_environment = attempt_environment(route.aws_keys);
     let mut chat = merged_request(deployment, request);
     // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
@@ -182,7 +202,7 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first}};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first},aws_keys:None};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await

@@ -1,3 +1,4 @@
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,7 @@ pub(crate) struct ChatCalls {
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) owns_bedrock: bool,
     pub(crate) bedrock_key: Option<String>,
+    pub(crate) bedrock_keys: Option<AttemptKeys>,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -79,6 +81,7 @@ impl ChatCalls {
         Ok(Self {
             owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
             bedrock_key: None,
+            bedrock_keys: None,
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -184,6 +187,7 @@ impl ChatCall for ChatCalls {
             StreamRoute {
                 usage: StreamUsage::Chat,
                 runtimes: self.runtimes(call.logging),
+                aws_keys: self.bedrock_keys.as_ref(),
             },
         )
         .await

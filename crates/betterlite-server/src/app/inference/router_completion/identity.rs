@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_bedrock::aws_endpoints::live_reads::AttemptKeys;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -26,6 +27,7 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
+use secrecy::SecretString;
 use serde_json::Number;
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
@@ -164,7 +166,10 @@ pub(super) async fn attempt_calls(
         return Ok(Arc::clone(shared));
     }
     let client = attempt_client(target, variant.or(configured), changed).await?;
-    let mock = selected_mock(target, key.as_ref().unwrap_or(id), index);
+    let mock_id = key
+        .as_ref()
+        .map_or(id.as_str(), |(runtime_key, _)| runtime_key.as_str());
+    let mock = selected_mock(target, mock_id, index);
     Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
 }
 
@@ -219,13 +224,19 @@ fn provider_settings(
     row: &ChatDeployment,
     request: &JsonObject,
     index: Option<usize>,
-) -> (Option<LegacyProviders>, Option<String>) {
+) -> (Option<LegacyProviders>, Option<(String, AttemptKeys)>) {
     let provider = Provider::from_deployment(row, &shared.azure);
     if matches!(provider, Ok(Provider::BedrockChat(_))) {
         let position = index.filter(|_| shared.owns_bedrock);
         let aws = shared.anthropic.bedrock.as_ref();
         let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
-        return (None, key.cloned());
+        let secret = |name| text(request, name).map(SecretString::from);
+        let keys = AttemptKeys {
+            access_key_id: secret("aws_access_key_id"),
+            secret_access_key: secret("aws_secret_access_key"),
+            session_token: secret("aws_session_token"),
+        };
+        return (None, key.cloned().map(|found| (found, keys)));
     }
     let Ok(Provider::Legacy(_)) = provider else {
         return (None, None);
@@ -248,8 +259,9 @@ fn isolated(
     client: ProxiedClient,
     mock: MockSettings,
     legacy: Option<LegacyProviders>,
-    bedrock_key: Option<String>,
+    bedrock: Option<(String, AttemptKeys)>,
 ) -> ChatCalls {
+    let (bedrock_key, bedrock_keys) = bedrock.unzip();
     let source = &shared.executor;
     let rng = &source.random;
     let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
@@ -275,6 +287,7 @@ fn isolated(
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
         bedrock_key,
+        bedrock_keys,
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),

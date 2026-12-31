@@ -1,6 +1,6 @@
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
-use super::runtime::{call_values, mantle_globals, regions, signing_options};
+use super::runtime::{call_values, mantle_globals, regions, signing_options, signing_settings};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -73,7 +73,8 @@ pub(crate) struct Signed {
 #[rustfmt::skip]
 pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
     let runtime = inputs.runtime;
-    let settings = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
+    let row = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
+    let settings = &signing_settings(row, inputs.deployment);
     let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
     let (request, json_mode, fake, warnings) = if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
         let credentials = &runtime.credentials;

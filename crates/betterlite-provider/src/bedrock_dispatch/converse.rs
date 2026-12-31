@@ -1,5 +1,5 @@
 use super::gateway::{classified, malformed, unavailable};
-use super::runtime::{call_values, regions};
+use super::runtime::{call_values, regions, signing_settings};
 use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
 use betterlite_bedrock::{
@@ -129,7 +129,8 @@ impl RerankTransport for Buffered {
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let row = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let aws = &signing_settings(row, input.deployment);
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
