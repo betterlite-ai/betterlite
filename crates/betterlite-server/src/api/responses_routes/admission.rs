@@ -4,7 +4,7 @@ use super::{blocked, polling, processing};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::app::mcp::transport::admission::client_ip;
+use crate::app::mcp::transport::admission::with_network;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -16,6 +16,7 @@ use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use axum::extract::{Extension, Request, State};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::trusted_network::request::get_mcp_client_ip;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object;
@@ -78,8 +79,9 @@ async fn admitted(
     if let Some(response) = validate(&state, &prepared) {
         return response;
     }
+    let network = &state.server.trusted_network.settings;
     let caller = CreateCaller {
-        address: client_ip(&parts, &state.server.trusted_network.settings),
+        address: with_network(&parts, network, get_mcp_client_ip),
         context,
         client_model,
         counter: parts.extensions.get::<Arc<Counter>>().cloned(),

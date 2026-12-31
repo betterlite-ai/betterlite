@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::{WriteOptions, WriteTtl};
+use betterlite_auth::trusted_network::request::get_mcp_client_ip;
 use betterlite_config::sections::mcp_toolset_storage::{ToolsetLookup, sql::MCPToolsetRepository};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::access_group_servers::servers_from_access_groups;
@@ -12,7 +13,7 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups;
 use http::request::Parts;
 
-use super::{Ports, admission::client_ip};
+use super::{Ports, admission::with_network};
 use crate::app::mcp::toolsets::cache::AuthToolsetCache;
 
 #[async_trait]
@@ -65,6 +66,10 @@ impl McpPathLookups for Ports {
         self.state.shared.auth_cache.management_object_ttl()
     }
     fn client_ip(&self, parts: &Parts) -> Option<String> {
-        client_ip(parts, &self.state.trusted_network.settings)
+        with_network(
+            parts,
+            &self.state.trusted_network.settings,
+            get_mcp_client_ip,
+        )
     }
 }

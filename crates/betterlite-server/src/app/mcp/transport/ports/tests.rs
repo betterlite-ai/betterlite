@@ -182,6 +182,39 @@ async fn path_lookup_policy() {
     drop(app);
 }
 
+#[rstest]
+#[case::trusted(Some("10.0.0.7:443"), Some("198.51.100.8"), "https://gateway.test")]
+#[case::untrusted(Some("192.0.2.7:443"), Some("192.0.2.7"), "http://local.test")]
+#[case::missing(None, None, "http://local.test")]
+#[tokio::test]
+async fn forwarded_mcp_requests(
+    #[case] peer: Option<&str>,
+    #[case] expected: Option<&str>,
+    #[case] origin: &str,
+) {
+    let mut config = master_key_config();
+    let network = &mut config.sections.trusted_network;
+    network.use_x_forwarded_for = true;
+    network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    network.mcp_xff_num_trusted_hops = Some(2);
+    let state = state_for(&config);
+    let _app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let tools = ports.tools().unwrap();
+    let mut request = Request::get("/team/mcp")
+        .header(header::HOST, "local.test")
+        .header("x-forwarded-host", "gateway.test")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-for", "127.0.0.1, 198.51.100.8, 10.0.0.2");
+    if let Some(address) = peer {
+        request = request.extension(ConnectInfo(address.parse::<SocketAddr>().unwrap()));
+    }
+    let (parts, ()) = request.body(()).unwrap().into_parts();
+    assert_eq!(tools.client_ip(&parts).as_deref(), expected);
+    assert_eq!(ports.client_ip(&parts).as_deref(), expected);
+    assert_eq!(ports.request_facts(&parts).base_url, origin);
+}
+
 #[tokio::test]
 async fn version_policy() {
     let state = state_for(&empty_config());

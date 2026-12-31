@@ -30,39 +30,36 @@ use http::{request::Parts, uri::Authority};
 
 use super::{Ports, ports::ProdPorts};
 
-fn network<'req>(parts: &'req Parts, peer: Option<&'req str>) -> NetworkRequest<'req> {
+pub(crate) fn with_network<Value>(
+    parts: &Parts,
+    settings: &TrustedNetworkSettings,
+    resolve: fn(&NetworkRequest<'_>, &TrustedNetworkSettings) -> Value,
+) -> Value {
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string());
     let header = |name: &str| parts.headers.get(name)?.to_str().ok();
-    NetworkRequest {
-        peer,
+    let request = NetworkRequest {
+        peer: peer.as_deref(),
         x_forwarded_for: header("x-forwarded-for"),
         x_forwarded_proto: header("x-forwarded-proto"),
         host: header("host").or_else(|| parts.uri.authority().map(Authority::as_str)),
         scheme: parts.uri.scheme_str().unwrap_or("http"),
-    }
-}
-
-fn peer(parts: &Parts) -> Option<String> {
-    let info = parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
-    Some(info.0.ip().to_string())
-}
-
-pub(crate) fn client_ip(parts: &Parts, settings: &TrustedNetworkSettings) -> Option<String> {
-    let source = peer(parts);
-    get_mcp_client_ip(&network(parts, source.as_deref()), settings)
+    };
+    resolve(&request, settings)
 }
 
 pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str) -> RequestFacts {
-    let source = peer(parts);
-    let incoming = network(parts, source.as_deref());
     let effective = get_request_root_path(&parts.extensions, root);
     let base = RequestHost::read(&parts.uri, &parts.headers).base_url(&effective);
     let header = |name: &str| parts.headers.get(name)?.to_str().ok();
     let origin = RequestOrigin {
         base_url: &base,
-        x_forwarded_proto: incoming.x_forwarded_proto,
+        x_forwarded_proto: header("x-forwarded-proto"),
         x_forwarded_host: header("x-forwarded-host"),
         x_forwarded_port: header("x-forwarded-port"),
-        from_trusted_proxy: is_request_from_trusted_proxy(&incoming, settings),
+        from_trusted_proxy: with_network(parts, settings, is_request_from_trusted_proxy),
     };
     let base_url = get_request_base_url(&settings.proxy_base_url, &origin).unwrap_or(base);
     let original = parts.extensions.get::<OriginalUri>();
@@ -84,7 +81,7 @@ pub(super) async fn admit(
     let callers = ready.map_err(|error| Failure::Other(error.to_string()))?;
     let parts = request.parts;
     let input = facts(parts, &runtime.network, &runtime.root);
-    let address = client_ip(parts, &runtime.network);
+    let address = with_network(parts, &runtime.network, get_mcp_client_ip);
     let headers: Vec<_> = parts
         .headers
         .iter()

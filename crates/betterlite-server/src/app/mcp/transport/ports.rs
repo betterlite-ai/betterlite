@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Arc, sync::PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::trusted_network::request::get_mcp_client_ip;
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_http::proxy::ProxiedClient;
@@ -107,7 +108,7 @@ impl TransportPorts for ProdPorts {
         admission::admit(self, &tools, request).boxed().await
     }
     fn client_ip(&self, parts: &Parts) -> Option<String> {
-        admission::client_ip(parts, &self.network)
+        admission::with_network(parts, &self.network, get_mcp_client_ip)
     }
     fn request_facts(&self, parts: &Parts) -> RequestFacts {
         admission::facts(parts, &self.network, &self.root)
