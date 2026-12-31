@@ -1,17 +1,21 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::Bytes;
 use betterlite_core::operation::text_stream::TextStreamFailure;
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, without_nulls};
+use betterlite_redact::secret::Redactor;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
 use crate::app::inference::chat_stream::end_of_stream::finish_stream;
 use crate::routes::completions::success_log::StreamExits;
+use crate::server::error::STREAM_FAILURE_MESSAGE;
 
 use super::pump::FrameSource;
 
@@ -43,5 +47,47 @@ impl FrameSource<io::Error> for ChunkFrames {
         pending.push_back(Bytes::from(format!("data: {text}\n\n")));
         // a provider error event ends LiteLLM's stream on its own, without a [DONE]
         Ok(failed)
+    }
+}
+
+// Only the terminal SSE frame uses the provider message to apply ProxyException's routing codes.
+pub(crate) fn write_error(
+    status: u16,
+    (error_type, param): (WireField, WireField),
+    routing_message: Option<&str>,
+    redactor: &Redactor,
+) -> ErrorResponse {
+    let (kind, parameter, code) = if let Some(text) = routing_message {
+        let init = ProxyExceptionInit {
+            message: text.to_owned(),
+            error_type: String::new(),
+            param: None,
+            code: ExceptionCode::Status(i64::from(status)),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        };
+        (
+            redacted(error_type, redactor),
+            redacted(param, redactor),
+            ProxyException::new(init).code,
+        )
+    } else {
+        (error_type, param, status.to_string())
+    };
+    let error = ErrorObject {
+        message: String::from(STREAM_FAILURE_MESSAGE),
+        error_type: kind,
+        param: parameter,
+        code: WireField::Text(code),
+    };
+    ErrorResponse { error }
+}
+
+// A provider's own type or param can carry a credential, so it is redacted like a message.
+fn redacted(field: WireField, redactor: &Redactor) -> WireField {
+    match field {
+        WireField::Text(text) => WireField::Text(redactor.redact_string(&text)),
+        kept @ (WireField::Missing(_) | WireField::Null) => kept,
     }
 }

@@ -33,7 +33,10 @@ impl EventErrorMode {
         let param = text("param").map(str::to_owned);
         let code = text("code").map(str::to_owned);
         // A message alone leaves the SDK status unset for callers that supply their own default.
-        if let (None, None, None, None) = (status, &error_type, &param, &code) {
+        if matches!(
+            (status, &error_type, &param, &code),
+            (None, None, None, None)
+        ) {
             return SdkError::Other { message };
         }
         SdkError::Status(Box::new(StatusError {

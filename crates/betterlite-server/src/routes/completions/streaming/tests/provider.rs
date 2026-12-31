@@ -238,6 +238,22 @@ async fn completion_error_event_fields(#[case] reported: &str, #[case] fields: &
     r#"{"message":"refused","error":{"code":"BadRequest","innererror":{"code":"ResponsibleAIPolicyViolation"}}}"#,
     r#""type":"invalid_request_error","param":null,"code":"400""#
 )]
+#[case::policy_routing_message(
+    r#"{"message":"refused","error":{"code":"content_policy_violation","message":"No deployments available"}}"#,
+    r#""type":"invalid_request_error","param":null,"code":"429""#
+)]
+#[case::non_policy_routing_message(
+    r#"{"message":"refused","error":{"code":"BadRequest","message":"No deployments available"}}"#,
+    r#""type":null,"param":null,"code":"500""#
+)]
+#[case::empty_policy_message(
+    r#"{"message":"No deployments available","error":{"code":"content_policy_violation","message":""}}"#,
+    r#""type":"invalid_request_error","param":null,"code":"429""#
+)]
+#[case::numeric_code_with_policy_marker(
+    r#"{"message":"refused","error":{"type":"azure_policy_error","code":400,"innererror":{"code":"ResponsibleAIPolicyViolation"}}}"#,
+    r#""type":"azure_policy_error","param":null,"code":"400""#
+)]
 #[tokio::test]
 async fn azure_content_policy_event(#[case] reported: &str, #[case] fields: &str) {
     let origin = Origin::Provider(ProviderOrigin::new("azure"));

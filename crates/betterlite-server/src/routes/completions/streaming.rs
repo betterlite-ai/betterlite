@@ -245,7 +245,7 @@ fn include_usage(request: &CompletionRequest) -> bool {
 }
 
 pub(crate) mod chunks;
-mod frames;
+pub(crate) mod frames;
 pub(crate) mod pump;
 pub(crate) mod system_first;
 mod tests;
