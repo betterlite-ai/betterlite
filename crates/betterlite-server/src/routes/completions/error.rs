@@ -203,15 +203,12 @@ pub(super) async fn recover_limit(
     let (frames, recovered) = recovered_frames(executor, counter, sent, headers)
         .await
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    let usage = request
-        .stream_options
-        .as_ref()
-        .and_then(|options| options.include_usage);
     let chunks = ChatChunks {
         bytes: stream::iter(frames.into_iter().map(Ok)).boxed(),
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        usage: ChunkUsage::Chat(usage == Some(true)),
+        // The two locally recovered frames never include provider usage.
+        usage: ChunkUsage::Chat(false),
     };
     Ok(ChatCallAnswer::Streamed(frames_answer(
         chunks,

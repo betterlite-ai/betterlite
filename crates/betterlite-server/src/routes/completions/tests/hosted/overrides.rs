@@ -1,10 +1,19 @@
+use std::time::Duration;
+
+use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
+use betterlite_openai::output_limits::OUTPUT_TOKEN_LIMIT_MARKER;
 use rstest::rstest;
 
-use super::{HOSTED_CHAT_REPLY, HOSTED_CHAT_STREAM, sent_json, text_exchange};
+use super::{
+    HOSTED_CHAT_REPLY, HOSTED_CHAT_STREAM, HOSTED_CHAT_STREAM_WITH_USAGE, sent_json, text_exchange,
+};
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 
 #[rstest]
 #[case::unchanged("[]", Some(1024))]
+#[case::null("null", Some(1024))]
 #[case::nested(r#"["extra_body.thinking.budget_tokens"]"#, None)]
 #[tokio::test]
 async fn openai_thinking_stays_in_the_provider_body(
@@ -34,6 +43,55 @@ async fn openai_thinking_stays_in_the_provider_body(
     );
     assert!(payload.get("allowed_openai_params").is_none());
     assert!(payload.get("extra_body").is_none());
+}
+
+#[rstest]
+#[case::buffered(false)]
+#[case::streamed(true)]
+#[tokio::test]
+async fn openai_overrides_preserve_output_limit_recovery(#[case] stream: bool) {
+    let error = format!(r#"{{"error":{{"message":"{OUTPUT_TOKEN_LIMIT_MARKER}"}}}}"#);
+    let response = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        &error,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app("openai/gpt-4o", served.address, "").await;
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","stream":{stream},"extra_body":{{"max_tokens":1}}}}"#
+    );
+    let answer = exchanged(app, posted("/v1/completions", &body), served).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let sent: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    assert_eq!(sent["max_tokens"], 1_i64);
+    assert!(answer.body.contains(r#""finish_reason":"length""#));
+    assert_eq!(answer.body.contains("data: [DONE]"), stream);
+    assert_eq!(answer.body.contains(r#""completion_tokens":0"#), !stream);
+}
+
+#[rstest]
+#[case::requested(true)]
+#[case::suppressed(false)]
+#[tokio::test]
+async fn openai_overrides_keep_the_stream_usage_choice(#[case] usage: bool) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        HOSTED_CHAT_STREAM_WITH_USAGE,
+    );
+    let served = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app("openai/gpt-4o", served.address, "").await;
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","stream":true,
+        "stream_options":{{"include_usage":{usage}}},"extra_body":{{"temperature":1}}}}"#
+    );
+    let answer = exchanged(app, posted("/v1/completions", &body), served).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let sent: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    assert_eq!(sent["temperature"], 1_i64);
+    assert!(answer.body.contains("answer"));
+    assert_eq!(answer.body.contains(r#""total_tokens":2"#), usage);
 }
 
 #[rstest]
