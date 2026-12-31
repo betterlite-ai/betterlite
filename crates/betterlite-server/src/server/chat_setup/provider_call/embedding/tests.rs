@@ -224,26 +224,43 @@ fn arc_delegates_host_paths_and_uses_the_grant_clock() {
     assert_eq!(host.read_text(key_path).unwrap(), "secret");
 }
 
+const CERTIFICATES: &[(&str, &[u8])] = &[
+    ("invalid", b"invalid"),
+    (
+        "encrypted",
+        include_bytes!(
+            "../../../../../../betterlite-azure/src/azure_certificate/tests/fixtures/rsa_encrypted.pem"
+        ),
+    ),
+    (
+        "plain",
+        include_bytes!(
+            "../../../../../../betterlite-azure/src/azure_certificate/tests/fixtures/rsa_pkcs8.pem"
+        ),
+    ),
+];
+const WORKLOAD_FILES: &[(&str, &[u8])] = &[
+    ("workload-file", b"workload"),
+    ("rejected-file", b"private-assertion"),
+];
+
+fn read_fixture(reads: &AtomicUsize, path: &str, files: &[(&str, &[u8])]) -> io::Result<Vec<u8>> {
+    reads.fetch_add(1, Ordering::SeqCst);
+    let Some((_, bytes)) = files.iter().find(|(name, _)| *name == path) else {
+        assert_eq!(path, "missing");
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    };
+    Ok(bytes.to_vec())
+}
+
 impl FileReader for IdentityEndpoint {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        self.certificate_reads.fetch_add(1, Ordering::SeqCst);
-        match path {
-            "missing" => Err(io::Error::from(io::ErrorKind::NotFound)),
-            "invalid" => Ok(b"invalid".to_vec()),
-            "encrypted" => Ok(include_bytes!("../../../../../../betterlite-azure/src/azure_certificate/tests/fixtures/rsa_encrypted.pem").to_vec()),
-            "plain" => Ok(include_bytes!("../../../../../../betterlite-azure/src/azure_certificate/tests/fixtures/rsa_pkcs8.pem").to_vec()),
-            _ => panic!("unexpected certificate"),
-        }
+        read_fixture(&self.certificate_reads, path, CERTIFICATES)
     }
 }
 impl TokenFiles for IdentityEndpoint {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        self.workload_reads.fetch_add(1, Ordering::SeqCst);
-        match path {
-            "workload-file" => Ok(b"workload".to_vec()),
-            "rejected-file" => Ok(b"private-assertion".to_vec()),
-            _ => panic!("unexpected workload path"),
-        }
+        read_fixture(&self.workload_reads, path, WORKLOAD_FILES)
     }
 }
 impl IdSource for IdentityEndpoint {
@@ -257,42 +274,42 @@ impl Scheduler for IdentityEndpoint {
         self.delays.lock().unwrap().push(delay);
     }
 }
+impl IdentityEndpoint {
+    fn metadata_reply(&self, status: u16, header: (&str, &str), token: &str) -> MetadataResponse {
+        if self.posts.fetch_add(1, Ordering::SeqCst) == 0 {
+            return MetadataResponse {
+                status,
+                headers: vec![(header.0.to_owned(), header.1.to_owned())],
+                body: SecretString::from(""),
+            };
+        }
+        let body = format!(r#"{{"access_token":"{token}","expires_in":3600}}"#);
+        MetadataResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: SecretString::from(body),
+        }
+    }
+}
+
 impl ArcTransport for IdentityEndpoint {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
         assert_eq!(request.url, "http://arc.test/token");
-        if self.posts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Ok(MetadataResponse {
-                status: 401,
-                headers: vec![(
-                    "WWW-Authenticate".to_owned(),
-                    "Basic realm=fixture.key".to_owned(),
-                )],
-                body: SecretString::from(""),
-            });
+        let reply = self.metadata_reply(
+            401,
+            ("WWW-Authenticate", "Basic realm=fixture.key"),
+            "arc-token",
+        );
+        if reply.status == 200 {
+            assert_eq!(request.headers[1].1.expose_secret(), "Basic secret");
         }
-        assert_eq!(request.headers[1].1.expose_secret(), "Basic secret");
-        Ok(MetadataResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: SecretString::from(r#"{"access_token":"arc-token","expires_in":3600}"#),
-        })
+        Ok(reply)
     }
 }
 impl ImdsTransport for IdentityEndpoint {
     fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
         assert_eq!(request.headers[0].1.expose_secret(), "fixture-id");
-        if self.posts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Ok(MetadataResponse {
-                status: 429,
-                headers: vec![("Retry-After".to_owned(), "3".to_owned())],
-                body: SecretString::from(""),
-            });
-        }
-        Ok(MetadataResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: SecretString::from(r#"{"access_token":"imds-token","expires_in":3600}"#),
-        })
+        Ok(self.metadata_reply(429, ("Retry-After", "3"), "imds-token"))
     }
 }
 
