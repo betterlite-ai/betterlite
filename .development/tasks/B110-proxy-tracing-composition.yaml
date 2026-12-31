@@ -190,6 +190,7 @@ description: >-
   server composition task. This module introduces no decoder or config key.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/auth_errors.rs"
     - "crates/betterlite-logging/src/otel/proxy_runtime/slot.rs"
     - "crates/betterlite-logging/src/logging_failure/handlers.rs"
     - "crates/betterlite-logging/src/logging_failure/blocking_executor/tests.rs"
