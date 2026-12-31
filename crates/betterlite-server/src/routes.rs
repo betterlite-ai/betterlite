@@ -383,11 +383,11 @@ pub(crate) fn decode_unreserved(path: &str) -> String {
     let mut pieces = path.split('%');
     let mut plain = pieces.next().unwrap_or_default().to_owned();
     for piece in pieces {
-        let octet = piece
+        let decoded = piece
             .get(..2)
             .and_then(|hex| u8::from_str_radix(hex, 16).ok())
             .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
-        match (octet, piece.get(2..)) {
+        match (decoded, piece.get(2..)) {
             (Some(octet), Some(rest)) => {
                 plain.push(char::from(octet));
                 plain.push_str(rest);
