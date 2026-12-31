@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use axum::extract::Request;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
+use betterlite_config::sections::settings::JsonValue;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_with::de::DeserializeAsWrap;
@@ -33,11 +33,13 @@ struct CallerKeyMapping {
 
 type StoredEndpoints = DeserializeAsWrap<Option<Vec<EndpointHeaders>>, Option<Vec<DefaultOnError>>>;
 
-// _operator_configured_caller_key_header_names reads proxy_server.general_settings on each call
+// A reload can move the same caller key between the custom header and an endpoint mapping.
 pub(super) fn current_caller_key_names(server: &ServerState) -> Vec<String> {
-    let policy = &server.shared.config_sync.policy;
-    let custom = policy.litellm_key_header_name();
-    let general = policy.general();
+    let general = server.shared.config_sync.policy.general();
+    let custom = general
+        .get("litellm_key_header_name")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
     let endpoints = general.get(PASS_THROUGH_FIELD).map(|listed| {
         // serde's error quotes the stored value, which may hold a credential, so only a fixed text is logged
         StoredEndpoints::deserialize(listed).map_or_else(

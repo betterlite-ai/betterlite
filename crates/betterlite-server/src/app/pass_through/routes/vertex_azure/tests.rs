@@ -13,6 +13,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::any;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_server_passthrough::passthrough_vertex_live::registration::LiveHttpPort as _;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -32,6 +33,7 @@ use super::mount;
 use super::vertex_deps::vertex_deps;
 use crate::app::pass_through::routes::deps::PassThroughState;
 use crate::auth_context::testing::master_caller;
+use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::passthrough::route_registration::{
     PassThroughEndpoint, initialize_pass_through_endpoints,
 };
@@ -103,12 +105,18 @@ async fn answered(app: &Router, request: Request) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-// a config reload: the live general settings take the new section and the running policy publishes it
+// load_yaml skips resource lists, so the reload installs the endpoints separately
 async fn reload_general(server: &ServerState, text: &str) {
+    let mut settings: ConfigMap = serde_json::from_str(text).unwrap();
+    let endpoints = settings.remove(PASS_THROUGH_FIELD);
     let sync = &server.shared.config_sync;
     let mut live = sync.live_config.lock().await;
-    live.general_settings
-        .load_yaml(serde_json::from_str(text).unwrap());
+    live.general_settings.load_yaml(settings);
+    if let Some(listed) = endpoints {
+        live.general_settings
+            .insert(PASS_THROUGH_FIELD, listed)
+            .unwrap();
+    }
     sync.policy.publish(&live);
 }
 
