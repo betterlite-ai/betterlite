@@ -274,13 +274,17 @@ fn a_provider_400_naming_a_rate_limit_classifies_on_the_answer(
 
 #[rstest]
 fn replays_the_provider_body_corpus(#[files("fuzz/corpus/provider_body/*")] path: PathBuf) {
-    let wrapped = provider_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
-    let param = wrapped.and_then(|body| body.param);
+    let wrapped = sent_body(include_bytes!("../../fuzz/corpus/provider_body/wrapped"));
+    let param = wrapped
+        .as_ref()
+        .and_then(provider_body)
+        .and_then(|body| body.param);
     assert_eq!(param.as_deref(), Some("temperature"));
-    assert!(provider_body(include_bytes!("../../fuzz/corpus/provider_body/not_json")).is_none());
+    let not_json = sent_body(include_bytes!("../../fuzz/corpus/provider_body/not_json"));
+    assert!(not_json.as_ref().and_then(provider_body).is_none());
     let bytes = fs::read(path).unwrap();
-    let _body = provider_body(&bytes);
-    let _sent = sent_body(&bytes);
+    let sent = sent_body(&bytes);
+    let _body = sent.as_ref().and_then(provider_body);
     let array: Json = serde_json::from_str(r#"[{"error":"kept whole"}]"#).unwrap();
     let kept = sent_body(include_bytes!("../../fuzz/corpus/provider_body/array"));
     assert_eq!(kept, Some(array));

@@ -103,6 +103,7 @@ pub fn into_call_error(
     let response = provider_response(error);
     // only an openai SDK error holds the answer's body and text; other families raise without them
     let sdk_response = response.filter(|_| is_openai_family(provider));
+    let sent = sdk_response.and_then(|answer| sent_body(&answer.body));
     let raw = RawException {
         model: model.to_owned(),
         custom_llm_provider: provider.to_owned(),
@@ -110,7 +111,7 @@ pub fn into_call_error(
         status_code: status,
         status_code_is_synthesized: status.is_none(),
         message: Some(message),
-        body: sdk_response.and_then(|answer| provider_body(&answer.body)),
+        body: sent.as_ref().and_then(provider_body),
         exception_type: String::new(),
     };
     // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
@@ -120,9 +121,7 @@ pub fn into_call_error(
     // exception_type's litellm_response_headers
     call_error.response_headers =
         response.map(|answer| Box::new(ResponseHeaders::from(&answer.headers)));
-    call_error.sent_body = sdk_response
-        .and_then(|answer| sent_body(&answer.body))
-        .map(Box::new);
+    call_error.sent_body = sent.map(Box::new);
     call_error
 }
 // openai's _make_status_error: the error object of a JSON mapping, the whole decoded body without one, and the answer's text when it is no JSON
@@ -139,10 +138,10 @@ pub fn sent_body(bytes: &[u8]) -> Option<Json> {
 }
 // the type, param and code openai.APIError reads off the body; the body's message stays out, so the class message stays the one dispatch builds
 #[must_use]
-pub fn provider_body(bytes: &[u8]) -> Option<RawExceptionBody> {
-    let encoded = serde_json::to_vec(&sent_body(bytes)?).ok()?;
-    let decoded = serde_json::from_slice::<RawExceptionBody>(&encoded);
-    decoded.ok().map(|body| RawExceptionBody {
+pub fn provider_body(sent: &Json) -> Option<RawExceptionBody> {
+    let encoded = serde_json::to_vec(sent).ok()?;
+    let body = serde_json::from_slice::<RawExceptionBody>(&encoded).ok()?;
+    Some(RawExceptionBody {
         message: None,
         error: None,
         ..body
