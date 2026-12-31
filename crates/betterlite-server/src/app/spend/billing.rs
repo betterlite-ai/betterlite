@@ -3,13 +3,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-use crate::spend::capture_rate::credentials::{
-    BillingCredentialError, BillingCredentials, SecretBillingCredentials,
-};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::capture_route::handler::{CaptureKey, CaptureRateHandle};
 use crate::spend::capture_route::server_handle;
 use crate::spend::runtime::SpendRuntimeSlot;
@@ -36,18 +34,8 @@ impl From<&Shared> for LiveBilling {
 }
 
 #[async_trait]
-impl BillingCredentials for LiveBilling {
+impl CaptureKey for LiveBilling {
     async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
-        let environment = self.secrets.environment.lock().await.clone();
-        SecretBillingCredentials {
-            lookup: &self.secrets.lookup,
-            environment: &environment,
-        }
-        .admin_key()
-        .await
-    }
-
-    async fn resolve(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         let Some(runtime) = self.runtime.get() else {
             return Err(BillingCredentialError::Unavailable);
         };
@@ -57,19 +45,9 @@ impl BillingCredentials for LiveBilling {
                 .acquire()
                 .await
                 .map_err(BillingCredentialError::Closed)?;
-            BillingCredentials::admin_key(self).await
+            self.secrets.admin_key().await
         });
         timeout(BILLING_LOOKUP_TIMEOUT, lookup).await?
-    }
-}
-
-#[async_trait]
-impl CaptureKey for LiveBilling {
-    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
-        Ok(self
-            .resolve()
-            .await?
-            .filter(|key| !key.expose_secret().is_empty()))
     }
 }
 

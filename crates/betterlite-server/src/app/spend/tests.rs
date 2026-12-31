@@ -70,7 +70,8 @@ use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::shared_ports::tests::support::capture_logs;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
-use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials as _};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
+use crate::spend::capture_route::handler::CaptureKey as _;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{registered_spend, with_runtime};
@@ -452,7 +453,10 @@ async fn reports_start_without_installed_runtime_keeps_registry_empty() {
     start(&state).await;
     assert!(state.shared.spend_producer.get().is_none());
     let credentials = LiveBilling::from(state.shared.as_ref());
-    credentials.resolve().await.unwrap_err();
+    assert!(matches!(
+        credentials.admin_key().await,
+        Err(BillingCredentialError::Unavailable)
+    ));
     let registry = state.shared.callbacks.read().unwrap();
     assert!(
         !registry

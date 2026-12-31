@@ -35,7 +35,7 @@ pub struct CaptureRateHandle {
     pub credentials: Arc<dyn CaptureKey>,
 }
 
-// The synchronous billing port needs the key after the blocking lookup has finished.
+// The job uses one credential even if the manager rotates the key during the report.
 #[async_trait]
 pub trait CaptureKey: Send + Sync {
     async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError>;
