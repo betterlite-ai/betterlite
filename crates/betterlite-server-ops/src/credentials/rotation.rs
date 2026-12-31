@@ -88,14 +88,17 @@ where
         if rows.is_empty() {
             return Ok(());
         }
-        // a secret reference opens a token file or waits on an OIDC provider, so the blocking pool decrypts and the server's tracker keeps it through shutdown
-        let decrypt = self.tasks.spawn_blocking({
-            let cipher = Arc::clone(self.cipher);
-            let secrets = Arc::clone(self.secrets);
-            let warnings = Arc::clone(self.warnings);
-            let environment = self.runtime.snapshot().values;
-            move || decrypt_model_rows(&rows, &cipher, &secrets, &environment, &warnings)
-        });
+        // a secret reference reads a token file or waits on an OIDC provider, so the server's tracker keeps the decryption through shutdown
+        let decrypt =
+            self.tasks.spawn({
+                let cipher = Arc::clone(self.cipher);
+                let secrets = Arc::clone(self.secrets);
+                let warnings = Arc::clone(self.warnings);
+                let environment = self.runtime.snapshot().values;
+                async move {
+                    decrypt_model_rows(&rows, &cipher, &secrets, &environment, &warnings).await
+                }
+            });
         let deployments = decrypt.await??;
         let prepared = deployments
             .iter()

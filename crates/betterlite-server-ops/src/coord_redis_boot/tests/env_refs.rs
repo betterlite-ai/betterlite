@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -259,18 +260,20 @@ struct BlockingOidc {
 }
 
 impl OidcHttp for BlockingOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
-        if release.recv_timeout(BLOCKING_TIMEOUT).is_err() {
-            self.blocked_the_worker.store(true, Ordering::SeqCst);
-            return Err(OidcHttpError::Request {
-                message: "the OIDC read blocked the async worker".to_owned(),
-            });
-        }
-        drop(release);
-        Ok(OidcResponse {
-            status: 200,
-            body: b"offloaded-token".to_vec(),
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(async move {
+            let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
+            if release.recv_timeout(BLOCKING_TIMEOUT).is_err() {
+                self.blocked_the_worker.store(true, Ordering::SeqCst);
+                return Err(OidcHttpError::Request {
+                    message: "the OIDC read blocked the async worker".to_owned(),
+                });
+            }
+            drop(release);
+            Ok(OidcResponse {
+                status: 200,
+                body: b"offloaded-token".to_vec(),
+            })
         })
     }
 }

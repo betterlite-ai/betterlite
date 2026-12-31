@@ -87,13 +87,15 @@ pub async fn initialize_from_block(
 ) {
     // a null block is an absent one, so it skips without the failure line
     let present = block.filter(|value| !matches!(value, ConfigValue::Null));
-    let read = present.map(|value| filter_config(value, sources));
-    let settings = match read.transpose() {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            tracing::error!("Semantic filter init failed: {error}");
-            return;
-        }
+    let settings = match present {
+        None => None,
+        Some(value) => match filter_config(value, sources).await {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                tracing::error!("Semantic filter init failed: {error}");
+                return;
+            }
+        },
     };
     start_semantic_filter(settings.as_ref(), router, slot).await;
 }
@@ -164,7 +166,7 @@ const SIMILARITY_THRESHOLD: FieldRule<f64> = FieldRule {
     },
 };
 
-pub(super) fn filter_config(
+pub(super) async fn filter_config(
     block: &ConfigValue,
     sources: &BlockSources,
 ) -> Result<SemanticToolFilterConfig, FilterBlockError> {
@@ -172,15 +174,15 @@ pub(super) fn filter_config(
         return Err(FilterBlockError::NotMapping);
     };
     Ok(SemanticToolFilterConfig {
-        enabled: field(fields, sources, &ENABLED)?,
-        embedding_model: field(fields, sources, &EMBEDDING_MODEL)?,
-        top_k: field(fields, sources, &TOP_K)?,
-        similarity_threshold: field(fields, sources, &SIMILARITY_THRESHOLD)?,
+        enabled: field(fields, sources, &ENABLED).await?,
+        embedding_model: field(fields, sources, &EMBEDDING_MODEL).await?,
+        top_k: field(fields, sources, &TOP_K).await?,
+        similarity_threshold: field(fields, sources, &SIMILARITY_THRESHOLD).await?,
     })
 }
 
 // an absent or null key, or a reference to an unset variable, keeps the hook's own default
-fn field<T>(
+async fn field<T>(
     fields: &ConfigObject,
     sources: &BlockSources,
     rule: &FieldRule<T>,
@@ -188,7 +190,7 @@ fn field<T>(
     let value = match fields.get(rule.name) {
         None | Some(ConfigValue::Null) => return Ok(None),
         Some(ConfigValue::Text(reference)) if reference.starts_with(ENVIRON_PREFIX) => {
-            let Some(resolved) = environment_value(reference, sources, rule)? else {
+            let Some(resolved) = environment_value(reference, sources, rule).await? else {
                 return Ok(None);
             };
             resolved
@@ -204,7 +206,7 @@ fn field<T>(
 }
 
 // get_secret answers true and false as a bool, and any other text goes through the field's own parser
-fn environment_value<T>(
+async fn environment_value<T>(
     reference: &str,
     sources: &BlockSources,
     rule: &FieldRule<T>,
@@ -212,6 +214,7 @@ fn environment_value<T>(
     let secret = sources
         .secrets
         .get_secret(&sources.environment, reference, None)
+        .await
         .map_err(|source| FilterBlockError::Lookup {
             field: rule.name,
             source,
