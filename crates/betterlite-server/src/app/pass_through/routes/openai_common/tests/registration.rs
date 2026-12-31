@@ -1,23 +1,28 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_server_passthrough::passthrough_common_routes::ports::{
-    ProviderTargetUrl as _, QueryRouteParams, QueryRoutePort as _, RequestStreaming as _,
-    TargetUrlError,
+    ProviderTargetUrl as _, QueryRouteParams, QueryRoutePort, RequestStreaming as _, TargetUrlError,
 };
 use betterlite_server_passthrough::passthrough_nvidia_relay::{
     ModelListPort as _, NvidiaRelayCall, NvidiaRelayPort as _, RequestBodyPort as _,
 };
-use betterlite_server_passthrough::passthrough_openai_routes::ports::{RouteCall, RouteParams};
+use betterlite_server_passthrough::passthrough_openai_routes::ports::{
+    PassThroughRoutePort, RouteCall, RouteParams,
+};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
@@ -203,12 +208,25 @@ fn caller_headers_default_without_settings() {
     assert!(settings.endpoint_headers.is_empty());
 }
 
+// a pass-through state over the router the startup installs from the config
+fn routed(yaml: &str) -> PassThroughState {
+    let state = state_for(&loaded(yaml));
+    let construction = RouterConstruction::default();
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, construction)
+            .unwrap()
+    );
+    PassThroughState::new(&state).unwrap()
+}
+
 #[tokio::test]
 async fn nvidia_model_list_reads_each_deployment() {
-    let config = loaded(
+    let ps = routed(
         "model_list:\n  - model_name: nim-ocr\n    litellm_params:\n      model: nvidia_nim/nvidia/ocr\n      api_base: https://nim.example\n  - model_name: nim-tagged\n    litellm_params:\n      model: nvidia/detect\n      custom_llm_provider: nvidia_nim\n      api_base: https://nim.example\n",
     );
-    let ps = PassThroughState::new(&state_for(&config)).unwrap();
     let models = nvidia_deps(&ps).router.unwrap().model_list();
     let ocr = models
         .iter()
@@ -288,6 +306,58 @@ async fn nvidia_relay_without_a_router_hop_is_an_internal_error() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[rstest]
+#[case::buffered(
+    "application/json",
+    r#"{"id":"nim-relayed"}"#,
+    r#"{"input": []}"#,
+    false
+)]
+#[case::streamed(
+    "text/event-stream",
+    "data: {\"id\":\"one\"}\n\ndata: [DONE]\n\n",
+    r#"{"input": [], "stream": true}"#,
+    true
+)]
+#[tokio::test]
+async fn nvidia_relay_answers_through_the_router_hop(
+    #[case] media_type: &str,
+    #[case] answer: &str,
+    #[case] body: &str,
+    #[case] streaming: bool,
+) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", media_type)], answer),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let ps = routed(&format!(
+        "model_list:\n  - model_name: nim-ocr\n    litellm_params:\n      model: hosted_vllm/ocr\n      api_base: http://{}/v1\n      api_key: deployment-key\n",
+        upstream.address
+    ));
+    let request = HttpRequest::builder()
+        .method(Method::POST)
+        .uri("/nvidia_nim/nim-ocr/infer")
+        .header("content-type", "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let call = NvidiaRelayCall {
+        model_group: "nim-ocr".to_owned(),
+        endpoint: "infer".to_owned(),
+        request,
+        body: serde_json::from_str(body).unwrap(),
+        streaming,
+        ping_interval_seconds: None,
+        key: user_key(),
+    };
+    let response = nvidia_deps(&ps).relay.relay(call).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let relayed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&relayed[..], answer.as_bytes());
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/infer"), "{}", sent.line);
+}
+
 #[derive(Default)]
 struct RecordingRoutes {
     failure: Option<ProxyException>,
@@ -337,7 +407,7 @@ async fn factory_routes_pass_the_route_arguments_through() {
         response: Response::new(Body::empty()),
         key: &key,
     };
-    let response = factory.call_route(gemini_params(), call).await;
+    let response = QueryRoutePort::call_route(&factory, gemini_params(), call).await;
     assert_eq!(response.status(), StatusCode::OK);
     let calls = recorded.calls.lock().unwrap();
     let params = &calls[0];
@@ -350,8 +420,11 @@ async fn factory_routes_pass_the_route_arguments_through() {
     );
 }
 
+#[rstest]
+#[case::query_route(true)]
+#[case::plain_route(false)]
 #[tokio::test]
-async fn factory_routes_answer_a_raised_exception() {
+async fn factory_routes_answer_a_raised_exception(#[case] with_query: bool) {
     let recorded = Arc::new(RecordingRoutes {
         failure: Some(ProxyException::new(ProxyExceptionInit {
             message: "upstream refused".to_owned(),
@@ -372,7 +445,11 @@ async fn factory_routes_answer_a_raised_exception() {
         response: Response::new(Body::empty()),
         key: &key,
     };
-    let response = factory.call_route(gemini_params(), call).await;
+    let response = if with_query {
+        QueryRoutePort::call_route(&factory, gemini_params(), call).await
+    } else {
+        PassThroughRoutePort::call_route(&factory, gemini_params().route, call).await
+    };
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -386,15 +463,21 @@ fn route_helpers_join_the_provider_target() {
     assert!(matches!(refused, TargetUrlError::InvalidBase { base } if base == BAD_BASE));
 }
 
+#[rstest]
+#[case::streamed(r#"{"stream": true}"#, true)]
+#[case::buffered(r#"{"stream": false}"#, false)]
 #[tokio::test]
-async fn route_helpers_read_the_stream_flag_of_a_post() {
+async fn route_helpers_read_the_stream_flag_of_a_post(#[case] body: &str, #[case] stream: bool) {
     let mut request = HttpRequest::builder()
         .method(Method::POST)
         .uri("/anthropic/v1/messages")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"stream": true}"#))
+        .body(Body::from(body.to_owned()))
         .unwrap();
-    assert!(RouteHelpers.is_streaming(&mut request).await.unwrap());
+    assert_eq!(
+        RouteHelpers.is_streaming(&mut request).await.unwrap(),
+        stream
+    );
 }
 
 // open_sse_before_first_byte replays a StreamingResponse and frames any other late answer whole
