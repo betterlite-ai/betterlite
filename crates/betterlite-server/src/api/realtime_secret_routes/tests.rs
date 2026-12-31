@@ -263,8 +263,33 @@ async fn secret_authorized_models() {
     unrouted.authorize_model("speech-realtime").await.unwrap();
 }
 
-async fn selected(server: &Arc<ServerState>, model: &str) -> Chosen {
-    let calls = router_calls(server).unwrap();
+#[rstest]
+#[case::realtime(
+    MODELS,
+    "gpt-realtime",
+    "openai/gpt-realtime",
+    Some("http://127.0.0.1:9"),
+    Some("right-version")
+)]
+#[case::transcription(
+    MODELS,
+    "speech-realtime",
+    "openai/gpt-4o-transcribe",
+    Some("http://127.0.0.1:9"),
+    Some("right-version")
+)]
+#[case::default_base(NO_BASE_MODELS, "empty-base", "openai/gpt-realtime", None, None)]
+#[tokio::test]
+async fn routing_picks_the_configured_deployment(
+    #[case] source: &str,
+    #[case] model: &str,
+    #[case] expected_model: &str,
+    #[case] base: Option<&str>,
+    #[case] version: Option<&str>,
+) {
+    let server = state_for(&config(source));
+    assert!(install_router(&server, false));
+    let calls = router_calls(&server).unwrap();
     let row = calls
         .completion
         .parts
@@ -279,25 +304,17 @@ async fn selected(server: &Arc<ServerState>, model: &str) -> Chosen {
         ))
         .await
         .unwrap();
-    Chosen::try_from(&row.litellm_params).unwrap()
+    let chosen = Chosen::try_from(&row.litellm_params).unwrap();
+    assert_eq!(chosen.litellm_model, expected_model);
+    assert_eq!(chosen.api_base.as_deref(), base);
+    assert_eq!(chosen.api_version.as_deref(), version);
 }
 
 #[tokio::test]
-async fn routing_picks_the_configured_deployment() {
+async fn router_rejects_unknown_client_secret_model() {
     let server = state_for(&models());
     assert!(install_router(&server, false));
-    let chosen = selected(&server, "gpt-realtime").await;
-    assert_eq!(chosen.litellm_model, "openai/gpt-realtime");
-    assert_eq!(chosen.api_base.as_deref(), Some("http://127.0.0.1:9"));
-    assert_eq!(chosen.api_version.as_deref(), Some("right-version"));
-    let transcription = selected(&server, "speech-realtime").await;
-    assert_eq!(transcription.litellm_model, "openai/gpt-4o-transcribe");
-    let plain_state = state_for(&config(NO_BASE_MODELS));
-    assert!(install_router(&plain_state, false));
-    let plain = selected(&plain_state, "empty-base").await;
-    assert!(plain.api_base.is_none());
-    let missing = request_secret(&server, "no-such-model").await;
-    let (status, body) = read_json(missing).await;
+    let (status, body) = request_secret(&server, "no-such-model").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
         text(at(&body, &["error", "message"]))
@@ -306,17 +323,18 @@ async fn routing_picks_the_configured_deployment() {
     );
 }
 
-async fn request_secret(server: &Arc<ServerState>, model: &str) -> Response {
+async fn request_secret(server: &Arc<ServerState>, model: &str) -> (StatusCode, Json) {
     let request = Request::post(super::CLIENT_SECRETS_PATH)
         .header("content-type", "application/json")
         .extension(Arc::clone(server))
         .extension(caller(r#"{"user_id":"caller"}"#))
         .body(Body::from(format!(r#"{{"model":"{model}"}}"#)))
         .unwrap();
-    super::mount_with_hooks(server, Arc::new(PassThroughHooks))
+    let response = super::mount_with_hooks(server, Arc::new(PassThroughHooks))
         .oneshot(request)
         .await
-        .unwrap()
+        .unwrap();
+    read_json(response).await
 }
 
 const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
@@ -325,7 +343,7 @@ const SECRET_REPLY: &str = r#"{"value":"temporary","expires_at":1234}"#;
 async fn router_retries_client_secret() {
     let upstream = retry_upstream("application/json", SECRET_REPLY);
     let server = configured(upstream.address);
-    let (status, body) = read_json(request_secret(&server, "voice").await).await;
+    let (status, body) = request_secret(&server, "voice").await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
@@ -354,7 +372,7 @@ async fn router_client_secret_uses_live_credentials() {
     .unwrap();
     let server = configured("127.0.0.1:1".parse().unwrap());
     add_live(&server, upstream.address, "openai/gpt-realtime");
-    let (status, body) = read_json(request_secret(&server, "fresh").await).await;
+    let (status, body) = request_secret(&server, "fresh").await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
