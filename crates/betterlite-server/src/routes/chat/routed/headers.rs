@@ -52,8 +52,10 @@ pub(crate) fn routed_headers(
         headers.insert(MODEL_NAME, name);
     }
     // a regional deployment resolves its base from the environment at call time, so B10230's empty header stays (docs/deviations/B10230.yaml)
-    if !headers.contains_key(API_BASE) && model.is_some_and(is_regional_model) {
-        headers.insert(API_BASE, HeaderValue::from_static(""));
+    if model.is_some_and(is_regional_model) {
+        headers
+            .entry(API_BASE)
+            .or_insert(HeaderValue::from_static(""));
     }
     Ok((headers, group))
 }

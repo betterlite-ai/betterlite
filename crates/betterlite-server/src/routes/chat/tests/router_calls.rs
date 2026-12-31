@@ -10,11 +10,14 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::decisions::Json;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_server_management::python_hooks::PythonHooks;
+use chrono::Utc;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -224,6 +227,32 @@ async fn router_stream_reaches_the_client_as_sse() {
         "{}",
         answered.body
     );
+    let _sent = upstream.finish().unwrap();
+}
+
+// a routed answer counts its tokens on the deployment the router named, under the minute it answered in
+#[tokio::test]
+async fn router_answer_counts_the_deployments_tokens() {
+    let counted = r#"{"id":"c1","object":"chat.completion","created":7,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], counted), Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:\n  - {{model_name: primary, model_info: {{id: primary-id}}, litellm_params: {{model: openai/primary-model, api_base: 'http://{}/v1', api_key: sk-test, timeout: 5, tpm: 1000}}}}\n",
+        upstream.address
+    );
+    let (app, state) = booted(&config(&source)).await;
+    let before = Utc::now().format("%H-%M").to_string();
+    let answered = ask(app, CHAT).await;
+    let after = Utc::now().format("%H-%M").to_string();
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let model = header(&answered.headers, "x-litellm-model-name").unwrap_or_default();
+    let tokens: Vec<_> = [before, after]
+        .iter()
+        .filter_map(|minute| {
+            let key = format!("global_router:primary-id:{model}:tpm:{minute}");
+            state.shared.cache.get_cache(&key, true)
+        })
+        .collect();
+    assert_eq!(tokens.first(), Some(&Json::Number(Number::from(7_i64))));
     let _sent = upstream.finish().unwrap();
 }
 
