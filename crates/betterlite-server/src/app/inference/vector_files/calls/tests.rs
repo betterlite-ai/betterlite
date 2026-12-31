@@ -51,17 +51,14 @@ fn direct_server(address: SocketAddr) -> Arc<ServerState> {
 #[case::delete(FileRoute::Delete)]
 #[tokio::test]
 async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
-    let response = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        r#"{"id":"f"}"#,
-    );
-    let mock = serve(response, Duration::ZERO).unwrap();
+    let headers = [("content-type", "application/json")];
+    let mock = serve(reply("200 OK", &headers, r#"{"id":"f"}"#), Duration::ZERO).unwrap();
     let state = direct_server(mock.address);
     let calls = VectorFileCalls::new(&state);
     let handle = logging(0.0_f64);
     let args: RequestMap = serde_json::from_str(
         r#"{"vector_store_id":"vs_a","file_id":"f","attributes":{},"future_key":{"n":0},
+            "options":[{"Authorization":"Bearer nested-private","trace":"keep"}],
             "gigachat_access_token":"gigachat-private","private_key":{"value":"secret-material"}}"#,
     )
     .unwrap();
@@ -72,8 +69,11 @@ async fn unknown_fields_reach_sdk_kwargs(#[case] route: FileRoute) {
     mock.finish().unwrap();
     let log = handle.state.lock().unwrap();
     assert_eq!(log.litellm_params.get("future_key"), args.get("future_key"));
+    let options = serde_json::from_str::<Json>(r#"[{"trace":"keep"}]"#).unwrap();
+    assert_eq!(log.litellm_params.get("options"), Some(&options));
     assert!(!log.litellm_params.contains_key("gigachat_access_token"));
     let logged = serde_json::to_string(&(&log.litellm_params, &log.model_call_details)).unwrap();
+    assert!(!logged.contains("nested-private"));
     assert!(!logged.contains("gigachat-private"));
     assert!(!logged.contains("secret-material"));
     assert_eq!(

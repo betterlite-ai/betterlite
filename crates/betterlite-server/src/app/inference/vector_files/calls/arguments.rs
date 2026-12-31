@@ -11,8 +11,8 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::fields::field;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use secrecy::SecretString;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 use serde_path_to_error::Segment;
 
 use super::catalog::ModelHint;
@@ -143,18 +143,20 @@ impl Collection {
             extra_body,
             timeout: args.timeout,
             custom_llm_provider: args.custom_llm_provider.as_deref(),
-            kwargs,
+            kwargs: &kwargs.0,
         }
     }
 }
 
-fn kwargs<'de, Input>(input: Input) -> Result<RequestMap, Input::Error>
-where
-    Input: Deserializer<'de>,
-{
-    let mut fields = RequestMap::deserialize(input)?;
-    fields.retain(|name, value| public_argument(name, value));
-    Ok(fields)
+#[derive(Deserialize)]
+#[serde(from = "RequestMap")]
+pub(super) struct PublicKwargs(pub(super) RequestMap);
+
+impl From<RequestMap> for PublicKwargs {
+    fn from(mut fields: RequestMap) -> Self {
+        fields.retain(|name, value| public_argument(name, value));
+        Self(fields)
+    }
 }
 
 #[derive(Deserialize)]
@@ -164,8 +166,8 @@ pub(super) struct Create {
     pub(super) chunking_strategy: Option<RequestMap>,
     extra_query: Option<RequestMap>,
     extra_body: Option<RequestMap>,
-    #[serde(flatten, deserialize_with = "kwargs")]
-    kwargs: RequestMap,
+    #[serde(flatten)]
+    kwargs: PublicKwargs,
 }
 
 #[derive(Deserialize)]
@@ -176,16 +178,16 @@ pub(super) struct List {
     pub(super) limit: Option<i64>,
     pub(super) order: Option<String>,
     extra_query: Option<RequestMap>,
-    #[serde(flatten, deserialize_with = "kwargs")]
-    kwargs: RequestMap,
+    #[serde(flatten)]
+    kwargs: PublicKwargs,
 }
 
 // Retrieve, content and delete bind exactly the same keywords.
 #[derive(Deserialize)]
 pub(super) struct Item {
     pub(super) file_id: String,
-    #[serde(flatten, deserialize_with = "kwargs")]
-    pub(super) kwargs: RequestMap,
+    #[serde(flatten)]
+    pub(super) kwargs: PublicKwargs,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +195,6 @@ pub(super) struct Update {
     pub(super) file_id: String,
     pub(super) attributes: Attributes,
     pub(super) extra_body: Option<RequestMap>,
-    #[serde(flatten, deserialize_with = "kwargs")]
-    pub(super) kwargs: RequestMap,
+    #[serde(flatten)]
+    pub(super) kwargs: PublicKwargs,
 }

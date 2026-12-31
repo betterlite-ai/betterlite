@@ -255,7 +255,7 @@ impl Invocation<'_> {
             extra_headers: self.args.extra_headers.as_ref(),
             timeout: self.args.timeout,
             custom_llm_provider: self.args.custom_llm_provider.as_deref(),
-            kwargs: &input.kwargs,
+            kwargs: &input.kwargs.0,
         };
         let mut session = ReadSession {
             call: &call,

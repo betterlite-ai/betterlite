@@ -37,7 +37,7 @@ impl Change {
             extra_headers: call.args.extra_headers.as_ref(),
             timeout: call.args.timeout,
             custom_llm_provider: call.args.custom_llm_provider.as_deref(),
-            kwargs,
+            kwargs: &kwargs.0,
         };
         let result = match self {
             Self::Update(update) => {
