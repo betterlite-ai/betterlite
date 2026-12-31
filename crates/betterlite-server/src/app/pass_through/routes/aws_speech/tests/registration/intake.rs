@@ -1,15 +1,18 @@
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::Path;
 use axum::http::{Request, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::post;
+use betterlite_config::loader::EnvironmentLookup as _;
+use futures_util::future::join;
 use futures_util::stream::{once, pending};
 use rstest::rstest;
-use tokio::sync::Semaphore;
+use tokio::sync::{Barrier, Semaphore};
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
@@ -152,7 +155,6 @@ async fn the_intake_deadline_ends_before_bounded_region_lookups() {
     // An exhausted pool makes every read wait for its own slot deadline.
     let regions = Arc::new(LiveRegions {
         secrets: state.shared.live_secrets.clone(),
-        resolved: RwLock::default(),
         tasks: state.shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(0)),
     });
@@ -176,4 +178,42 @@ async fn the_intake_deadline_ends_before_bounded_region_lookups() {
     let response = answered.unwrap().unwrap();
     assert!(started.elapsed() >= Duration::from_secs(115));
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn overlapping_requests_keep_their_own_region_across_reload() {
+    let state = state_for(&loaded(MASTER));
+    live(&state, &[("AWS_REGION_NAME", "us-east-1")]).await;
+    let regions = Arc::new(LiveRegions {
+        secrets: state.shared.live_secrets.clone(),
+        tasks: state.shared.http.tracker.clone(),
+        slots: Arc::new(Semaphore::new(1)),
+    });
+    let reader = Arc::clone(&regions);
+    let barrier = Arc::new(Barrier::new(2));
+    let waiting = Arc::clone(&barrier);
+    let handler = move |Path(operation): Path<String>| async move {
+        if operation == "DetectPHI" {
+            // Pause after resolution until a second request has read the reloaded region.
+            waiting.wait().await;
+            waiting.wait().await;
+        }
+        reader.lookup("AWS_REGION_NAME").unwrap()
+    };
+    let app = Router::new()
+        .route(COMPREHEND_OPERATION_ROUTE, post(handler))
+        .route_layer(from_fn_with_state(regions, with_live_regions));
+    let first = call(app.clone(), "POST", OPERATION_PATH, None, "{}");
+    let second = async {
+        barrier.wait().await;
+        live(&state, &[("AWS_REGION_NAME", "eu-west-1")]).await;
+        let reply = call(app, "POST", "/comprehendmedical/InferRxNorm", None, "{}").await;
+        barrier.wait().await;
+        reply
+    };
+    let (before, after) = timeout(Duration::from_secs(10), join(first, second))
+        .await
+        .unwrap();
+    assert_eq!(before.body.as_slice(), b"us-east-1");
+    assert_eq!(after.body.as_slice(), b"eu-west-1");
 }

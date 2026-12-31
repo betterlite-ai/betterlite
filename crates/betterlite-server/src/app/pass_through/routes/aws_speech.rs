@@ -3,7 +3,7 @@ pub mod adapters;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -19,6 +19,7 @@ use betterlite_bedrock::signing::executor::{AWS_SIGNING_MAX_THREADS, AwsSigningE
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::context::FutureExt as _;
 use tokio::sync::Semaphore;
 
 use self::adapters::{Answered, AnsweredProcessor, LiveRegions, RouterCatalog};
@@ -55,7 +56,6 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
         .bedrock_agent_runtime_disabled;
     let regions = Arc::new(LiveRegions {
         secrets: shared.live_secrets.clone(),
-        resolved: RwLock::default(),
         tasks: shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(AWS_SIGNING_MAX_THREADS)),
     });
@@ -102,8 +102,8 @@ async fn with_live_regions(
     if let Some(IntakeDone(done)) = request.extensions_mut().remove::<IntakeDone>() {
         done.notify_one();
     }
-    regions.refresh(path.as_str() == BEDROCK_ROUTE).await;
-    next.run(request).await
+    let context = regions.snapshot(path.as_str() == BEDROCK_ROUTE).await;
+    next.run(request).with_context(context).await
 }
 
 // Keep the same Allow header when mounted without the proxy's admission layer.

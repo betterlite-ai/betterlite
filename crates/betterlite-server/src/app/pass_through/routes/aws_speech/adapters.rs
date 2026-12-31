@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,8 +11,9 @@ use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::passthrough_processor::{PassthroughCall, PassthroughProcessor};
+use opentelemetry::Context;
 use secrecy::ExposeSecret as _;
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
@@ -100,24 +101,26 @@ const REGION_NAMES: [&str; 3] = ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_R
 // a secret manager read runs on the blocking pool, and a stuck one must not hold the request
 const REGION_WAIT: Duration = Duration::from_secs(10);
 
-// get_secret_str over the live lookup and environment, read before each request so a reload is seen at once
+// The router shares its EnvironmentLookup, but each handler future owns its resolved values.
+struct RegionSnapshot(BTreeMap<String, String>);
+
 pub struct LiveRegions {
     pub secrets: LiveSecrets,
-    pub resolved: RwLock<BTreeMap<String, String>>,
     pub tasks: TaskTracker,
     pub slots: Arc<Semaphore>,
 }
 
 impl LiveRegions {
-    pub async fn refresh(&self, bedrock: bool) {
+    pub async fn snapshot(&self, bedrock: bool) -> Context {
         let names: &[&str] = if bedrock {
             &["AWS_REGION_NAME"]
         } else {
             &REGION_NAMES
         };
+        let environment = OnceCell::new();
         let mut resolved = BTreeMap::new();
         for &name in names {
-            match timeout(REGION_WAIT, self.read(name)).await {
+            match timeout(REGION_WAIT, self.read(name, &environment)).await {
                 Ok(Some(value)) => {
                     resolved.insert(name.to_owned(), value);
                 }
@@ -127,26 +130,27 @@ impl LiveRegions {
                 }
             }
         }
-        let mut current = self
-            .resolved
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        for &name in names {
-            current.remove(name);
-        }
-        current.extend(resolved);
+        Context::current_with_value(RegionSnapshot(resolved))
     }
 
-    async fn read(&self, name: &'static str) -> Option<String> {
+    async fn read(
+        &self,
+        name: &'static str,
+        environment: &OnceCell<Arc<BTreeMap<String, String>>>,
+    ) -> Option<String> {
         let Ok(slot) = Arc::clone(&self.slots).acquire_owned().await else {
             tracing::warn!(secret = name, "the region lookup pool is closed");
             return None;
         };
-        let environment = self.secrets.environment.lock().await.clone();
+        // Copy the live environment once, only after admission to the bounded pool.
+        let captured = environment
+            .get_or_init(|| async { Arc::new(self.secrets.environment.lock().await.clone()) })
+            .await;
+        let variables = Arc::clone(captured);
         let lookup = Arc::clone(&self.secrets.lookup);
         // A timed-out blocking read still owns its slot until the manager returns.
         let job = self.tasks.spawn_blocking(move || {
-            let result = lookup.get_secret_str(&environment, name, None);
+            let result = lookup.get_secret_str(&variables, name, None);
             drop(slot);
             result
         });
@@ -165,10 +169,6 @@ impl LiveRegions {
 
 impl EnvironmentLookup for LiveRegions {
     fn lookup(&self, name: &str) -> Option<String> {
-        self.resolved
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
+        Context::map_current(|context| context.get::<RegionSnapshot>()?.0.lookup(name))
     }
 }
