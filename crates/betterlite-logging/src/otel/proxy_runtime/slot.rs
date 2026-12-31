@@ -7,6 +7,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
+use opentelemetry::trace::TraceContextExt as _;
 use tokio::task_local;
 
 use crate::otel::config::destination::OtelDestination;
@@ -76,7 +78,15 @@ where
     F: Future,
 {
     match slot {
-        Some(active) => ACTIVE_REQUEST_SLOT.scope(active, future).await,
+        Some(active) => {
+            let context = active.live_root().clone();
+            let scoped = ACTIVE_REQUEST_SLOT.scope(active, future);
+            if context.has_active_span() {
+                scoped.with_context(context).await
+            } else {
+                scoped.await
+            }
+        }
         None => future.await,
     }
 }
@@ -87,7 +97,11 @@ where
     F: FnOnce() -> T,
 {
     match slot {
-        Some(active) => ACTIVE_REQUEST_SLOT.sync_scope(active, body),
+        Some(active) => {
+            let context = active.live_root().clone();
+            let _guard = context.has_active_span().then(|| context.attach());
+            ACTIVE_REQUEST_SLOT.sync_scope(active, body)
+        }
         None => body(),
     }
 }

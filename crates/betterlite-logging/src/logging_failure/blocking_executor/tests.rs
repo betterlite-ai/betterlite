@@ -6,6 +6,10 @@ use std::thread::{ThreadId, current};
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use opentelemetry::baggage::BaggageExt as _;
+use opentelemetry::trace::{TraceContextExt as _, Tracer as _, TracerProvider as _};
+use opentelemetry::{Context, KeyValue};
+use opentelemetry_sdk::trace::SdkTracerProvider;
 use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 
@@ -18,6 +22,8 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::handlers::SyncFailureJob;
 use crate::logging_failure::request_redaction::RequestRedaction;
 use crate::logging_failure::{SyncAdmission, SyncFailureExecutor as _};
+use crate::otel::plumbing::context::context_slots::AnchoredSpan;
+use crate::otel::proxy_runtime::slot::{anchor_request_root, request_slot_scope};
 
 const PAYLOAD: &str = r#"{
     "id": "chatcmpl-1",
@@ -78,6 +84,11 @@ impl CallbackLogger for BlockingRecorder {
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
+        let context = Context::current();
+        assert_eq!(
+            context.baggage().get("litellm.team.id").unwrap().as_str(),
+            "ops"
+        );
         *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(current().id());
         self.payloads
             .lock()
@@ -99,6 +110,7 @@ impl CallbackLogger for BlockingRecorder {
 
 fn job(logger: Arc<dyn CallbackLogger>) -> SyncFailureJob {
     SyncFailureJob {
+        request_slot: None,
         litellm_params: IndexMap::new(),
         call_type: "completion".to_owned(),
         stream: false,
@@ -124,7 +136,17 @@ async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
         tasks: TaskTracker::new(),
     };
     let logger: Arc<dyn CallbackLogger> = Arc::<BlockingRecorder>::clone(&recorder);
-    let admission = executor.enqueue_sync_failure(job(logger));
+    let provider = SdkTracerProvider::builder().build();
+    let live = Context::current_with_span(provider.tracer("test").start("request"))
+        .with_baggage([KeyValue::new("litellm.team.id", "ops")]);
+    let root = AnchoredSpan {
+        context: live.span().span_context().clone(),
+        http_route: None,
+    };
+    let (slot, ()) = request_slot_scope(async { anchor_request_root(root, live) }).await;
+    let mut queued = job(logger);
+    queued.request_slot = Some(slot);
+    let admission = executor.enqueue_sync_failure(queued);
     assert_eq!(admission, SyncAdmission::Accepted);
     completion.await.expect("the queued job runs the logger");
     assert_eq!(

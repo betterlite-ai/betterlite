@@ -11,8 +11,9 @@ use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::otel::plumbing::context::context_slots::AnchoredSpan;
 use betterlite_logging::otel::proxy_runtime::slot::{
-    anchor_request_root, enter_request_slot_sync, request_slot_scope,
+    anchor_request_root, enter_request_slot, enter_request_slot_sync, request_slot_scope,
 };
+use opentelemetry::context::FutureExt as _;
 use opentelemetry::{
     Context, KeyValue,
     baggage::BaggageExt as _,
@@ -88,6 +89,26 @@ async fn queued_callback_identity() {
             .any(|entry| entry.key.as_str() == "litellm.api_key.hash"
                 && entry.value.to_string() == "litellm_proxy_master_key")
     );
+}
+
+#[tokio::test]
+async fn empty_slot_keeps_the_callers_context() {
+    let outer = Context::current_with_value(42_u32);
+    let (slot, ()) = request_slot_scope(async {
+        assert_eq!(Context::current().get::<u32>(), Some(&42_u32));
+    })
+    .with_context(outer.clone())
+    .await;
+    enter_request_slot(Some(Arc::clone(&slot)), async {
+        tokio::task::yield_now().await;
+        assert_eq!(Context::current().get::<u32>(), Some(&42_u32));
+        enter_request_slot_sync(Some(slot), || {
+            assert_eq!(Context::current().get::<u32>(), Some(&42_u32));
+        });
+    })
+    .with_context(outer)
+    .await;
+    assert!(Context::current().get::<u32>().is_none());
 }
 
 #[tokio::test]
