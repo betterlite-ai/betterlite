@@ -15,39 +15,12 @@ enum Setting {
     ApiKey,
     Headers,
     OpenrouterKey,
-    EdenaiApiBase,
-    EdenaiApiKey,
-    OpenrouterApiBase,
-    OpenrouterApiKey,
-    OrApiKey,
-    OrSiteUrl,
-    OrAppName,
-    VercelAiGatewayApiBase,
-    VercelAiGatewayApiKey,
-    VercelOidcToken,
-    VercelSiteUrl,
-    VercelAppName,
 }
 
 const GLOBALS: &str = "litellm_settings:\n  api_base: http://global:4000\n  api_key: sk-global\n  openrouter_key: sk-openrouter-global\n  headers:\n    x-scope: tenant\n";
 
 const EMPTY_GLOBALS: &str =
     "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n  openrouter_key: \"\"\n  headers: {}\n";
-
-const ENVIRONMENT: [(&str, &str); 12] = [
-    ("EDENAI_API_BASE", "https://eden/v3"),
-    ("EDENAI_API_KEY", "sk-eden"),
-    ("OPENROUTER_API_BASE", "http://openrouter:8000/api/v1"),
-    ("OPENROUTER_API_KEY", "sk-openrouter-env"),
-    ("OR_API_KEY", "sk-or-env"),
-    ("OR_SITE_URL", "https://or.example"),
-    ("OR_APP_NAME", "or-app"),
-    ("VERCEL_AI_GATEWAY_API_BASE", "http://vercel:8000/v1"),
-    ("VERCEL_AI_GATEWAY_API_KEY", "sk-vercel-env"),
-    ("VERCEL_OIDC_TOKEN", "oidc-env"),
-    ("VERCEL_SITE_URL", "https://vercel.example"),
-    ("VERCEL_APP_NAME", "vercel-app"),
-];
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = environment
@@ -71,24 +44,11 @@ fn header_text(headers: &Headers) -> String {
 fn read(settings: &Settings, setting: Setting) -> Option<String> {
     let secret =
         |value: &Option<SecretString>| value.as_ref().map(|key| key.expose_secret().to_owned());
-    let environment = &settings.environment;
     match setting {
         Setting::ApiBase => settings.api_base.clone(),
         Setting::ApiKey => secret(&settings.api_key),
         Setting::Headers => settings.headers.as_ref().map(header_text),
         Setting::OpenrouterKey => secret(&settings.openrouter_key),
-        Setting::EdenaiApiBase => environment.edenai_api_base.clone(),
-        Setting::EdenaiApiKey => secret(&environment.edenai_api_key),
-        Setting::OpenrouterApiBase => environment.openrouter_api_base.clone(),
-        Setting::OpenrouterApiKey => secret(&environment.openrouter_api_key),
-        Setting::OrApiKey => secret(&environment.or_api_key),
-        Setting::OrSiteUrl => environment.or_site_url.clone(),
-        Setting::OrAppName => environment.or_app_name.clone(),
-        Setting::VercelAiGatewayApiBase => environment.vercel_ai_gateway_api_base.clone(),
-        Setting::VercelAiGatewayApiKey => secret(&environment.vercel_ai_gateway_api_key),
-        Setting::VercelOidcToken => secret(&environment.vercel_oidc_token),
-        Setting::VercelSiteUrl => environment.vercel_site_url.clone(),
-        Setting::VercelAppName => environment.vercel_app_name.clone(),
     }
 }
 
@@ -97,18 +57,6 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
 #[case::litellm_settings_api_key(Setting::ApiKey)]
 #[case::litellm_settings_headers(Setting::Headers)]
 #[case::litellm_settings_openrouter_key(Setting::OpenrouterKey)]
-#[case::edenai_base(Setting::EdenaiApiBase)]
-#[case::edenai_key(Setting::EdenaiApiKey)]
-#[case::openrouter_api_base(Setting::OpenrouterApiBase)]
-#[case::openrouter_api_key(Setting::OpenrouterApiKey)]
-#[case::or_api_key(Setting::OrApiKey)]
-#[case::or_site_url(Setting::OrSiteUrl)]
-#[case::or_app_name(Setting::OrAppName)]
-#[case::vercel_ai_gateway_api_base(Setting::VercelAiGatewayApiBase)]
-#[case::vercel_ai_gateway_api_key(Setting::VercelAiGatewayApiKey)]
-#[case::vercel_oidc_token(Setting::VercelOidcToken)]
-#[case::vercel_site_url(Setting::VercelSiteUrl)]
-#[case::vercel_app_name(Setting::VercelAppName)]
 fn gateway_provider_keys_default_to_none(#[case] setting: Setting) {
     assert_eq!(read(&load("", &[]).unwrap(), setting), None);
 }
@@ -118,23 +66,11 @@ fn gateway_provider_keys_default_to_none(#[case] setting: Setting) {
 #[case::api_key(Setting::ApiKey, "sk-global")]
 #[case::headers(Setting::Headers, "x-scope=tenant")]
 #[case::openrouter_key(Setting::OpenrouterKey, "sk-openrouter-global")]
-#[case::edenai_base(Setting::EdenaiApiBase, "https://eden/v3")]
-#[case::edenai_key(Setting::EdenaiApiKey, "sk-eden")]
-#[case::openrouter_api_base(Setting::OpenrouterApiBase, "http://openrouter:8000/api/v1")]
-#[case::openrouter_api_key(Setting::OpenrouterApiKey, "sk-openrouter-env")]
-#[case::or_api_key(Setting::OrApiKey, "sk-or-env")]
-#[case::or_site_url(Setting::OrSiteUrl, "https://or.example")]
-#[case::or_app_name(Setting::OrAppName, "or-app")]
-#[case::vercel_ai_gateway_api_base(Setting::VercelAiGatewayApiBase, "http://vercel:8000/v1")]
-#[case::vercel_ai_gateway_api_key(Setting::VercelAiGatewayApiKey, "sk-vercel-env")]
-#[case::vercel_oidc_token(Setting::VercelOidcToken, "oidc-env")]
-#[case::vercel_site_url(Setting::VercelSiteUrl, "https://vercel.example")]
-#[case::vercel_app_name(Setting::VercelAppName, "vercel-app")]
 fn gateway_provider_keys_reads_every_setting_at_once(
     #[case] setting: Setting,
     #[case] value: &str,
 ) {
-    let settings = load(GLOBALS, &ENVIRONMENT).unwrap();
+    let settings = load(GLOBALS, &[]).unwrap();
     assert_eq!(read(&settings, setting), Some(String::from(value)));
 }
 
@@ -143,21 +79,8 @@ fn gateway_provider_keys_reads_every_setting_at_once(
 #[case::api_key(Setting::ApiKey)]
 #[case::headers(Setting::Headers)]
 #[case::openrouter_key(Setting::OpenrouterKey)]
-#[case::edenai_base(Setting::EdenaiApiBase)]
-#[case::edenai_key(Setting::EdenaiApiKey)]
-#[case::openrouter_api_base(Setting::OpenrouterApiBase)]
-#[case::openrouter_api_key(Setting::OpenrouterApiKey)]
-#[case::or_api_key(Setting::OrApiKey)]
-#[case::or_site_url(Setting::OrSiteUrl)]
-#[case::or_app_name(Setting::OrAppName)]
-#[case::vercel_ai_gateway_api_base(Setting::VercelAiGatewayApiBase)]
-#[case::vercel_ai_gateway_api_key(Setting::VercelAiGatewayApiKey)]
-#[case::vercel_oidc_token(Setting::VercelOidcToken)]
-#[case::vercel_site_url(Setting::VercelSiteUrl)]
-#[case::vercel_app_name(Setting::VercelAppName)]
 fn gateway_provider_keys_count_an_empty_value_as_unset(#[case] setting: Setting) {
-    let empty: Vec<(&str, &str)> = ENVIRONMENT.iter().map(|(name, _)| (*name, "")).collect();
-    assert_eq!(read(&load(EMPTY_GLOBALS, &empty).unwrap(), setting), None);
+    assert_eq!(read(&load(EMPTY_GLOBALS, &[]).unwrap(), setting), None);
 }
 
 // the four litellm_settings values accept the os.environ/ form like every other section

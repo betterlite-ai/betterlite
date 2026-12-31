@@ -3,12 +3,14 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_prompts::arguments::json::Object;
-use betterlite_provider::gateway_provider_dispatch::chat::dispatch;
+use betterlite_provider::gateway_provider_dispatch::call::CompletionCall;
+use betterlite_provider::gateway_provider_dispatch::chat::{dispatch, resolve};
 use betterlite_provider::gateway_provider_dispatch::context::{DispatchContext, DispatchSettings};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::json;
 
-use super::fixtures::{Recorder, environment, logging, section_settings};
+use super::fixtures::{Recorder, environment, inputs, logging};
 use super::input::{Case, PreResolved, as_object, pre_resolved};
 use super::input_failure;
 use super::wire::{params_view, request_view};
@@ -18,6 +20,7 @@ const CHAT_ENDPOINT: &str = "/chat/completions";
 // the case's request objects and section values, which the context borrows for one call
 struct Prepared {
     settings: SectionSettings,
+    secrets: LiveSecrets,
     optional_params: Object,
     class_config: Object,
     litellm_params: Object,
@@ -27,8 +30,10 @@ struct Prepared {
 pub(super) fn run(case: &Case) -> HelperResult {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_value_error()?;
     let env = environment(case);
+    let (runtime, secrets, settings) = inputs(case)?;
     let prepared = Prepared {
-        settings: section_settings(case, &env),
+        settings,
+        secrets,
         optional_params: as_object(case.optional_params.as_ref())?,
         class_config: as_object(case.class_config.as_ref())?,
         litellm_params: Object::new(),
@@ -39,20 +44,22 @@ pub(super) fn run(case: &Case) -> HelperResult {
             &env,
         ),
     };
-    let (mut state, prepost) = logging(&redactor)?;
+    let resolved = runtime
+        .block_on(resolve(case.provider.chat_tag(), &context(case, &prepared)))
+        .ok_or_else(|| input_failure(format!("{} has no chat arm", case.provider.slug())))?
+        .or_value_error()?;
+    record(case, &redactor, &resolved)
+}
+
+fn record(case: &Case, redactor: &Redactor, resolved: &CompletionCall) -> HelperResult {
+    let (mut state, prepost) = logging(redactor)?;
     let mut log = LogContext {
         state: &mut state,
         env: &prepost,
     };
     let handler = Recorder::default();
-    dispatch(
-        case.provider.chat_tag(),
-        &context(case, &prepared),
-        &handler,
-        &mut log,
-    )
-    .ok_or_else(|| input_failure(format!("{} has no chat arm", case.provider.slug())))?
-    .map_err(|error| input_failure(format!("the chat arm failed: {error}")))?;
+    dispatch(resolved, &handler, &mut log)
+        .map_err(|error| input_failure(format!("the chat arm failed: {error}")))?;
     let call = handler.first()?;
     let base = call
         .api_base
@@ -81,5 +88,6 @@ fn context<'case>(case: &'case Case, prepared: &'case Prepared) -> DispatchConte
         stream: case.stream,
         timeout: None,
         settings: DispatchSettings::from(&prepared.settings),
+        secrets: &prepared.secrets,
     }
 }

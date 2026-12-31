@@ -3,7 +3,6 @@ use std::error::Error;
 use betterlite_azure::images::selection::image_config as azure_image_config;
 use betterlite_bedrock::image_models::family::{Family, select_family};
 use betterlite_bedrock::image_models::{nova, stability1, stability3, titan};
-use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
@@ -18,6 +17,7 @@ use betterlite_foundry::image_generation::flux::supported_params as flux_support
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::compatible_image_hosts::Host;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::edenai_image;
 use betterlite_openai::image_generation::family::{

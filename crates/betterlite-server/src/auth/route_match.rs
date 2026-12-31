@@ -82,6 +82,13 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         .ok_or(RouteMatchError::Unrecognized)
 }
 
+fn method_error(route: &str, request: &Request) -> Option<Response> {
+    search_method_error(route, request.method())
+        .or_else(|| credential_routes::method_error(route, request.method()))
+        .or_else(|| agents::method_error(route, request.method()))
+        .or_else(|| vgw::method_error(route, request))
+}
+
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
     let Some(route) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
@@ -227,6 +234,15 @@ fn mark_admitted(mut request: Request) -> Request {
     request
 }
 
+fn invalid_vector_key(failure: Option<&StageFailure>, status: StatusCode) -> bool {
+    let exception = failure.and_then(raised_exception);
+    // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+    matches!(failure, Some(StageFailure::Authentication(_)))
+        || status == StatusCode::UNAUTHORIZED
+        || exception
+            .is_some_and(|error| error.error_type == "no_db_connection" && error.code == "400")
+}
+
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
@@ -249,14 +265,7 @@ async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str)
             if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {
                 return *denial.response;
             }
-            let exception = failure.and_then(raised_exception);
-            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
-            if matches!(failure, Some(StageFailure::Authentication(_)))
-                || denial.response.status() == StatusCode::UNAUTHORIZED
-                || exception.is_some_and(|error| {
-                    error.error_type == "no_db_connection" && error.code == "400"
-                })
-            {
+            if invalid_vector_key(failure, denial.response.status()) {
                 return json_error(
                     StatusCode::UNAUTHORIZED,
                     "the API key is not valid",
