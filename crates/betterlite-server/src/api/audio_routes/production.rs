@@ -1,4 +1,5 @@
 mod cached;
+mod gemini;
 mod guardrails;
 mod openai;
 pub(crate) mod provider_error;
@@ -98,6 +99,11 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         };
         if let Some(("vertex_ai" | "vertex_ai_beta", model)) = qualified.split_once('/') {
             let server = state.ok_or_else(|| unsupported(deployment))?;
+            if model.contains("gemini") {
+                let mut bridged = deployment.clone();
+                qualified.clone_into(&mut bridged.litellm_model);
+                return speech::speech(server, call, &bridged, self, &route).await;
+            }
             return vertex::speech(server, deployment, model, call, self).await;
         }
         let voxtral = qualified.strip_prefix("mistral/");
