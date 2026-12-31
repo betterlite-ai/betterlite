@@ -64,6 +64,8 @@ config: |-
       top_p: 0.4
       top_k: 17
       image_config: {aspect_ratio: '4:3'}
+      stop_token_ids: [1, 2]
+      return_token_ids: true
 env: {}
 steps:
   # size and quality become image_config; generation sends one plain user message and no modalities
@@ -137,7 +139,13 @@ steps:
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: {model: openrouter-image-chat-url, prompt: a lighthouse at noon, image_config: {aspect_ratio: '3:2'}, top_k: 0}
+      body:
+        model: openrouter-image-chat-url
+        prompt: a lighthouse at noon
+        image_config: {aspect_ratio: '3:2'}
+        top_k: 0
+        stop_token_ids: [3]
+        return_token_ids: false
     upstream: *generation_reply
     capture: [{name: caller_options_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare
@@ -219,7 +227,11 @@ steps:
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
-      body: {model: openrouter-defaults, prompt: a lighthouse, quality: high, additional_drop_params: [top_p, image_config]}
+      body:
+        model: openrouter-defaults
+        prompt: a lighthouse
+        quality: high
+        additional_drop_params: [top_p, image_config, stop_token_ids, return_token_ids]
     upstream: *generation_reply
     capture: [{name: dropped_sampling_image, pointer: /body/data/0/b64_json}]
     compare: *generation_compare

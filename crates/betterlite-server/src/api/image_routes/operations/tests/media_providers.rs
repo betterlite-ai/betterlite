@@ -120,23 +120,31 @@ async fn generation_router_sampling(
     assert_eq!(fields.get("temperature"), temperature.as_ref());
 }
 
+const ROUTER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"4:3"},"top_k":17,"stop_token_ids":[1,2],"return_token_ids":true"#;
+const CALLER_OPTIONS: &str = r#","image_config":{"aspect_ratio":"3:2"},"top_k":0,"stop_token_ids":[],"return_token_ids":false"#;
+
 #[rstest]
-#[case::inherited("", "", r#","image_config":{"aspect_ratio":"4:3"},"top_k":17"#)]
+#[case::inherited("", "", ROUTER_OPTIONS)]
 #[case::null(
     "",
-    r#","image_config":null,"top_k":null"#,
-    r#","image_config":{"aspect_ratio":"4:3"},"top_k":17"#
+    r#","image_config":null,"top_k":null,"stop_token_ids":null,"return_token_ids":null"#,
+    ROUTER_OPTIONS
 )]
-#[case::caller(
+#[case::caller("", CALLER_OPTIONS, CALLER_OPTIONS)]
+#[case::router_drop(
+    ", additional_drop_params: [image_config, top_k, stop_token_ids, return_token_ids]",
     "",
-    r#","image_config":{"aspect_ratio":"3:2"},"top_k":0"#,
-    r#","image_config":{"aspect_ratio":"3:2"},"top_k":0"#
+    ""
 )]
-#[case::router_drop(", additional_drop_params: [image_config, top_k]", "", "")]
 #[case::caller_drop(
     "",
-    r#","additional_drop_params":["top_k"]"#,
+    r#","additional_drop_params":["top_k","stop_token_ids","return_token_ids"]"#,
     r#","image_config":{"aspect_ratio":"4:3"}"#
+)]
+#[case::keep_stop_ids(
+    ", additional_drop_params: [return_token_ids]",
+    "",
+    r#","image_config":{"aspect_ratio":"4:3"},"top_k":17,"stop_token_ids":[1,2]"#
 )]
 #[tokio::test]
 async fn generation_router_options(
@@ -146,6 +154,8 @@ async fn generation_router_options(
 ) {
     let defaults = format!(
         "image_config: {{aspect_ratio: '4:3'}}, top_k: 17, provider: {{order: [google]}}, \
+         stop_token_ids: [1, 2], return_token_ids: true, \
+         token: private, session_token: private, access_token: private, access_token_ids: [9], \
          api_key: sk-router, azure_ad_token: private, Authorization: secret, \
          watsonx_region_name: west, prompt_cache_key: sunrise, \
          metadata: {{tag: internal}}, mock_response: hidden, num_retries: 2, \
