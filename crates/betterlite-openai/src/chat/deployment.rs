@@ -17,7 +17,7 @@ use thiserror::Error;
 use url::Url;
 
 use generated_id::model_id;
-use provider::resolved_provider;
+use openai_chain::DeploymentContext;
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const API_BASE_KEY: &str = "litellm_params.api_base";
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
@@ -122,20 +122,21 @@ impl ChatDeployment {
     }
 
     #[rustfmt::skip]
-    pub fn resolve_with(
+    pub fn resolve_with<C>(
         deployment: &ModelDeployment,
         defaults: &OpenAiDefaults,
         custom_llm_provider: Option<&str>,
-        context: &ResolutionContext<'_>,
-    ) -> Result<Self, DeploymentError> {
+        context: &C,
+    ) -> Result<Self, DeploymentError>
+    where
+        C: DeploymentContext,
+    {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
-        let resolved = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
-        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps the values get_llm_provider resolves
-        let chain = resolved.openai_chain.then_some(defaults);
-        let written = written_base(resolved.api_base.as_deref(), chain);
-        let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
+        let mut resolved = openai_chain::provider(&litellm_model, custom_llm_provider, params, context)?;
+        let organization = openai_chain::apply(&mut resolved, defaults, context.environment());
+        let written = resolved.api_base.as_deref().filter(|base| !base.is_empty());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
         // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads
         let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
@@ -149,8 +150,8 @@ impl ChatDeployment {
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: resolved.api_key.or(openai_key),
-            organization: chain.and_then(|openai| openai.organization.clone()),
+            api_key: resolved.api_key,
+            organization,
             timeout_seconds: seconds,
             model_id: model_id(deployment),
             weight: params.weight.unwrap_or_default(),
@@ -194,23 +195,6 @@ impl ChatDeployment {
         url.set_path(&path);
         Ok(url)
     }
-}
-
-// an OpenAI-chain provider falls back to the OpenAI bases and then api.openai.com; any other keeps only its own base
-fn written_base<'base>(
-    own: Option<&'base str>,
-    chain: Option<&'base OpenAiDefaults>,
-) -> Option<&'base str> {
-    let given = own.filter(|base| !base.is_empty());
-    let Some(openai) = chain else {
-        return given;
-    };
-    let fallback = openai
-        .api_bases
-        .iter()
-        .map(String::as_str)
-        .find(|base| !base.is_empty());
-    Some(given.or(fallback).unwrap_or(OPENAI_API_BASE))
 }
 
 // the base as written without its query, or rebuilt from the parsed URL when userinfo had to come out
@@ -259,6 +243,7 @@ fn endpoint(mut url: Url) -> Url {
 }
 
 mod generated_id;
+pub mod openai_chain;
 mod provider;
 pub mod request_params;
 mod tests;

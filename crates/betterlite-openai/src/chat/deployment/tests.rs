@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::environment::EnvironmentLookup;
 use betterlite_models::provider_defaults_a::policies::{ModelSets, ProviderPolicies};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -249,11 +250,164 @@ fn http_boundaries_url_boundary_tests_behavior(#[case] api_base: &str, #[case] e
     assert_eq!(boundary_observation(api_base), expected);
 }
 
+#[derive(Default)]
+struct Variables {
+    asked: Mutex<Vec<String>>,
+    values: BTreeMap<String, String>,
+}
+
+impl EnvironmentLookup for Variables {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.asked.lock().unwrap().push(name.to_owned());
+        self.values.get(name).cloned()
+    }
+}
+
+#[test]
+fn openai_chain_row_key_still_reads_both_bases_and_the_organization() {
+    let mut vars = Variables::default();
+    vars.values
+        .insert("OPENAI_BASE_URL".to_owned(), String::new());
+    vars.values
+        .insert("OPENAI_API_BASE".to_owned(), "https://second/v1".to_owned());
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: openai/m, api_key: own}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_base, "https://second/v1");
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "own");
+    assert!(resolved.organization.is_none());
+    assert_eq!(
+        vars.asked.into_inner().unwrap(),
+        ["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORGANIZATION"]
+    );
+}
+
+#[test]
+fn openai_chain_settings_stop_all_three_reads() {
+    let vars = Variables::default();
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: openai/m}}",
+        &defaults(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_base, "http://settings/v2/");
+    assert_eq!(resolved.organization.as_deref(), Some("org-1"));
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "settings-key");
+    assert!(vars.asked.into_inner().unwrap().is_empty());
+}
+
+#[test]
+fn openai_chain_reads_organization_with_explicit_key_and_base() {
+    let mut vars = Variables::default();
+    vars.values
+        .insert("OPENAI_ORGANIZATION".to_owned(), "team".to_owned());
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: openai/m, api_key: own, api_base: 'https://own/v1'}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.organization.as_deref(), Some("team"));
+    assert_eq!(resolved.api_base, "https://own/v1");
+    assert_eq!(vars.asked.into_inner().unwrap(), ["OPENAI_ORGANIZATION"]);
+}
+
+#[test]
+fn openai_chain_first_base_stops_before_api_base() {
+    let mut vars = Variables::default();
+    vars.values
+        .insert("OPENAI_BASE_URL".to_owned(), "https://first/v1".to_owned());
+    vars.values
+        .insert("OPENAI_API_KEY".to_owned(), "managed".to_owned());
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: openai/m}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_base, "https://first/v1");
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "managed");
+    assert_eq!(
+        vars.asked.into_inner().unwrap(),
+        ["OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_API_KEY"]
+    );
+}
+
+#[test]
+fn openai_chain_provider_values_precede_fallbacks() {
+    let mut vars = Variables::default();
+    vars.values.insert(
+        "LITELLM_PROXY_API_BASE".to_owned(),
+        "https://proxy/v1".to_owned(),
+    );
+    vars.values
+        .insert("LITELLM_PROXY_API_KEY".to_owned(), "proxy".to_owned());
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: litellm_proxy/m}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_base, "https://proxy/v1");
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "proxy");
+    assert_eq!(
+        vars.asked.into_inner().unwrap(),
+        [
+            "LITELLM_PROXY_API_BASE",
+            "LITELLM_PROXY_API_KEY",
+            "OPENAI_ORGANIZATION"
+        ]
+    );
+}
+
+#[test]
+fn openai_chain_empty_answers_leave_the_key_and_organization_unset() {
+    let mut vars = Variables::default();
+    for name in ["OPENAI_API_KEY", "OPENAI_ORGANIZATION", "OPENAI_API_BASE"] {
+        vars.values.insert(name.to_owned(), String::new());
+    }
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: openai/m}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_base, "https://api.openai.com/v1");
+    assert!(resolved.api_key.is_none());
+    assert!(resolved.organization.is_none());
+    assert_eq!(
+        vars.asked.into_inner().unwrap(),
+        [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            "OPENAI_ORGANIZATION",
+            "OPENAI_API_KEY"
+        ]
+    );
+}
+
+#[test]
+fn openai_chain_explicit_credentials_skip_endpoint_keys() {
+    let vars = Variables::default();
+    let resolved = resolved_with(
+        "{model_name: g, litellm_params: {model: user-model, api_base: 'https://api.groq.com/openai/v1', api_key: own}}",
+        &OpenAiDefaults::default(),
+        None,
+        &vars,
+    );
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "own");
+    assert!(vars.asked.into_inner().unwrap().is_empty());
+}
+
 fn resolved_with(
     entry: &str,
     defaults: &OpenAiDefaults,
     custom_llm_provider: Option<&str>,
-    environment: &BTreeMap<String, String>,
+    environment: &dyn EnvironmentLookup,
 ) -> ChatDeployment {
     let catalog = ModelCatalog::default();
     let names = BTreeSet::new();
