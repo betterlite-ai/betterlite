@@ -64,6 +64,19 @@ steps:
   # LiteLLM stores each check from a background task, so the Health Status panel's list read (no exclude_auto_routers) sits between the last check and the table read
   - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50", headers: *session, body: null}
     compare: *same
+  # a step cannot poll, so three table reads that compare only the status and envelope give the background saves time to land
+  - request: {method: GET, path: *latest, headers: *session, body: null}
+    compare: &settling
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /latest_health_checks, why: a background save may not have landed yet on either proxy}
+        - {pointer: /total_models, why: a background save may not have landed yet on either proxy}
+  - request: {method: GET, path: *latest, headers: *session, body: null}
+    compare: *settling
+  - request: {method: GET, path: *latest, headers: *session, body: null}
+    compare: *settling
   # one row per checked model id, the failing one with its stored error; the captures fail the case when either row is missing, so two empty tables never pass
   - request: {method: GET, path: *latest, headers: *session, body: null}
     captures:
