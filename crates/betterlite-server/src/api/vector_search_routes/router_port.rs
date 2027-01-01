@@ -1,4 +1,4 @@
-mod store;
+pub(in crate::api) mod store;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,10 +9,8 @@ use betterlite_core::api::vector_store_http_write::error::HeaderMap;
 use betterlite_core::api::vector_store_search::error::raised_exception;
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -154,19 +152,6 @@ impl GenericCallExecutor for VectorStoreExecutor {
     }
 }
 
-impl VectorStoreExecutor {
-    // function_setup's logging object for kwargs that carry none, under the call id the route gave the request
-    fn logging(&self, request: &GenericRequest) -> Result<LoggingState, LoggingStateError> {
-        let call_id = text(&request.args, "litellm_call_id").map_or_else(
-            || (self.server.executor.next_id)().to_string(),
-            str::to_owned,
-        );
-        let model = text(&request.args, "model").unwrap_or_default();
-        let redactor = &self.server.executor.redactor;
-        logging_state(redactor, &request.call_type, model, &call_id, &request.args)
-    }
-}
-
 fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args str> {
     match args.get(key) {
         Some(Json::Text(value)) => Some(value.as_str()),
@@ -194,20 +179,22 @@ pub(in crate::api) fn generic_failure(
     class: ErrorClass,
     headers: Option<&HeaderMap>,
 ) -> GenericError {
-    // header_map writes every provider header as text
-    let response_headers = headers.map(|held| {
-        let texts = held.iter().filter_map(|(name, value)| match value {
-            Json::Text(text) => Some((name.clone(), text.clone())),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        });
-        Box::new(texts.collect::<ResponseHeaders>())
-    });
     GenericError::Failed(Box::new(GenericFailure {
         cause: FailureCause::Class(class),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
-        response_headers,
+        response_headers: headers.map(|held| Box::new(text_headers(held))),
     }))
+}
+
+// header_map writes every provider header as text
+pub(in crate::api) fn text_headers(held: &HeaderMap) -> ResponseHeaders {
+    held.iter()
+        .filter_map(|(name, value)| match value {
+            Json::Text(text) => Some((name.clone(), text.clone())),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        })
+        .collect()
 }
 
 // the class the route answers from: the SDK's own text on exception_type's class, and the transport deadline as the Timeout the direct call answers 408

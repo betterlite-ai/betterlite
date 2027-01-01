@@ -12,11 +12,12 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::calls::{ProviderCallFailure, ProviderCalls, provider_headers};
+use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
     ServerProcessor, extra_headers, provider_label, text,
 };
+use crate::api::vector_search_routes::router_port::text_headers;
 
 pub(super) async fn write(
     calls: &ProviderCalls,
@@ -56,7 +57,7 @@ pub(super) async fn write(
     body.map_err(|error| {
         let headers =
             if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
-                Some(provider_headers(&provider.headers))
+                Some(Box::new(text_headers(&provider.headers)))
             } else {
                 None
             };

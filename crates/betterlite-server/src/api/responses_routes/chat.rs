@@ -21,7 +21,6 @@ use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSet
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
-use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
@@ -204,19 +203,7 @@ impl CompletionClient for Provider {
         };
         if request.stream {
             let answer = calls.stream(input, control).await?;
-            // CompletionBody carries HttpError, so every other read failure reaches the bridge as a timeout
-            let body = answer.body.map(|read| {
-                read.map_err(|error| match error {
-                    StreamReadError::Transport(source) => source,
-                    StreamReadError::Provider(_)
-                    | StreamReadError::Timeout(_)
-                    | StreamReadError::Connection(_)
-                    | StreamReadError::Encode(_)
-                    | StreamReadError::Local(_)
-                    | StreamReadError::Unsupported(_) => HttpError::Timeout,
-                })
-            });
-            return Ok(CompletionOutput::Stream(CompletionBody(body.boxed())));
+            return Ok(CompletionOutput::Stream(CompletionBody(answer.body)));
         }
         let answer = calls.complete(input, control).await?;
         let decode = |source: serde_json::Error| ChatFailure::Route(ChatError::Decode { source });

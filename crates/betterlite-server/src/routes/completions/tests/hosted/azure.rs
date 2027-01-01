@@ -648,7 +648,9 @@ async fn azure_chat_adopts_reordered_catalog(
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || served.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
-    let [first_request, second_request] = <[_; 2]>::try_from(sent).unwrap();
+    let [first_request, second_request] = sent.as_slice() else {
+        panic!("the provider saw {} requests", sent.len());
+    };
     let before: JsonValue = serde_json::from_str(&first_request.body).unwrap();
     let after: JsonValue = serde_json::from_str(&second_request.body).unwrap();
     assert!(before.get("reasoning_effort").is_none());
