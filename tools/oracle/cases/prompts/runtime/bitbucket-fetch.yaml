@@ -1,0 +1,46 @@
+name: prompts-runtime-bitbucket-fetch
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: bitbucket
+        bitbucket_config: {workspace: team, repository: templates, branch: release, access_token: bitbucket-fixture, ? '' : '{{upstream}}/2.0'}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+# Bitbucket decodes the non-text file as base64. It sets the model and renders a system message.
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: oracle-model
+    messages:
+      - {role: user, content: 'and you?'}
+    prompt_id: greeting
+    prompt_variables: {name: Ada}
+upstream:
+  - status: 200
+    headers: {content-type: application/octet-stream}
+    body: LS0tCm1vZGVsOiBvcmFjbGUtbW9kZWwKdGVtcGVyYXR1cmU6IDAuMjUKLS0tClN5c3RlbTogQml0YnVja2V0IHt7bmFtZX19
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-prompt
+      object: chat.completion
+      created: 1700000100
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello Ada}
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 2, total_tokens: 11}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore: []

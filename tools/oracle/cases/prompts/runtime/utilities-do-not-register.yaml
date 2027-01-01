@@ -1,0 +1,88 @@
+kind: http_scenario
+name: prompts-runtime-utilities-do-not-register
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: dotprompt
+        prompt_data:
+          content: 'System: Greet {{name}}'
+          metadata: {model: oracle-model}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+setup: {}
+steps:
+  - name: before
+    request:
+      method: GET
+      path: /prompts/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: convert
+    request:
+      method: POST
+      path: /utils/dotprompt_json_converter
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: plain.prompt, content_type: application/octet-stream, text: 'System: Temporary {{name}}'}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: preview
+    request:
+      method: POST
+      path: /prompts/test
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        dotprompt_content: "---\nmodel: oracle-model\n---\nSystem: Temporary {{name}}"
+        prompt_variables: {name: <Alice> & Bob}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events: ['{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
+          '{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Hello!"},"finish_reason":null}]}',
+          '{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+          '[DONE]']
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/id, why: Each gateway generates its own stream identifier.}
+        - {pointer: /0/created, why: Each gateway timestamps its stream chunks.}
+        - {pointer: /1/id, why: Each gateway generates its own stream identifier.}
+        - {pointer: /1/created, why: Each gateway timestamps its stream chunks.}
+        - {pointer: /2/id, why: Each gateway generates its own stream identifier.}
+        - {pointer: /2/created, why: Each gateway timestamps its stream chunks.}
+  - name: after
+    request:
+      method: GET
+      path: /prompts/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

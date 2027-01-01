@@ -1,0 +1,57 @@
+name: prompts-runtime-responses-item-preservation
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  prompts:
+    - prompt_id: greeting
+      litellm_params:
+        prompt_id: greeting
+        prompt_integration: dotprompt
+        prompt_data:
+          content: 'System: Greet {{name}}'
+          metadata: {model: oracle-model}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+request:
+  method: POST
+  path: /v1/responses
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: oracle-model
+    input:
+      - {role: user, content: before}
+      - {type: function_call, name: weather, arguments: '{}', call_id: call_1}
+      - {type: function_call_output, call_id: call_1, output: sunny}
+      - {role: user, content: after}
+    prompt_id: greeting
+    prompt_variables: {name: Ada}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_greeting
+      object: response
+      created_at: 1741476542
+      status: completed
+      model: gpt-4o-mini
+      output:
+        - type: message
+          id: msg_answer
+          status: completed
+          role: assistant
+          content:
+            - type: output_text
+              text: hello
+              annotations: []
+      parallel_tool_calls: true
+      tools: []
+      tool_choice: auto
+      usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Each gateway encrypts the response id with a fresh nonce.}
