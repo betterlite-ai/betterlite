@@ -102,7 +102,11 @@ async fn live_audio_grok_empty_base_reads_the_live_map_base() {
     deployment.api_key = Some(SecretString::from("row-key"));
     let base = format!("http://{}", server.address);
     let reader = manager(&[]);
-    let secrets = live(&reader, &["XAI_API_KEY"], &[("XAI_API_BASE", &base)]);
+    let secrets = live(
+        &reader,
+        &["XAI_API_KEY"],
+        &[("XAI_API_BASE", base.as_str())],
+    );
     transcribe(&config, &deployment, &secrets).await;
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/stt "), "{}", sent.line);

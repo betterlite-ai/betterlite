@@ -65,6 +65,11 @@ fn live_chains<'call>(
             ],
         };
     }
+    mistral_chains(deployment, purpose)
+}
+
+// _complete_mistral reads litellm.api_key and litellm.api_base before its variables
+fn mistral_chains(deployment: &Deployment, purpose: Purpose) -> Chains<'_> {
     let litellm = deployment
         .self_hosted
         .as_deref()
