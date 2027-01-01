@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::io::{Read as _, Result as IoResult, Write};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
@@ -37,7 +39,9 @@ use crate::clickhouse::clickhouse_logging::settings::ClickHouseSettings;
 use crate::clickhouse::clickhouse_logging::spend_logger::ClickHouseSpendLogger;
 use crate::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
 use crate::finops::metering::clock::UtcClock;
-use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
+use crate::registry::catalog::otel::tests::support::catalog_inputs;
+use crate::registry::catalog::tests::PrivacyReads;
+use crate::registry::catalog::{CatalogError, CatalogInputs, CatalogSources, LoggerCatalog};
 use crate::trace_types::SpendLogRecord;
 
 const PAYLOAD: &str = r#"{
@@ -180,7 +184,68 @@ fn adapter(storage: FakeStorage) -> ClickHouseAdapter<FakeStorage> {
     ClickHouseAdapter {
         logger: ClickHouseSpendLogger { batch },
         lens: LensAnalysis::default(),
+        privacy: Arc::new(Settings::default()),
     }
+}
+
+#[tokio::test]
+async fn global_turn_off_redacts() {
+    let (url, served) = serve_many(1, 200).await;
+    let sources = inputs(&[
+        ("CLICKHOUSE_URL", &url),
+        ("CLICKHOUSE_BATCH_SIZE", "2"),
+        ("CLICKHOUSE_FLUSH_INTERVAL_SECONDS", "3600"),
+    ]);
+    let reads = Arc::new(PrivacyReads::default());
+    let catalog = LoggerCatalog::new(CatalogSources {
+        inputs: sources,
+        privacy: Arc::<PrivacyReads>::clone(&reads),
+    });
+    let logger = catalog.resolve_logger("clickhouse").unwrap().unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0);
+    logger
+        .async_log_success_event(Arc::new(event()))
+        .await
+        .unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    logger
+        .async_log_failure_event(Arc::new(event()))
+        .await
+        .unwrap();
+    assert_eq!(reads.0.load(Ordering::SeqCst), 2);
+    let received = timeout(Duration::from_secs(10), served).await.unwrap();
+    let rows = decoded_rows(&received[0]);
+    assert_eq!(rows.len(), 2);
+    let empty = Json::Text(String::new());
+    assert_eq!(rows[0].get("messages"), Some(&empty));
+    assert_eq!(rows[0].get("response"), Some(&empty));
+    assert_eq!(
+        rows[0].get("request_id"),
+        Some(&Json::Text("chatcmpl-1".to_owned()))
+    );
+    assert!(matches!(rows[1].get("messages"), Some(Json::Text(text)) if text.contains("Hello")));
+    assert!(
+        matches!(rows[1].get("response"), Some(Json::Text(text)) if text.contains("chatcmpl-1"))
+    );
+}
+
+#[tokio::test]
+async fn standalone_catalog_uses_config_privacy() {
+    let (url, served) = serve_many(1, 200).await;
+    let catalog = LoggerCatalog::new(catalog_inputs(
+        "litellm_settings:\n  turn_off_message_logging: true\n",
+        &[("CLICKHOUSE_URL", &url), ("CLICKHOUSE_BATCH_SIZE", "1")],
+    ));
+    let logger = catalog.resolve_logger("clickhouse").unwrap().unwrap();
+    logger
+        .async_log_success_event(Arc::new(event()))
+        .await
+        .unwrap();
+    let received = timeout(Duration::from_secs(10), served).await.unwrap();
+    let rows = decoded_rows(&received[0]);
+    let empty = Json::Text(String::new());
+    assert_eq!(rows[0].get("messages"), Some(&empty));
+    assert_eq!(rows[0].get("response"), Some(&empty));
 }
 
 #[test]

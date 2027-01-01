@@ -55,7 +55,7 @@ async fn catalog_route(#[case] source: &str) {
     let mut inputs = deployment();
     inputs.model = "catalog-model".to_owned();
     let shared = inputs.anthropic.as_ref().unwrap();
-    shared.model_cost.store(Arc::new(CatalogSnapshot {
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
         cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
         catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
         provenance: CatalogProvenance::default(),
@@ -63,7 +63,7 @@ async fn catalog_route(#[case] source: &str) {
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("no Bedrock result")
     };
-    shared.model_cost.store(Arc::default());
+    shared.catalog_store.store(Arc::default());
     assert!(!inner.snapshot.cost_map.entries.is_empty());
     assert_eq!(inner.completion.route, BedrockRoute::Converse);
     assert!(

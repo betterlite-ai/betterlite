@@ -269,7 +269,7 @@ async fn messages_reuses_the_runtime_catalog_and_pins_cache_facts_during_a_call(
     let hosts = dispatch.parts.host.as_ref().unwrap();
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let before = hosts.current();
-    let snapshot = runtime.model_cost.load();
+    let snapshot = runtime.catalog_store.load();
     let raw = runtime.catalogs.current(&snapshot);
     assert!(Arc::ptr_eq(&before.anthropic.source, &raw));
     let expanded = runtime.catalogs.model_cost(&snapshot);

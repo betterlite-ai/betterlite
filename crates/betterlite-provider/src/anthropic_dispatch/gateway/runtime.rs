@@ -26,6 +26,7 @@ use betterlite_models::reload::CatalogInput;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
+use betterlite_openai::completion_chat_bridge::reasoning::KeyCache;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -107,7 +108,9 @@ pub struct AnthropicRuntime {
     pub bases: AnthropicBases,
     pub beta: Arc<BetaConfigLoader>,
     pub patterns: CandidatePatterns,
-    pub model_cost: Arc<CatalogStore>,
+    pub catalog_store: Arc<CatalogStore>,
+    // Azure's case-insensitive lookup needs the declaration order of the active catalog.
+    pub catalog_keys: KeyCache,
     pub catalogs: Arc<CapabilityCatalogs>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
@@ -168,7 +171,8 @@ impl AnthropicRuntime {
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            model_cost: sources.model_cost,
+            catalog_store: sources.model_cost,
+            catalog_keys: KeyCache::default(),
             patterns: CandidatePatterns::new()?,
             catalogs: sources.capabilities,
             provider_catalog: Catalog::new(),

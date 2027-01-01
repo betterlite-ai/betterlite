@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use self::failure::chat_failure;
-use self::logging::{ChatLog, HandlerState};
+use self::logging::{Attempt, ChatLog, HandlerState, TimedChat};
 use super::chat::{ChatCallContext, GatewayChatCompletion};
 use super::chunk_source::GatewayChunkSource;
 use super::context::Editor;
@@ -37,35 +37,41 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
+pub(crate) mod clients;
 mod failure;
 pub(super) mod logging;
 pub(super) mod summary;
-mod wiring;
+pub(crate) mod wiring;
 
 // logging is the /v1/messages pre-call state; a router call that holds none passes None
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
-    call: MessagesForwardCall,
-    logging: Option<Arc<Mutex<LoggingState>>>,
+    call: &MessagesForwardCall,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
+    attempt: Option<&Attempt<'_>>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, editor) = ports(parts)?;
+    let services = editor.completion.logging;
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
             api_key: call.api_key.clone(),
             logging: logging.map(|state| ChatLog {
-                state,
-                exit: editor
-                    .completion
-                    .logging
-                    .map(|services| services.success.clone()),
+                state: Arc::clone(state),
+                exit: services.map(|bridge| bridge.success.clone()),
+                failure: services.map(|bridge| Arc::clone(&bridge.failure)),
                 reply: Mutex::new(None),
             }),
         }),
     };
-    let outcome = run_chat(parts, host, &call, &chat, &editor).await;
-    if let Some(log) = chat.context.and_then(|context| context.logging) {
+    let timed = TimedChat {
+        chat,
+        attempt,
+        provider: &call.custom_llm_provider,
+    };
+    let outcome = run_chat(parts, host, call, &timed, &editor).await;
+    if let Some(log) = timed.chat.context.and_then(|context| context.logging) {
         log.finish();
     }
     outcome
@@ -75,12 +81,13 @@ async fn run_chat(
     parts: &GatewayParts,
     host: &GatewayHost,
     call: &MessagesForwardCall,
-    chat: &GatewayChatCompletion,
+    chat: &TimedChat<'_>,
     editor: &Editor<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let failure = failure_context(parts, call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut borrowed = chat
+        .chat
         .context
         .as_ref()
         .and_then(|context| context.logging.as_ref())
@@ -116,7 +123,7 @@ async fn run_chat(
 async fn dispatch_chat(
     host: &GatewayHost,
     message_call: &mut MessagesChatCall<'_>,
-    deps: &MessagesChatDeps<'_, GatewayChatCompletion, Editor<'_>>,
+    deps: &MessagesChatDeps<'_, TimedChat<'_>, Editor<'_>>,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let mut keys = ModelCostKeys::default();

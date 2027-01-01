@@ -76,7 +76,7 @@ pub(crate) async fn request(
     shared: &AnthropicRuntime,
     inputs: &Inputs<'_>,
 ) -> Result<Signed, OperationError> {
-    let snapshot = shared.model_cost.load();
+    let snapshot = shared.catalog_store.load();
     SignCall {
         shared,
         inputs,

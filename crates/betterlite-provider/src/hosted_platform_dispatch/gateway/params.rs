@@ -1,3 +1,4 @@
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog as FireworksCatalog;
@@ -68,18 +69,30 @@ pub(super) fn optional_params(
     context: Context<'_>,
 ) -> Result<Object, OperationError> {
     let model = context.deployment.model.as_str();
-    let supported = supported(platform, model, context.catalog, context.models)?;
-    let listed = standard_parameters(request, context.deployment, &supported)?;
-    let mut optional: Object = mapped(
-        platform,
-        model,
-        &listed.standard,
-        &context,
-        listed.call_drop,
-    )?;
+    let names = |target: &str| supported(platform, target, context.catalog, context.models);
+    let deployment_names = names(model)?;
+    let hint = request
+        .passthrough
+        .get("base_model")
+        .and_then(JsonValue::as_str);
+    let mut accepted = deployment_names.clone();
+    if let Some(base) = hint.filter(|base| !base.is_empty() && *base != model) {
+        accepted.extend(names(base)?);
+    }
+    let listed = standard_parameters(request, context.deployment, &accepted)?;
+    let (mut optional, remaining) = mapped(platform, &listed.standard, &context, listed.call_drop)?;
+    if platform == HostedPlatform::Perplexity {
+        optional.retain(|name, _| deployment_names.contains(&name.as_str()));
+    }
     let mut provider_fields = listed.provider_fields;
-    provider_fields.retain(|name, _value| name != STREAM_ABSENT);
+    provider_fields.retain(|name, _value| name != STREAM_ABSENT && name != "base_model");
     merge_provider_fields(&mut optional, provider_fields)?;
+    let mut non_default = remaining.unwrap_or(listed.standard);
+    for name in listed.allowed_openai_params {
+        if let Some(value) = non_default.remove(&name) {
+            optional.entry(name).or_insert(body::convert(value)?);
+        }
+    }
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     // the text bridge leaves this key only when its client named no stream; the httpx handler names the flag and a custom OpenAI client pops it
     let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);
@@ -128,11 +141,11 @@ pub(crate) fn supported(
 
 fn mapped(
     platform: HostedPlatform,
-    model: &str,
     standard: &OpenAiObject,
     context: &Context<'_>,
     call_drop: bool,
-) -> Result<Object, OperationError> {
+) -> Result<(Object, Option<OpenAiObject>), OperationError> {
+    let model = context.deployment.model.as_str();
     let openai = config();
     let mut optional = OpenAiObject::new();
     match platform {
@@ -140,7 +153,7 @@ fn mapped(
             optional = NvidiaNimConfig::map_params(model, standard, OpenAiObject::new());
         }
         HostedPlatform::Groq => {
-            optional = groq_map(&MapParams {
+            let groq = groq_map(&MapParams {
                 model,
                 non_default: standard,
                 optional_params: &optional,
@@ -149,8 +162,9 @@ fn mapped(
                 capabilities: context.models,
                 drop_params: call_drop,
             })
-            .map_err(|error| map_error(&MapError::Groq(error)))?
-            .optional_params;
+            .map_err(|error| map_error(&MapError::Groq(error)))?;
+            // Groq consumes search options to build a tool, so only its remaining inputs can be restored.
+            return Ok((body::convert(groq.optional_params)?, Some(groq.non_default)));
         }
         HostedPlatform::TogetherAi => {
             context.map_together(standard, &mut optional, call_drop)?;
@@ -160,7 +174,7 @@ fn mapped(
         }
         HostedPlatform::Perplexity | HostedPlatform::Cloudflare => optional.clone_from(standard),
     }
-    body::convert(optional)
+    Ok((body::convert(optional)?, None))
 }
 
 // add_provider_specific_params_to_optional_params: the provider fields travel under extra_body, which the client flattens at send time.

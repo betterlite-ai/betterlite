@@ -1,0 +1,24 @@
+task: B10672
+deviations:
+  - what: When the first choice is empty or carries only media or an empty tool list, a later choice with text, media, tool calls, annotations, function_call, provider_specific_fields, reasoning_content, reasoning_items or logprobs keeps the whole frame visible with every choice. A pending finish reason then waits for the terminal frame.
+    why: LiteLLM decides visibility from choices[0] alone and drops the later choice's content and token scores without a trace. betterlite keeps sending them so no generated text or logprobs are lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1438-L1439
+  - what: A nonempty media-only delta still reaches the client as one untiered choice at index zero when a finish reason is pending or already sent. This also preserves unpriced media with an empty tool list after a stop. A pending reason follows the media before closing usage. A terminal frame already sent is never repeated.
+    why: LiteLLM treats media alone as an empty delta and can replace it with a terminal frame or suppress it after the stop. This loses the generated image or audio.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1018-L1059
+  - what: A delta that carries only refusal text or thinking_blocks reaches the client, and on a fresh stream it takes the opening assistant role.
+    why: LiteLLM's is_chunk_non_empty does not look at refusal or thinking_blocks, so it silently drops refusal text and thinking blocks that arrive alone. betterlite keeps them so no generated output is lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L819-L864
+  - what: A first-choice delta that carries only logprobs reaches the client while no finish reason is pending, with the opening assistant role on a fresh stream and no role later. Once a reason is pending, such a delta becomes the terminal choice and keeps its logprobs, as in LiteLLM.
+    why: LiteLLM's is_chunk_non_empty ignores logprobs and drops the token scores of an otherwise empty delta. betterlite keeps sending them so no logprobs are lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L955-L957
+  - what: On an open stream, a delta whose tool_calls list is empty and that carries a finish reason, or arrives while a reason from an earlier frame is pending, is sent without a role, and the reason waits for the terminal frame. After usage stripping, nonempty media or a service_tier keeps an otherwise empty tool delta visible.
+    why: LiteLLM's tool-call branch fills in role assistant for every such delta and its received-reason branch returns it unchanged, so a later frame repeats the opening role and that role keeps a priced frame alive after usage stripping. betterlite sends the role once, as the OpenAI stream format does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1465-L1478
+kept_bugs:
+  - what: Only the first choice's finish_reason becomes the stream's reason, so a second choice that finishes in the same frame loses its reason.
+    why: Clients rely on one terminal choice per stream, even when two content deltas travel together.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L624-L628
+  - what: A visible delta drops the finish_reason of every choice it carries and sends the remembered reason only in the later terminal frame.
+    why: Clients that wait for the terminal frame see the same single stop that LiteLLM sends.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L970-L977

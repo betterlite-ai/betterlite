@@ -38,6 +38,7 @@ use crate::state::shared::Shared;
 mod logging;
 mod prepare;
 pub(super) mod stream;
+mod transport;
 mod vertex;
 
 type PortError = Box<NativeMessagesFailure>;
@@ -48,6 +49,7 @@ pub(super) struct NativeRequest {
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
     pub(super) shared: Weak<Shared>,
     pub(super) superseded: Arc<AtomicBool>,
+    pub(super) streams: Option<Arc<stream::StreamServices>>,
 }
 
 enum Reply<'config> {
@@ -58,6 +60,12 @@ enum Reply<'config> {
 #[async_trait]
 impl NativeMessagesPort<GatewayMessagesConfig> for NativeRequest {
     async fn execute(&self, call: Call) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+        if call.stream
+            && let Some(services) = &self.streams
+            && let Err(error) = services.limits
+        {
+            return Err(MessagesFailure::plain(error.to_string()).into_native());
+        }
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config,
             NativeMessagesTarget::OpenAiLike { cache_control_ttl } => {
@@ -115,8 +123,8 @@ impl NativeRequest {
             native: &native_seams,
         }
         .dispatch::<GatewayMessagesConfig, Self>(input, self)
-        .await?;
-        Ok(answered.outcome)
+        .await;
+        answered.map(|answer| answer.outcome)
     }
 
     async fn exchange(
@@ -126,7 +134,6 @@ impl NativeRequest {
         context: &FailureContext<'_>,
     ) -> Result<MessagesEntryResult, PortError> {
         let host = &self.host;
-        let client = &host.anthropic.client;
         let (mut request, reply) = match config {
             GatewayMessagesConfig::VertexAi => (
                 vertex::prepare(host, call).await?,
@@ -158,7 +165,7 @@ impl NativeRequest {
         request.deadline = deadline(&call.kwargs, call.stream)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         logging::record(self, &request, &call.custom_llm_provider)?;
-        let response = client
+        let response = transport::client(self, call)
             .send_following(request)
             .await
             .map_err(|error| context.transport(&error).into_native())?;

@@ -53,11 +53,14 @@ mod bridge_log;
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod failure_log;
 mod json_tail;
 mod live_keys;
 mod logging;
+pub(super) mod pending;
 mod stream_cost_tests;
 mod vertex;
+mod wrapper;
 mod xai_failure;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -217,9 +220,13 @@ fn text_of(body: &JsonMap) -> Option<&str> {
 }
 
 fn anthropic_config(api_base: &str) -> Config {
-    load(&format!(
+    load(&anthropic_yaml(api_base))
+}
+
+fn anthropic_yaml(api_base: &str) -> String {
+    format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {api_base}\n      api_key: sk-upstream\n"
-    ))
+    )
 }
 
 fn minimax_config(api_base: &str) -> Config {
@@ -457,6 +464,7 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
             service::EntryHooks {
                 interceptors: &[],
                 sdk: &hooks,
+                attempt: None,
             },
             &ExpandingMcp,
             data,

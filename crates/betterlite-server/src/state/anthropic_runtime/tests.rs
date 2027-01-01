@@ -27,7 +27,10 @@ async fn runtime_reads_the_shared_beta_loader() {
     .unwrap();
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(group));
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
-    assert!(Arc::ptr_eq(&runtime.model_cost, &state.shared.model_cost));
+    assert!(Arc::ptr_eq(
+        &runtime.catalog_store,
+        &state.shared.model_cost
+    ));
     assert!(Arc::ptr_eq(
         &runtime.catalogs,
         &state.shared.anthropic_catalogs

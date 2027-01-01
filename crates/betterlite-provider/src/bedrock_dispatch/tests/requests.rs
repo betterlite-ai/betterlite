@@ -165,7 +165,7 @@ async fn mantle_catalog() {
         br#"{"bedrock_mantle/google.gemma-4-31b":{"use_openai_responses_path":true}}"#,
     )
     .unwrap();
-    shared.model_cost.store(Arc::new(CatalogSnapshot {
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
         cost_map: Arc::new(map),
         catalog: Arc::default(),
         provenance: CatalogProvenance::default(),
@@ -807,7 +807,7 @@ async fn reloaded_strict_tools(#[case] model: &str, #[case] entries: String, #[c
     inputs.model = format!("converse/{model}");
     let shared = inputs.anthropic.as_ref().unwrap();
     let source = format!("{{{entries}}}");
-    shared.model_cost.store(Arc::new(CatalogSnapshot {
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
         cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
         catalog: Arc::default(),
         provenance: CatalogProvenance::default(),

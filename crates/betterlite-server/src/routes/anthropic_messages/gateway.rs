@@ -13,6 +13,7 @@ use crate::server::error::ChatCallsError;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
 use crate::state::shared::Shared;
 use async_trait::async_trait;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -36,9 +37,10 @@ use betterlite_router_ports::call_ports::{
 use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesLog};
 use betterlite_tokenizer::count::error::CountError;
+use bridge::logging::Attempt;
 use thiserror::Error;
 
-mod bridge;
+pub(crate) mod bridge;
 mod cache;
 mod chat;
 mod chunk_source;
@@ -70,6 +72,8 @@ pub(crate) enum GatewaySetupError {
     Chat(#[source] Arc<ChatCallsError>),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
+    #[error(transparent)]
+    Transport(#[from] TlsPolicyError),
     #[error("the success logger could not be built: {0}")]
     Success(#[source] Box<ServerError>),
     #[error("the Vertex deployment settings are invalid")]
@@ -103,18 +107,29 @@ impl MessagesDispatch for GatewayMessagesDispatch {
         data: JsonMap,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
-            .map_err(|error| render::plain(error.to_string()))?;
-        let request = pre_call(&hooks, data).await?;
-        let hooked = converted(&request).map_err(|class| class_failure(&class))?;
-        let entry = service::EntryHooks {
-            interceptors: self.interceptors.as_ref(),
-            sdk: &hooks,
-        };
-        let sent =
-            service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
-                .await;
-        settle(&hooks, &request, sent).await
+        let mut attempt = Attempt::start(&self.parts, logging.as_ref()).map(Attempt::of_wrapper);
+        let result = async {
+            let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
+                .map_err(|error| render::plain(error.to_string()))?;
+            let request = pre_call(&hooks, data).await?;
+            let hooked = converted(&request).map_err(|class| class_failure(&class))?;
+            let entry = service::EntryHooks {
+                interceptors: self.interceptors.as_ref(),
+                sdk: &hooks,
+                attempt: attempt.as_ref(),
+            };
+            let sent =
+                service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                    .await;
+            if sent.is_err()
+                && let Some(record) = &mut attempt
+            {
+                record.failed_at = Some((record.log.clock)());
+            }
+            settle(&hooks, &request, sent).await
+        }
+        .await;
+        bridge::logging::finish(attempt, result).await
     }
 }
 fn call_settings(config: &Config) -> CallSettings {
@@ -152,20 +167,47 @@ async fn dispatch_native(
         provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
         redactor: gateway.redactor(),
     };
-    let native = port::NativeRequest {
-        host: gateway.host.current(),
-        logging: log.map(|binding| Arc::clone(&binding.logging.state)),
-        superseded: log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
-        shared: Weak::clone(&gateway.parts.shared),
-    };
-    let result = native
+    let native = gateway.parts.native_request(
+        gateway.host.current(),
+        log.map(|binding| Arc::clone(&binding.logging.state)),
+        log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
+    );
+    let attempt = Attempt::start(&gateway.parts, native.logging.as_ref());
+    let result = match native
         .dispatch(&gateway.parts, &policies::GatewayMcp, &input)
         .await
-        .map_err(|error| context.dispatch(&error))?;
+    {
+        Ok(answer) => answer,
+        Err(error) => {
+            let failed = context.dispatch(&error);
+            if let Some(record) = attempt {
+                record.report(&render::failure(failed.clone())).await;
+            }
+            return Err(failed);
+        }
+    };
     Ok(RouterDispatch {
         result,
         source: Arc::new(StreamFacts { model }),
     })
+}
+
+async fn chat_with(
+    gateway: &GatewayRouterMessages,
+    call: MessagesForwardCall,
+    log: Option<&MessagesLog>,
+) -> Result<MessagesCallAnswer, MessagesFailure> {
+    let GatewayRouterMessages { parts, host } = gateway;
+    let state = log.map(|binding| &binding.logging.state);
+    let attempt = Attempt::start(parts, state);
+    let reply = bridge::chat_entry(parts, &host.current(), &call, state, attempt.as_ref()).await;
+    bridge::logging::finish(attempt, reply)
+        .await
+        .map(|answer| MessagesCallAnswer {
+            answer,
+            source: Arc::new(StreamFacts { model: call.model }),
+        })
+        .map_err(chat_failure)
 }
 
 struct LoggedMessages {
@@ -183,7 +225,7 @@ impl MessagesDispatcher for LoggedMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        self.gateway.chat(call).await
+        chat_with(&self.gateway, call, Some(&self.log)).await
     }
 
     fn redactor(&self) -> &Redactor {
@@ -212,14 +254,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let model = call.model.clone();
-        let answer = bridge::chat_entry(&self.parts, &self.host.current(), call, None)
-            .await
-            .map_err(chat_failure)?;
-        Ok(MessagesCallAnswer {
-            answer,
-            source: Arc::new(StreamFacts { model }),
-        })
+        chat_with(self, call, None).await
     }
 
     fn redactor(&self) -> &Redactor {
@@ -234,7 +269,6 @@ pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
         return MessagesFailure::with_status(context.status, CONTEXT_CLASS, context.message);
     }
     let status = error.status();
-    // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
     let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));
     let MessagesCallError::Call(failure) = error else {
         return MessagesFailure::with_status(status, fallback, error.to_string());

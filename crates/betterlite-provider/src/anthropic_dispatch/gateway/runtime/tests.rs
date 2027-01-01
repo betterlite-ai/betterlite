@@ -179,7 +179,7 @@ async fn anthropic_runtime_follows_a_swapped_cost_map() {
         catalog: Arc::new(ModelCatalog::parse(updated, UnknownFields::Warn).unwrap()),
         provenance: CatalogProvenance::default(),
     });
-    runtime.model_cost.store(Arc::clone(&snapshot));
+    runtime.catalog_store.store(Arc::clone(&snapshot));
     let raw = runtime.catalogs.current(&snapshot);
     assert_eq!(
         exact_capability(&raw, "claude-other", "supports_sampling_params").unwrap(),
