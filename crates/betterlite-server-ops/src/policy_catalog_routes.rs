@@ -5,7 +5,6 @@ mod tests;
 use self::catalog::{
     CATALOG_DEADLINE, POLICY_TEMPLATES_GITHUB_URL, PolicyCatalogFetcher, PolicyCatalogSettings,
 };
-use self::sdk::SdkSuggestModel;
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -97,18 +96,17 @@ struct Catalog<Model> {
     model: Model,
 }
 
-pub fn production_routes(
+pub fn production_routes<Model>(
     http: ProxiedClient,
-    environment: BTreeMap<String, String>,
-) -> Result<Router, ParseError> {
+    environment: &BTreeMap<String, String>,
+    model: Model,
+) -> Result<Router, ParseError>
+where
+    Model: PolicySuggestModel,
+{
     let settings = PolicyCatalogSettings::from_env(|name| environment.get(name).cloned());
-    let fetcher =
-        PolicyCatalogFetcher::new(http.clone(), POLICY_TEMPLATES_GITHUB_URL, CATALOG_DEADLINE)?;
-    Ok(routes(
-        settings,
-        fetcher,
-        SdkSuggestModel::new(http, environment),
-    ))
+    let fetcher = PolicyCatalogFetcher::new(http, POLICY_TEMPLATES_GITHUB_URL, CATALOG_DEADLINE)?;
+    Ok(routes(settings, fetcher, model))
 }
 
 pub fn routes<Model>(
