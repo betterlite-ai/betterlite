@@ -30,6 +30,7 @@ pub(super) struct StartupConfig<'boot> {
     pub(super) path: Option<&'boot str>,
     pub(super) resolved: &'boot Resolved,
     pub(super) worker_prompt: bool,
+    pub(super) cli_model: Option<&'boot str>,
 }
 
 pub(super) async fn load(

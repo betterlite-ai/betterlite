@@ -4,6 +4,7 @@ use super::access_group_read;
 use crate::app::inference::router_calls::router_calls;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::routes::embeddings::tests::router_logging_calls::ensure_router;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
@@ -17,7 +18,6 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_context::agentic_callback::AgenticLoopCall;
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
@@ -774,6 +774,9 @@ const CLI_CHAT_ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created"
 const CLI_TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const CLI_EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 const CLI_JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+const CLI_MESSAGES: &str =
+    r#"{"model":"openai/gpt-cli","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const CLI_ROUTED: &str = "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n";
 
 #[derive(Deserialize)]
 struct SentBody {
@@ -806,11 +809,15 @@ async fn cli_app(
         .unwrap()
 }
 
-fn cli_values(model: Option<&str>, api_base: Option<String>) -> SharedCli {
+fn cli_values(
+    model: Option<&str>,
+    api_base: Option<String>,
+    temperature: Option<f64>,
+) -> SharedCli {
     SharedCli {
         user_model: model.map(str::to_owned),
         cli_overrides: CliOverrides {
-            temperature: Some(0.25_f64),
+            temperature,
             request_timeout: None,
             max_tokens: None,
             api_base,
@@ -857,8 +864,9 @@ async fn cli_model_requests_reach_the_cli_api_base(
 ) {
     let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
-    let cli = cli_values(Some(cli_model), Some(base));
+    let cli = cli_values(Some(cli_model), Some(base), None);
     let (app, state) = cli_app("", cli, cli_environment(None)).await;
+    assert!(state.shared.router.get().is_none());
     let (status, body) = cli_answer(app, path, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sent: SentBody = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
@@ -871,8 +879,9 @@ async fn cli_model_requests_reach_the_cli_api_base(
 async fn cli_model_chat_takes_the_direct_branch_without_a_cli_api_base() {
     let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
-    let cli = cli_values(Some("openai/gpt-cli"), None);
+    let cli = cli_values(Some("openai/gpt-cli"), None, Some(0.25_f64));
     let (app, state) = cli_app("", cli, cli_environment(Some(base))).await;
+    assert!(state.shared.router.get().is_none());
     let request = r#"{"model":"client-model","messages":[{"role":"user","content":"hi"}]}"#;
     let (status, body) = cli_answer(app, "/v1/chat/completions", request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -882,31 +891,39 @@ async fn cli_model_chat_takes_the_direct_branch_without_a_cli_api_base() {
     drain_tasks(&state).await;
 }
 
-#[rstest]
-#[case::no_cli_model("", None)]
-#[case::with_a_router(
-    "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n",
-    Some("openai/gpt-cli")
-)]
 #[tokio::test]
-async fn cli_model_chat_answers_not_found_without_the_user_model_branch(
+async fn cli_model_messages_take_the_direct_branch() {
+    let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let cli = cli_values(Some("openai/gpt-cli"), None, None);
+    let (app, state) = cli_app("", cli, cli_environment(Some(base))).await;
+    let (status, body) = cli_answer(app, "/v1/messages", CLI_MESSAGES).await;
+    assert_ne!(status, StatusCode::BAD_REQUEST, "{body}");
+    let sent: SentBody = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.model, "gpt-cli");
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::chat_without_a_cli_model("", None, "/v1/chat/completions", CLI_CHAT)]
+#[case::chat_with_a_router(CLI_ROUTED, Some("openai/gpt-cli"), "/v1/chat/completions", CLI_CHAT)]
+#[case::messages_without_a_cli_model("", None, "/v1/messages", CLI_MESSAGES)]
+#[tokio::test]
+async fn cli_model_answers_not_found_without_the_user_model_branch(
     #[case] source: &str,
     #[case] cli_model: Option<&str>,
+    #[case] path: &str,
+    #[case] request: &str,
 ) {
     let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
-    let cli = cli_values(cli_model, None);
+    let cli = cli_values(cli_model, None, None);
     let (app, state) = cli_app(source, cli, cli_environment(Some(base))).await;
     if !source.is_empty() {
-        let construction = RouterConstruction::default();
-        let router = &state.shared.router;
-        assert!(
-            router
-                .install_from_config(&state.config, false, construction)
-                .unwrap()
-        );
+        ensure_router(&state);
     }
-    let (status, body) = cli_answer(app, "/v1/chat/completions", CLI_CHAT).await;
+    assert_eq!(state.shared.router.get().is_some(), !source.is_empty());
+    let (status, body) = cli_answer(app, path, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(upstream.finish().ok().map(|sent| sent.body), None);
     drain_tasks(&state).await;
