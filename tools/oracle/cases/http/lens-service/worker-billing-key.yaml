@@ -1,0 +1,137 @@
+# A worker's model call runs under its stored billing key: a blocked key is refused when it is assigned, and a key without access to the lens model is refused by the shared key checks before any reservation or provider request.
+name: lens-service-worker-billing-key
+config: |
+  general_settings:
+    master_key: lens-billing-key-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        input_cost_per_token: 0.00000095367431640625
+        output_cost_per_token: 0.0000019073486328125
+env: {}
+# no provider answer: every model call in this flow must stop before the provider
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-billing-key-owner}]
+    keys:
+      - {token: sk-lens-billing-blocked, user_id: lens-billing-key-owner, blocked: true}
+      - {token: sk-lens-billing-narrow, user_id: lens-billing-key-owner, models: [other-model]}
+      - {token: sk-lens-billing-open, user_id: lens-billing-key-owner}
+steps:
+  # analysis_key_id is the sha256 of sk-lens-billing-blocked, and a blocked key cannot pay for analysis
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: &admin {authorization: Bearer lens-billing-key-master, content-type: application/json}
+      body: {analysis_key_id: "2b4545ff1455886febc297957ce92434b41d3f5d0ae0ed38b0d7bfb131ccc786", name: Blocked worker}
+    compare: &refused
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # analysis_key_id is the sha256 of sk-lens-billing-narrow, an active key that may only call other-model
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: *admin
+      body: {analysis_key_id: "1463ee110f79bb263e8c00189f88d1c084163a28393eac2a18ff3aff1b3d6f62", name: Narrow worker}
+    captures:
+      - {name: worker-id, source: {body: {pointer: /worker/id}}}
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Billing review, model: lens-review, context: Agents quote the invoice total they were asked about., enabled: false, monthly_budget: 1}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: job-id, source: {body: {pointer: /jobs/0/id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  - request:
+      method: POST
+      path: "/lens/worker/claim?protocol_version=2"
+      headers: {authorization: "Bearer {{capture:worker-token:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /lens_id, why: *uuid}
+        - {pointer: /job/id, why: *uuid}
+        - {pointer: /job/created_at, why: *clock}
+        - {pointer: /job/start, why: *clock}
+        - {pointer: /job/end, why: *clock}
+        - {pointer: /job/worker_id, why: *uuid}
+        - {pointer: /job/lease_until, why: *clock}
+  # the stored key may not call lens-review, so the shared key checks answer with their OpenAI error before the reservation
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"
+      headers: {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body: {purpose: extract, prompt: Summarize the screened executions as one JSON object.}
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own auth error message}
+  # nothing was reserved, so spent and the job cost stay 0
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/worker_id, why: *uuid}
+        - {pointer: /jobs/0/lease_until, why: *clock}
+  # moving the worker to the blocked key is refused the same way registering with it was
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *admin
+      body: {analysis_key_id: "2b4545ff1455886febc297957ce92434b41d3f5d0ae0ed38b0d7bfb131ccc786"}
+    compare: *refused
+  # analysis_key_id is the sha256 of sk-lens-billing-open, and the worker keeps its id while the key changes
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *admin
+      body: {analysis_key_id: "bd61beb9bdb4f54164406a00d8f590e3dd22d467d90c68ccfc991009cdf45983"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /last_seen, why: *clock}
