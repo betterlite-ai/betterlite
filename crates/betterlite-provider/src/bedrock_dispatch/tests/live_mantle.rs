@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::live_reads::{
     AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT, AWS_REGION, AWS_REGION_NAME,
-    BEDROCK_MANTLE_API_BASE, BEDROCK_MANTLE_API_KEY, BEDROCK_MANTLE_REGION,
+    AttemptKeys, BEDROCK_MANTLE_API_BASE, BEDROCK_MANTLE_API_KEY, BEDROCK_MANTLE_REGION,
 };
 use betterlite_bedrock::nova_chat::direct::{API_BASE_VARIABLE, API_KEY_VARIABLE};
 use betterlite_http_fixture::reply::reply as answer;
@@ -140,6 +140,29 @@ async fn live_mantle_the_reader_region_names_the_base() {
     assert_eq!(
         url,
         "https://bedrock-mantle.eu-west-1.api.aws/v1/chat/completions"
+    );
+}
+
+// the attempt's region skips BEDROCK_MANTLE_REGION and names the endpoint the plan builds
+#[tokio::test]
+async fn routed_mantle_region() {
+    let mut live = mantle(MANTLE_MODEL, "", &[]);
+    live.answer(BEDROCK_MANTLE_REGION, "us-east-2");
+    live.answer(BEDROCK_MANTLE_API_KEY, MANTLE_KEY);
+    live.route(AttemptKeys {
+        region_name: Some("eu-west-1".to_owned()),
+        ..AttemptKeys::default()
+    });
+    let (url, _) = signed(&mut live, BedrockChat::Mantle).await;
+    assert_eq!(
+        url,
+        "https://bedrock-mantle.eu-west-1.api.aws/v1/chat/completions"
+    );
+    assert!(
+        !live
+            .aws_reads()
+            .iter()
+            .any(|name| name == BEDROCK_MANTLE_REGION)
     );
 }
 

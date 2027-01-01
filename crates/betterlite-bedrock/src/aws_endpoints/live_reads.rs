@@ -1,3 +1,4 @@
+use betterlite_config::sections::bedrock_settings::SessionTagValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -37,12 +38,24 @@ pub struct AwsEnvironment {
     pub attempt_keys: Option<AttemptKeys>,
 }
 
-// the static keys the router merged from the selected row and the caller's kwargs for one attempt
+// the AWS parameters the router merged from the selected row and the caller's kwargs for one attempt, less its drop list
 #[derive(Debug, Clone, Default)]
 pub struct AttemptKeys {
     pub access_key_id: Option<SecretString>,
     pub secret_access_key: Option<SecretString>,
     pub session_token: Option<SecretString>,
+    pub region_name: Option<String>,
+    pub session_name: Option<String>,
+    pub profile_name: Option<String>,
+    pub role_name: Option<String>,
+    pub web_identity_token: Option<SecretString>,
+    pub external_id: Option<String>,
+    pub session_tags: Option<SessionTagValue>,
+    // the row's own endpoints, since the router removes a caller's before it merges the row
+    pub sts_endpoint: Option<String>,
+    pub runtime_endpoint: Option<String>,
+    // the effective additional_drop_params, which also clear what the startup settings hold
+    pub dropped: Vec<String>,
 }
 
 // the message names the variable and never a value the manager or the environment answered

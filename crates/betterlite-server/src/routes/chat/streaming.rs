@@ -39,9 +39,8 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use crate::routes::completions::streaming::system_first::system_messages_first;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::provider_call::{
-    CallAttempt, Runtimes, answer_chat, control_options,
-};
+use crate::server::chat_setup::provider_call::inputs::answer_attempt;
+use crate::server::chat_setup::provider_call::{CallAttempt, Runtimes, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
 
@@ -134,12 +133,12 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
-        let (result, upstream_headers, upstream_time) = answer_chat(
+        let (result, upstream_headers, upstream_time) = answer_attempt(
             &self.executor,
             call.request,
             &call.deployment,
             control,
-            self.runtimes(call.logging),
+            (self.runtimes(call.logging), &self.attempt),
         )
         .await
         .map_err(chat_failure)?;

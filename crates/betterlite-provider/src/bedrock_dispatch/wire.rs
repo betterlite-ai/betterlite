@@ -74,8 +74,7 @@ pub(crate) struct Signed {
 #[rustfmt::skip]
 pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
     let runtime = inputs.runtime;
-    let loaded = runtime.settings.deployments.get(inputs.index).ok_or_else(unavailable)?;
-    let (aws, _) = attempt_settings(loaded, inputs.chat, inputs.deployment)?;
+    let aws = attempt_settings(runtime, inputs.index, inputs.deployment).ok_or_else(unavailable)?;
     let settings = &aws;
     let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
     let (request, json_mode, fake, warnings) = if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {

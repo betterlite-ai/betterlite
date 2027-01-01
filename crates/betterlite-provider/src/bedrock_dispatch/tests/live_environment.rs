@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::live_reads::{
     AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT, AWS_REGION, AWS_REGION_NAME,
+    AttemptKeys, AwsEnvironment,
 };
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -20,7 +19,6 @@ use super::super::BedrockChat;
 use super::catalog;
 use super::execution::{chat_operation, configured_with, prepare, signed_call};
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
-use crate::operation::{ChatOperation, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
@@ -53,6 +51,14 @@ impl Live {
             .filter(|name| STAGE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
             .cloned()
             .collect()
+    }
+
+    // the AWS parameters a router attempt pins on the call's deployment before staging
+    pub(super) fn route(&mut self, keys: AttemptKeys) {
+        self.inputs.aws_environment = Some(AwsEnvironment {
+            attempt_keys: Some(keys),
+            ..AwsEnvironment::default()
+        });
     }
 
     // Provider::prepare_with_secrets runs the credentials stage over the call's own deployment copy, which execute then reads
@@ -237,21 +243,18 @@ async fn live_aws_the_plain_prepare_keeps_the_startup_values() {
     assert!(live.aws_reads().is_empty());
 }
 
-// converse_handler.py resolves the region from the routed kwargs before the bearer check, so AWS_REGION_NAME never names the host
+// converse_handler.py resolves the routed region before the bearer check, so AWS_REGION_NAME never names the host
 #[tokio::test]
 async fn bearer_stream_uses_row_region() {
     let mut live = live_deployment("converse/test", "", None, &[]);
     live.answer(AWS_REGION_NAME, "us-east-1");
     live.inputs.api_base = String::new();
     live.inputs.api_key = Some(SecretString::from("row-bearer"));
-    let mut operation = chat_operation(&live.inputs, true);
-    let OperationRequest::Stream(chat) = &mut operation else {
-        panic!("expected a stream operation");
-    };
-    let region = serde_json::from_str(r#""eu-west-1""#).unwrap();
-    chat.request
-        .passthrough
-        .insert("aws_region_name".to_owned(), region);
+    live.route(AttemptKeys {
+        region_name: Some("eu-west-1".to_owned()),
+        ..AttemptKeys::default()
+    });
+    let operation = chat_operation(&live.inputs, true);
     let prepared = Provider::BedrockChat(BedrockChat::Runtime)
         .prepare_with_secrets(&operation, &mut live.inputs, &catalog())
         .await
@@ -271,16 +274,11 @@ async fn dropped_region_reads_environment() {
     live.answer(AWS_REGION_NAME, "eu-west-2");
     live.inputs.api_base = String::new();
     live.inputs.api_key = Some(SecretString::from("row-bearer"));
-    let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["aws_region_name"]}"#;
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        request: ChatRequest::parse(source).unwrap(),
-        model: live.inputs.model.clone(),
-        control: ControlOptions::default(),
-    }));
-    let prepared = Provider::BedrockChat(BedrockChat::Runtime)
-        .prepare_with_secrets(&operation, &mut live.inputs, &catalog())
-        .await
-        .expect("the staged prepare");
+    live.route(AttemptKeys {
+        dropped: vec!["aws_region_name".to_owned()],
+        ..AttemptKeys::default()
+    });
+    let prepared = live.staged().await;
     assert_eq!(
         live.aws_reads(),
         [AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT]
@@ -290,6 +288,74 @@ async fn dropped_region_reads_environment() {
         url,
         "https://bedrock-runtime.eu-west-2.amazonaws.com/model/test/converse"
     );
+}
+
+// a row that names no region reads AWS_REGION_NAME per call, even when the variable was set at startup
+#[tokio::test]
+async fn startup_region_rotates() {
+    let startup = [(AWS_REGION_NAME, "us-east-1")];
+    let mut live = live_deployment("converse/test", "", None, &startup);
+    live.answer(AWS_REGION_NAME, "eu-west-3");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    let prepared = live.staged().await;
+    assert_eq!(
+        live.aws_reads(),
+        [AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+    let (url, _, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(
+        url,
+        "https://bedrock-runtime.eu-west-3.amazonaws.com/model/test/converse"
+    );
+}
+
+// converse_handler.py takes a listed region prefix as aws_region_name, so no region variable is read
+#[tokio::test]
+async fn prefixed_model_reads_no_region() {
+    let mut live = live_deployment("converse/eu-west-1/test", "", None, &[]);
+    live.answer(AWS_REGION_NAME, "us-east-1");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    let prepared = live.staged().await;
+    assert_eq!(live.aws_reads(), [AWS_BEDROCK_RUNTIME_ENDPOINT]);
+    let (url, _, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(
+        url,
+        "https://bedrock-runtime.eu-west-1.amazonaws.com/model/test/converse"
+    );
+}
+
+// _validate_aws_region_name raises before any get_secret call
+#[tokio::test]
+async fn invalid_region_reads_nothing() {
+    let mut live = live_deployment("converse/test", "", None, &[]);
+    live.route(AttemptKeys {
+        region_name: Some("EU_WEST_1".to_owned()),
+        ..AttemptKeys::default()
+    });
+    let operation = chat_operation(&live.inputs, false);
+    Provider::BedrockChat(BedrockChat::Runtime)
+        .credentials(&operation, &mut live.inputs)
+        .await
+        .expect("the stage leaves the region error to prepare");
+    assert!(live.aws_reads().is_empty());
+}
+
+// the router removes a caller's endpoint before it merges the row, so the attempt's endpoint is the database row's own
+#[tokio::test]
+async fn routed_row_endpoint_wins() {
+    let mut live = live_deployment("converse/test", NAMED_REGION, None, &[]);
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, VAULT_BEARER);
+    live.answer(AWS_BEDROCK_RUNTIME_ENDPOINT, "https://reader.example");
+    live.inputs.api_base = String::new();
+    live.route(AttemptKeys {
+        runtime_endpoint: Some("https://row.example".to_owned()),
+        ..AttemptKeys::default()
+    });
+    let prepared = live.staged().await;
+    let (url, _, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(url, "https://row.example/model/test/converse");
 }
 
 // get_runtime_endpoint reads the secret first, then takes the deployment's own endpoint over it

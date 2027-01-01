@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use aws_smithy_eventstream::frame::write_message_to;
 use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
@@ -8,12 +9,14 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use rstest::rstest;
 
+use super::bedrock_streams::recording_router;
 use super::provenance::named_request;
 use super::upsert;
 use crate::app::inference::router_completion::router_completion;
@@ -23,12 +26,12 @@ const ANSWER: &str = r#"{"output":{"message":{"role":"assistant","content":[{"te
 const DROP_LIST: &str = "additional_drop_params";
 const SESSION: &str = "aws_session_token";
 
-fn startup_rows(address: SocketAddr) -> String {
+fn startup_rows(address: SocketAddr, extra: &str) -> String {
     format!(
         "model_list:
   - model_name: startup
     model_info: {{id: startup-row}}
-    litellm_params: {{model: bedrock/converse/test, api_base: 'http://{address}', aws_region_name: us-east-1, aws_access_key_id: startup-access, aws_secret_access_key: startup-secret, aws_session_token: startup-token}}
+    litellm_params: {{model: bedrock/converse/test, api_base: 'http://{address}', aws_region_name: us-east-1, aws_access_key_id: startup-access, aws_secret_access_key: startup-secret, aws_session_token: startup-token{extra}}}
 router_settings: {{num_retries: 0}}\n"
     )
 }
@@ -105,21 +108,53 @@ fn assert_signed(sent: &Request, access: &str, token: Option<&str>, path: &str) 
     assert_eq!(signed.contains("x-amz-security-token"), token.is_some());
 }
 
-// A live row's keys travel in the request, so the body and the unsigned headers must not carry any of them.
-fn assert_keys_private(sent: &[Request], group: &str) {
+// No AWS key reaches the upstream body, its unsigned headers or a stream's recorded handoff.
+fn assert_keys_private(sent: &[Request], handed: &Mutex<Vec<ChatRequest>>, group: &str) {
     let keys = ["access", "secret", "token"].map(|part| format!("{group}-{part}"));
+    let requests = handed.lock().unwrap();
+    let mut texts: Vec<String> = requests
+        .iter()
+        .map(|request| {
+            assert!(
+                !request
+                    .passthrough
+                    .keys()
+                    .any(|name| name.starts_with("aws_"))
+            );
+            serde_json::to_string(request).unwrap()
+        })
+        .collect();
     for request in sent {
         let unsigned = request.head.lines().filter(|line| {
             let name = line.split_once(':').map_or("", |(key, _)| key);
             !name.eq_ignore_ascii_case("authorization")
                 && !name.eq_ignore_ascii_case("x-amz-security-token")
         });
-        for text in unsigned.chain([request.body.as_str()]) {
-            for key in &keys {
-                assert!(!text.contains(key.as_str()), "{key} leaked");
-            }
+        texts.extend(unsigned.map(str::to_owned));
+        texts.push(request.body.clone());
+    }
+    for text in &texts {
+        for key in &keys {
+            assert!(!text.contains(key.as_str()), "{key} leaked");
         }
     }
+}
+
+fn route_path(stream: bool) -> &'static str {
+    if stream {
+        "/model/test/converse-stream"
+    } else {
+        "/model/test/converse"
+    }
+}
+
+fn answers(stream: bool) -> Vec<Vec<u8>> {
+    let answer = if stream {
+        stream_answer()
+    } else {
+        reply("200 OK", &[("content-type", "application/json")], ANSWER)
+    };
+    vec![answer; 2]
 }
 
 // router.py merges the kwargs over the row, so the drop list comes from the request when it has one, even an empty one
@@ -127,18 +162,15 @@ fn assert_keys_private(sent: &[Request], group: &str) {
 #[case::live_buffered(true, false)]
 #[case::startup_buffered(false, false)]
 #[case::startup_stream(false, true)]
+#[case::live_stream(true, true)]
 #[tokio::test]
 async fn drops_session_before_signing(#[case] live: bool, #[case] stream: bool) {
-    let answer = if stream {
-        stream_answer()
-    } else {
-        reply("200 OK", &[("content-type", "application/json")], ANSWER)
-    };
-    let upstream = serve_each(vec![answer; 2]).unwrap();
+    let upstream = serve_each(answers(stream)).unwrap();
     let address = upstream.address;
-    let state = state_from(&startup_rows(address), &BTreeMap::new());
+    let state = state_from(&startup_rows(address, ""), &BTreeMap::new());
     assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let router = recording_router(&state, &handed);
     let (group, access, token) = if live {
         upsert(&state.shared.router, live_row(address));
         ("live", "live-access", "live-token")
@@ -158,12 +190,35 @@ async fn drops_session_before_signing(#[case] live: bool, #[case] stream: bool) 
     let [first, second] = sent.as_slice() else {
         panic!("each call sent one attempt");
     };
-    let path = if stream {
-        "/model/test/converse-stream"
-    } else {
-        "/model/test/converse"
+    assert_signed(first, access, None, route_path(stream));
+    assert_signed(second, access, Some(token), route_path(stream));
+    let recorded = handed.lock().unwrap().len();
+    assert_eq!(recorded, if stream { 2 } else { 0 });
+    assert_keys_private(&sent, &handed, group);
+}
+
+// the startup row's own list drops the token until the request sends a list of its own
+#[tokio::test]
+async fn startup_list_yields_to_request() {
+    let upstream = serve_each(answers(false)).unwrap();
+    let address = upstream.address;
+    let listed = ", additional_drop_params: [aws_session_token]";
+    let state = state_from(&startup_rows(address, listed), &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    send(&router, named_request("startup"), false).await;
+    let mut kept = named_request("startup");
+    kept.insert(DROP_LIST.to_owned(), Json::List(Vec::new()));
+    send(&router, kept, false).await;
+    let sent = upstream.finish().unwrap();
+    let [first, second] = sent.as_slice() else {
+        panic!("each call sent one attempt");
     };
-    assert_signed(first, access, None, path);
-    assert_signed(second, access, Some(token), path);
-    assert_keys_private(&sent, group);
+    assert_signed(first, "startup-access", None, route_path(false));
+    assert_signed(
+        second,
+        "startup-access",
+        Some("startup-token"),
+        route_path(false),
+    );
 }

@@ -52,7 +52,7 @@ pub(crate) struct Runtimes<'runtime> {
 // what one router attempt pins on its chat calls
 #[derive(Default)]
 pub(crate) struct CallAttempt {
-    // the selected row's Bedrock runtime key and its AWS keys, which reach the signer on the call's deployment and never in the request
+    // the selected row's Bedrock runtime key and its merged AWS parameters, which reach the signer on the call's deployment and never in the request
     pub(crate) bedrock: Option<(String, AttemptKeys)>,
     // a test's record of each merged request, since Bedrock preparation can strip a leaked credential before the upstream body shows it
     pub(crate) handoff: Option<Arc<Mutex<Vec<ChatRequest>>>>,
@@ -77,7 +77,7 @@ pub(crate) async fn answer_chat(
     runtimes: Runtimes<'_>,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
     if !chat_mocks_resolve(executor, deployment, request)? {
-        return provider_chat(executor, request, deployment, control, runtimes).await;
+        return provider_chat(executor, request, deployment, control, (runtimes, None)).await;
     }
     let outcome = executor.send(deployment, request).await?;
     Ok((
@@ -109,13 +109,14 @@ async fn provider_chat(
     request: &ChatRequest,
     deployment: &ChatDeployment,
     control: ControlOptions,
-    runtimes: Runtimes<'_>,
+    route: (Runtimes<'_>, Option<&CallAttempt>),
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
+    let (runtimes, attempt) = route;
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
     };
-    let mut inputs = runtimes.inputs(deployment);
+    let mut inputs = runtimes.attempt_inputs(deployment, attempt);
     let merged = merged_request(deployment, request);
     let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
@@ -286,5 +287,5 @@ pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
 }
 
 pub(crate) mod embedding;
-mod inputs;
+pub(crate) mod inputs;
 mod tests;

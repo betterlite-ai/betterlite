@@ -1,3 +1,4 @@
+use super::credentials::attempt_settings;
 use super::gateway::{rejected, unavailable};
 use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
@@ -79,8 +80,9 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
 #[rustfmt::skip]
 pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, input: &mut Call, ) -> Result<(), OperationError> {
     input.plan.request_metadata_owned = runtime.policy.is_some();
-    let aws = runtime.settings.deployments.get(index).ok_or_else(unavailable)?;
-    let values = call_values(runtime, aws, deployment);
+    // Mantle plans its endpoint from the same attempt region the credentials stage read around
+    let aws = attempt_settings(runtime, index, deployment).ok_or_else(unavailable)?;
+    let values = call_values(runtime, &aws, deployment);
     input.plan.settings = BedrockAwsSettings {
         aws_region_name: values.region_name.map(str::to_owned),
         aws_region: values.region.map(str::to_owned),

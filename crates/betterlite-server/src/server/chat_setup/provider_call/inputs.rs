@@ -1,8 +1,16 @@
+use std::time::Duration;
+
+use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_provider::operation::OperationResult;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
+use http::HeaderMap;
 
-use super::Runtimes;
+use super::{CallAttempt, CallError, Runtimes, answer_chat, chat_mocks_resolve, provider_chat};
 
 // OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS; azure_text shares the Azure chat adapter, yet LiteLLM keeps its prompt in the sent order
 const SYSTEM_FIRST_PROVIDERS: [&str; 2] = ["openai", "azure"];
@@ -27,4 +35,36 @@ impl Runtimes<'_> {
             self.system_messages_first && SYSTEM_FIRST_PROVIDERS.contains(&slug);
         inputs
     }
+
+    // the credentials stage keeps the attempt's AWS parameters and fills every live read around them
+    #[must_use]
+    pub(crate) fn attempt_inputs(
+        self,
+        deployment: &ChatDeployment,
+        attempt: Option<&CallAttempt>,
+    ) -> Deployment {
+        let mut inputs = self.inputs(deployment);
+        let keys = attempt.and_then(|kept| kept.bedrock.as_ref());
+        inputs.aws_environment = keys.map(|(_, signing)| AwsEnvironment {
+            attempt_keys: Some(signing.clone()),
+            ..AwsEnvironment::default()
+        });
+        inputs
+    }
+}
+
+// A router attempt's provider call carries the attempt's AWS parameters on its deployment, and a mock answers as before.
+pub(crate) async fn answer_attempt(
+    executor: &ChatExecutor,
+    request: &ChatRequest,
+    deployment: &ChatDeployment,
+    control: ControlOptions,
+    route: (Runtimes<'_>, &CallAttempt),
+) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
+    let (runtimes, attempt) = route;
+    if chat_mocks_resolve(executor, deployment, request)? {
+        return answer_chat(executor, request, deployment, control, runtimes).await;
+    }
+    let attempted = (runtimes, Some(attempt));
+    provider_chat(executor, request, deployment, control, attempted).await
 }

@@ -1,13 +1,13 @@
 use super::BedrockChat;
 use super::gateway::provider_error;
-use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
-use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
+use super::runtime::BedrockRuntime;
+use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Resolved};
 use betterlite_bedrock::aws_endpoints::live_reads::{
     AwsEnvironment, AwsRead, AwsReadError, read_environment,
 };
-use betterlite_bedrock::aws_settings::AuthParams;
+use betterlite_bedrock::aws_endpoints::region::validate_region;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_bedrock::model_routes::{BedrockRoute, named_route};
 use betterlite_bedrock::nova_chat::direct::{
@@ -16,6 +16,9 @@ use betterlite_bedrock::nova_chat::direct::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
+
+const ENDPOINT: &str = "aws_bedrock_runtime_endpoint";
+const CONVERSE_WRAPPERS: [&str; 3] = ["bedrock/converse/", "bedrock/", "converse/"];
 
 pub(super) async fn stage(
     provider: BedrockChat,
@@ -26,7 +29,7 @@ pub(super) async fn stage(
         return nova(deployment).await;
     }
     // a deployment without its Bedrock runtime reads nothing, so prepare answers the unavailable error as before
-    let Some(plan) = stage_plan(provider, request, deployment)? else {
+    let Some(plan) = stage_plan(provider, request, deployment) else {
         return Ok(());
     };
     let mut environment = read_environment(&plan.secrets, &plan.reads)
@@ -53,65 +56,79 @@ fn stage_plan(
     provider: BedrockChat,
     request: &OperationRequest,
     deployment: &Deployment,
-) -> Result<Option<StagePlan>, OperationError> {
-    let Ok((shared, runtime, index)) = deployment.bedrock() else {
-        return Ok(None);
-    };
-    let Some(loaded) = runtime.settings.deployments.get(index) else {
-        return Ok(None);
-    };
-    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
-        return Ok(None);
-    };
-    let (aws, drops) = attempt_settings(loaded, chat, deployment)?;
+) -> Option<StagePlan> {
+    let (shared, runtime, index) = deployment.bedrock().ok()?;
+    let aws = attempt_settings(runtime, index, deployment)?;
+    // _get_aws_region_name rejects a malformed region before any read, so prepare answers its error with nothing read
+    validate_region(aws.region_name.as_deref()).ok()?;
     let reads = if provider == BedrockChat::Mantle {
         mantle_reads(&aws, deployment)
     } else {
-        runtime_reads(&aws, deployment)
+        let prefixed = request_model_id(request).is_none() && converse_region(&deployment.model);
+        runtime_reads(&aws, deployment, prefixed)
     };
-    let kept = !drops
-        .iter()
-        .any(|name| name == "aws_bedrock_runtime_endpoint");
+    let staged = deployment.aws_environment.as_ref();
+    let keys = staged.and_then(|read| read.attempt_keys.as_ref());
+    let dropped = keys.is_some_and(|attempt| attempt.dropped.iter().any(|name| name == ENDPOINT));
+    let routed = keys.and_then(|attempt| attempt.runtime_endpoint.clone());
     let targets = runtime.settings.embedding_targets.get(index);
-    let configured = targets.and_then(|(_, endpoint)| endpoint.clone());
-    Ok(Some(StagePlan {
+    let configured = routed.or_else(|| targets.and_then(|(_, endpoint)| endpoint.clone()));
+    Some(StagePlan {
         secrets: shared.secrets.clone(),
         reads,
-        trusted: configured.filter(|_| kept && provider == BedrockChat::Runtime),
-    }))
+        trusted: configured.filter(|_| !dropped && provider == BedrockChat::Runtime),
+    })
 }
 
-// router.py merges the row and the kwargs into one call, and a listed field never reaches credential resolution
+// the model_id a call names, which converse_handler.py encodes as given and never reads a region prefix from
+fn request_model_id(request: &OperationRequest) -> Option<&str> {
+    let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
+        return None;
+    };
+    chat.request.passthrough.get("model_id")?.as_str()
+}
+
+// converse_handler.py moves a listed region prefix into aws_region_name before _get_aws_region_name reads the environment
+fn converse_region(model: &str) -> bool {
+    if named_route(model) != Some(BedrockRoute::Converse) {
+        return false;
+    }
+    let wrapped = CONVERSE_WRAPPERS
+        .iter()
+        .find_map(|wrapper| model.strip_prefix(wrapper));
+    let (region, _) = split_region_prefix(wrapped.unwrap_or(model));
+    region.is_some()
+}
+
+// The slot's settings for one call: the row's own region instead of the one AWS_REGION_NAME filled at load, under the attempt's merged parameters.
 pub(super) fn attempt_settings(
-    loaded: &AwsSettings,
-    chat: &ChatOperation,
+    runtime: &BedrockRuntime,
+    index: usize,
     deployment: &Deployment,
-) -> Result<(AwsSettings, Vec<String>), OperationError> {
-    let fields = chat_request_fields(&chat.request)?.params;
-    let (policy, _) = parameter_policy(&fields, deployment)?;
-    let routed: AuthParams = convert(&fields)?;
-    let region = fields
-        .get("aws_region_name")
-        .map(convert::<_, Option<String>>)
-        .transpose()?
-        .flatten();
-    let mut settings = loaded.clone();
-    settings.access_key_id = routed.aws_access_key_id.or(settings.access_key_id);
-    settings.secret_access_key = routed.aws_secret_access_key.or(settings.secret_access_key);
-    settings.session_token = routed.aws_session_token.or(settings.session_token);
-    settings.region_name = region.or(settings.region_name);
-    settings.session_name = routed.aws_session_name.or(settings.session_name);
-    settings.profile_name = routed.aws_profile_name.or(settings.profile_name);
-    settings.role_name = routed.aws_role_name.or(settings.role_name);
-    settings.web_identity_token = routed
-        .aws_web_identity_token
-        .or(settings.web_identity_token);
-    settings.external_id = routed.aws_external_id.or(settings.external_id);
-    settings.session_tags = routed.aws_session_tags.or(settings.session_tags);
-    for name in &policy.additional_drop_params {
+) -> Option<AwsSettings> {
+    let mut settings = runtime.settings.deployments.get(index)?.clone();
+    let targets = runtime.settings.embedding_targets.get(index);
+    settings.region_name = targets.and_then(|(region, _)| region.clone());
+    let staged = deployment.aws_environment.as_ref();
+    let Some(keys) = staged.and_then(|read| read.attempt_keys.as_ref()) else {
+        return Some(settings);
+    };
+    let attempt = keys.clone();
+    settings.access_key_id = attempt.access_key_id.or(settings.access_key_id);
+    settings.secret_access_key = attempt.secret_access_key.or(settings.secret_access_key);
+    settings.session_token = attempt.session_token.or(settings.session_token);
+    settings.region_name = attempt.region_name.or(settings.region_name);
+    settings.session_name = attempt.session_name.or(settings.session_name);
+    settings.profile_name = attempt.profile_name.or(settings.profile_name);
+    settings.role_name = attempt.role_name.or(settings.role_name);
+    settings.web_identity_token = attempt.web_identity_token.or(settings.web_identity_token);
+    settings.external_id = attempt.external_id.or(settings.external_id);
+    settings.session_tags = attempt.session_tags.or(settings.session_tags);
+    settings.sts_endpoint = attempt.sts_endpoint.or(settings.sts_endpoint);
+    for name in &attempt.dropped {
         drop_field(&mut settings, name);
     }
-    Ok((settings, policy.additional_drop_params))
+    Some(settings)
 }
 
 fn drop_field(settings: &mut AwsSettings, name: &str) {
@@ -132,11 +149,11 @@ fn drop_field(settings: &mut AwsSettings, name: &str) {
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint
-fn runtime_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
+fn runtime_reads(aws: &AwsSettings, deployment: &Deployment, prefixed: bool) -> Vec<AwsRead> {
     // the bedrock/mantle/ URL reads BEDROCK_MANTLE_API_BASE and never calls get_runtime_endpoint
     let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     let mut reads = Vec::new();
-    if aws.region_name.is_none() {
+    if aws.region_name.is_none() && !prefixed {
         reads.push(AwsRead::RegionNames);
     }
     if mantle_route && deployment.api_base.is_empty() {
