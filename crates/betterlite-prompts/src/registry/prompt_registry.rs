@@ -74,8 +74,7 @@ impl InMemoryPromptRegistry {
     }
 }
 
-// The server supplies the concrete manager type. Keep its lazy slot with the registration
-// so removal drops it as soon as the last in-flight snapshot is released.
+// In-flight snapshots keep the manager alive after the registry removes this registration.
 #[derive(Clone, Debug, Default)]
 pub struct Registration {
     managers: Arc<Mutex<Extensions>>,

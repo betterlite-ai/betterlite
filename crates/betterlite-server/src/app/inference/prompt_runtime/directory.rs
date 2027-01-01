@@ -13,14 +13,14 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::initialize
 
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
-// Registered sources overlay directory entries in the same manager. An explicit prompt_directory
-// in the spec still goes through the initializer's own validation.
+// Registered files and inline data overlay the global directory in the same manager.
 pub(super) fn registered_dotprompt(
     directory: Option<&str>,
     spec: &PromptSpec,
 ) -> Result<DotpromptManager, PromptRuntimeError> {
     let params = &spec.litellm_params;
     let global = GlobalPromptDirectory::default();
+    // Let the initializer validate any explicit directory in the spec.
     if directory.is_none()
         || !matches!(
             params.extra.get("prompt_directory"),

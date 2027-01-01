@@ -88,12 +88,12 @@ impl PromptRuntime {
         })
     }
 
-    // Writers take the prompt lock before updating the ordered callback list. Snapshot in
-    // that order so one call cannot mix two revisions while waiting for a manager to initialize.
+    // Capture callback order and registered managers at the same revision.
     async fn snapshot(&self) -> Vec<Callback> {
         let Some(callbacks) = self.callbacks.upgrade() else {
             return Vec::new();
         };
+        // Take the prompt lock first to match the writers' lock order.
         let live = self.registry.read().await;
         let entries = callbacks
             .read()

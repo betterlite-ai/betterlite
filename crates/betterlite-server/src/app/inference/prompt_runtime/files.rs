@@ -25,11 +25,11 @@ pub(super) struct Files {
     pub(super) tracker: TaskTracker,
 }
 
-// The dispatch port asks synchronously about eligibility. Compute it on the blocking pool first,
-// including failed directory reads, which the backend would otherwise retry on the executor.
+// Dispatch checks eligibility synchronously, so compute it on the blocking pool first.
 struct Checked {
     manager: FactoryManager,
     files: Files,
+    // Store failed reads as false so dispatch never retries directory access on the executor.
     eligible: bool,
 }
 
