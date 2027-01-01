@@ -178,23 +178,20 @@ fn parameters(
 impl TextExecutor {
     // the attempt's row, resolved over the live default keys of the call's own LiteLLM entry
     async fn attempt_row(&self, request: &GenericRequest) -> Result<ChatDeployment, GenericError> {
-        let attempt_kind = if request.call_type == COMPLETION {
-            let execution = &self.target.client.calls.completion;
+        let route = request.call_type.as_str();
+        let completion = (route == COMPLETION).then_some(&self.target.client.calls.completion);
+        let attempt_kind = completion.map_or(AttemptCall::Embedding, |execution| {
             AttemptCall::TextCompletion { execution }
-        } else {
-            AttemptCall::Embedding
-        };
+        });
         let picked = attempt_deployment(&self.target, request.args.clone(), attempt_kind).await;
-        let embedding = EMBEDDINGS.contains(&request.call_type.as_str());
-        picked
-            .and_then(|(ready, arguments)| ready.pick(&arguments))
-            .map_err(|error| {
-                if embedding && request.args.contains_key("model_info") {
-                    failed(500, INVALID_ROW)
-                } else {
-                    GenericError::from(error.class)
-                }
-            })
+        let error = match picked.and_then(|(ready, arguments)| ready.pick(&arguments)) {
+            Ok(row) => return Ok(row),
+            Err(error) => error,
+        };
+        if EMBEDDINGS.contains(&route) && request.args.contains_key("model_info") {
+            return Err(failed(500, INVALID_ROW));
+        }
+        Err(GenericError::from(error.class))
     }
 
     async fn dispatch(&self, request: &GenericRequest) -> Result<Answer, GenericError> {
