@@ -179,10 +179,11 @@ async fn shutdown_delivers_both_configured_providers_and_stops_recorders() {
 async fn shutdown_exports_mcp_span_with_key_service_name() {
     let rig = Rig::start(Some("payments")).await;
     // Keep the logger cache alive so dropping the application cannot flush the provider for us.
-    let retained = Arc::clone(&rig.booted.state);
+    let callback = rig.booted.otel_callback();
     let reply = rig.post(2, Message::Echo("orchid"), None).await;
     assert!(reply.contains(r#""text":"orchid""#), "{reply}");
     let exported = rig.stop().await;
+    assert!(callback.logger.drain_tenant_providers().is_empty());
     exported.check_call(2, None);
     let batches = exported.spans.lock().unwrap();
     let operator = &batches["operator"];
@@ -192,8 +193,6 @@ async fn shutdown_exports_mcp_span_with_key_service_name() {
         .find(|&group| batch_spans(slice::from_ref(group)).any(|span| span.span_id == tool.span_id))
         .unwrap();
     assert_eq!(service_name(routed), Some("payments"));
-    drop(batches);
-    drop(retained);
 }
 
 async fn assert_providers_stopped(loggers: Vec<Arc<V2Logger>>) {

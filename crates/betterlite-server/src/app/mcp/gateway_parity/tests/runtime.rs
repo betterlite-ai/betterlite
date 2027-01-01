@@ -4,14 +4,19 @@ use std::sync::Arc;
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger as _, PreCallEvent};
 use betterlite_logging::otel::content_projections::{
     OutputResponse, StreamOutputAssembler, response_output,
 };
-use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
+use betterlite_logging::otel::plumbing::routing::cache::MAX_CACHED_PROVIDERS;
+use betterlite_logging::otel::v2_callback::callback::V2Callback;
 use betterlite_logging::registry::error::RegistryError;
-use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
+use betterlite_models::decisions::Json;
+use opentelemetry::Context;
+use opentelemetry::trace::{Span as _, TraceContextExt as _, Tracer as _, TracerProvider as _};
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -110,23 +115,58 @@ async fn configured_otel_runtime() {
     let callback = slot.existing("otel").unwrap();
     let again = slot.resolve("otel", &BTreeMap::new()).unwrap().unwrap();
     assert!(Arc::ptr_eq(&callback, &again));
-    {
-        let loggers = runtime.loggers.lock().unwrap();
-        let [only] = loggers.as_slice() else {
-            panic!("one configured callback must build one logger")
-        };
-        assert!(Arc::ptr_eq(&only.callback, &callback));
-        assert!(matches!(
-            only.hooks.as_ref(),
-            Some(CallbackHooks::Generic(_))
-        ));
-    }
+    let configured: Arc<dyn CallbackLogger> = booted.otel_callback();
+    assert!(Arc::ptr_eq(&configured, &callback));
     let provider = runtime.published.lock().unwrap().clone().unwrap();
     let tracer = provider.tracer("test");
     assert!(tracer.start("before shutdown").is_recording());
     stream_outputs(runtime.assembler.as_ref());
     booted.stop(&mut JoinSet::new()).await;
     assert!(!tracer.start("after shutdown").is_recording());
+}
+
+// Keep every call open so the first service is retired with a lease when the cache fills.
+fn overflow_routes(callback: &V2Callback) {
+    let parent = callback.tracer_provider.tracer("test").start("parent");
+    let _attached = Context::current_with_span(parent).attach();
+    let messages = Json::List(Vec::new());
+    for index in 0..=MAX_CACHED_PROVIDERS {
+        let details = format!(
+            r#"{{"model":"gpt-4o","call_type":"completion","litellm_call_id":"call-{index}","litellm_params":{{"metadata":{{"user_api_key_auth_metadata":{{"otel_service_name":"service-{index}"}}}}}}}}"#
+        );
+        callback
+            .log_pre_api_call(&PreCallEvent {
+                model: "gpt-4o",
+                messages: &messages,
+                details: &serde_json::from_str(&details).unwrap(),
+            })
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn draining_routes_includes_the_retired_provider_once() {
+    let lookup = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
+        ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
+    ]);
+    let booted = boot("", lookup, OTEL).await;
+    let callback = booted.otel_callback();
+    overflow_routes(&callback);
+    let total = MAX_CACHED_PROVIDERS.saturating_add(1);
+    assert_eq!(callback.open_call_ids().len(), total);
+    let providers = callback.logger.drain_tenant_providers();
+    assert_eq!(providers.len(), total);
+    assert!(callback.logger.drain_tenant_providers().is_empty());
+    let mut drains = JoinSet::new();
+    drains.spawn_blocking(move || {
+        providers
+            .into_iter()
+            .try_for_each(|provider| provider.shutdown())
+            .unwrap();
+    });
+    drains.join_next().await.unwrap().unwrap();
+    booted.stop(&mut JoinSet::new()).await;
 }
 
 fn stream_outputs(assembler: &dyn StreamOutputAssembler) {

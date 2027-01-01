@@ -13,6 +13,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
+use betterlite_logging::otel::v2_callback::callback::V2Callback;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rmcp::model::{
@@ -216,6 +218,19 @@ pub(super) async fn boot(
 }
 
 impl Booted {
+    pub(super) fn otel_callback(&self) -> Arc<V2Callback> {
+        let slot = &self.state.callback_loggers;
+        let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+        let loggers = runtime.loggers.lock().unwrap();
+        let [only] = loggers.as_slice() else {
+            panic!("expected exactly one configured logger")
+        };
+        let Some(CallbackHooks::Generic(callback)) = &only.hooks else {
+            panic!("expected an otel callback")
+        };
+        Arc::clone(callback)
+    }
+
     // the startup discovery fills the tool owners the call path reads
     pub(super) async fn warmed(&self) {
         let registry = &self.state.shared.mcp_registry;

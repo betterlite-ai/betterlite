@@ -8,7 +8,7 @@ use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
-use betterlite_logging::otel::logger_runtime::types::V2Logger;
+use betterlite_logging::otel::logger_runtime::types::{CallbackHooks, V2Logger};
 use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -173,15 +173,30 @@ fn drain_providers(runtime: &LoggerRuntime, drains: &mut JoinSet<OTelSdkResult>)
     let sdk = runtime.sdk_provider.clone();
     drains.spawn_blocking(move || sdk.shutdown());
     for logger in loggers {
-        let tracer = logger.provider.clone();
-        drains.spawn_blocking(move || tracer.shutdown());
-        let (metrics, logs) = logger.recorder_providers.clone();
-        if let Some(meter) = metrics {
-            drains.spawn_blocking(move || meter.shutdown());
-        }
-        if let Some(events) = logs {
-            drains.spawn_blocking(move || events.shutdown());
-        }
+        drain_logger(&logger, drains);
+    }
+}
+
+fn drain_logger(logger: &V2Logger, drains: &mut JoinSet<OTelSdkResult>) {
+    let tracer = logger.provider.clone();
+    drains.spawn_blocking(move || tracer.shutdown());
+    let (metrics, logs) = logger.recorder_providers.clone();
+    if let Some(meter) = metrics {
+        drains.spawn_blocking(move || meter.shutdown());
+    }
+    if let Some(events) = logs {
+        drains.spawn_blocking(move || events.shutdown());
+    }
+    let Some(hooks) = &logger.hooks else {
+        return;
+    };
+    let telemetry = match hooks {
+        CallbackHooks::Generic(callback) => &callback.logger,
+        CallbackHooks::Langfuse(callback) => &callback.inner,
+        CallbackHooks::LangfuseContent(callback) => &callback.inner.inner,
+    };
+    for provider in telemetry.drain_tenant_providers() {
+        drains.spawn_blocking(move || provider.shutdown());
     }
 }
 
