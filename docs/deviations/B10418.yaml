@@ -24,4 +24,7 @@ deviations:
   - what: On the Google generation routes (agenerate_content and its stream), an a2a/ model always goes to route_a2a_agent_request first, with the caller's agent access check, even when the request carries its own api_key, api_base or router override, when the router has a wildcard row, or when the proxy has no router; with no router the call is refused. LiteLLM sends those requests straight to litellm.agenerate_content or the router.
     why: Security. Betterlite's A2A provider resolves the agent's registry URL, key and headers by name inside the SDK call, so any path that skips route_a2a_agent_request would hand a caller without access to that agent its registry credentials.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+  - what: A Responses create that bridges to a streamed chat call reports every mid-stream read failure except a transport error as a timeout ("the request timed out"), with no provider status or text.
+    why: The bridge's CompletionBody in betterlite-core carries HttpError, and the chat stream now carries StreamReadError, so the bridge can only tell a transport error from the rest. Widening CompletionBody is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/streaming_iterator.py#L976
 kept_bugs: []

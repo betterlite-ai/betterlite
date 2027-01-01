@@ -204,25 +204,19 @@ impl CompletionClient for Provider {
         };
         if request.stream {
             let answer = calls.stream(input, control).await?;
-            // CompletionBody carries HttpError, so a read failure that is not one is logged and ends the body as a timeout
-            let body = answer
-                .body
-                .map(|read| {
-                    read.map_err(|error| match error {
-                        StreamReadError::Transport(source) => source,
-                        StreamReadError::Timeout(_) => HttpError::Timeout,
-                        StreamReadError::Provider(_)
-                        | StreamReadError::Connection(_)
-                        | StreamReadError::Encode(_)
-                        | StreamReadError::Local(_)
-                        | StreamReadError::Unsupported(_) => {
-                            tracing::warn!(%error, "the bridged chat stream failed");
-                            HttpError::Timeout
-                        }
-                    })
+            // CompletionBody carries HttpError, so every other read failure reaches the bridge as a timeout
+            let body = answer.body.map(|read| {
+                read.map_err(|error| match error {
+                    StreamReadError::Transport(source) => source,
+                    StreamReadError::Provider(_)
+                    | StreamReadError::Timeout(_)
+                    | StreamReadError::Connection(_)
+                    | StreamReadError::Encode(_)
+                    | StreamReadError::Local(_)
+                    | StreamReadError::Unsupported(_) => HttpError::Timeout,
                 })
-                .boxed();
-            return Ok(CompletionOutput::Stream(CompletionBody(body)));
+            });
+            return Ok(CompletionOutput::Stream(CompletionBody(body.boxed())));
         }
         let answer = calls.complete(input, control).await?;
         let decode = |source: serde_json::Error| ChatFailure::Route(ChatError::Decode { source });
