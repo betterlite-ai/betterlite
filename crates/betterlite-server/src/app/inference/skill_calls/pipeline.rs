@@ -5,6 +5,7 @@ mod tests;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -22,9 +23,12 @@ use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
+use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::app::inference::json_tail::{JsonAnswer, PipelineError, TailCall, finish_json};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::router_calls;
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::KeyHeaderView;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::pre_call::route_type::RouteType;
@@ -214,7 +218,41 @@ impl SkillProcessor {
             call_id: held.call_id.as_deref(),
             version: VERSION,
         };
-        finish_json::<Body>(&tail, &mut held.data, body, hidden).await
+        let mut answer = finish_json::<Body>(&tail, &mut held.data, body, hidden.clone()).await?;
+        self.logged_headers(call, held, &hidden, &mut answer.headers)?;
+        Ok(answer)
+    }
+
+    // the headers that read the request's logging state (the deployment name, the response timing) and that the shared tail has no view of; a header the tail or a hook set stays
+    fn logged_headers(
+        &self,
+        call: &SkillCall<'_>,
+        held: &Held,
+        hidden: &JsonMap,
+        headers: &mut HeaderMap,
+    ) -> Result<(), LlmApiFailure> {
+        let Some(lent) = &held.logging else {
+            return Ok(());
+        };
+        let view =
+            header_view(&lent.lock().unwrap_or_else(PoisonError::into_inner)).map_err(|error| {
+                LlmApiFailure::from(Raised {
+                    status: None,
+                    message: error.to_string(),
+                })
+            })?;
+        let key = KeyHeaderView::from_key(call.key).map_err(PipelineError::from)?;
+        let cost = header_cost(hidden, &held.data);
+        let mut input = header_input(key, held.call_id.as_deref(), hidden, &held.data, cost);
+        input.version = Some(VERSION.to_owned());
+        input.logging = Some(view);
+        let detailed = self.state.config.sections.detailed_timing;
+        for (name, value) in &custom_headers(&input, detailed) {
+            if !headers.contains_key(name) {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
+        Ok(())
     }
 
     async fn failed(&self, failure: LlmApiFailure, key: &UserAPIKeyAuth, held: Held) -> Response {

@@ -132,15 +132,10 @@ fn failed(error: SkillCallError) -> GenericError {
     failure.with_response_headers(headers)
 }
 
-// the model name header only names a deployment the router picked
 fn hidden_params(args: &SkillArgs) -> HiddenParams {
     let mut hidden = HiddenParams::new();
     if let Some(id) = model_info_id(args) {
         hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
-        if let Some(model) = args.get("model") {
-            let extra = HiddenParams::from([("x-litellm-model-name".to_owned(), model.clone())]);
-            hidden.insert("additional_headers".to_owned(), Json::Object(extra));
-        }
     }
     if let Some(base) = args.get("api_base") {
         hidden.insert("api_base".to_owned(), base.clone());
