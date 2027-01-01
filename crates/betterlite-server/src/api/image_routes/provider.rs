@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::SystemTime;
 
@@ -23,6 +24,8 @@ use super::{ImageCalls, edit::Uploads, transport::RecordingClient};
 use crate::api::rerank_routes::direct::environment;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
+
+mod pricing;
 
 pub(crate) const GENERATE: &str = "aimage_generation";
 pub(crate) const EDIT: &str = "aimage_edit";
@@ -58,6 +61,8 @@ impl ImageProvider {
         let model = &deployment.litellm_model;
         let provider = model.split_once('/').map_or("", |(name, _)| name);
         let mut options = args.clone();
+        let server = self.server.upgrade();
+        Self::apply_defaults(server.as_deref(), deployment, &mut options, files.is_some());
         prepare_headers(&mut options, provider, files.is_some(), &mut client)?;
         let dispatch = self.dispatcher(provider, &client)?;
         let calls = Arc::new(Attempt {
@@ -101,6 +106,18 @@ impl ImageProvider {
     }
 }
 
+fn merged_headers(input: &RequestMap) -> Result<BTreeMap<String, String>, ImageRouteFailure> {
+    let params =
+        GenericParams::read(input).map_err(|source| provider_failure(400, source.to_string()))?;
+    let fields = params.merged_headers();
+    let lengths = fields
+        .iter()
+        .map(|(key, value)| key.len().saturating_add(value.len()));
+    check_size("extra_headers", lengths)
+        .map_err(|limit| provider_failure(limit.status, limit.message))?;
+    Ok(fields)
+}
+
 fn prepare_headers(
     options: &mut RequestMap,
     provider: &str,
@@ -125,14 +142,7 @@ fn prepare_headers(
             return Ok(());
         }
     }
-    let params =
-        GenericParams::read(&input).map_err(|source| provider_failure(400, source.to_string()))?;
-    let mut fields = params.merged_headers();
-    let lengths = fields
-        .iter()
-        .map(|(key, value)| key.len().saturating_add(value.len()));
-    check_size("extra_headers", lengths)
-        .map_err(|limit| provider_failure(limit.status, limit.message))?;
+    let mut fields = merged_headers(&input)?;
     if !google {
         options.extend(input);
         return Ok(());
@@ -149,6 +159,21 @@ fn prepare_headers(
     Ok(())
 }
 
+fn arguments(options: &mut RequestMap, edit: bool) -> (String, Option<String>) {
+    let call_id = text_of(options, "litellm_call_id").unwrap_or_default();
+    options.shift_remove("litellm_call_id");
+    let routing = ["model", "messages", "_betterlite_startup_index", "file"];
+    let transport = ["client", "api_key", "api_base", "timeout"];
+    for field in routing.into_iter().chain(transport) {
+        options.shift_remove(field);
+    }
+    let prompt = text_of(options, "prompt");
+    if prompt.is_some() || edit {
+        options.shift_remove("prompt");
+    }
+    (call_id, prompt)
+}
+
 fn operation(
     calls: Arc<Attempt<Arc<ImageCalls>>>,
     deployment: &ChatDeployment,
@@ -156,23 +181,13 @@ fn operation(
     files: Option<&Uploads>,
 ) -> Operation {
     let model_id = deployment.model_id.clone();
-    let call_id = text_of(&options, "litellm_call_id").unwrap_or_default();
-    options.shift_remove("litellm_call_id");
-    let routing = ["model", "messages", "_betterlite_startup_index", "file"];
-    let transport = ["client", "api_key", "api_base", "timeout"];
-    for field in routing.into_iter().chain(transport) {
-        options.shift_remove(field);
-    }
+    let (call_id, prompt) = arguments(&mut options, files.is_some());
     // Dispatch looks the id up again. Give it only the resolved row, including any per-request overrides.
     let dispatch = Arc::new(Dispatch::new(
         vec![deployment.clone()],
         Arc::new(NoRules),
         Arc::new(TracingCallLog),
     ));
-    let prompt = text_of(&options, "prompt");
-    if prompt.is_some() || files.is_some() {
-        options.shift_remove("prompt");
-    }
     if let Some(uploads) = files {
         return Operation::ImageEdit(ImageEditRequest {
             call_id,

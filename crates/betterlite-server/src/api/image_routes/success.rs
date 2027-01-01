@@ -7,12 +7,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
+use indexmap::IndexMap;
+use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use super::edit::Uploads;
@@ -31,6 +36,7 @@ use crate::app::inference::router_routing::failure::{class_failure, generic_fail
 use crate::app::inference::router_routing::{images::image_routing, routed};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
@@ -65,6 +71,14 @@ pub(crate) struct PassthroughHooks;
 impl ImageHooks for PassthroughHooks {}
 
 pub(super) type Logging = Arc<Mutex<LoggingState>>;
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct ImageMetadata {
+    #[serde(flatten)]
+    pub(super) hidden: ImageHiddenParams,
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub(super) optional_params: ImageParams,
+}
 
 struct Direct {
     route_type: &'static str,
@@ -157,10 +171,8 @@ pub(super) async fn execute(
         logging,
     };
     match outcome {
-        Ok(MessagesOutcome::Message { body, hidden }) => {
-            complete(state, &answer, body, hidden).await
-        }
-        Ok(MessagesOutcome::Stream { .. }) => detail_response(500, "unexpected image stream"),
+        Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
+        Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
         Err(error) => {
             let failure = RouteCallError { route_type, error };
             Box::pin(failed(state, server, &calls, answer, failure)).await
@@ -232,17 +244,27 @@ async fn complete(
             return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
         }
     };
-    let key = KeyHeaderView::from_key(&incoming.auth).unwrap_or_default();
+    let mut headers = match response_headers(state, answer, &hidden) {
+        Ok(headers) => headers,
+        Err(error) => return detail_response(500, &error.to_string()),
+    };
+    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
+    (StatusCode::OK, headers, AxumJson(final_body)).into_response()
+}
+
+fn response_headers(
+    state: &ImageState,
+    answer: &Answer<'_>,
+    hidden: &JsonMap,
+) -> Result<HeaderMap, ResponseRewriteError> {
+    let key = KeyHeaderView::from_key(&answer.incoming.auth).unwrap_or_default();
     let call_id = hidden.get("litellm_call_id").and_then(JsonValue::as_str);
     let cost = hidden.get("response_cost").cloned();
-    let mut input = header_input(key, call_id, &hidden, &answer.data, cost);
+    let mut input = header_input(key, call_id, hidden, &answer.data, cost);
     if let Some(logging) = &answer.logging {
         let state_guard = logging.lock().unwrap_or_else(PoisonError::into_inner);
-        input.logging = match header_view(&state_guard) {
-            Ok(view) => Some(view),
-            Err(error) => return detail_response(500, &error.to_string()),
-        };
-        input.response_cost = header_cost(&hidden, &answer.data);
+        input.logging = Some(header_view(&state_guard)?);
+        input.response_cost = header_cost(hidden, &answer.data);
     } else {
         // Generation passes only named arguments to get_custom_headers.
         input.extra.clear();
@@ -253,9 +275,7 @@ async fn complete(
             .map(str::to_owned);
     }
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
-    let mut headers = custom_headers(&input, state.detailed_timing);
-    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
-    (StatusCode::OK, headers, AxumJson(final_body)).into_response()
+    Ok(custom_headers(&input, state.detailed_timing))
 }
 
 pub(super) async fn failure_response(

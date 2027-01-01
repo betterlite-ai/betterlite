@@ -7,16 +7,19 @@ use betterlite_context::media_config_selection::image_generation::ImageGeneratio
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::image_generation_call::call::GenericParams;
 use betterlite_core::api::media_providers::{Mapping, Profile};
 use betterlite_core::api::runway::images::{
     SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
 };
 use betterlite_core::api::stability::generation::StabilityImageGenerationConfig;
+use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::{decisions::Json, source::CatalogStore};
+use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::compatible_image_hosts::Host;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::edenai_image;
@@ -24,10 +27,14 @@ use betterlite_openai::image_generation::family::{
     ImageFamily, map_openai_params as map_family_params, select_image_family,
 };
 use betterlite_openai::modelscope_image::params as modelscope;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+// ast-grep-ignore: no-long-names
+use betterlite_openai::openrouter_image::generation::get_openrouter_image_generation_config as openrouter_config;
+use betterlite_openai::openrouter_image::shared::SUPPORTED_PARAMS;
+use betterlite_vertex::studio_image_edit::options::SUPPORTED_OPENAI_PARAMS;
+use serde::{Serialize, de::DeserializeOwned};
 
-use self::media::MediaMapper;
+use self::media::{MediaMapper, MediaMapper::Compatible};
+use super::super::{ImageCalls, edit::EDIT_OPTIONS, error};
 
 mod media;
 
@@ -43,10 +50,11 @@ pub(super) enum RouteMapper<'store> {
     // AzureFoundryMAIImageGenerationConfig, which the Azure and the Azure AI selectors both answer for a MAI model
     Mai,
     Runway,
-    Fal(Profile, &'store CatalogStore),
+    Fal(FalMapper<'store>),
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
     Media(&'static MediaMapper),
+    OpenRouter,
 }
 
 impl<'store> RouteMapper<'store> {
@@ -72,27 +80,22 @@ impl<'store> RouteMapper<'store> {
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
             ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
             ImageGenerationConfigTag::RunwayMl(_model) => Some(Self::Runway),
-            ImageGenerationConfigTag::FalAi(model) => {
-                Some(Self::Fal(Profile::select(model), store))
-            }
+            ImageGenerationConfigTag::FalAi(model) => Some(Self::Fal(FalMapper {
+                profile: Profile::select(model),
+                store,
+            })),
             ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(&MediaMapper::Recraft)),
             ImageGenerationConfigTag::BlackForestLabs(_model) => {
                 Some(Self::Media(&MediaMapper::BlackForestLabs))
             }
-            ImageGenerationConfigTag::Xinference(_model) => {
-                Some(Self::Media(&MediaMapper::Xinference))
-            }
-            ImageGenerationConfigTag::Aiml(_model) => {
-                Some(Self::Media(&MediaMapper::Compatible(Host::Aiml)))
-            }
-            ImageGenerationConfigTag::CometApi(_model) => {
-                Some(Self::Media(&MediaMapper::Compatible(Host::CometApi)))
-            }
+            ImageGenerationConfigTag::Xinference(_) => Some(Self::Media(&MediaMapper::Xinference)),
+            ImageGenerationConfigTag::Aiml(_) => Some(Self::Media(&Compatible(Host::Aiml))),
+            ImageGenerationConfigTag::CometApi(_) => Some(Self::Media(&Compatible(Host::CometApi))),
             ImageGenerationConfigTag::EdenAi => Some(Self::EdenAi),
+            ImageGenerationConfigTag::OpenRouter(_model) => Some(Self::OpenRouter),
             ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
-            | ImageGenerationConfigTag::VertexAi(_)
-            | ImageGenerationConfigTag::OpenRouter(_) => None,
+            | ImageGenerationConfigTag::VertexAi(_) => None,
         }
     }
 
@@ -119,8 +122,9 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::FoundryFlux => flux_supported_params(model),
             Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
             Self::Runway => &RUNWAY_PARAMS,
-            Self::Fal(profile, _) => profile.supported(),
+            Self::Fal(fal) => fal.profile.supported(),
             Self::Media(media) => media.supported_openai_params(model),
+            Self::OpenRouter => &SUPPORTED_PARAMS,
             Self::Bedrock => match select_family(Some(model)) {
                 Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
                 Family::Nova => nova::SUPPORTED_OPENAI_PARAMS,
@@ -133,51 +137,82 @@ impl OptionalParamsMapper for RouteMapper<'_> {
 
     fn map_openai_params(
         &self,
-        non_default_params: &Params,
+        input: &Params,
         optional_params: Params,
         model: &str,
         drop_params: bool,
     ) -> Result<Params, MapperError> {
         let optional = &optional_params;
         match self {
-            Self::OpenAi(family) => merged(non_default_params, optional, |given, mut mapped| {
+            Self::OpenAi(family) => merged(input, optional, |given, mut mapped| {
                 map_family_params(*family, model, given, &mut mapped, drop_params).map(|()| mapped)
             }),
-            Self::EdenAi => eden_params(non_default_params, optional),
-            Self::ModelScope => merged(non_default_params, optional, |given, mut mapped| {
+            Self::EdenAi => eden_params(input, optional),
+            Self::ModelScope => merged(input, optional, |given, mut mapped| {
                 modelscope::map_openai_params(given, &mut mapped, model, drop_params)
                     .map(|()| mapped)
             }),
-            // DashScope answers only the entries it mapped, not the optional params merged with them
-            Self::Dashscope => merged(non_default_params, optional, |given, mapped| {
+            Self::Dashscope => merged(input, optional, |given, mapped| {
                 dashscope::map_openai_params(given, &mapped)
             }),
-            Self::FoundryFlux => merged(non_default_params, optional, |given, mapped| {
+            Self::FoundryFlux => merged(input, optional, |given, mapped| {
                 map_flux_params(given, &mapped, model, drop_params)
             }),
-            Self::Stability => merged(non_default_params, optional, |given, mapped| {
+            Self::Stability => merged(input, optional, |given, mapped| {
                 StabilityImageGenerationConfig::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Mai => merged(non_default_params, optional, |given, mapped| {
+            Self::Mai => merged(input, optional, |given, mapped| {
                 mai::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Runway => merged(non_default_params, optional, |given, mapped| {
+            Self::Runway => merged(input, optional, |given, mapped| {
                 runway::map_openai_params(given, mapped, model, drop_params)
             }),
-            Self::Fal(profile, store) => merged(non_default_params, optional, |given, mapped| {
-                let snapshot = store.load();
-                let context = Mapping {
-                    model,
-                    drop_params,
-                    catalog: &snapshot.catalog,
-                };
-                profile.map_openai_params(given, mapped, context)
+            Self::Fal(fal) => fal.map_params(input, optional, model, drop_params),
+            Self::Media(media) => media.map_openai_params(input, optional, model, drop_params),
+            Self::OpenRouter => merged(input, optional, |given, mapped| {
+                openrouter_config(model).map_params(given, mapped, drop_params)
             }),
-            Self::Media(media) => {
-                media.map_openai_params(non_default_params, optional, model, drop_params)
-            }
-            Self::Bedrock => bedrock_params(non_default_params, optional, model),
+            Self::Bedrock => bedrock_params(input, optional_params, model),
         }
+    }
+}
+
+fn bedrock_params(
+    input: &Params,
+    optional_params: Params,
+    model: &str,
+) -> Result<Params, MapperError> {
+    let optional = &optional_params;
+    match select_family(Some(model)) {
+        Family::Titan => merged(input, optional, titan::map_openai_params),
+        Family::Nova => merged(input, optional, nova::map_openai_params),
+        Family::Stability1 => merged(input, optional, stability1::map_openai_params),
+        Family::Stability3 => Ok(optional_params),
+    }
+}
+
+pub(super) struct FalMapper<'store> {
+    profile: Profile,
+    store: &'store CatalogStore,
+}
+
+impl FalMapper<'_> {
+    fn map_params(
+        &self,
+        input: &Params,
+        optional: &Params,
+        model: &str,
+        drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        merged(input, optional, |given, mapped| {
+            let snapshot = self.store.load();
+            let context = Mapping {
+                model,
+                drop_params,
+                catalog: &snapshot.catalog,
+            };
+            self.profile.map_openai_params(given, mapped, context)
+        })
     }
 }
 
@@ -228,24 +263,36 @@ where
     }
 }
 
-// AmazonStability3Config maps no OpenAI parameter and answers the optional params as given
-fn bedrock_params(
-    non_default_params: &Params,
-    optional_params: &Params,
-    model: &str,
-) -> Result<Params, MapperError> {
-    match select_family(Some(model)) {
-        Family::Titan => merged(
-            non_default_params,
-            optional_params,
-            titan::map_openai_params,
-        ),
-        Family::Nova => merged(non_default_params, optional_params, nova::map_openai_params),
-        Family::Stability1 => merged(
-            non_default_params,
-            optional_params,
-            stability1::map_openai_params,
-        ),
-        Family::Stability3 => Ok(optional_params.clone()),
+impl ImageCalls {
+    pub(in crate::api::image_routes) fn studio_options(
+        &self,
+        options: &ImageParams,
+        has_mask: bool,
+    ) -> Result<ImageParams, ImageRouteFailure> {
+        let controls = GenericParams::read(options)
+            .map_err(|source| error::provider_failure(400, source.to_string()))?;
+        let drop = self.generation.drop_params || controls.drop_params == Some(true);
+        let ignored = &controls.additional_drop_params;
+        let dropped = |name: &str| ignored.iter().any(|key| key == name);
+        let unsupported = |name: &str| {
+            error::provider_failure(400, format!("Gemini edits do not support {name}"))
+        };
+        if has_mask && !drop && !dropped("mask") {
+            return Err(unsupported("mask"));
+        }
+        let mut params = ImageParams::new();
+        for (name, value) in options {
+            if matches!(value, Json::Null) || dropped(name) {
+                continue;
+            }
+            if SUPPORTED_OPENAI_PARAMS.contains(&name.as_str()) {
+                params.insert(name.clone(), value.clone());
+                continue;
+            }
+            if !drop && EDIT_OPTIONS.contains(&name.as_str()) {
+                return Err(unsupported(name));
+            }
+        }
+        Ok(params)
     }
 }

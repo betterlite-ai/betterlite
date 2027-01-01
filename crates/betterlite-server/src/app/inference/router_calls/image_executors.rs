@@ -117,6 +117,18 @@ struct Attempt<'call> {
 }
 
 impl ImageExecutor {
+    fn edit_files(&self, request: &GenericRequest) -> Result<Option<Arc<Uploads>>, GenericError> {
+        if request.call_type != EDIT {
+            return Ok(None);
+        }
+        let Some(Json::Text(key)) = request.args.get("file") else {
+            return Err(GenericError::from(plain_error(
+                "missing upload key for image edit",
+            )));
+        };
+        self.uploads.get(key).map(Some)
+    }
+
     pub(crate) async fn run(
         &self,
         request: &GenericRequest,
@@ -132,15 +144,7 @@ impl ImageExecutor {
             record_attempt(handle, &request.args)
                 .map_err(|error| GenericError::from(error.class))?;
         }
-        let files = if request.call_type == EDIT {
-            let Some(Json::Text(key)) = request.args.get("file") else {
-                let error = plain_error("missing upload key for image edit");
-                return Err(GenericError::from(error));
-            };
-            Some(self.uploads.get(key)?)
-        } else {
-            None
-        };
+        let files = self.edit_files(request)?;
         let provider = direct.unwrap_or(&self.provider);
         let client = RecordingClient::from(provider.calls.as_ref());
         let record = Arc::clone(&client.record);
@@ -206,12 +210,15 @@ impl ImageExecutor {
     ) -> Result<GenericOutcome, GenericError> {
         let deployment = attempt.deployment;
         let request = attempt.request;
+        let mut hidden = attempt
+            .recorded
+            .image_metadata(&self.provider, deployment, &body, &request.call_type)
+            .await;
         let Json::Object(fields) = &mut body else {
             return Err(GenericError::from(plain_error(
                 "the image provider returned no object",
             )));
         };
-        let mut hidden = attempt.recorded.success_metadata();
         if let Some(id) = model_info_id(&request.args) {
             hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
         }

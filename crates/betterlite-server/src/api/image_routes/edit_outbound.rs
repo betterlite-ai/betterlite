@@ -1,4 +1,3 @@
-use super::provider::Attempt;
 use async_trait::async_trait;
 use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
@@ -10,6 +9,7 @@ use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::studio_dispatch::media;
 use std::borrow::Borrow;
 
+use super::provider::Attempt;
 use super::success::now_seconds;
 use super::{ImageCalls, edit_providers, error};
 
@@ -33,26 +33,26 @@ impl<C: Borrow<ImageCalls> + Send + Sync> EditPort for Attempt<C> {
         };
         let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) else {
             let port = (calls, &self.client);
-            return edit_providers::edit(port, &deployment, prompt, files, options).await;
+            let (reply, metadata) =
+                edit_providers::edit(port, &deployment, prompt, files, options).await?;
+            self.client.record_image(metadata);
+            return Ok(reply);
         };
+        let params = calls.studio_options(options, files.mask.is_some())?;
         let input = media::StudioImageEditInput {
             model,
             prompt,
             images: image.iter().map(|file| file.content.clone()).collect(),
-            optional_params: options,
+            optional_params: &params,
             api_key: deployment.api_key.as_ref(),
             api_base: (!deployment.api_base.is_empty()).then_some(deployment.api_base.as_str()),
             created: now_seconds(),
             timeout: deployment.timeout,
         };
-        let (reply, body) = media::image_answer(
-            &self.client,
-            &calls.executor.vertex_dispatch_settings,
-            &input,
-            input.timeout,
-        )
-        .await
-        .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
+        let settings = &calls.executor.vertex_dispatch_settings;
+        let (reply, body) = media::image_answer(&self.client, settings, &input, input.timeout)
+            .await
+            .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
         Ok(ImageEditResult { reply, body })
     }
 }

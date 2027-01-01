@@ -12,6 +12,7 @@ use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams
 use betterlite_openai::image_edits::file::ImageEditFile;
 use serde_json::Number;
 
+use super::RecordingClient;
 use super::fal::FalCallError;
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
@@ -197,7 +198,7 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         mask: None,
     };
     let result = super::edit(
-        &route,
+        (&route, &RecordingClient::from(&route)),
         deployment,
         Some("repaint the door"),
         files,
@@ -393,11 +394,8 @@ async fn edit_route_hosted_vllm_edit_refuses_quality() {
 async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
     let serving = answering(FAL_REPLY);
     let base = format!("http://{}", serving.address);
-    let config = loaded(
-        "fal_ai/openai/gpt-image-2.5/flare",
-        Some(&base),
-        Some("fal-key"),
-    );
+    let model = "fal_ai/openai/gpt-image-2.5/flare";
+    let config = loaded(model, Some(&base), Some("fal-key"));
     let (route, reader) = recorded(&config, &[]);
     let answer = edited(&route, &one_image()).await.expect("the edit");
     let image = &answer.reply.data[0];

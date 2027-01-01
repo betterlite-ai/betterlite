@@ -99,10 +99,16 @@ pub(super) fn kept_reply(
     let reply = transform_image_edit_response(status, body, now_seconds())
         .map_err(|source| upstream(source.status().unwrap_or(500), error::edit_message(&source)))?;
     let mut answered = serde_json::to_value(&reply).and_then(serde_json::from_value)?;
-    if let Json::Object(fields) = &mut answered
-        && let Some(usage) = serde_json::from_slice::<EditUsage>(body)?.usage
-    {
-        fields.insert("usage".to_owned(), Json::Object(usage));
+    if let Json::Object(fields) = &mut answered {
+        let original = serde_json::from_slice::<EditUsage>(body)?;
+        if let Some(usage) = original.usage {
+            fields.insert("usage".to_owned(), Json::Object(usage));
+        }
+        for (key, value) in original.extra {
+            if key != "_hidden_params" {
+                fields.entry(key).or_insert(value);
+            }
+        }
     }
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(ImageEditResult {
         reply,

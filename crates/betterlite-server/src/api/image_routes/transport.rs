@@ -33,13 +33,18 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use url::Url;
 
-use super::{ImageCalls, error};
+use super::{ImageCalls, error, success::ImageMetadata};
 
-// Read just the original usage without copying base64 image data a second time.
+// Keep provider extensions and the original usage without copying inline images.
 #[derive(Deserialize)]
 pub struct EditUsage {
+    #[serde(rename = "data")]
+    _data: Option<IgnoredAny>,
+    #[serde(flatten)]
+    pub(super) extra: ImageParams,
     pub(super) usage: Option<ImageParams>,
 }
 
@@ -59,6 +64,7 @@ pub fn decode_generation_error(bytes: &[u8]) -> Option<RawExceptionBody> {
 // Per attempt. Only the transport and the provider transforms can populate this record.
 #[derive(Default)]
 pub(crate) struct Recorded {
+    pub(super) image: ImageMetadata,
     pub(crate) headers: Option<ResponseHeaders>,
     pub(super) additional: AdditionalHeaders,
     pub(crate) class: Option<ErrorClass>,
@@ -67,10 +73,17 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
-    pub(crate) fn success_metadata(self) -> RequestMap {
+    pub(crate) fn success_metadata(mut self) -> RequestMap {
+        self.additional.extend(self.image.hidden.additional_headers);
         let mut hidden = RequestMap::new();
         if let Some(Json::Number(cost)) = self.additional.get(RESPONSE_COST_HEADER) {
             hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
+        }
+        if let Some(details) = self.image.hidden.response_cost_details {
+            hidden.insert("response_cost_details".to_owned(), Json::Object(details));
+        }
+        if let Some(model) = self.image.hidden.model {
+            hidden.insert("model".to_owned(), model);
         }
         let headers = Json::Object(self.additional);
         hidden.insert("additional_headers".to_owned(), headers);
@@ -104,6 +117,13 @@ impl From<&ImageCalls> for RecordingClient {
 }
 
 impl RecordingClient {
+    pub(super) fn record_image(&self, mut metadata: ImageMetadata) {
+        // Pricing takes mapped image options and must not receive the request's credential headers.
+        metadata.optional_params.shift_remove("extra_headers");
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+        record.image = metadata;
+    }
+
     pub(super) fn mapped(&self, class: ErrorClass, message: String) -> ImageRouteFailure {
         let status = class.metadata().status_code;
         let mut recorded = self.record.lock().unwrap_or_else(PoisonError::into_inner);
