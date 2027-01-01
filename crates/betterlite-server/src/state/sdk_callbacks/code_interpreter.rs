@@ -107,7 +107,7 @@ impl CodeInterpreterCallback {
         drop(logger);
         let deferred = cleanup
             .deletion
-            .and_then(|pending| pending.into_inner().unwrap_or_else(PoisonError::into_inner));
+            .and_then(|slot| slot.into_inner().unwrap_or_else(PoisonError::into_inner));
         if let Some((params, container)) = deferred
             && let Err(error) = self.registry.delete(&params, &container).await
         {
