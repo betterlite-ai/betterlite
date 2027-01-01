@@ -35,8 +35,7 @@ pub(super) fn row_of(
             api_base: text(request, "api_base"),
             api_key: text(request, "api_key").map(SecretString::from),
             api_version: text(request, "api_version"),
-            // CompletionTimeout.resolve reads kwargs timeout, then request_timeout
-            timeout: direct_seconds("timeout").or_else(|| direct_seconds("request_timeout")),
+            timeout: direct_seconds("timeout"),
             stream_timeout: direct_seconds("stream_timeout"),
             max_retries: None,
             rpm: None,

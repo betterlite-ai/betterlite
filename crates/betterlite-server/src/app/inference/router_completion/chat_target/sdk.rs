@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_failure::FailureClock;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
@@ -194,7 +195,11 @@ pub(super) async fn direct(
         (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
     };
     let mut deployment = picker.pick(&request)?;
-    // the chat transport reads the merged extra_headers from the attempt in the context, as a routed call's does
+    // CompletionTimeout.resolve reads timeout, then request_timeout, on a completion call only
+    apply_timeout(&request, &mut deployment)?;
+    // the row's params came from this request, and the provider attempt below remaps them, as apply_model clears them on a routed call
+    deployment.request_params = DeploymentRequestParams::default();
+    // the OpenAI preparation a routed call gets (drops, reasoning, the provider hooks' inputs) rides in the context
     let provider = Box::pin(ProviderAttempt::new(
         &mut deployment,
         &mut request,
