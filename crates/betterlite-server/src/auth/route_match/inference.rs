@@ -3,11 +3,13 @@ use crate::routes::embeddings::routed::alias;
 use crate::server::filter::{ComponentRoutes, keeps_route};
 use crate::state::ServerState;
 use axum::extract::Request;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::Response;
 use axum::routing::{MethodRouter, post};
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 use std::sync::Arc;
+use tower::ServiceExt as _;
 
 use crate::api::eval_run_lifecycle_routes::RUN_PATH;
 use crate::api::file_read_route::PROVIDER_FILES_PATH;
@@ -48,8 +50,16 @@ pub(super) fn admits(route: &str, method: &str) -> bool {
         || route == EVENT_LOGGING_PATH
 }
 
+pub(super) async fn serve(request: Request, next: Next, route: &str) -> Response {
+    let Some(handler) = model_alias(&request, route) else {
+        return super::admit_route(request, next, route).await;
+    };
+    let Ok(answer) = handler.oneshot(super::mark_admitted(request)).await;
+    answer
+}
+
 // Axum only accepts a catch-all at the end of a template, so match the endpoint from the right.
-pub(super) fn model_alias(request: &Request, route: &str) -> Option<MethodRouter> {
+fn model_alias(request: &Request, route: &str) -> Option<MethodRouter> {
     let prefix = ["/engines/", "/openai/deployments/"]
         .into_iter()
         .find(|prefix| route.starts_with(*prefix))?;

@@ -2,18 +2,12 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
-use betterlite_core::api::request_principal_metadata::Metadata;
-use betterlite_core::api::request_setup_options::CallbackVarsDecryption;
 use betterlite_core::operation::embedding::EmbeddingCall;
-use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::logger_runtime::types::{CallbackHooks, V2Logger};
 use betterlite_logging::registry::live::set_live_loggers;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
-use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::SpanProcessor as _;
 use tokio::task::JoinSet;
@@ -33,22 +27,10 @@ use crate::routing::budget_windows::PeriodParser;
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::routing::routing_budgets;
 use crate::routing::routing_value_store::wall_clock;
-use crate::state::request_intake::tenant::LiveTenantDestinations;
 use crate::state::shared::Shared;
 use crate::state::{ServerState, logging_wiring};
 
 type VertexEmbedding = Option<Arc<dyn EmbeddingCall>>;
-
-struct TenantCipher(Arc<DbCipher>);
-
-impl CallbackVarsDecryption for TenantCipher {
-    fn decrypt(&self, metadata: &Metadata) -> Metadata {
-        let Ok(Json::Object(plain)) = self.0.decrypt(&Json::Object(metadata.clone())) else {
-            return metadata.clone();
-        };
-        plain
-    }
-}
 
 pub(super) async fn build_state(
     config: &Config,
@@ -59,17 +41,13 @@ pub(super) async fn build_state(
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
     chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, shared)?;
     let executor = Arc::new(chat);
-    let mut built = ServerState::new(config, Arc::clone(&executor), Arc::clone(shared));
-    if let Ok(Some(runtime)) = &built.callback_loggers.runtime {
-        let cipher = stored_cipher(config.general_settings.cipher.clone());
-        built.auth_admission.destinations = Some(Arc::new(LiveTenantDestinations::new(
-            config,
-            shared,
-            Arc::clone(runtime),
-            TenantCipher(cipher),
-        )));
-    }
-    let state = Arc::new(built);
+    let state = Arc::new(ServerState::new(
+        config,
+        Arc::clone(&executor),
+        Arc::clone(shared),
+    ));
+    let runtime = &state.callback_loggers.runtime;
+    runtime.as_ref().map_err(Arc::clone)?;
     start_limits(&state, tasks).await;
     Ok((state, executor, vertex))
 }
