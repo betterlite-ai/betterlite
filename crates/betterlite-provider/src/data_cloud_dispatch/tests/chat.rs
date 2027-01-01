@@ -33,13 +33,8 @@ async fn databricks_completion_prefers_the_context_then_the_globals() {
     globals.api_key = Some(SecretString::from("global-key"));
     globals.databricks_key = Some(SecretString::from("databricks-key"));
     let handler = Recorder::succeeding();
-    let (outcome, calls, _state) = run_arm(
-        ChatConfigTag::Databricks,
-        &fixture,
-        globals.borrowed(),
-        &handler,
-    )
-    .await;
+    let tag = ChatConfigTag::Databricks;
+    let (outcome, calls, _state) = run_arm(tag, &fixture, globals.borrowed(), &handler).await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
@@ -208,13 +203,9 @@ async fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure(
     fixture.api_key = Some(SecretString::from("pat/abc"));
     fixture.stream = Some(true);
     let handler = Recorder::failing(400);
-    let (outcome, calls, state) = run_arm(
-        ChatConfigTag::Snowflake,
-        &fixture,
-        DispatchGlobals::default(),
-        &handler,
-    )
-    .await;
+    let tag = ChatConfigTag::Snowflake;
+    let (outcome, calls, state) =
+        run_arm(tag, &fixture, DispatchGlobals::default(), &handler).await;
     assert!(matches!(
         outcome,
         Err(DispatchError::Handler(HandlerError::Upstream {
@@ -229,13 +220,8 @@ async fn snowflake_completion_passes_the_context_values_and_logs_only_a_failure(
     assert!(state.model_call_details.get("original_response").is_some());
 
     let succeeding = Recorder::succeeding();
-    let (answered, _calls, second_state) = run_arm(
-        ChatConfigTag::Snowflake,
-        &fixture,
-        DispatchGlobals::default(),
-        &succeeding,
-    )
-    .await;
+    let (answered, _calls, second_state) =
+        run_arm(tag, &fixture, DispatchGlobals::default(), &succeeding).await;
     assert_eq!(answered.ok(), Some(String::from("reply")));
     assert!(
         second_state

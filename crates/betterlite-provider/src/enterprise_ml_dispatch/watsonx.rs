@@ -54,22 +54,17 @@ struct Credentials {
 }
 
 async fn read_credentials(source: &EnvironmentSource<'_>) -> Result<Credentials, EnterpriseError> {
-    let wx_api_key = source.secret("WX_API_KEY").await?;
-    let watsonx_api_key = source.secret("WATSONX_API_KEY").await?;
-    let watsonx_apikey = source.secret("WATSONX_APIKEY").await?;
-    let watsonx_zenapikey = source.secret("WATSONX_ZENAPIKEY").await?;
-    let watsonx_token = source.secret("WATSONX_TOKEN").await?;
     Ok(Credentials {
+        wx_api_key: source.secret("WX_API_KEY").await?,
+        watsonx_api_key: source.secret("WATSONX_API_KEY").await?,
+        watsonx_apikey: source.secret("WATSONX_APIKEY").await?,
+        watsonx_zenapikey: source.secret("WATSONX_ZENAPIKEY").await?,
+        watsonx_token: source.secret("WATSONX_TOKEN").await?,
         iam_url: source.text("WATSONX_IAM_URL").await?,
         api_base: source.text("WATSONX_API_BASE").await?,
         url: source.text("WATSONX_URL").await?,
         wx_url: source.text("WX_URL").await?,
         wml_url: source.text("WML_URL").await?,
-        wx_api_key,
-        watsonx_api_key,
-        watsonx_apikey,
-        watsonx_zenapikey,
-        watsonx_token,
     })
 }
 

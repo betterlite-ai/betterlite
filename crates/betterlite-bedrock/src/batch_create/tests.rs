@@ -278,9 +278,16 @@ async fn role_arn_precedence() {
     ));
 }
 
+type BucketCase = (
+    String,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
 async fn output_bucket_fallback() {
     let role = r#""aws_batch_role_arn": "arn:aws:iam::1:role/r""#;
-    let cases: [(String, &str, &[(&str, &str)], &str); 6] = [
+    let cases: [BucketCase; 6] = [
         (
             format!(r#"{{{role}, "s3_output_bucket_name": "out-bucket"}}"#),
             "{}",
