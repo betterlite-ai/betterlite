@@ -18,6 +18,10 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::{BoxFuture, Either, select};
@@ -42,6 +46,7 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
@@ -51,6 +56,7 @@ use crate::proxy_logging::hooks_service::install_hooks;
 use crate::proxy_logging::ports::{
     DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall as HookSuccessCall,
 };
+use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
@@ -363,10 +369,10 @@ async fn read_hooks_get_answers_while_a_slow_success_logger_runs() {
     assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
 }
 
-// a logger that reads the call details, as LiteLLM's CustomLogger gets kwargs and the response object
+// a logger that reads the call details, as LiteLLM's CustomLogger gets kwargs and the response object; a failure event records None
 #[derive(Default)]
 struct CallDetailsLogger {
-    calls: Mutex<Vec<Arc<SuccessCall>>>,
+    calls: Mutex<Vec<Option<Arc<SuccessCall>>>>,
 }
 
 #[async_trait]
@@ -384,7 +390,12 @@ impl CallbackLogger for CallDetailsLogger {
         _event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.calls.lock().unwrap().push(call);
+        self.calls.lock().unwrap().push(Some(call));
+        Ok(())
+    }
+
+    async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.calls.lock().unwrap().push(None);
         Ok(())
     }
 }
@@ -400,7 +411,7 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
     assert_eq!(answer.json()["deleted"], true);
     drain_tasks(&rig.server).await;
     let calls = seen.calls.lock().unwrap().clone();
-    let [call] = calls.as_slice() else {
+    let [Some(call)] = calls.as_slice() else {
         panic!("the logger ran {} times", calls.len());
     };
     let Json::Object(result) = &call.response else {
@@ -412,25 +423,90 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
 
 #[tokio::test]
 async fn read_hooks_a_refused_delete_logs_its_result_before_the_failure_handler_runs() {
-    let rig = rig(FakeReply::Delete, no_cache_store());
-    rig.test.hooks.set_success(Err(refusal()));
-    let seen = Arc::new(CallDetailsLogger::default());
-    record_successes(&rig.server, &seen);
-    let managed = managed_response_id(&rig.server, &master_caller().principal, "resp_ok");
-    let answer = read(&rig, Method::DELETE, &format!("/v1/responses/{managed}")).await;
+    let server = state_for(&master_config());
+    let refusing = CallbackEntry::Built(Arc::new(RefusingCallback));
+    server
+        .shared
+        .proxy_logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(refusing);
+    install_hooks(&server).await.unwrap();
+    let logger = Arc::new(CallDetailsLogger::default());
+    let identity = CallbackIdentity {
+        class_name: String::from("call_details_logger"),
+        attributes: IndexMap::new(),
+    };
+    let sink: Arc<dyn CallbackLogger> = Arc::<CallDetailsLogger>::clone(&logger);
+    let mut registry = server.shared.callbacks.write().unwrap();
+    let registration = registry.register(
+        identity,
+        CallbackSink::Logger(sink),
+        CallbackList::Callbacks,
+    );
+    drop(registry);
+    assert_eq!(registration, Registration::Registered);
+    let processor: Arc<dyn ResponsesProcessor> = FakeProcessor::new(FakeReply::Delete);
+    let polling = no_cache_store();
+    let (state, _recorder) = read_state(&server, ModelDefaults::default(), processor, polling);
+    let managed = managed_response_id(&server, &master_caller().principal, "resp_ok");
+    let path = format!("/v1/responses/{managed}");
+    let caller = master_caller();
+    let request = provider_request(Method::DELETE, &path, MODEL_BODY, &caller, "read-call");
+    let answer = send(&router_for(state), request).await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
-    drain_tasks(&rig.server).await;
-    assert_eq!(rig.test.hooks.calls().failures, 1);
-    let calls = seen.calls.lock().unwrap().clone();
-    let [call] = calls.as_slice() else {
-        panic!("the logger ran {} times", calls.len());
+    drain_tasks(&server).await;
+    // the production failure hook logs the refusal on the read's state only after the delete's success log ended
+    let calls = logger.calls.lock().unwrap().clone();
+    let [Some(call), None] = calls.as_slice() else {
+        panic!(
+            "the success log did not come first, once each: {} events",
+            calls.len()
+        );
     };
-    let Json::Object(result) = &call.response else {
-        panic!("the delete result is an object: {:?}", call.response);
-    };
-    assert_eq!(result.get("deleted"), Some(&Json::Bool(true)));
-    // the failure handler stores its standard_logging_object afterwards, so the delete's log never sees it
     assert!(!call.call_details.contains_key("standard_logging_object"));
+}
+
+// a registered callback whose post-call success hook refuses, run by the production hooks service
+struct RefusingCallback;
+
+#[async_trait]
+impl ProxyCallback for RefusingCallback {
+    fn overrides(&self) -> HookOverrides {
+        let mut hooks = HookOverrides::default();
+        hooks.post_call.success = true;
+        hooks
+    }
+
+    fn class_name(&self) -> &str {
+        "RefusingCallback"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn post_call_success(
+        &self,
+        _data: &mut JsonMap,
+        _key: Option<&UserAPIKeyAuth>,
+        _response: JsonValue,
+    ) -> Result<Option<JsonValue>, ProxyHookError> {
+        Err(refusal())
+    }
 }
 
 #[rstest]
