@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -673,6 +673,7 @@ async fn leaves_ignore_startup_values() {
     let model = "hosted_vllm/whisper-1";
     let state = server_state("https://unused.test", model);
     let server = ServerTranscription {
+        headers: &OnceLock::new(),
         state: &state,
         mappers: &SpeechProviderMappers::default(),
         model,
