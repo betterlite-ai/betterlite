@@ -22,7 +22,6 @@ pub(super) type Polls<Release> = Mutex<HashMap<String, Arc<Registry<Release>>>>;
 type FetchError = GetInteractionError<GoogleInteractionError>;
 
 impl<Release: Clone> InteractionCalls<Release> {
-    // acreate borrows a registry mutably across HTTP, so only publish it once the provider assigns an id.
     pub(super) fn track(&self, id: &str, registry: Registry<Release>) {
         let mut active = self.polls.lock().unwrap_or_else(PoisonError::into_inner);
         active.retain(|name, entry| entry.active_poll(name).is_some());

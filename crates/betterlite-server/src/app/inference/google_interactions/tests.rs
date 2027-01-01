@@ -524,17 +524,18 @@ async fn bridge_events_carry_the_provider_and_model_encoded_interaction_id() {
         finished["event_type"], "interaction.completed",
         "{answered}"
     );
-    for event in [started, finished] {
-        let id = event["id"].as_str().unwrap();
-        let encoded = id.strip_prefix("resp_").unwrap();
-        let decoded = String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
-        assert!(
-            decoded.starts_with("litellm:custom_llm_provider:openai;model_id:"),
-            "{decoded}"
-        );
-        assert!(decoded.ends_with(";response_id:resp_1"), "{decoded}");
-    }
     assert_eq!(started["id"], finished["id"], "{answered}");
+    let encoded = started["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("resp_")
+        .unwrap();
+    let decoded = String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
+    assert!(
+        decoded.starts_with("litellm:custom_llm_provider:openai;model_id:"),
+        "{decoded}"
+    );
+    assert!(decoded.ends_with(";response_id:resp_1"), "{decoded}");
     responses.finish().unwrap();
 }
 
@@ -545,9 +546,10 @@ async fn bridge_events_carry_the_model_group_the_client_named() {
     let answered = text(response).await;
     let frames = frames(&answered);
     assert!(frames.len() >= 3, "{answered}");
-    for frame in &frames {
-        assert_eq!(frame["model"], "oracle-chat", "{answered}");
-    }
+    assert!(
+        frames.iter().all(|frame| frame["model"] == "oracle-chat"),
+        "{answered}"
+    );
     responses.finish().unwrap();
 }
 
@@ -563,9 +565,10 @@ async fn a_native_stream_carries_the_model_group_the_client_named() {
     let answered = text(response).await;
     let frames = frames(&answered);
     assert_eq!(frames.len(), 2, "{answered}");
-    for frame in &frames {
-        assert_eq!(frame["model"], "gemini-group", "{answered}");
-    }
+    assert!(
+        frames.iter().all(|frame| frame["model"] == "gemini-group"),
+        "{answered}"
+    );
     deployed.finish().unwrap();
 }
 

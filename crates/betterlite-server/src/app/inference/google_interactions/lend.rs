@@ -3,13 +3,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use betterlite_error::error::ErrorClass;
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
+use betterlite_logging::logging_state::{
+    LoggingInit, LoggingState,
+    correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
+    types::{CallbackPolicy, DynamicCallbacks, RequestLoggingFlags},
 };
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -19,7 +17,6 @@ use indexmap::IndexMap;
 
 use crate::state::ServerState;
 
-// the logging object an SDK call runs on: the request's own, lent for the call with a stand-in in its place, or a fresh one when the request has none
 pub(crate) enum Lend<'slot> {
     Fresh(LoggingState),
     Slot {
@@ -29,6 +26,16 @@ pub(crate) enum Lend<'slot> {
 }
 
 impl<'slot> Lend<'slot> {
+    pub(crate) fn new(slot: Option<&'slot Mutex<LoggingState>>, stand_in: LoggingState) -> Self {
+        match slot {
+            Some(held) => Self::Slot {
+                slot: held,
+                stand_in,
+            },
+            None => Self::Fresh(stand_in),
+        }
+    }
+
     pub(super) fn lent(self) -> (LoggingState, Option<&'slot Mutex<LoggingState>>) {
         match self {
             Self::Fresh(state) => (state, None),
@@ -40,14 +47,12 @@ impl<'slot> Lend<'slot> {
     }
 }
 
-// the object the call ends with goes back into the slot it was lent from
 pub(super) fn give_back(slot: Option<&Mutex<LoggingState>>, state: LoggingState) {
     if let Some(held) = slot {
         *held.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
 }
 
-// function_setup's logging object for a call whose kwargs carry none: the request's call id and litellm_metadata
 pub(crate) fn fresh_logging(
     state: &ServerState,
     call_type: &str,
@@ -95,11 +100,8 @@ pub(crate) fn fresh_logging(
 }
 
 pub(crate) fn text(args: &RequestMap, key: &str) -> Option<String> {
-    match args.get(key) {
-        Some(Json::Text(value)) => Some(value.clone()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
+    let Some(Json::Text(value)) = args.get(key) else {
+        return None;
+    };
+    Some(value.clone())
 }

@@ -34,7 +34,6 @@ struct Routes {
     processing: Arc<dyn InteractionProcessing>,
 }
 
-// the four interaction routes under both prefixes; the processing runs base_process_llm_request after the pre-call step
 pub fn routes(
     server: &Arc<ServerState>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,

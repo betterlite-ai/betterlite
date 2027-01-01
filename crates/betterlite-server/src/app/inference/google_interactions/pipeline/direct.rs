@@ -17,7 +17,6 @@ use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::shared_stream::call::SharedSource;
 use crate::state::ServerState;
 
-// route_request's direct branch, getattr(litellm, route_type)(**data): this call's own SDK function over the logging state the pre-call step made
 pub(super) struct InteractionDirect {
     pub(super) operation: Operation,
     pub(super) calls: SharedCalls,
@@ -36,13 +35,7 @@ impl MessagesDispatch for InteractionDirect {
         let args: RequestMap = converted(data.clone()).map_err(|class| class_failure(&class))?;
         let stand_in =
             fresh_logging(&self.state, call_type, &args).map_err(|class| class_failure(&class))?;
-        let lend = match &logging {
-            Some(held) => Lend::Slot {
-                slot: held,
-                stand_in,
-            },
-            None => Lend::Fresh(stand_in),
-        };
+        let lend = Lend::new(logging.as_deref(), stand_in);
         let answer = self
             .calls
             .call(self.operation, data, lend, Some(Arc::clone(&self.caller)))

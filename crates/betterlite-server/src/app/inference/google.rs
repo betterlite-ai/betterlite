@@ -18,7 +18,6 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::state::ServerState;
 
-// The Google API routes, merged where the key check covers them; the interaction routes share the generate content pre-call step
 pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let pre_call = pre_call_step(state);
     let generation = GoogleGeneration {

@@ -10,8 +10,7 @@ use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::router_call_contract::GenericStream;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericStream, error::GenericError};
 use betterlite_vertex::studio_interactions::config::GoogleInteractionsConfig;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _, stream};
@@ -27,10 +26,8 @@ use crate::stream_chunks::frames::sse_data_frame;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
-// the class a bridged stream ended with, kept beside its text so a router attempt reads the exception the Responses hooks raised
 pub(crate) type FailureSlot = Arc<Mutex<Option<ErrorClass>>>;
 
-// what one interaction call answered: its JSON body, or the event frames the client reads, each with the hidden params the headers come from
 pub(crate) enum Answer {
     Json {
         body: Object,
@@ -94,7 +91,6 @@ impl Answer {
     }
 }
 
-// a provider's error event ends the stream with the status, type and param of the class it maps to; any other failure ends it with its text
 fn bridged_failure(
     error: &InteractionsStreamError<BridgedError>,
     slot: &FailureSlot,
@@ -106,7 +102,6 @@ fn bridged_failure(
     class_stream_failure(class)
 }
 
-// each chunk as one interaction event the stream generator restamps and frames; the [DONE] frame is its own
 fn frames<Source, Chunk, Error, Classify>(source: Source, classify: Classify) -> ItemStream
 where
     Source: Stream<Item = Result<Chunk, Error>> + Send + 'static,
@@ -129,7 +124,6 @@ where
         .boxed()
 }
 
-// a routed stream is read as bytes, so each event leaves as its own data frame
 pub(super) fn framed(items: ItemStream) -> ItemStream {
     items
         .map(|item| match item {
@@ -141,7 +135,6 @@ pub(super) fn framed(items: ItemStream) -> ItemStream {
         .boxed()
 }
 
-// the frames a router read back as events, so the stream generator restamps and serializes them as it does a direct call's
 pub(super) fn events(items: ItemStream) -> ItemStream {
     items
         .map(|item| {
@@ -163,7 +156,6 @@ pub(super) fn events(items: ItemStream) -> ItemStream {
         .boxed()
 }
 
-// what the router reads of a routed stream: the frames, with a bridged failure's own class when the Responses hooks raised one
 pub(crate) struct InteractionStream {
     pub(super) source: SourceStream,
     pub(super) class: FailureSlot,

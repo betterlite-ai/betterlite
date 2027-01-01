@@ -6,18 +6,18 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_core::api::interactions::create::AsyncFailure;
-use betterlite_core::api::interactions::get::error::InteractionGetFailureError;
-use betterlite_core::api::interactions::get::{InteractionGetDeps, InteractionGetRequest, aget};
-use betterlite_core::api::interactions::lifecycle::error::InteractionLifecycleFailure;
-use betterlite_core::api::interactions::lifecycle::request::{
-    BackgroundSettlement, InteractionLifecycleRequest,
+use betterlite_core::api::interactions::get::{
+    InteractionGetDeps, InteractionGetRequest, aget, error::InteractionGetFailureError,
 };
-use betterlite_core::api::interactions::lifecycle::{InteractionLifecycleDeps, acancel, adelete};
+use betterlite_core::api::interactions::lifecycle::{
+    InteractionLifecycleDeps, acancel, adelete,
+    error::InteractionLifecycleFailure,
+    request::{BackgroundSettlement, InteractionLifecycleRequest},
+};
 use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
 use betterlite_core::api::interactions::utils::selection::InteractionConfigs;
 use betterlite_error::error::ErrorClass;
-use betterlite_http::interactions::base::Logging;
-use betterlite_http::interactions::base::clients::HttpClients;
+use betterlite_http::interactions::base::{Logging, clients::HttpClients};
 use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
 use betterlite_logging::logging_interactions::completion::BillingError;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
@@ -30,8 +30,7 @@ use betterlite_vertex::studio_interactions::config::error::GoogleInteractionErro
 use betterlite_vertex::studio_interactions::config::{
     GoogleInteractionsConfig, GoogleInteractionsShared, interaction_configs,
 };
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
@@ -79,7 +78,6 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    // the LiteLLM exception class the failure raised; a bad argument is the caller's 400 naming the field
     pub(crate) fn class(&self) -> ErrorClass {
         let argument =
             |message: String| status_class(400, &message).unwrap_or_else(|| plain_error(&message));
@@ -116,14 +114,12 @@ struct Item {
     kwargs: JsonObject,
 }
 
-// the four SDK calls the interaction routes make, held once per process: the direct branch and the router's executors both call them
 pub(crate) struct InteractionCalls<Release> {
     pub(super) state: Arc<ServerState>,
     pub(super) google: Arc<GoogleInteractionsShared>,
     pub(super) callbacks: Arc<OwnedSuccessHandler>,
     pub(super) tasks: TaskTracker,
     pub(super) tls: TlsPolicy,
-    // a bad polling variable fails the create that reads it, since RouterCallsError has no place for it at startup
     pub(super) polling: Result<PollSettings, PollSettingsError>,
     pub(super) polls: Polls<Release>,
     pub(super) rows: Arc<RowInputs>,
@@ -170,7 +166,6 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         )
     }
 
-    // litellm.acreate_interaction and its three siblings over one request's data and its logging object
     pub(crate) async fn call(
         &self,
         operation: Operation,

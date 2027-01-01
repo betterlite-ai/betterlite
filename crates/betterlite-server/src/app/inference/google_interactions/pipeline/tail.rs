@@ -3,8 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::Json as AxumJson;
-use axum::http::StatusCode;
-use axum::http::request::Parts;
+use axum::http::{StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -39,23 +38,19 @@ use crate::stream_cleanup::ports::RequestLogging;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
 
-// what the tails read off the request besides the data
 pub(super) struct Caller<'call> {
     pub(super) key: &'call UserAPIKeyAuth,
     pub(super) request: &'call Parts,
-    // the model the client named before an alias rewrote it
     pub(super) client_model: Option<&'call str>,
     pub(super) version: &'call str,
 }
 
-// what the streaming tail adds: the call id and the request's own logging object, which the disconnect cleanup logs on
 pub(super) struct StreamTail<'call> {
     pub(super) caller: &'call Caller<'call>,
     pub(super) call_id: &'call str,
     pub(super) logging: &'call Arc<Mutex<LoggingState>>,
 }
 
-// the JSON tail of _process_llm_request: the success hook, the client's model back on the body from the hidden params it left, the custom headers and the size check
 pub(super) async fn json_tail(
     state: &ServerState,
     call: &Caller<'_>,
@@ -79,7 +74,6 @@ pub(super) async fn json_tail(
         JsonValue::Object(body),
     )
     .await?;
-    // getattr(response, "_hidden_params", {}) read again after the hook, over what the call returned
     let mut current = hidden;
     if let Some(JsonValue::Object(updated)) = answered.get(HIDDEN_PARAMS) {
         current.extend(updated.clone());
@@ -100,7 +94,6 @@ pub(super) async fn json_tail(
     Ok(response)
 }
 
-// the streaming branch: the headers hook with no body, and the select_data_generator stream whose first event decides between a JSON error and the stream
 pub(super) async fn stream_tail(
     state: &Arc<ServerState>,
     call: &StreamTail<'_>,
@@ -118,7 +111,6 @@ pub(super) async fn stream_tail(
     };
     let cost = hidden.get("response_cost").cloned();
     let custom = success_headers(&tail, data, &hidden, cost)?;
-    // the provider stream is no JSON document, so the hook reads the response as None
     let headers = hooked_headers(&tail, data, &JsonValue::Null, custom).await;
     let wiring = Slot::wiring(state).map_err(|error| PipelineError::Wiring(Box::new(error)))?;
     let logged = LoggedRequest {
@@ -135,7 +127,6 @@ pub(super) async fn stream_tail(
     let generator = stream_generator(state, Arc::new(cleanup), None).await;
     let carried = serde_json::from_value::<JsonObject>(JsonValue::Object(hidden))
         .map_err(PipelineError::from)?;
-    // the streaming iterator's model restamp reads the pre-alias client model from here
     let mut request_data: BTreeMap<String, JsonValue> = data.clone().into_iter().collect();
     if let Some(model) = caller.client_model.filter(|model| !model.is_empty()) {
         request_data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::from(model));

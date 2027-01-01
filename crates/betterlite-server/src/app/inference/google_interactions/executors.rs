@@ -7,8 +7,9 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
+};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 
 use super::calls::{InteractionCalls, SetupError};
@@ -20,8 +21,7 @@ use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::route_ports::router_metadata;
-use crate::app::inference::router_calls::CallExecutors;
-use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::inference::router_calls::{CallExecutors, error::RouterCallsError};
 use crate::app::spend::budget::{InteractionRelease, interaction_release};
 use crate::state::ServerState;
 
@@ -34,7 +34,6 @@ const CALLS: [(&str, Operation); 4] = [
     ("acancel_interaction", Operation::Cancel),
 ];
 
-// factory_function's four interaction call types, with the SDK calls the direct branch makes as their callables
 struct Executor {
     operation: Operation,
     name: &'static str,
@@ -44,7 +43,6 @@ struct Executor {
     runtime: Arc<SdkRuntime>,
 }
 
-// the calls are built once: the executors, the direct branch and the polls map of background interactions all hold this instance
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
     executors: &mut CallExecutors,
@@ -80,18 +78,11 @@ impl GenericCallExecutor for Executor {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.runtime.now();
         let handle = request.logging.clone();
-        // the attempt's deployment reaches the request's object before the call lends it out, and again after, when a create left a stand-in
         if let Some(held) = &handle {
             record_attempt(held, &request.args).map_err(|error| GenericError::from(error.class))?;
         }
         let fresh = fresh_logging(&self.state, &request.call_type, &request.args)?;
-        let lend = match &handle {
-            Some(held) => Lend::Slot {
-                slot: &held.state,
-                stand_in: fresh,
-            },
-            None => Lend::Fresh(fresh),
-        };
+        let lend = Lend::new(handle.as_ref().map(|held| held.state.as_ref()), fresh);
         let data: Object = converted(request.args.clone())?;
         let answer = Box::pin(self.calls.call(self.operation, data, lend, request.caller))
             .await

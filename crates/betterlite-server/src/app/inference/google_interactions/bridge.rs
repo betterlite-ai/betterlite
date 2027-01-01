@@ -12,13 +12,14 @@ use betterlite_core::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer,
 };
 use betterlite_core::api::responses_stream_driver::source::PayloadSource;
-use betterlite_core::api::responses_stream_events::record::{ResponseTarget, response_target};
 use betterlite_core::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesStreamBaseState, StreamTimes, affinity,
     base_stream_state, identity,
+    record::{ResponseTarget, response_target},
 };
-use betterlite_core::api::responses_stream_hooks::ResponsesStreamHooks;
-use betterlite_core::api::responses_stream_hooks::failed::maybe_raise_for_error_event;
+use betterlite_core::api::responses_stream_hooks::{
+    ResponsesStreamHooks, failed::maybe_raise_for_error_event,
+};
 use betterlite_core::api::responses_stream_primitives::state::ResponsesApiBase;
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_error::error::ErrorClass;
@@ -38,15 +39,12 @@ use crate::state::ServerState;
 
 const DONE: &[u8] = b"[DONE]";
 
-// litellm.aresponses for an interaction create on a provider with no interactions config, answered by the /v1/responses route's own create
 pub(crate) struct ResponsesBridge {
     pub(super) state: Arc<ServerState>,
     pub(super) rows: Arc<RowInputs>,
-    // the authenticated caller, whose tool-call view the Responses provider reads
     pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
-// the stream's api base is never read, since its events carry no base of their own
 struct NoApiBase;
 
 impl ResponsesApiBase for NoApiBase {
@@ -59,7 +57,6 @@ impl ResponsesApiBase for NoApiBase {
     }
 }
 
-// the typed events of a live provider stream, one per payload, with the ids the Responses route gives them; an error event ends the stream with the class LiteLLM maps it to
 struct LiveEvents {
     source: Box<dyn PayloadSource>,
     state: Arc<ServerState>,
@@ -110,7 +107,6 @@ impl LiveEvents {
     }
 }
 
-// the state the Responses route's create stream starts from, over what the create resolved
 fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
     let now = Utc::now().fixed_offset();
     base_stream_state(&BaseStreamStateInput {

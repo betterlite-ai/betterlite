@@ -6,11 +6,13 @@ use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::interactions::create::request::{
-    AsyncInteractionCreateDeps, InteractionCreateRequest, InteractionEndpoint,
-    InteractionEnvironment, PollingDeps,
+use betterlite_core::api::interactions::create::{
+    CreateAnswer, acreate,
+    request::{
+        AsyncInteractionCreateDeps, InteractionCreateRequest, InteractionEndpoint,
+        InteractionEnvironment, PollingDeps,
+    },
 };
-use betterlite_core::api::interactions::create::{CreateAnswer, acreate};
 use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
 use betterlite_http::interactions::base::{Logging, Params};
 use betterlite_interactions::types::interaction::InteractionInput;
@@ -131,7 +133,6 @@ where
         rows: Arc::clone(&calls.rows),
         caller,
     };
-    // the call owns the lent object from here; a failed create hands it back, a streamed or completed one logs on it
     let (logging, slot) = lend.lent();
     let held = Arc::clone(&handles.state);
     *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(InteractionLoggingState {

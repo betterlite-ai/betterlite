@@ -12,7 +12,6 @@ const AGENT_ROUTE_TYPES: [&str; 5] = [
     "alist_agent_versions",
 ];
 
-// route_request's interaction list (route_llm_request.py L600-L605): the router answers these before it reads the model
 const INTERACTION_ROUTE_TYPES: [&str; 4] = [
     "acreate_interaction",
     "aget_interaction",

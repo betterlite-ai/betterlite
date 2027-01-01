@@ -29,13 +29,11 @@ use crate::api::responses_routes::{dispatch, stream};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 
-// what the bridged Responses call answered: the response object, or its event stream with the setup the create resolved
 pub(crate) enum Bridged {
     Response(Box<ResponsesApiResponse>),
     Live(Box<CreateLive>),
 }
 
-// what starting the bridged call's logging object can fail on, each cause kept for the error chain
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoggingFailure {
     #[error(transparent)]
@@ -83,7 +81,6 @@ pub(crate) enum BridgedError {
     Decode(#[source] serde_json::Error),
     #[error("the Responses event's ids could not be encoded")]
     Rewrite(#[source] ResponseRewriteError),
-    // the class an error or response.failed event maps to, with the status and code the provider sent
     #[error("the Responses stream sent an error event")]
     Event(ErrorClass),
     #[error(
@@ -92,7 +89,6 @@ pub(crate) enum BridgedError {
     Chat,
 }
 
-// the fields litellm.aresponses receives from the interactions bridge, as the public Responses request names them
 fn wire_fields(request: &ResponsesRequest) -> BTreeMap<String, JsonValue> {
     let mut fields = request.passthrough.clone();
     fields.insert("model".to_owned(), JsonValue::Text(request.model.clone()));
@@ -126,7 +122,6 @@ fn wire_fields(request: &ResponsesRequest) -> BTreeMap<String, JsonValue> {
     fields
 }
 
-// the deployment the bridge request names: its model and provider, the api_base in its passthrough and its typed key
 fn deployment_row(request: &ResponsesRequest) -> (ModelDeployment, JsonObject) {
     let mut params = JsonObject::new();
     params.insert("model".to_owned(), Json::Text(request.model.clone()));
@@ -159,7 +154,6 @@ fn deployment_row(request: &ResponsesRequest) -> (ModelDeployment, JsonObject) {
     (row, params)
 }
 
-// litellm.aresponses for the interactions bridge, over the /v1/responses route's create deps and the caller's own key
 pub(crate) async fn run(
     server: &Arc<ServerState>,
     rows: &RowInputs,

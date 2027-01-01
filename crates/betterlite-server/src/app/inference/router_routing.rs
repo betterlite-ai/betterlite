@@ -46,7 +46,6 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-// the route types route_request hands the router's call type table, each under the call type router.py registers for it (the interactions: router.py L2190-L2197)
 const TABLE_CALL_TYPES: [(&str, &str); 19] = [
     ("aresponses", "aresponses"),
     ("aget_responses", "aget_responses"),
