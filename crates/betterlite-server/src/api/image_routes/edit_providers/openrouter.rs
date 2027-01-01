@@ -36,9 +36,10 @@ use betterlite_provider::gateway_provider_dispatch::images::{
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::super::edit_outbound::edit_http;
 use super::super::operations::seam::openrouter_secrets;
 use super::super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
-use super::handler::{self, OwnedEdit};
+use super::handler::OwnedEdit;
 use super::openai::upstream;
 
 pub(super) struct OpenRouterEdits<'call> {
@@ -94,10 +95,11 @@ impl OpenRouterEdits<'_> {
             .environment(&edit, body)
             .await
             .map_err(|source| self.handler_failure(HttpError::Config(source)))?;
-        let answer = handler::send((self.calls, self.client), &config, &edit, |source| {
-            self.handler_failure(source)
-        })
-        .await?;
+        let call = edit.handler_call()?;
+        let mut state = edit.logging(self.calls)?;
+        let answer = edit_http((self.calls, self.client), &config, &call, &mut state)
+            .await
+            .map_err(|source| self.handler_failure(source))?;
         let mut hidden = config
             .hidden
             .into_inner()

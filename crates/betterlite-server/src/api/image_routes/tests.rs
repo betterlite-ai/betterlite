@@ -30,9 +30,6 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::request_form::values::{FormParts, PartValue};
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::image_edit::{
-    ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
-};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall as GenerationPort, ImageGenerationResult,
@@ -867,21 +864,6 @@ impl GenerationPort for ImageCalls {
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
         self.attempt()
             .generate(deployment, prompt, optional_params)
-            .await
-    }
-}
-
-#[async_trait]
-impl EditPort for ImageCalls {
-    async fn edit(
-        &self,
-        deployment: ChatDeployment,
-        prompt: Option<&str>,
-        files: ImageEditFiles<'_>,
-        options: &ImageParams,
-    ) -> Result<ImageEditResult, ImageRouteFailure> {
-        self.attempt()
-            .edit(deployment, prompt, files, options)
             .await
     }
 }
