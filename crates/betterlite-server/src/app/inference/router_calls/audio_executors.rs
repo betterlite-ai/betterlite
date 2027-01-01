@@ -10,7 +10,7 @@ use tokio::sync::OnceCell;
 use async_trait::async_trait;
 use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
@@ -32,6 +32,7 @@ use crate::api::audio_routes::production::ProviderCall;
 use crate::api::audio_routes::speech::speech_input;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterPortError;
@@ -43,6 +44,8 @@ use crate::state::ServerState;
 pub(crate) const MEDIA_KEY: &str = "_litellm_audio_key";
 pub(crate) const SPEECH: &str = "aspeech";
 pub(crate) const TRANSCRIPTION: &str = "atranscription";
+// the base openai_chain::apply fills in when neither the row, litellm_settings nor the startup environment names one
+const SYNTHESIZED_BASE: &str = "https://api.openai.com/v1";
 
 pub(crate) struct AudioExecutor {
     state: Weak<ServerState>,
@@ -99,9 +102,18 @@ impl GenericCallExecutor for AudioExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let (deployment, shared_base) = self.resolve(&mut request)?;
+        let (mut deployment, shared_base) = self.resolve(&mut request).await?;
+        let index = startup_index(&state, &deployment.model_id, &request.args);
+        // a row outside the startup list drops the chain's OpenAI default, so the transport reads OPENAI_BASE_URL first
+        if index.is_none()
+            && matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
+            && deployment.api_base == SYNTHESIZED_BASE
+            && text_field(&request.args, "api_base").is_none_or(str::is_empty)
+        {
+            deployment.api_base.clear();
+        }
         let provider = ProviderCall {
-            index: startup_index(&state, &deployment.model_id, &request.args),
+            index,
             shared_base,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
@@ -120,13 +132,19 @@ impl GenericCallExecutor for AudioExecutor {
 }
 
 impl AudioExecutor {
-    fn resolve(
+    // get_llm_provider runs per transcription() and speech() call, so each attempt reads its defaults live
+    async fn pick(&self, params: &RequestMap) -> Result<ChatDeployment, GenericError> {
+        let picked = attempt_deployment(&self.picker, params.clone(), AttemptCall::Audio).await;
+        let deployment = picked.and_then(|(ready, arguments)| ready.pick(&arguments));
+        deployment.map_err(|error| GenericError::from(error.class))
+    }
+
+    async fn resolve(
         &self,
         request: &mut GenericRequest,
     ) -> Result<(ChatDeployment, bool), GenericError> {
         let args = &mut request.args;
-        let pick = |params: &RequestMap| self.picker.pick(params).map_err(|error| error.class);
-        let mut deployment = pick(args)?;
+        let mut deployment = self.pick(args).await?;
         let shared = text_field(args, "api_base").is_some_and(|base| !base.is_empty())
             && !deployment.api_base.is_empty();
         if request.call_type == SPEECH
@@ -145,7 +163,7 @@ impl AudioExecutor {
             args.extend(fields);
             if native {
                 args.insert("_betterlite_startup_index".to_owned(), Json::Null);
-                deployment = pick(args)?;
+                deployment = self.pick(args).await?;
             }
         }
         if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {

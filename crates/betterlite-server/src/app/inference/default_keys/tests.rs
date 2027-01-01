@@ -24,7 +24,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
-use super::managed_environment::{ManagedEnvironment, read_default};
+use super::managed_environment::{ManagedEnvironment, Withheld, read_default};
 use super::{AttemptCall, attempt_deployment};
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -266,9 +266,9 @@ async fn default_key_lookup_discards_empty_and_boolean_secrets() {
 #[tokio::test]
 async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let lookup = ManagedEnvironment {
-        secrets: environment_only(&[("KEY", "text")]),
+        secrets: environment_only(&[("KEY", "text"), ("OPENAI_ORGANIZATION", "team")]),
         runtime: Handle::current(),
-        withheld: Some("LATER"),
+        withheld: Some(Withheld::Organization),
         asked: AtomicBool::new(false),
     };
     let mut jobs = JoinSet::new();
@@ -276,7 +276,7 @@ async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
         assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
         assert!(lookup.lookup("UNSET").is_none());
         assert!(!lookup.asked.load(Ordering::Relaxed));
-        assert!(lookup.secret("LATER").is_none());
+        assert!(lookup.secret("OPENAI_ORGANIZATION").is_none());
         lookup.asked.into_inner()
     });
     assert!(jobs.join_next().await.unwrap().unwrap());
@@ -453,7 +453,7 @@ async fn pick(
     state: &ServerState,
     mut request: RequestMap,
     call: AttemptCall<'_>,
-) -> ChatDeployment {
+) -> (ChatDeployment, RequestMap) {
     let calls = state.chat_calls().unwrap();
     let picker = ChatTarget {
         client: Arc::new(Client::over_calls(state, calls)),
@@ -468,7 +468,7 @@ async fn pick(
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
     let (ready, arguments) = attempt_deployment(&picker, request, call).await.unwrap();
-    ready.pick(&arguments).unwrap()
+    (ready.pick(&arguments).unwrap(), arguments)
 }
 
 #[rstest]
@@ -480,7 +480,7 @@ async fn default_key_xai_override_uses_merged_oauth(#[case] given: bool) {
     let state = server(&params, &[]);
     let fields = format!(r#""custom_llm_provider":"xai","use_xai_oauth":{given},"#);
     let request = attempt("openai/gpt-4o", &fields);
-    let picked = pick(&state, request, AttemptCall::Completion).await;
+    let (picked, _) = pick(&state, request, AttemptCall::Completion).await;
     assert_eq!(Provider::slug(&picked), "xai");
     assert!(picked.api_key.is_none());
     assert_eq!(picked.use_xai_oauth, given);
@@ -506,7 +506,7 @@ async fn default_key_picked_provider_and_redaction(
     ];
     let reader = install(&state, Some(reads), &answers);
     let request = chat_params(&state.config, 0).unwrap();
-    let picked = pick(&state, request, AttemptCall::Completion).await;
+    let (picked, _) = pick(&state, request, AttemptCall::Completion).await;
     assert_eq!(Provider::slug(&picked), slug);
     Provider::from_deployment(&picked, &state.azure_runtime.composition).unwrap();
     let key = picked.api_key.as_ref().unwrap();
@@ -517,6 +517,45 @@ async fn default_key_picked_provider_and_redaction(
     assert!(!debug.contains("password"));
     assert!(!debug.contains("query-token"));
     assert!(!debug.contains("managed-key"));
+}
+
+#[tokio::test]
+async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
+    let params = "model: xai/grok-stt, api_base: 'http://127.0.0.1:1/v1'";
+    let state = server(params, &[("XAI_API_KEY", "startup")]);
+    let reader = install(&state, Some(&["XAI_API_KEY"]), &[("XAI_API_KEY", "first")]);
+    let request = attempt("xai/grok-stt", "");
+    let (first, _) = pick(&state, request.clone(), AttemptCall::Audio).await;
+    assert_eq!(first.api_key.unwrap().expose_secret(), "first");
+    *reader.answers.lock().unwrap() = strings(&[("XAI_API_KEY", "second")]);
+    let (second, _) = pick(&state, request, AttemptCall::Audio).await;
+    assert_eq!(second.api_key.unwrap().expose_secret(), "second");
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        ["XAI_API_KEY", "XAI_API_KEY"]
+    );
+}
+
+// get_llm_provider reads no OPENAI name or litellm.api_base, so the attempt leaves base, key and organization to the OpenAI transport
+#[tokio::test]
+async fn default_key_audio_openai_row_leaves_the_transport_reads() {
+    let source = "model_list:\n  - model_name: chat\n    model_info: {id: startup}\n    litellm_params: {model: openai/whisper-1}\nlitellm_settings: {api_base: 'https://settings.example/v1'}\n";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let answers = [
+        ("OPENAI_BASE_URL", "https://managed.example/v1"),
+        ("OPENAI_API_KEY", "managed"),
+        ("OPENAI_ORGANIZATION", "org"),
+    ];
+    let reader = install(&state, Some(&answers.map(|(name, _)| name)), &answers);
+    let request = attempt("openai/whisper-1", r#""organization":"team","#);
+    let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
+    assert_eq!(picked.api_base, "https://api.openai.com/v1");
+    assert!(picked.api_key.is_none());
+    assert!(picked.organization.is_none());
+    assert!(!arguments.contains_key("custom_llm_provider"));
+    assert!(!arguments.contains_key("api_base"));
+    assert!(reader.reads.lock().unwrap().is_empty());
 }
 
 #[rstest]
@@ -538,7 +577,7 @@ async fn default_key_responses_withholds_the_organization(
         Some(&["OPENAI_API_KEY", OPENAI_ORGANIZATION]),
         &answers,
     );
-    let picked = pick(&state, attempt("openai/gpt-4o", ""), call).await;
+    let (picked, _) = pick(&state, attempt("openai/gpt-4o", ""), call).await;
     let key = picked.api_key.as_ref().unwrap();
     assert_eq!(key.expose_secret(), "managed-key");
     assert_eq!(picked.organization.as_deref(), organization);
