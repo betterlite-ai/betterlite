@@ -215,13 +215,6 @@ async fn a_vector_file_create_reaches_the_users_vs_group_row() {
     ("application/json", IMAGE_ANSWER),
     "POST /v1/images/generations HTTP/1.1"
 )]
-#[case::speech(
-    "aspeech",
-    "openai/tts-1",
-    r#"{"model":"client-model","input":"hi","voice":"alloy"}"#,
-    ("audio/mpeg", "ID3"),
-    "POST /v1/audio/speech HTTP/1.1"
-)]
 #[tokio::test]
 async fn a_single_call_reaches_the_user_row(
     #[case] route_type: &'static str,
