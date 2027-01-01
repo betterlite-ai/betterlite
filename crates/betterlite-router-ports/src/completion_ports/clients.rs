@@ -4,12 +4,14 @@ use std::sync::PoisonError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
+use betterlite_router::automatic_router_pipeline::FORWARDED_PARAMS_KEY;
 use betterlite_router::deployment_clients::clients::{
     CachedClient, CachedClients, ClientDeployment, ClientKind, ClientLookup,
 };
 use betterlite_router::deployment_clients::guard::{DeploymentSlot as GuardSlot, LimitSource};
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
+use betterlite_router::pre_routing_registry::attempt::Forwarded;
 use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
@@ -103,6 +105,24 @@ fn update_deployment(
     };
     context.update(&view);
 }
+// Router._forwarded_alias_marker_keys_the_deployment_sets: the marker defaults the hook forwarded only fill gaps
+fn drop_forwarded_defaults(request: &mut RequestMap, params: &JsonObject) {
+    let Some(Json::List(keys)) = request.shift_remove(FORWARDED_PARAMS_KEY) else {
+        return;
+    };
+    let names = keys
+        .into_iter()
+        .filter_map(|key| {
+            if let Json::Text(name) = key {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    Forwarded(names).before_deployment(request, params);
+}
+
 pub(crate) fn update_request(
     deployment: &Deployment,
     request: &mut RequestMap,
@@ -111,6 +131,7 @@ pub(crate) fn update_request(
 ) {
     request.shift_remove(EXCLUDED_IDS);
     request.shift_remove(RETRY_SKIPPED);
+    drop_forwarded_defaults(request, &deployment.litellm_params);
     let metadata = object(request, metadata_key);
     let request_tags = tags_from(metadata.get("tags"));
     let tools = list(request, "tools");
