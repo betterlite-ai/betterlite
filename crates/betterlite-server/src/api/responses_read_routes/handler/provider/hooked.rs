@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 
+use super::pending::{Pending, PendingLog, pending_log};
 use super::{BodyResponse, ProviderCompletion, authorize, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -36,8 +37,9 @@ pub(super) async fn finish_provider(
         Ok(read) => read,
         Err(response) => return *response,
     };
-    let (outcome, reply) = match served(&mut read, operation, &call_id).await {
-        Ok(served) => served,
+    let outcome = match served(&mut read, operation, &call_id).await {
+        Ok(outcome) => outcome,
+        // the pending log goes out once the failure answer is built
         Err(response) => return *response,
     };
     let response = Box::pin(body_response(&BodyResponse {
@@ -55,19 +57,17 @@ pub(super) async fn finish_provider(
     }))
     .await;
     // the dispatch holds the logging state until every callback returned, so the log goes out once the route is done with it
-    if let Some(answered) = reply {
-        read.exit.log_full_reply(&read.logging, answered);
-    }
+    drop(read.pending);
     response
 }
 
-// one read's self.data and logging_obj, as base_process_llm_request holds them, and the exit its success log goes out on
+// one read's self.data and logging_obj, as base_process_llm_request holds them, and the success log it owes
 struct ReadCall<'call> {
     state: &'call ResponsesReadState,
     auth: &'call UserAPIKeyAuth,
     data: JsonMap,
     logging: Arc<Mutex<LoggingState>>,
-    exit: SuccessExit,
+    pending: PendingLog,
 }
 
 // the authorized data with the litellm_call_id add_litellm_data_to_request writes, which the failure answer reads
@@ -89,21 +89,22 @@ fn read_call<'call>(
         .or_insert_with(|| JsonValue::String(call_id.to_owned()));
     let exit = SuccessExit::for_server(&state.server)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let logging = Arc::new(Mutex::new(output.logging));
     Ok(ReadCall {
         state,
         auth: completion.auth,
         data,
-        logging: Arc::new(Mutex::new(output.logging)),
-        exit,
+        pending: pending_log(exit, Arc::clone(&logging)),
+        logging,
     })
 }
 
-// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook; the reply is what the success log sends
+// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook
 async fn served(
     read: &mut ReadCall<'_>,
     operation: ProviderOperation,
     call_id: &str,
-) -> Result<(ProviderOutcome, Option<FullReply>), Box<Response>> {
+) -> Result<ProviderOutcome, Box<Response>> {
     let state = read.state;
     let auth = read.auth;
     // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
@@ -111,15 +112,19 @@ async fn served(
         .entry(String::from("model"))
         .or_insert(JsonValue::Null);
     // a read never streams
-    read.exit.defer_for_guardrails(&read.logging, false).await;
-    let kept = OnceLock::new();
+    read.pending
+        .exit
+        .defer_for_guardrails(&read.logging, false)
+        .await;
+    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    read.pending.armed = !held.deferred.defer_async_logging;
+    drop(held);
     let sent = read.data.clone();
     let call = state.processor.invoke(operation, sent, auth, &read.logging);
-    let invoked = answered(call, &read.exit, &kept);
+    let invoked = answered(call, &read.pending);
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;
     let called = during_call(logs, auth, call_type, &mut read.data, invoked).await;
-    let reply = kept.into_inner();
     let mut outcome = match called {
         Ok(outcome) => outcome,
         Err(failed) => {
@@ -128,47 +133,34 @@ async fn served(
                 CallFailure::Call(failure) => failure,
                 CallFailure::Hook(error) => LlmApiFailure::from(error),
             };
-            return Err(refused(read, failure, reply).await);
+            return Err(refused(read, failure).await);
         }
     };
     state.hooks.succeeded(call_id);
     match post_call(read, &outcome.body, &mut outcome.hidden).await {
         Ok(hooked) => outcome.body = hooked,
-        Err(failure) => return Err(refused(read, failure, reply).await),
+        Err(failure) => return Err(refused(read, failure).await),
     }
-    Ok((outcome, reply))
+    read.pending.armed = true;
+    Ok(outcome)
 }
 
 // the routed call; wrapper_async keeps the provider's answer for the success log, stamped when it answered
-async fn answered<Call>(
-    call: Call,
-    exit: &SuccessExit,
-    kept: &OnceLock<FullReply>,
-) -> Result<ProviderOutcome, LlmApiFailure>
+async fn answered<Call>(call: Call, pending: &Pending) -> Result<ProviderOutcome, LlmApiFailure>
 where
     Call: Future<Output = Result<ProviderOutcome, LlmApiFailure>>,
 {
     let outcome = call.await?;
-    let reply = full_reply(&outcome, exit.handler.clock.now())
+    let reply = full_reply(&outcome, pending.exit.handler.clock.now())
         .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
-    drop(kept.set(reply));
+    drop(pending.reply.set(reply));
     Ok(outcome)
 }
 
-// the failure answer; an answer the provider gave still logs after it, unless a post_call guardrail deferred the log
-async fn refused(
-    read: &ReadCall<'_>,
-    failure: LlmApiFailure,
-    reply: Option<FullReply>,
-) -> Box<Response> {
-    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
-    let deferred = held.deferred.defer_async_logging;
-    drop(held);
+// the failure answer; an answer the provider gave logs after it, unless a post_call guardrail deferred the log
+async fn refused(read: &ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
     let data = read.data.clone();
     let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
-    if !deferred && let Some(answered) = reply {
-        read.exit.log_full_reply(&read.logging, answered);
-    }
     Box::new(response)
 }
 
