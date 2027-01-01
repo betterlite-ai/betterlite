@@ -8,6 +8,7 @@ use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use crate::count::messages::message_params;
 use crate::count::runtime::runtime_counter;
 use crate::count::settings::Settings;
+use crate::count::wire::TokenRequestWire;
 
 use super::support;
 
@@ -97,7 +98,18 @@ async fn runtime_counter_follows_a_swapped_cost_map() {
     let data = br#"{"gpt-4o":{"litellm_provider":"openai"}}"#;
     let catalog = Arc::new(ModelCatalog::parse(data, UnknownFields::Reject).unwrap());
     let fixed = runtime_counter(&config, &client, &catalog).unwrap();
+    let wire = TokenRequestWire::try_from(request.as_bytes()).unwrap();
+    let (total, engine) = counter
+        .count_with_engine(&wire.request(None))
+        .await
+        .unwrap();
     store.store(Arc::new(CatalogSnapshot::from(catalog)));
+    let media = counter.texter(&engine);
+    assert_eq!(total, 6);
+    assert_eq!(
+        media.count("hello world \u{4e16}\u{754c}").await.unwrap(),
+        total
+    );
     assert_eq!(support::count_request(&counter, request).await.unwrap(), 3);
     store.store(Arc::default());
     assert_eq!(support::count_request(&fixed, request).await.unwrap(), 3);

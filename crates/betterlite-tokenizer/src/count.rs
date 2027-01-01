@@ -10,15 +10,14 @@ pub mod wire;
 
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 
 use crate::engine::limits::CountingService;
 use crate::engine::selection::Selector;
 use crate::selection::openai_tokenizer_encoding_name;
 
 use error::CountError;
-use request::{SelectedTokenizer, TextInput, TokenRequest};
+use request::{SelectedTokenizer, TokenRequest};
 use settings::Settings;
 use text::{Counted, Texter};
 
@@ -49,78 +48,74 @@ impl Counter {
         if self.settings.disabled {
             return Ok(0);
         }
-        if request.text.is_some() && request.messages.is_some() {
-            return Err(CountError::TextAndMessages);
-        }
-        // one snapshot for the whole count, so the message accounting and the encoding read the same map
+        let (tokens, _) = self.count_with_engine(request).await?;
+        Ok(tokens)
+    }
+
+    // The proxy checks disable_token_counter before requesting the engine for media in the same call.
+    pub async fn count_with_engine(
+        &self,
+        request: &TokenRequest<'_>,
+    ) -> Result<(usize, Counted), CountError> {
         let snapshot = self.model_cost.load();
-        let catalog = snapshot.catalog.as_ref();
-        match request.text {
-            Some(text) => self.count_text(request, text, catalog).await,
-            None => match request.messages {
-                Some(messages) => self.count_message_tokens(request, messages, catalog).await,
-                None => Err(CountError::MissingInput),
-            },
-        }
-    }
-
-    async fn count_text(
-        &self,
-        request: &TokenRequest<'_>,
-        text: &TextInput,
-        catalog: &ModelCatalog,
-    ) -> Result<usize, CountError> {
-        if request.tools.is_some_and(|tools| !tools.is_empty()) || request.tool_choice.is_some() {
-            return Err(CountError::ToolsWithText);
-        }
-        let counted = self.counted(request, catalog).await?;
-        let texter = Texter {
-            counter: self.service.as_ref(),
-            counted: &counted,
-            max_exact_chars: self.settings.max_exact_chars,
-        };
-        texter.count(&text.joined()).await
-    }
-
-    async fn count_message_tokens(
-        &self,
-        request: &TokenRequest<'_>,
-        messages: &[request::Message],
-        catalog: &ModelCatalog,
-    ) -> Result<usize, CountError> {
-        let counted = self.counted(request, catalog).await?;
-        let texter = Texter {
-            counter: self.service.as_ref(),
-            counted: &counted,
-            max_exact_chars: self.settings.max_exact_chars,
-        };
-        let params = messages::message_params(request.model, catalog);
-        let mut total = messages::count_messages(&texter, params, messages).await?;
-        if request.count_response_tokens == Some(false) {
-            let includes_system = messages.iter().any(|message| message.role == "system");
-            let extra =
-                messages::count_extra(&texter, request.tools, request.tool_choice, includes_system)
+        match (request.text, request.messages) {
+            (Some(_), Some(_)) => Err(CountError::TextAndMessages),
+            (None, None) => Err(CountError::MissingInput),
+            (Some(text), None) => {
+                if request.tools.is_some_and(|tools| !tools.is_empty())
+                    || request.tool_choice.is_some()
+                {
+                    return Err(CountError::ToolsWithText);
+                }
+                let counted = self.counted(request, &snapshot).await?;
+                let total = self.texter(&counted).count(&text.joined()).await?;
+                Ok((total, counted))
+            }
+            (None, Some(messages)) => {
+                let counted = self.counted(request, &snapshot).await?;
+                let texter = self.texter(&counted);
+                let params = messages::message_params(request.model, &snapshot.catalog);
+                let mut total = messages::count_messages(&texter, params, messages).await?;
+                if request.count_response_tokens == Some(false) {
+                    let includes_system = messages.iter().any(|message| message.role == "system");
+                    let extra = messages::count_extra(
+                        &texter,
+                        request.tools,
+                        request.tool_choice,
+                        includes_system,
+                    )
                     .await?;
-            total = total.checked_add(extra).ok_or(CountError::Overflow)?;
+                    total = total.checked_add(extra).ok_or(CountError::Overflow)?;
+                }
+                Ok((total, counted))
+            }
         }
-        Ok(total)
+    }
+
+    #[must_use]
+    pub fn texter<'call>(&'call self, counted: &'call Counted) -> Texter<'call> {
+        Texter {
+            counter: self.service.as_ref(),
+            counted,
+            max_exact_chars: self.settings.max_exact_chars,
+        }
     }
 
     async fn counted(
         &self,
         request: &TokenRequest<'_>,
-        catalog: &ModelCatalog,
+        snapshot: &Arc<CatalogSnapshot>,
     ) -> Result<Counted, CountError> {
         let selected = if let Some(tokenizer) = request.custom_tokenizer {
             tokenizer.clone()
         } else {
-            let (engine, kind) = self.selector.select(request.model, None).await?;
+            let (engine, kind) = self.selector.select_from(request.model, snapshot).await?;
             SelectedTokenizer::from_selection(engine, kind)
         };
         match selected {
             // an openai handle carries no encoding: LiteLLM re-derives it from the model name
             SelectedTokenizer::OpenAi => {
-                let encoding = openai_tokenizer_encoding_name(request.model, catalog);
+                let encoding = openai_tokenizer_encoding_name(request.model, &snapshot.catalog);
                 Ok(Counted {
                     engine: self.selector.encoding(encoding).await?,
                     chunks: Some(self.settings.chunk_chars),

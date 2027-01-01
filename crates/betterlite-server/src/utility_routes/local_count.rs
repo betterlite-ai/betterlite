@@ -1,30 +1,11 @@
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
-use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
-use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::source::CatalogStore;
-use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
-use betterlite_tokenizer::count::request::{SelectedTokenizer, TextInput, TokenRequest};
-use betterlite_tokenizer::count::settings::Settings as CountSettings;
-use betterlite_tokenizer::count::text::{Counted, Texter};
+use betterlite_tokenizer::count::request::{TextInput, TokenRequest};
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_tokenizer::engine::Engine;
-use betterlite_tokenizer::engine::error::EngineError;
-use betterlite_tokenizer::engine::fetch::TiktokenFetcher;
-use betterlite_tokenizer::engine::hub::HubDownloader;
-use betterlite_tokenizer::engine::limits::{
-    BlockingCounter, BuildJob, ConvertJob, CountJob, CountingService,
-};
-use betterlite_tokenizer::engine::selection::{SelectionError, Selector, TokenizerType};
 use betterlite_tokenizer::media::error::MediaError;
-use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
-use tokio::time::Instant;
 
 use super::TokenCountRequest;
 use super::UtilityRouteError;
@@ -34,7 +15,6 @@ use crate::state::ServerState;
 
 const OPENAI_TOKENIZER: &str = "openai_tokenizer";
 const HUGGINGFACE_TOKENIZER: &str = "huggingface_tokenizer";
-const TOKEN_COUNT_CONCURRENCY: usize = 4;
 
 pub(super) struct LocalCount {
     pub total_tokens: usize,
@@ -47,8 +27,6 @@ pub(super) enum LocalCountError {
     Route(#[from] UtilityRouteError),
     #[error(transparent)]
     Count(#[from] CountError),
-    #[error(transparent)]
-    Selection(#[from] SelectionError),
     #[error(transparent)]
     Media(#[from] MediaError),
     #[error("the image fetcher could not be built: {source}")]
@@ -82,22 +60,13 @@ pub(super) async fn count_local(
         .map_err(LocalCountError::into_route)
 }
 
-struct Prepared {
-    service: Arc<CountingService>,
-    counter: Counter,
-    selected: SelectedTokenizer,
-    counted: Counted,
-    tokenizer_type: &'static str,
-    max_exact_chars: NonZeroUsize,
-}
-
 async fn count(
     state: &ServerState,
     model: &str,
     request: &TokenCountRequest,
 ) -> Result<LocalCount, LocalCountError> {
-    let model_cost = &state.executor.model_cost;
-    let prepared = prepare(&state.config, &state.shared.client, model_cost, model).await?;
+    let client = Arc::new(state.shared.client.clone());
+    let counter = runtime_counter(&state.config, &client, &state.executor.model_cost)?;
     let (messages, media) = prepared_messages(request)?;
     let text = request
         .prompt
@@ -106,145 +75,22 @@ async fn count(
     let tools = used_tools(request, messages.is_some());
     let token_request = TokenRequest {
         model,
-        custom_tokenizer: Some(&prepared.selected),
+        custom_tokenizer: None,
         text: text.as_ref(),
         messages: messages.as_deref(),
         count_response_tokens: Some(false),
         tools: tools.as_deref(),
         tool_choice: None,
     };
-    let texter = Texter {
-        counter: prepared.service.as_ref(),
-        counted: &prepared.counted,
-        max_exact_chars: prepared.max_exact_chars,
-    };
-    let total = prepared.counter.count(&token_request).await?;
+    let (total, counted) = counter.count_with_engine(&token_request).await?;
+    let texter = counter.texter(&counted);
     let total_tokens = media_total(&texter, state, media, total).await?;
+    let tokenizer_type = match counted.engine {
+        Engine::Tiktoken(_) => OPENAI_TOKENIZER,
+        Engine::HuggingFace(_) => HUGGINGFACE_TOKENIZER,
+    };
     Ok(LocalCount {
         total_tokens,
-        tokenizer_type: prepared.tokenizer_type,
-    })
-}
-
-async fn prepare(
-    config: &Config,
-    client: &ProxiedClient,
-    model_cost: &Arc<CatalogStore>,
-    model: &str,
-) -> Result<Prepared, LocalCountError> {
-    let settings = CountSettings::from_config(&config.sections.token_counting);
-    let service = Arc::new(CountingService::new(
-        TOKEN_COUNT_CONCURRENCY,
-        Arc::new(InlineCounter),
-        settings.encode_limits()?,
-    ));
-    let owned_client = Arc::new(client.clone());
-    let tokenizer = tokenizer_selector(config, &owned_client, model_cost, &service);
-    let (engine, kind) = tokenizer.select(model, None).await?;
-    let tokenizer_type = match kind {
-        TokenizerType::OpenAi => OPENAI_TOKENIZER,
-        TokenizerType::HuggingFace => HUGGINGFACE_TOKENIZER,
-    };
-    let selected = SelectedTokenizer::from_selection(engine, kind);
-    let snapshot = model_cost.load();
-    let engine_count = counted_engine(
-        &tokenizer,
-        &selected,
-        model,
-        &snapshot.catalog,
-        settings.chunk_chars,
-    )
-    .await?;
-    let counter = Counter::new(
-        tokenizer,
-        Arc::clone(&service),
-        Arc::clone(model_cost),
-        settings,
-    );
-    Ok(Prepared {
-        service,
-        counter,
-        selected,
-        counted: engine_count,
         tokenizer_type,
-        max_exact_chars: settings.max_exact_chars,
     })
-}
-
-// B195 selection hands OpenAi models no engine: LiteLLM re-derives their encoding from the model name
-async fn counted_engine(
-    tokenizer: &Arc<Selector>,
-    selected: &SelectedTokenizer,
-    model: &str,
-    catalog: &ModelCatalog,
-    chunk_chars: NonZeroUsize,
-) -> Result<Counted, LocalCountError> {
-    match selected {
-        SelectedTokenizer::OpenAi => {
-            let encoding = openai_tokenizer_encoding_name(model, catalog);
-            Ok(Counted {
-                engine: tokenizer.encoding(encoding).await?,
-                chunks: Some(chunk_chars),
-            })
-        }
-        SelectedTokenizer::HuggingFace(engine) => Ok(Counted {
-            engine: engine.clone(),
-            chunks: None,
-        }),
-    }
-}
-
-fn tokenizer_selector(
-    config: &Config,
-    client: &Arc<ProxiedClient>,
-    model_cost: &Arc<CatalogStore>,
-    service: &Arc<CountingService>,
-) -> Arc<Selector> {
-    Arc::new(Selector::new(
-        Arc::new(TiktokenFetcher::new(
-            Arc::clone(client),
-            None,
-            Arc::clone(service),
-        )),
-        hub_downloader(config, client),
-        Arc::clone(model_cost),
-        Arc::clone(service),
-        false,
-    ))
-}
-
-fn hub_downloader(config: &Config, client: &Arc<ProxiedClient>) -> Arc<HubDownloader> {
-    let hub = config.sections.huggingface_hub.clone();
-    let reader: Arc<dyn HubTokenFileReader> = Arc::new(TokioHubTokenFileReader);
-    let hub_clock: Arc<dyn HubClock> = Arc::new(SystemHubClock::default());
-    let resolver = Arc::new(HubTokenResolver::new(
-        hub.clone(),
-        config.sections.huggingface_oidc.clone(),
-        Arc::clone(client),
-        reader,
-        hub_clock,
-    ));
-    Arc::new(HubDownloader::new(
-        Arc::new(hub),
-        resolver,
-        Arc::new(Instant::now),
-    ))
-}
-
-// counts on the request task, like LiteLLM's token_counter
-struct InlineCounter;
-
-#[async_trait]
-impl BlockingCounter for InlineCounter {
-    async fn count(&self, job: CountJob) -> Result<usize, EngineError> {
-        job()
-    }
-
-    async fn build(&self, job: BuildJob) -> Result<Engine, EngineError> {
-        job()
-    }
-
-    async fn convert(&self, job: ConvertJob) -> Result<Vec<u8>, EngineError> {
-        job()
-    }
 }
