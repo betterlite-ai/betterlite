@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::HeaderMap;
@@ -12,6 +13,7 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::outage_alerts::ports::{OutageApiBase as _, OutageDeployments as _};
+use betterlite_logging::spend_bodies::redaction::redact_response;
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -27,7 +29,9 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_info::fields::text_list;
 use betterlite_sdk::call_wrapper::ports::CallTimes;
 
+use crate::api::responses_routes::handler::{redact_messages, retain_log_headers};
 use crate::app::callbacks::alerting::outage::router::RouterOutagePorts;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::state::ServerState;
 
@@ -45,17 +49,47 @@ impl CompletionLogger for DumpLog<'_> {
         let Some(logging) = self.logging else {
             return;
         };
-        let Ok(original) = serde_json::from_value::<Json>(record.original_response) else {
+        let Ok(Json::Object(mut fields)) = serde_json::from_value::<Json>(record.original_response)
+        else {
             return;
         };
+        // A provider cannot supply the router's private fields through the serialized answer either.
+        fields.shift_remove("_hidden_params");
         let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
         let details = &mut state.model_call_details;
-        details.insert("original_response".to_owned(), original);
+        details.insert("original_response".to_owned(), Json::Object(fields));
     }
 
     fn stream_defaults(&self) -> StreamDefaults {
         TracingCompletionLog.stream_defaults()
     }
+}
+
+// The payload redactor walks choices, but cannot redact a second copy serialized inside hidden params.
+pub(super) fn text_hidden(
+    logging: &Mutex<LoggingState>,
+    exit: &SuccessExit,
+) -> Result<JsonObject, serde_json::Error> {
+    let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut hidden = JsonObject::new();
+    let redact = redact_messages(&state, exit);
+    let Some(original) = state.model_call_details.get_mut("original_response") else {
+        return Ok(hidden);
+    };
+    if redact {
+        *original = redact_response(mem::replace(original, Json::Null));
+    } else {
+        let dump = Json::Text(serde_json::to_string(original)?);
+        hidden.insert("original_response".to_owned(), dump);
+    }
+    Ok(hidden)
+}
+
+fn deployment_slot(server: &ServerState, deployment: &ChatDeployment) -> Option<usize> {
+    // a reservation shares its public row's generated id, so the group tells them apart
+    server.executor.deployments.iter().position(|row| {
+        row.model_id == deployment.model_id && row.model_group == deployment.model_group
+    })
 }
 
 // the chat answer's hidden params the text answer copies: completion() names the provider and the aws region, and the handler keeps the raw and projected headers
@@ -74,11 +108,7 @@ pub(super) fn bridged_hidden(
         .as_ref()
         .and_then(|fields| text(fields, "aws_region_name"));
     let explicit = &server.config.sections.bedrock_settings.embedding_targets;
-    let rows = &server.executor.deployments;
-    // a reservation shares its public row's generated id, so the group tells them apart
-    let slot = rows.iter().position(|row| {
-        row.model_id == deployment.model_id && row.model_group == deployment.model_group
-    });
+    let slot = deployment_slot(server, deployment);
     let region = asked
         .map(str::to_owned)
         .or_else(|| slot.and_then(|index| explicit.get(index)?.0.clone()));
@@ -89,7 +119,8 @@ pub(super) fn bridged_hidden(
     if upstream.is_empty() {
         return hidden;
     }
-    let raw = flatten_headers(upstream);
+    let mut raw = flatten_headers(upstream);
+    retain_log_headers(&mut raw);
     let projected = set_provider_response_headers(&AdditionalHeaders::default(), &raw);
     let pairs = projected.headers.into_iter();
     let headers = pairs
@@ -182,26 +213,22 @@ pub(super) async fn deployment_cost(
     data: &JsonMap,
     times: CallTimes,
 ) {
-    let rows = &server.executor.deployments;
-    let slot = rows.iter().position(|row| {
-        row.model_id == deployment.model_id && row.model_group == deployment.model_group
-    });
+    let slot = deployment_slot(server, deployment);
     let (Some(slot), Some(params)) = (slot, pricing_params(deployment, data, server)) else {
         return;
     };
     let (start, end) = (Moment::DateTime(times.start), Moment::DateTime(times.end));
     let cost = {
-        let body: &Json = logged;
-        let Json::Object(fields) = body else {
+        let Json::Object(fields) = &*logged else {
             return;
         };
         let (Some(Json::Object(hidden)), Ok(view)) = (
             fields.get("_hidden_params"),
-            answer_view(ResponseKind::TextCompletion, body),
+            answer_view(ResponseKind::TextCompletion, logged),
         ) else {
             return;
         };
-        let inputs = CostInputs::new(params, pricing_body(body), view);
+        let inputs = CostInputs::new(params, pricing_body(logged), view);
         let empty = JsonObject::new();
         let call = CallType::AtextCompletion;
         let mut bill = cost_request(deployment, hidden, &inputs, &empty, call);

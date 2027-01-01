@@ -29,7 +29,7 @@ use crate::state::ServerState;
 use super::CompletionState;
 use super::blocked::hook_answer;
 use super::error::{FailureAnswer, internal_failure, render};
-use super::hidden::{bridged_hidden, deployment_cost, deployment_hidden};
+use super::hidden::{bridged_hidden, deployment_cost, deployment_hidden, text_hidden};
 
 // what the call answered, and the model the client named, which common_request_processing._override_openai_response_model answers over the provider's
 pub(super) struct Answered {
@@ -68,7 +68,7 @@ pub(super) async fn completion_answer(
     answered: Answered,
     endpoint: CompletionEndpoint,
     deployment: &ChatDeployment,
-    call: RouteCall<'_>,
+    mut call: RouteCall<'_>,
     state: &CompletionState,
 ) -> Response {
     let Answered { mut result, alias } = answered;
@@ -85,7 +85,7 @@ pub(super) async fn completion_answer(
     let elapsed = call.started.elapsed();
     let upstream_time = result.upstream_time;
     let mut headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
-    let Some(step) = call.stepped else {
+    let Some(step) = call.stepped.take() else {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         return (headers, body).into_response();
     };
@@ -95,18 +95,13 @@ pub(super) async fn completion_answer(
         endpoint,
         upstream: &upstream,
     };
-    let unhooked = RouteCall {
-        stepped: None,
-        exit: None,
-        ..call
-    };
     let hooking = Hooking {
         step,
-        exit: call.exit,
+        exit: call.exit.take(),
         own,
         headers,
     };
-    Box::pin(hooked_answer(hooking, deployment, unhooked, &state.state)).await
+    Box::pin(hooked_answer(hooking, deployment, call, &state.state)).await
 }
 
 // the post-call hook over the body, with the call's own reply logged around it; a hit queued its log ahead of the hook
@@ -128,10 +123,12 @@ async fn hooked_answer(
         Err(error) => return internal_failure(&error.to_string(), id, include),
     };
     let logged = match exit {
-        Some(success) => match Box::pin(own_reply(own, deployment, &step, server)).await {
-            Ok(reply) => Some((success, reply)),
-            Err(error) => return internal_failure(&error.to_string(), id, include),
-        },
+        Some(success) => {
+            match Box::pin(own_reply(own, deployment, &step, server, &success)).await {
+                Ok(reply) => Some((success, reply)),
+                Err(error) => return internal_failure(&error.to_string(), id, include),
+            }
+        }
         None => None,
     };
     let logging = Arc::clone(&step.logging);
@@ -152,18 +149,18 @@ async fn own_reply(
     deployment: &ChatDeployment,
     step: &Hooked,
     server: &ServerState,
+    exit: &SuccessExit,
 ) -> Result<FullReply, serde_json::Error> {
     let mut logged: LogValue = serde_json::from_slice(own.body)?;
     let mut hidden = match own.endpoint {
         CompletionEndpoint::Chat => bridged_hidden(own.upstream, deployment, server, &step.data),
-        CompletionEndpoint::Text => JsonObject::new(),
+        CompletionEndpoint::Text => text_hidden(&step.logging, exit)?,
     };
     deployment_hidden(&mut hidden, deployment, server);
     if let LogValue::Object(fields) = &mut logged {
         // the wrapper logs the provider's answer, before the proxy names the client's model on it
         let model = own.model.map_or(LogValue::Null, LogValue::Text);
         fields.insert("model".to_owned(), model);
-        // the SDK dump stays on the logging object's original_response, since the payload's response keeps these hidden params
         fields.insert("_hidden_params".to_owned(), LogValue::Object(hidden));
     }
     let stamped = Stamped {
@@ -187,12 +184,8 @@ pub(super) async fn stamp_metadata(
 ) -> Result<(), serde_json::Error> {
     let step = stamped.step;
     let (start, recorded, call_type) = {
-        let state = step.logging.lock().unwrap_or_else(PoisonError::into_inner);
-        (
-            state.start_time,
-            state.model.clone(),
-            state.call_type.clone(),
-        )
+        let log = step.logging.lock().unwrap_or_else(PoisonError::into_inner);
+        (log.start_time, log.model.clone(), log.call_type.clone())
     };
     let times = CallTimes {
         start,

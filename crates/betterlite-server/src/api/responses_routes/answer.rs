@@ -1,7 +1,7 @@
 use super::attempt::{Attempts, events::combine};
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
-use super::handler::mask_hidden_base;
+use super::handler::{protect_hidden, redact_messages};
 use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
@@ -131,7 +131,12 @@ impl RequestLog {
         }
         let mut logged: JsonObject = transcode(response)?;
         let mut params: JsonObject = transcode(hidden)?;
-        mask_hidden_base(&mut params);
+        let redact = params.contains_key("original_response")
+            && redact_messages(
+                &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                &self.exit,
+            );
+        protect_hidden(&mut params, redact);
         // only the logged copy carries the hidden params; the client body stays unchanged
         logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {

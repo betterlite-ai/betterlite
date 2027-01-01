@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::{HeaderMap, StatusCode};
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -198,6 +199,7 @@ struct TextLogged {
     cache_hit: Option<bool>,
     cache_key: Option<String>,
     merged: Option<Json>,
+    metadata: String,
     original: Option<Json>,
     serialized: String,
     start_time: Decimal,
@@ -232,6 +234,7 @@ impl CallbackLogger for TextLogs {
             cache_hit: payload.cache_hit,
             cache_key: payload.cache_key.clone(),
             merged: event.litellm_metadata.get("hidden_params").cloned(),
+            metadata: serde_json::to_string(event.litellm_metadata.as_ref()).unwrap(),
             original: call.call_details.get("original_response").cloned(),
             serialized: serde_json::to_string(&**payload).unwrap(),
             start_time: payload.start_time,
@@ -251,11 +254,22 @@ async fn logged_call(
     delay: Duration,
 ) -> (Exchanged, TextLogged, JsonObject) {
     let answer = reply("200 OK", &[("content-type", "application/json")], body);
+    let request = posted("/v1/completions", asked);
+    logged_request(model, answer, extra, request, delay).await
+}
+
+async fn logged_request(
+    model: &str,
+    answer: Vec<u8>,
+    extra: &str,
+    request: Request<Body>,
+    delay: Duration,
+) -> (Exchanged, TextLogged, JsonObject) {
     let upstream = serve(answer, delay).unwrap();
     let (app, state, _test) = hooked_app(model, upstream.address, extra).await;
     let seen = Arc::new(TextLogs::default());
     record_successes(&state, &seen);
-    let exchange = exchanged(app, posted("/v1/completions", asked), upstream).await;
+    let exchange = exchanged(app, request, upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(
         !exchange.body.contains("_hidden_params"),
@@ -318,7 +332,7 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
     assert_eq!(merged.get("litellm_model_name"), Some(&named));
 }
 
-// TextCompletionResponse starts a fresh HiddenParams: the provider's own map names no deployment, cost or hit, and the SDK's dump stays on the logging object
+// TextCompletionResponse starts a fresh HiddenParams so the provider cannot supply a deployment, cost or hit
 #[tokio::test]
 async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_original_response() {
     let (_exchange, logged, merged) = logged_call(
@@ -340,8 +354,7 @@ async fn completions_typed_log_drops_the_provider_hidden_params_and_keeps_its_or
     let api_base = logged.api_base.as_deref().unwrap();
     assert!(!api_base.contains("secret"), "{api_base}");
     assert!(api_base.ends_with("/v1"), "{api_base}");
-    // the payload's response keeps the hidden params, so the provider's JSON rides only on the logging object
-    assert_eq!(merged.get("original_response"), None);
+    assert!(!logged.metadata.contains("secret1234"));
     let original: JsonValue = serde_json::to_value(&logged.original).unwrap();
     assert_eq!(original["id"], "cmpl-1");
     assert_eq!(original["model"], "gpt-3.5-turbo-instruct");
@@ -364,29 +377,45 @@ async fn completions_typed_log_keeps_the_sdk_dump_with_its_null_usage() {
     assert_eq!(original.get("usage"), Some(&Json::Null));
     let id = Json::Text(String::from("cmpl-1"));
     assert_eq!(original.get("id"), Some(&id));
-    assert_eq!(merged.get("original_response"), None);
+    let Some(Json::Text(dump)) = merged.get("original_response") else {
+        panic!("message logging should keep the serialized completion");
+    };
+    assert_eq!(serde_json::from_str::<JsonObject>(dump).unwrap(), *original);
+    assert!(dump.contains(" hello"));
 }
 
 // turn_off_message_logging redacts the payload's choices, and no copy of the provider's answer rides beside them
+#[rstest]
+#[case::global(REDACTED_DEPLOYMENT, false)]
+#[case::request(DEPLOYMENT, true)]
 #[tokio::test]
-async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload() {
-    let (_exchange, logged, _merged) = logged_call(
-        TEXT_MODEL,
-        ANSWER,
-        REDACTED_DEPLOYMENT,
-        ASKED,
-        Duration::ZERO,
-    )
-    .await;
+async fn completions_typed_log_keeps_the_provider_text_out_of_a_redacted_payload(
+    #[case] extra: &str,
+    #[case] by_header: bool,
+) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let mut request = posted("/v1/completions", ASKED);
+    if by_header {
+        request.headers_mut().insert(
+            "x-litellm-enable-message-redaction",
+            HeaderValue::from_static("true"),
+        );
+    }
+    let (exchange, logged, merged) =
+        logged_request(TEXT_MODEL, answer, extra, request, Duration::ZERO).await;
+    assert!(exchange.body.contains(" hello"));
+    assert_eq!(merged.get("original_response"), None);
+    assert!(!logged.metadata.contains("hello"));
     assert!(
         !logged.serialized.contains("hello"),
         "{}",
         logged.serialized
     );
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
-    // perform_redaction leaves model_call_details' original_response alone, so a logger reading the call details still gets the dump
+    // A logger reading the SDK dump directly can still correlate the response by id.
     let original: JsonValue = serde_json::to_value(&logged.original).unwrap();
     assert_eq!(original["id"], "cmpl-1");
+    assert_eq!(original["choices"][0]["text"], "redacted-by-litellm");
 }
 
 // the router hands the call the deployment's own rates, so the log prices 3 prompt tokens at 0.001 and 2 completion tokens at 0.002
@@ -594,22 +623,24 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
     let headers = [
         ("content-type", "application/json"),
         ("x-demo-trace", "trace-7"),
+        ("Set-Cookie", "session=private-cookie"),
+        ("cookie", "private-echo"),
+        ("Authorization", "private-auth"),
+        ("proxy-authorization", "private-proxy"),
+        ("x-api-key", "private-key"),
+        ("api-key", "private-api"),
+        ("llm_provider-authorization", "private-prefixed"),
     ];
     let answer = reply("200 OK", &headers, CHAT_ANSWER);
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, DEPLOYMENT).await;
-    let seen = Arc::new(TextLogs::default());
-    record_successes(&state, &seen);
-    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
-    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
-    drain_tasks(&state).await;
-    let logs = seen.0.lock().unwrap();
-    let [logged] = logs.as_slice() else {
-        panic!("expected one success log: {logs:?}");
-    };
-    let Some(Json::Object(merged)) = &logged.merged else {
-        panic!("the metadata should hold the hidden params: {logged:?}");
-    };
+    let request = posted("/v1/completions", ASKED);
+    let (_exchange, logged, merged) =
+        logged_request(CHAT_MODEL, answer, DEPLOYMENT, request, Duration::ZERO).await;
+    assert!(!logged.metadata.contains("private-"));
+    assert!(!logged.serialized.contains("private-"));
+    let response: JsonValue = serde_json::to_value(&logged.response).unwrap();
+    let headers_logged = &response["_hidden_params"]["headers"];
+    assert_eq!(headers_logged["x-demo-trace"], "trace-7");
+    assert!(headers_logged.get("set-cookie").is_none());
     let Some(Json::Object(additional)) = merged.get("additional_headers") else {
         panic!("the hidden params should carry the provider headers: {merged:?}");
     };
@@ -620,6 +651,7 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
         panic!("the hidden params should carry the raw provider headers: {merged:?}");
     };
     assert_eq!(raw.get("x-demo-trace"), Some(&trace));
+    assert_eq!(raw.get("set-cookie"), None);
     // completion() names the chat call's provider and aws region, which the text answer copies
     let provider = Json::Text(String::from("openai"));
     assert_eq!(merged.get("custom_llm_provider"), Some(&provider));
@@ -684,13 +716,9 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     drain_tasks(&state).await;
     let logs = seen.0.lock().unwrap();
     assert_eq!(logs.len(), 2_usize, "{logs:?}");
-    let hits: Vec<&TextLogged> = logs
-        .iter()
-        .filter(|logged| logged.cache_hit == Some(true))
-        .collect();
-    let [hit] = hits.as_slice() else {
-        panic!("expected one logged hit: {logs:?}");
-    };
+    let mut hits = logs.iter().filter(|logged| logged.cache_hit == Some(true));
+    let hit = hits.next().unwrap();
+    assert!(hits.next().is_none(), "expected one logged hit: {logs:?}");
     assert_eq!(hit.model_id.as_deref(), Some("text-deployment"));
     assert_eq!(hit.response_cost, Decimal::ZERO);
     let Some(Json::Object(merged)) = &hit.merged else {

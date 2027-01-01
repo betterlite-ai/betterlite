@@ -30,6 +30,7 @@ use tower::ServiceExt as _;
 
 use super::RESPONSE;
 use super::create_stream_failure_and_security::parse_events;
+use crate::api::responses_routes::handler::protect_hidden;
 use crate::app::inference::stream_generator::native::tests::{
     GUARD, assert_guardrails, recording_stream,
 };
@@ -384,6 +385,24 @@ async fn responses_deferred_log_disconnect_after_text() {
 
 const DEPLOYMENT_ID: &str = "logged-deployment";
 
+#[rstest]
+#[case::redacted(true)]
+#[case::visible(false)]
+fn responses_typed_log_filters_carried_hidden_params(#[case] redact: bool) {
+    let mut hidden: IndexMap<String, Json> = serde_json::from_str(
+        r#"{"headers":{"Set-Cookie":"session=private","X-Trace":"ok"},
+            "additional_headers":{"llm_provider-Authorization":"private","llm_provider-x-trace":"ok"},
+            "original_response":"provider output"}"#,
+    )
+    .unwrap();
+    protect_hidden(&mut hidden, redact);
+    let logged = serde_json::to_string(&hidden).unwrap();
+    assert!(!logged.contains("private"));
+    assert!(logged.contains("X-Trace"));
+    assert!(logged.contains("llm_provider-x-trace"));
+    assert_eq!(logged.contains("provider output"), !redact);
+}
+
 // every success event the logger got, whole, so a test reads the payload's hidden params and the merged metadata
 #[derive(Default)]
 struct TypedEvents(Mutex<Vec<Arc<LoggerEvent>>>);
@@ -428,17 +447,14 @@ async fn responses_typed_log_full_create_carries_the_deployment_and_the_answered
     let answered = parse_decimal_lexeme(header).unwrap();
     assert_eq!(answered, Decimal::new(35, 6));
     assert_eq!(event.payload.response_cost, answered);
-    // the success step merges only a typed result's hidden params into the call's metadata, the answered cost with them
     let Some(Json::Object(merged)) = event.litellm_metadata.get("hidden_params") else {
         panic!("no hidden params in {:?}", event.litellm_metadata);
     };
     let Some(Json::Number(merged_cost)) = merged.get("response_cost") else {
         panic!("the merged hidden params should carry the answered cost: {merged:?}");
     };
-    assert_eq!(
-        parse_decimal_lexeme(&merged_cost.to_string()).unwrap(),
-        answered
-    );
+    let cost = parse_decimal_lexeme(&merged_cost.to_string()).unwrap();
+    assert_eq!(cost, answered);
     let deployment = Json::Text(DEPLOYMENT_ID.to_owned());
     assert_eq!(merged.get("model_id"), Some(&deployment));
     let logged_base = Json::Text(api_base.to_owned());

@@ -11,14 +11,28 @@ deviations:
       its query reaches LiteLLM's hidden params unmasked through get_api_base.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L126
   - what: >-
-      A full text completion from the text endpoint doesn't put original_response on its hidden
-      params, so litellm_params.metadata.hidden_params has no original_response key. The SDK's
-      own dump still reaches model_call_details["original_response"] through post_call, with the
-      provider's fields as sent, a null usage included.
+      The text endpoint drops a provider-supplied _hidden_params field from the SDK dump
+      before recording original_response. The dump preserves the provider's null usage.
     why: >-
-      The standard payload's response keeps the answer's hidden params in betterlite, so a
-      hidden original_response would put the provider's text in the payload after
-      turn_off_message_logging redacted its choices. LiteLLM's model_dump leaves the private
-      hidden params out of the payload's response.
+      Serializing the provider's private fields could put an unmasked api_base back into
+      the log alongside the router's masked value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L207
+  - what: >-
+      Full text completion and Responses success logs omit cookies, authorization headers
+      and API keys from both headers and additional_headers, including llm_provider- copies.
+    why: >-
+      LiteLLM copies raw provider headers into hidden params. Merging them into callback
+      metadata can expose session credentials in logs. LiteLLM merges them at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2404-L2412
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L482-L492
+  - what: >-
+      When global or per-request message redaction applies, full replies omit original_response
+      from the hidden params merged into success callback metadata. The text endpoint also
+      redacts the choices in the SDK dump in call details. With message logging enabled,
+      the serialized completion remains available.
+    why: >-
+      LiteLLM's message cleanup leaves the serialized answer in metadata, logging output
+      the operator chose to exclude. LiteLLM copies the answer into metadata at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2410-L2412
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L263-L275
 kept_bugs: []
