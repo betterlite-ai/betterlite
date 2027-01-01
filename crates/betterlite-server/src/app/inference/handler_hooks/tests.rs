@@ -345,6 +345,25 @@ async fn image_post_call_hook_answers_the_hooks_body() {
 }
 
 #[tokio::test]
+async fn image_post_call_hook_drops_the_headers_its_hidden_params_no_longer_carry() {
+    let test = proxy_logging().unwrap();
+    let replaced = r#"{"created": 2, "data": [], "_hidden_params": {"model_id": "dep-1"}}"#;
+    test.hooks.set_success(Ok(image_json(replaced)));
+    let adapter = hooks(&test, &TaskTracker::new());
+    let port: &dyn ImageHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let mut data = object(r#"{"model": "dall-e-2"}"#);
+    let mut hidden = object(r#"{"model_id": "dep-1", "additional_headers": {"x-old": "1"}}"#);
+    let sent = image_json(r#"{"created": 1, "data": []}"#);
+    let answered = port
+        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .await;
+    assert_eq!(answered, Ok(image_json(r#"{"created": 2, "data": []}"#)));
+    // hidden_params.get("additional_headers", {}) sends none once the hook's hidden params lack the key
+    assert_eq!(hidden, object(r#"{"model_id": "dep-1"}"#));
+}
+
+#[tokio::test]
 async fn image_post_call_hook_hands_the_hidden_params_and_keeps_the_data_edits() {
     let test = proxy_logging().unwrap();
     let writing = WritingHooks {

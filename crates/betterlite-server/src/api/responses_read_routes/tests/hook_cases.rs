@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,9 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -298,7 +302,7 @@ async fn read_hooks_a_failed_call_beside_a_refusal_runs_the_failure_hook_once(
 }
 
 #[tokio::test]
-async fn read_hooks_provider_answer_logs_before_a_late_during_refusal() {
+async fn read_hooks_provider_answer_is_logged_despite_a_late_during_refusal() {
     let rig = rig(FakeReply::Get, no_cache_store());
     install_slow_during(&rig);
     let seen = Arc::new(SeenSuccesses::default());
@@ -306,8 +310,44 @@ async fn read_hooks_provider_answer_logs_before_a_late_during_refusal() {
     let answer = get(&rig).await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     drain_tasks(&rig.server).await;
-    // wrapper_async logged the provider's answer before the gather raised the refusal
+    // wrapper_async logs the provider's answer it got before the gather raised the refusal
     assert_eq!(seen.logged().len(), 1);
+}
+
+// a success logger that holds the dispatch, and so the logging state, longer than the test waits for the answer
+#[derive(Default)]
+struct SlowLogger {
+    delivered: AtomicUsize,
+}
+
+#[async_trait]
+impl CallbackLogger for SlowLogger {
+    fn callback_name(&self) -> &'static str {
+        "slow_logger"
+    }
+
+    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        self.delivered.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_hooks_get_answers_while_a_slow_success_logger_runs() {
+    let rig = routed_rig(FakeReply::Get, None);
+    let slow = Arc::new(SlowLogger::default());
+    record_successes(&rig.server, &slow);
+    let answered = tokio::time::timeout(Duration::from_millis(1000), get(&rig)).await;
+    // an elapsed timeout means the read waited on the success logger
+    let answer = answered.unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.header("x-litellm-model-name").as_deref(),
+        Some("openai/gpt-4o-mini")
+    );
+    drain_tasks(&rig.server).await;
+    assert_eq!(slow.delivered.load(Ordering::Acquire), 1);
 }
 
 #[tokio::test]
