@@ -9,6 +9,7 @@ use super::{
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, manager};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::xai_stt::error::XaiSttError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -54,11 +55,29 @@ fn live(reader: &Arc<RecordingReader>, hosted: &[&str], map: &[(&str, &str)]) ->
     live_with_reader(Arc::clone(reader), Some(names), environment)
 }
 
-// one speech or transcription call through a freshly bound Audio
-async fn call(config: &Config, deployment: &ChatDeployment, secrets: &LiveSecrets, speech: bool) {
+fn transport() -> (ProxiedClient, Redactor) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    (client, Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())
+}
+
+// a grok row with no key and no base, loaded over an empty startup environment
+fn keyless_grok() -> (Config, ChatDeployment) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: voice\n    litellm_params: {model: xai/grok-stt}")
+    .unwrap();
+    let entry = config.model_list.first().unwrap();
+    let mut deployment = ChatDeployment::resolve(entry, &OpenAiDefaults::default()).unwrap();
+    deployment.api_base.clear();
+    deployment.api_key = None;
+    (config, deployment)
+}
+
+// one speech or transcription call through a freshly bound Audio
+async fn call(config: &Config, deployment: &ChatDeployment, secrets: &LiveSecrets, speech: bool) {
+    let (client, redactor) = transport();
     let audio = Audio::bind(&client, &redactor, config, deployment, secrets);
     if !speech {
         let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
@@ -143,6 +162,25 @@ async fn live_audio_grok_empty_base_reads_the_live_map_base() {
     assert!(asked(&reader).is_empty());
 }
 
+// validate_environment raises on the missing key, so get_complete_url never asks for the base
+#[tokio::test]
+async fn live_audio_grok_missing_key_fails_before_the_base() {
+    let (client, redactor) = transport();
+    let (config, deployment) = keyless_grok();
+    let reader = manager(&[]);
+    let secrets = live(&reader, &["XAI_API_KEY", "XAI_API_BASE"], &[]);
+    let audio = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
+    let data = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+    let Err(error) = audio.transcribe(&data, &audio_clip()).await else {
+        panic!("expected the missing key error")
+    };
+    assert!(
+        matches!(error, AudioError::Xai(XaiSttError::MissingApiKey)),
+        "{error:?}"
+    );
+    assert_eq!(asked(&reader), ["XAI_API_KEY"]);
+}
+
 fn speech_server() -> Serving {
     let body = r#"{"audio_data":"YWJj"}"#;
     serve(
@@ -191,16 +229,8 @@ async fn live_audio_voxtral_reads_the_key_only_without_one(
 
 #[test]
 fn live_audio_secret_failure_is_a_500_naming_the_variable() {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("model_list:\n  - model_name: voice\n    litellm_params: {model: xai/grok-stt}")
-    .unwrap();
-    let entry = config.model_list.first().unwrap();
-    let deployment = ChatDeployment::resolve(entry, &OpenAiDefaults::default()).unwrap();
+    let (client, redactor) = transport();
+    let (config, deployment) = keyless_grok();
     let secrets = live(&manager(&[]), &[], &[]);
     let audio = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let error = AudioError::Secret {

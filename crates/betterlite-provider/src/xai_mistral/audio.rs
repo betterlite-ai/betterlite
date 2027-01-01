@@ -208,12 +208,12 @@ impl<'call> Audio<'call> {
     ) -> Result<(UpstreamResponse, TranscriptionResponse), AudioError> {
         let key = self.deployment.api_key.as_ref();
         let mut settings = self.config.sections.xai_identity.clone();
-        // validate_environment reads the key before get_complete_url reads the base
+        // validate_environment raises on a missing key before get_complete_url reads the base
         let held = key.is_some() || settings.xai_key.is_some();
         settings.environment_key = self.fallback(held, "XAI_API_KEY").await?;
+        let auth = xai_stt::authorization_headers(HeaderMap::new(), key, &settings)?;
         let base = self.fallback(self.base.is_some(), "XAI_API_BASE").await?;
         settings.api_base = base.map(|text| text.expose_secret().to_owned());
-        let auth = xai_stt::authorization_headers(HeaderMap::new(), key, &settings)?;
         let url = xai_stt::stt_url(self.base, &settings);
         // a form can only carry extra_body as text, which LiteLLM ignores because it is not a mapping
         let extra = options
