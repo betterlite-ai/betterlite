@@ -17,6 +17,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
@@ -116,7 +117,7 @@ pub fn into_call_error(
         exception_type: String::new(),
     };
     // exception_type() classifies an openai SDK error on its message, which holds the provider's whole answer
-    let text = sdk_response.map(|answer| String::from_utf8_lossy(&answer.body));
+    let text = sdk_response.map(|answer| decode_replacing_invalid(&answer.body));
     let class = dispatch_answered(&raw, text.as_deref(), redactor);
     let mut call_error = CallError::from(class);
     // exception_type's litellm_response_headers
@@ -128,7 +129,7 @@ pub fn into_call_error(
 // openai's _make_status_error body as sent, and the type, param and code openai.APIError reads off it without its message
 #[must_use]
 pub fn answer_body(bytes: &[u8]) -> (Json, Option<RawExceptionBody>) {
-    let text = String::from_utf8_lossy(bytes);
+    let text = decode_replacing_invalid(bytes);
     let sent = match serde_json::from_str(&text) {
         Ok(Json::Object(mut fields)) => fields
             .shift_remove("error")
