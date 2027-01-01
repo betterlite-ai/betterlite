@@ -17,6 +17,7 @@ use betterlite_sdk::call_setup::hooks::{DeploymentHook, Guardrail, HookError};
 use chrono::DateTime;
 use rstest::rstest;
 
+use super::bridge_log::routed_request;
 use super::clock;
 use super::{
     COMPLETION, GatewayMessagesDispatch, MESSAGE, answering, anthropic_config, anthropic_request,
@@ -231,7 +232,7 @@ async fn gateway_failure_log_a_rejected_bridge_reply_uses_the_outer_wrapper() {
     request.deferred.defer_async_logging = true;
     let state = Arc::new(Mutex::new(request));
     let sent = dispatch
-        .dispatch(openai_request(""), Some(Arc::clone(&state)))
+        .dispatch(routed_request(&server, ""), Some(Arc::clone(&state)))
         .await;
     assert!(error_of(sent).to_string().contains("answer rejected"));
     let provider = upstream.finish().unwrap();

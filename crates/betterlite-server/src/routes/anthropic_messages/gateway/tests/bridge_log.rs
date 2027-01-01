@@ -76,6 +76,12 @@ pub(super) struct Fixture {
     pub(super) failures: Arc<SeenFailures>,
 }
 
+// the chat bridge serves the row a call names by id, as the router's anthropic_messages call names the row it picked
+pub(super) fn routed_request(server: &ServerState, extra: &str) -> JsonMap {
+    let model_id = &server.executor.deployments[0].model_id;
+    openai_request(&format!(r#","model_info":{{"id":"{model_id}"}}{extra}"#))
+}
+
 pub(super) fn fixture(config: &Config) -> Fixture {
     let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
@@ -137,7 +143,7 @@ async fn gateway_bridge_log_full_reply() {
     let upstream = answering(COMPLETION);
     let base = format!("http://{}/v1", upstream.address);
     let run = fixture(&chat_config(&base));
-    let body = answer_of(run.send(openai_request("")).await);
+    let body = answer_of(run.send(routed_request(&run.server, "")).await);
     assert_eq!(text_of(&body), Some("bridged"));
     assert!(
         !upstream
@@ -167,7 +173,7 @@ async fn gateway_bridge_log_deferred() {
     let base = format!("http://{}/v1", upstream.address);
     let run = fixture(&chat_config(&base));
     run.state.lock().unwrap().deferred.defer_async_logging = true;
-    let body = answer_of(run.send(openai_request("")).await);
+    let body = answer_of(run.send(routed_request(&run.server, "")).await);
     assert_eq!(text_of(&body), Some("bridged"));
     upstream.finish().unwrap();
     assert!(run.logged().await.is_empty());
@@ -201,7 +207,10 @@ async fn gateway_bridge_log_borrowed() {
     let run = fixture(&chat_config(&base));
     let dispatch = GatewayMessagesDispatch::new(run.server.as_ref(), no_interceptors(), clock());
     let outcome = dispatch
-        .dispatch(openai_request(""), Some(Arc::clone(&run.state)))
+        .dispatch(
+            routed_request(&run.server, ""),
+            Some(Arc::clone(&run.state)),
+        )
         .await
         .unwrap();
     assert_eq!(text_of(&answer_of(outcome)), Some("bridged"));
@@ -234,8 +243,9 @@ pub(super) async fn streamed(tail: &str, armed: bool) -> (Fixture, String) {
     let base = format!("http://{}/v1", upstream.address);
     let run = fixture(&chat_config(&base));
     run.state.lock().unwrap().stream = Some(true);
-    let MessagesOutcome::Stream { mut source, .. } =
-        run.send(openai_request(r#","stream":true"#)).await
+    let MessagesOutcome::Stream { mut source, .. } = run
+        .send(routed_request(&run.server, r#","stream":true"#))
+        .await
     else {
         panic!("expected the translated stream");
     };
@@ -348,8 +358,9 @@ async fn gateway_bridge_log_summary(#[case] alias: Option<&str>, #[case] suffix:
     let declared = suffix.map(|tail| format!("{summary_base}{tail}"));
     let run = summary_fixture(&base, &summary_base, declared.as_deref(), alias);
     let history = "hello world ".repeat(30_000);
+    let main_id = &run.server.executor.deployments[0].model_id;
     let data = object(&format!(
-        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"litellm_metadata":{{"user_api_key":"caller-hash","user_api_key_end_user_id":"end-user","user_api_key_team_id":"team-1","unrelated":"ignore"}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
+        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"model_info":{{"id":"{main_id}"}},"litellm_metadata":{{"user_api_key":"caller-hash","user_api_key_end_user_id":"end-user","user_api_key_team_id":"team-1","unrelated":"ignore"}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
     ));
     let body = answer_of(run.send(data).await);
     assert_eq!(body["content"][0]["content"], "condensed");

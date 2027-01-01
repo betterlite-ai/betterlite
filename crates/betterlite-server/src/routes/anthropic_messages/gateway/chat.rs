@@ -3,6 +3,9 @@ use std::time::Duration;
 
 use super::bridge::logging::ChatLog;
 use super::chunk_source::GatewayChunkSource;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::ChatTarget;
 use crate::app::inference::success_logging::chat_reply;
 use crate::routes::chat::provider_fields::provider_body;
 use crate::routes::chat::streaming::ChatCalls;
@@ -13,11 +16,13 @@ use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::StreamReadError;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_models::decisions::Json as RoutedJson;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_router::deployment_identity::spec::DEFAULT_FLAGS;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::CallError;
 use futures_util::stream::BoxStream;
 use secrecy::SecretString;
 use thiserror::Error;
@@ -41,6 +46,8 @@ pub(crate) enum GatewayChatError {
     Encode(#[source] serde_json::Error),
     #[error(transparent)]
     Request(#[from] RequestError),
+    #[error("the chat call's fields do not convert: {0}")]
+    Convert(#[source] CallError),
     #[error("no model_list entry serves {model}")]
     NotFound { model: String },
     #[error("the chat call returned an answer of the other kind")]
@@ -52,6 +59,7 @@ pub(crate) enum GatewayChatError {
 }
 pub(crate) struct GatewayChatCompletion {
     pub(super) calls: Arc<ChatCalls>,
+    pub(super) target: Arc<ChatTarget>,
     pub(super) context: Option<ChatCallContext>,
 }
 
@@ -79,7 +87,15 @@ impl GatewayChatCompletion {
         mode: CallMode,
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
         let (request, overrides) = chat_request(&arguments.fields)?;
-        let mut deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
+        let mut routed: RequestMap = converted(&arguments.fields)
+            .map_err(|class| GatewayChatError::Convert(CallError::from(class)))?;
+        routed_model_info(&mut routed);
+        let mut deployment = self.target.pick(&routed).map_err(|error| {
+            tracing::warn!(%error, "the chat call's deployment did not resolve");
+            GatewayChatError::NotFound {
+                model: request.model.clone().unwrap_or_default(),
+            }
+        })?;
         if let Some(api_base) = overrides.api_base
             && api_base != deployment.api_base
         {
@@ -234,48 +250,32 @@ fn take_timeout(fields: &mut Object) -> Result<Option<Duration>, GatewayChatErro
         }))?;
     Ok(Some(timeout))
 }
-fn pick_deployment(
-    executor: &ChatExecutor,
-    fields: &Object,
-    request: &ChatRequest,
-) -> Result<ChatDeployment, GatewayChatError> {
-    if let Some(id) = model_info_id(fields)
-        && let Some(deployment) = executor
-            .deployments
-            .iter()
-            .find(|deployment| deployment.model_id == id)
-    {
-        return Ok(deployment.clone());
-    }
-    let model = request.model.as_deref().unwrap_or_default();
-    executor
-        .deployments
-        .iter()
-        .find(|deployment| deployment.litellm_model == model)
-        .cloned()
-        .ok_or_else(|| GatewayChatError::NotFound {
-            model: model.to_owned(),
-        })
-}
 
-fn model_info_id(fields: &Object) -> Option<&str> {
-    let routed_id = fields
-        .get("litellm_metadata")
-        .and_then(|value| match value {
-            Json::Object(metadata) => metadata.get("model_info"),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-        })
-        .and_then(|value| match value {
-            Json::Object(info) => info.get("id"),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-        });
-    let direct_id = fields.get("model_info").and_then(|value| match value {
-        Json::Object(info) => info.get("id"),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-    });
-    let selected_id = routed_id.or(direct_id)?;
-    match selected_id {
-        Json::Text(value) => Some(value.as_str()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+// the router's anthropic_messages call names its row in litellm_metadata.model_info.id, which wins over the caller's top-level model_info
+fn routed_model_info(request: &mut RequestMap) {
+    let Some(RoutedJson::Object(metadata)) = request.get("litellm_metadata") else {
+        return;
+    };
+    let Some(RoutedJson::Object(info)) = metadata.get("model_info") else {
+        return;
+    };
+    let Some(RoutedJson::Text(routed_id)) = info.get("id").cloned() else {
+        return;
+    };
+    let slot = request
+        .entry("model_info".to_owned())
+        .or_insert(RoutedJson::Null);
+    match slot {
+        RoutedJson::Object(fields) => {
+            fields.insert("id".to_owned(), RoutedJson::Text(routed_id));
+        }
+        RoutedJson::Null
+        | RoutedJson::Bool(_)
+        | RoutedJson::Number(_)
+        | RoutedJson::Text(_)
+        | RoutedJson::List(_) => {
+            let fields = JsonObject::from([("id".to_owned(), RoutedJson::Text(routed_id))]);
+            *slot = RoutedJson::Object(fields);
+        }
     }
 }

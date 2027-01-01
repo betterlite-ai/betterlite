@@ -65,7 +65,9 @@ use crate::app::inference::fine_tuning::executors::executors as fine_tuning_exec
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, attempt_logging};
+// the /v1/messages gateway builds the same picker its calls' router attempts use, and chat_target stays private to inference
+pub(crate) use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::router_completion::chat_target::attempt_logging;
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };

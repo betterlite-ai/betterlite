@@ -541,7 +541,7 @@ async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
     let api_base = format!("http://{}/v1", upstream.address);
     let state = state_for(&chat_config(&api_base));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let data = openai_request(&format!(r#", "api_base":"{api_base}""#));
+    let data = openai_request(&format!(r#","api_base":"{api_base}","api_key":"sk""#));
     let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
