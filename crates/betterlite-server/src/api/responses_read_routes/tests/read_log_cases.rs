@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -27,6 +28,7 @@ use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::time::timeout;
 
 use super::failure_cases::FailingPreCall;
 use super::harness::{
@@ -273,11 +275,6 @@ async fn read_log_a_served_read_logs_one_success(
     let logged = run.logs.seen.of("success");
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id.as_deref(), Some("read-call"));
-    assert!(
-        logged[0].api_base.starts_with(&run.base),
-        "{}",
-        logged[0].api_base
-    );
     assert_router_metadata(&logged[0].metadata, "dep-b", "second-group");
     assert!(run.logs.seen.of("failure").is_empty());
     let state = run.state.lock().unwrap();
@@ -294,6 +291,11 @@ async fn read_log_a_served_read_logs_one_success(
         return;
     };
     assert!(stored);
+    assert!(
+        logged[0].api_base.starts_with(&run.base),
+        "{}",
+        logged[0].api_base
+    );
     let response = serde_json::to_value(&logged[0].response).unwrap();
     assert_eq!(response["id"], JsonValue::String(id));
     assert_eq!(
@@ -421,9 +423,14 @@ async fn read_log_an_id_denial_runs_the_failure_hook_on_the_request_state() {
     let caller = caller_through_key_stage(r#"{"user_id":"user-a","team_id":"team_a"}"#);
     let path = format!("/v1/responses/{encoded}");
     let request = provider_request(Method::GET, &path, "{}", &caller, "denied-call");
-    let answer = send(&router, request).await;
+    let sent = timeout(Duration::from_secs(30), send(&router, request));
+    let answer = sent.await.unwrap();
     drain_tasks(&server).await;
     assert_eq!(answer.status, 403);
+    assert_eq!(
+        answer.header("x-litellm-call-id").as_deref(),
+        Some("denied-call")
+    );
     let body = answer.json();
     assert_eq!(
         error_member(&body, "type"),

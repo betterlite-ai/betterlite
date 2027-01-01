@@ -627,13 +627,17 @@ fn update_call_logging_decodes_a_nested_encoded_id_twice() {
 }
 
 // the caller's metadata stays its own dictionary beside the router's litellm_metadata, and no top-level model_info is written
-#[test]
-fn update_call_logging_keeps_the_callers_metadata_beside_the_routers() {
+#[rstest]
+#[case::delete(LifecycleOperation::Delete)]
+#[case::cancel(LifecycleOperation::Cancel)]
+fn update_call_logging_keeps_the_callers_metadata_beside_the_routers(
+    #[case] operation: LifecycleOperation,
+) {
     let settings = credentials();
     let config = openai_config(&settings);
     let source = Source::new(Wire::returning(200, DELETED));
     let service = writing(&config, &source, configured(&[]));
-    let mut call = configured_call(LifecycleOperation::Delete, "resp_a");
+    let mut call = configured_call(operation, "resp_a");
     call.custom_llm_provider = Some(String::from("openai"));
     call.params.metadata = Some(serde_json::from_str(r#"{"tag":"caller"}"#).unwrap());
     let written = r#"{"model_group":"dep-b","model_info":{"id":"dep-b"}}"#;
@@ -645,11 +649,16 @@ fn update_call_logging_keeps_the_callers_metadata_beside_the_routers() {
     let Some(Json::Object(caller)) = state.litellm_params.get("metadata") else {
         panic!("the caller's metadata is missing");
     };
-    assert!(caller.contains_key("tag"));
+    assert_eq!(caller.get("tag"), Some(&Json::Text(String::from("caller"))));
     assert!(!caller.contains_key("model_group"));
     let Some(Json::Object(routed)) = state.litellm_params.get("litellm_metadata") else {
         panic!("the router's metadata is missing");
     };
-    assert!(routed.contains_key("model_info"));
+    let deployment = Json::Text(String::from("dep-b"));
+    assert_eq!(routed.get("model_group"), Some(&deployment));
+    let Some(Json::Object(info)) = routed.get("model_info") else {
+        panic!("the router's model_info is missing");
+    };
+    assert_eq!(info.get("id"), Some(&deployment));
     assert!(!state.litellm_params.contains_key("model_info"));
 }

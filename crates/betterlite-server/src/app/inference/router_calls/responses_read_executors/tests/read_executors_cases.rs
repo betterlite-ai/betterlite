@@ -22,6 +22,7 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_container::stack::init;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::{JSON_HEADERS, installed, json_request};
@@ -394,4 +395,45 @@ fn read_executors_call_details_reach_the_request_object_and_keep_the_first_start
         Some(&Json::Text(String::from("t1")))
     );
     assert!(second.model_call_details.is_empty());
+}
+
+// _pre_call writes the masked base onto both litellm_params copies, and an attempt that never reached it leaves the request's base
+#[rstest]
+#[case::reached(true, "http://provider/v1")]
+#[case::not_reached(false, "kept")]
+fn read_executors_the_attempt_base_reaches_both_litellm_params_copies(
+    #[case] reached: bool,
+    #[case] expected: &str,
+) {
+    let handle = logging(0.0);
+    let kept = Json::Text(String::from("kept"));
+    {
+        let mut prepared = handle.state.lock().unwrap();
+        prepared
+            .litellm_params
+            .insert(String::from("api_base"), kept.clone());
+        let copy = IndexMap::from([(String::from("api_base"), kept)]);
+        prepared
+            .model_call_details
+            .insert(String::from("litellm_params"), Json::Object(copy));
+    }
+    let mut attempt = supplied_logging("attempt");
+    let base = Json::Text(String::from("http://provider/v1"));
+    attempt
+        .litellm_params
+        .insert(String::from("api_base"), base);
+    if reached {
+        let sent = Json::Text(String::from("sent"));
+        attempt
+            .model_call_details
+            .insert(String::from("additional_args"), sent);
+    }
+    carry_call_details(&handle, &mut attempt);
+    let request = handle.state.lock().unwrap();
+    let wanted = Json::Text(expected.to_owned());
+    assert_eq!(request.litellm_params.get("api_base"), Some(&wanted));
+    let Some(Json::Object(copy)) = request.model_call_details.get("litellm_params") else {
+        panic!("the request's details lost their litellm_params");
+    };
+    assert_eq!(copy.get("api_base"), Some(&wanted));
 }
