@@ -125,8 +125,9 @@ async fn a_list_without_a_model_reaches_the_anthropic_credentials() {
     let routed = mock("200 OK", LIST);
     let harness = harness(&direct, &account(&routed), 0);
     let request = call("GET", "/v1/skills", ("x-none", "1"), "");
-    let (status, _, text) = send(&harness.app, request).await;
+    let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(headers.get("x-litellm-model-name").is_none());
     let sent = finished(direct).await.unwrap();
     assert!(sent.line.starts_with("GET /v1/skills"), "{}", sent.line);
     assert!(
@@ -205,6 +206,10 @@ async fn a_get_retries_the_deployment_after_a_500() {
     let (status, headers, text) = send(&harness.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(headers["x-litellm-attempted-retries"], "1");
+    assert_eq!(
+        headers["x-litellm-model-name"],
+        "anthropic/claude-sonnet-4-5"
+    );
     assert_eq!(finished(routed).await.unwrap().len(), 2);
     untouched(direct).await;
 }

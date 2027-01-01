@@ -20,8 +20,14 @@ use crate::state::ServerState;
 
 // one mistral OCR deployment whose router retries once without waiting
 fn retrying(base: &str) -> Arc<ServerState> {
+    installed(&format!(
+        "model_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: '{base}/v1'}}\n"
+    ))
+}
+
+fn installed(models: &str) -> Arc<ServerState> {
     let yaml = format!(
-        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: '{base}/v1'}}\nrouter_settings: {{num_retries: 1, retry_after: 0}}\n"
+        "general_settings: {{master_key: sk-master}}\n{models}router_settings: {{num_retries: 1, retry_after: 0}}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -101,6 +107,25 @@ async fn router_answers_not_found_for_a_model_no_deployment_names() {
     let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
     assert!(body["error"]["message"].as_str().unwrap().contains("/ocr"));
     assert!(finished(serving).await.is_err());
+}
+
+const COHERE: &str =
+    r#"{"pages":[{"index":0,"markdown":{"content":"hello"}}],"meta":{"billed_units":{"pages":1}}}"#;
+
+#[tokio::test]
+async fn router_sends_an_unprefixed_model_with_its_configured_provider_to_that_provider() {
+    let headers = [("content-type", "application/json")];
+    let serving = serve(reply("200 OK", &headers, COHERE), Duration::ZERO).unwrap();
+    let app = installed(&format!(
+        "model_list:\n  - model_name: parse-group\n    litellm_params: {{model: parse, custom_llm_provider: cohere, api_key: deployed, api_base: 'http://{}'}}\n",
+        serving.address
+    ));
+    let data = r#"{"model":"parse-group","document":{"type":"image_url","image_url":"data:image/png;base64,YWJj"}}"#;
+    let request = input("/v1/ocr", "application/json", data);
+    let (_, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(body["pages"][0]["markdown"], "hello");
+    let sent = finished(serving).await.unwrap();
+    assert!(sent.line.starts_with("POST /v2/parse "), "{}", sent.line);
 }
 
 #[tokio::test]
