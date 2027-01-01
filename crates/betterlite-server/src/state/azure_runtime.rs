@@ -138,12 +138,15 @@ pub struct EmbeddingGrants {
     authority: String,
 }
 impl EmbeddingGrants {
-    pub(crate) fn new<Time: Clock + oidc::Clock + 'static>(
+    pub(crate) fn new<Time>(
         server: &ServerState,
         http: Arc<dyn AzureIo>,
         clock: Arc<Time>,
         sdk: Sdk,
-    ) -> Result<Self, OidcExchangeError> {
+    ) -> Result<Self, OidcExchangeError>
+    where
+        Time: Clock + oidc::Clock + 'static,
+    {
         let sections = &server.config.sections;
         let settings = &sections.azure_oidc_exchange;
         let env = server.shared.environment.clone();
@@ -168,7 +171,7 @@ pub(crate) fn uses_host(env: &Env, mi: &Managed, ty: Option<Kind>) -> Result<boo
     let kind = pick.unwrap_or_else(|| env.infer_credential_type());
     let identity = || valid(select(mi, env.client_id.as_deref(), false));
     if kind == Kind::DefaultAzureCredential {
-        if let Selection::All = valid(selection(&env.token_credentials))? {
+        if matches!(valid(selection(&env.token_credentials))?, Selection::All) {
             identity()?;
         }
         return Ok(true);
@@ -240,13 +243,19 @@ impl CredentialSources for EmbeddingSources {
     }
 }
 
-pub(crate) fn issue<G: Grants>(request: &ProviderRequest<'_, '_, G>) -> Built<'static> {
-    let provider = get_azure_ad_token_provider(request).map_err(construction)?;
+pub(crate) fn issue<G>(request: &ProviderRequest<'_, '_, G>) -> Built<'static>
+where
+    G: Grants,
+{
+    let provider = get_azure_ad_token_provider(request).map_err(|error| construction(&error))?;
     let token = sdk_token(provider.inner);
     Ok(Arc::new(TokenGrant(move || token.clone())))
 }
 // The SDK chain logs arbitrary endpoint bodies. Isolate that call and report just the failing link.
-pub(crate) fn sdk_token<G: Grant>(provider: ProviderInner<G>) -> Option<SecretString> {
+pub(crate) fn sdk_token<G>(provider: ProviderInner<G>) -> Option<SecretString>
+where
+    G: Grant,
+{
     let chain = match provider {
         ProviderInner::Single(grant) => return Some(grant.token().ok()?.token),
         ProviderInner::Chain(chain) => chain,
@@ -260,11 +269,11 @@ pub(crate) fn sdk_token<G: Grant>(provider: ProviderInner<G>) -> Option<SecretSt
     result.ok().map(|reply| reply.token)
 }
 
-fn construction(error: ChainError) -> SourceFailure {
+fn construction(error: &ChainError) -> SourceFailure {
     // NativeGrants stores only the display form of certificate failures in the chain error.
     let passwords = [PasswordRequired, PasswordUnexpected].map(|kind| kind.to_string());
     let read = "unable to read the certificate file ";
-    let class = match &error {
+    let class = match error {
         ChainError::Construction { message } if passwords.contains(message) => "TypeError",
         ChainError::Construction { message } if message.starts_with(read) => "OSError",
         ChainError::InvalidFilter { .. } | ChainError::Construction { .. } => "ValueError",

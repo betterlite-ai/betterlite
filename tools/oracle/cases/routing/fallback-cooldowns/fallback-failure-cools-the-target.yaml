@@ -1,0 +1,53 @@
+kind: http_scenario
+name: fallback-failure-cools-the-target
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: primary
+      model_info: {id: dep-primary}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: primary-key}
+    - model_name: backup
+      model_info: {id: dep-backup}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: backup-key}
+  router_settings:
+    num_retries: 0
+    cooldown_time: 30.0
+    fallbacks: [{primary: [backup]}]
+env: {}
+steps:
+  - name: primary-and-backup-fail
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: primary, messages: [{role: user, content: hi}]}
+    upstream:
+      - status: 500
+        headers: {content-type: application/json}
+        body: {error: {message: "The server had an error", type: server_error, param: null, code: null}}
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: "Incorrect API key provided", type: invalid_request_error, param: null, code: invalid_api_key}}
+    compare:
+      headers: [retry-after]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: backup-is-cooling-before-any-provider-call
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: backup, messages: [{role: user, content: hi}]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: chatcmpl-unexpected, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: unexpected}, finish_reason: stop}]}
+    compare:
+      headers: [retry-after]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

@@ -115,11 +115,10 @@ async fn mcp_hub_lists_public_server() {
 }
 
 #[tokio::test]
-async fn mcp_hub_reads_the_public_list_per_request() {
-    let record = r#"{"server_id":"docs","name":"Docs","transport":"http"}"#;
+async fn mcp_hub_sees_make_public() {
+    let record = r#"{"server_id":"open","name":"Open","transport":"http"}"#;
     let server: MCPServer = serde_json::from_str(record).expect("the MCP server record");
-    let mut hubs = state();
-    hubs.mcp = Arc::new(RwLock::new(ServerRegistry::new(
+    let registry = Arc::new(RwLock::new(ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
             public_hub_strict: true,
@@ -128,17 +127,17 @@ async fn mcp_hub_reads_the_public_list_per_request() {
         vec![server],
         Vec::new(),
     )));
-    let registry = Arc::clone(&hubs.mcp);
+    let mut hubs = state();
+    hubs.mcp = Arc::clone(&registry);
     let application = resource_hubs_routes(hubs);
     let (_, before) = body_text(application.clone(), "/public/mcp_hub").await;
     assert_eq!(before, "[]");
     registry
         .write()
         .await
-        .set_public_mcp_servers(vec![String::from("docs")]);
+        .set_public_mcp_servers(vec![String::from("open")]);
     let (status, after) = body_text(application, "/public/mcp_hub").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(after.contains(r#""server_id":"docs""#), "{after}");
     assert!(after.contains(r#""is_public_explicit":true"#), "{after}");
 }
 

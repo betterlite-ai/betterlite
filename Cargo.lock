@@ -4355,6 +4355,7 @@ dependencies = [
  "betterlite-tokenizer",
  "betterlite-vertex",
  "chrono",
+ "cookie_store",
  "futures-executor",
  "futures-util",
  "google-cloud-speech-v2",
@@ -4367,6 +4368,7 @@ dependencies = [
  "mime_guess",
  "mutants",
  "pem",
+ "percent-encoding",
  "regex",
  "rstest",
  "rust_decimal",
@@ -4381,6 +4383,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
@@ -4500,6 +4503,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-pyhost",
  "betterlite-rag",
  "betterlite-redact",
  "betterlite-redis",
@@ -4928,6 +4932,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterlite-sdk-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-sdk",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
@@ -5232,6 +5244,7 @@ dependencies = [
  "betterlite-server-spend",
  "form_urlencoded",
  "libfuzzer-sys",
+ "percent-encoding",
  "serde",
  "serde_json",
  "thiserror",

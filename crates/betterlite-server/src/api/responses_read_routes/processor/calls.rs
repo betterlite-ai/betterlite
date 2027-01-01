@@ -16,6 +16,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use super::{
     ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest, ProxiedSource, read, write,
 };
+use crate::api::vector_search_routes::router_port::text_headers;
 use crate::app::inference::router_routing::failure::wire_text;
 use crate::state::ServerState;
 
@@ -60,8 +61,7 @@ impl ProviderCallFailure {
         };
         Self {
             class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
-            headers: raised
-                .map(|provider_error| Box::new(ResponseHeaders::from(&provider_error.headers))),
+            headers: raised.map(|provider_error| Box::new(text_headers(&provider_error.headers))),
         }
     }
 

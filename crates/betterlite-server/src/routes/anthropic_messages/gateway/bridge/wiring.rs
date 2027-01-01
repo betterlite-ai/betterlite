@@ -18,7 +18,7 @@ use betterlite_vertex::credential_sources::sdk::{
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::super::host::GatewayHost;
+use super::super::host::GatewayHosts;
 use super::super::port::NativeRequest;
 use super::super::port::stream::StreamServices;
 use super::super::standins::SummaryTarget;
@@ -69,6 +69,36 @@ fn summary_target(
     })
 }
 
+// The bridge's success and failure logging, built from the server that owns the callbacks.
+fn server_logging(
+    state: &Arc<ServerState>,
+    clock: host::Clock,
+) -> Result<BridgeLogging, GatewaySetupError> {
+    let success = SuccessExit::for_server(state)
+        .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
+    let exit = FailureExit::for_server(state)
+        .map_err(|error| GatewaySetupError::Success(Box::new(ServerError::from(error))))?;
+    let failure = Arc::new(exit);
+    let limits = RelayLimits::from_settings(&state.config.sections.messages_native_stream);
+    let variables = environment(state);
+    let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
+    let httpx = uses_httpx(&tls, &state.config, &variables)?;
+    Ok(BridgeLogging {
+        clock,
+        streams: Arc::new(StreamServices {
+            failure: Arc::clone(&failure),
+            registry: Arc::default(),
+            limits,
+            httpx,
+            next_id: Uuid::new_v4,
+        }),
+        success,
+        failure,
+        loggers: state.callback_loggers.resolver(),
+        redactor: Arc::clone(&state.redactor),
+    })
+}
+
 impl GatewayParts {
     fn wire(mut self, server: &dyn GatewayServer, rows: &Config, clock: host::Clock) -> Self {
         self.polyfill = self.polyfill.and_then(|mut polyfill| {
@@ -78,55 +108,27 @@ impl GatewayParts {
                 .as_deref()
                 .and_then(|group| summary_target(group, &polyfill.aliases, &self.executor, rows));
             if let Some(state) = server.logging_server() {
-                let success = SuccessExit::for_server(state)
-                    .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
-                let exit = FailureExit::for_server(state).map_err(|error| {
-                    GatewaySetupError::Success(Box::new(ServerError::from(error)))
-                })?;
-                let failure = Arc::new(exit);
-                let limits =
-                    RelayLimits::from_settings(&state.config.sections.messages_native_stream);
-                let variables = environment(state);
-                let tls = TlsPolicy::resolve(&state.config, &variables, None)?;
-                let httpx = uses_httpx(&tls, &state.config, &variables)?;
-                polyfill.logging = Some(BridgeLogging {
-                    clock,
-                    streams: Arc::new(StreamServices {
-                        failure: Arc::clone(&failure),
-                        registry: Arc::default(),
-                        limits,
-                        httpx,
-                        next_id: Uuid::new_v4,
-                    }),
-                    success,
-                    failure,
-                    loggers: state.callback_loggers.resolver(),
-                    redactor: Arc::clone(&state.redactor),
-                });
+                polyfill.logging = Some(server_logging(state, clock)?);
             }
             Ok(polyfill)
         });
         self
     }
 
-    pub(super) fn bridge_logging(&self) -> Option<&BridgeLogging> {
-        self.polyfill
-            .as_ref()
-            .ok()
-            .and_then(|polyfill| polyfill.logging.as_ref())
-    }
-
-    pub(in super::super) fn native_request(
+    pub(in super::super) fn native_request<Hosts: Borrow<GatewayHosts>>(
         &self,
-        host: Arc<GatewayHost>,
+        hosts: Hosts,
         logging: Option<Arc<Mutex<LoggingState>>>,
         superseded: Arc<AtomicBool>,
     ) -> NativeRequest {
         let streams = self
-            .bridge_logging()
+            .polyfill
+            .as_ref()
+            .ok()
+            .and_then(|polyfill| polyfill.logging.as_ref())
             .map(|wiring| Arc::clone(&wiring.streams));
         NativeRequest {
-            host,
+            host: hosts.borrow().current(),
             logging,
             shared: Weak::clone(&self.shared),
             superseded,

@@ -2,6 +2,8 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::virtual_key_auth::ports::Clock;
+use async_trait::async_trait;
 use axum::Router;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_db::gateway_request_tracking::SystemClock;
@@ -19,6 +21,7 @@ use betterlite_server_ops::reload_routes::{
 };
 use betterlite_server_ops::root_routes::{
     self, ADAPTIVE_ROUTER_STATE_PATH, AdaptiveRouterSnapshots, HOME_PATH, RootRouteState,
+    RouterLive,
 };
 use betterlite_server_spend::model_metrics_routes::store::{
     ModelMetricsStore, PostgresModelMetricsStore,
@@ -55,9 +58,20 @@ pub(crate) const PATHS: [&str; 15] = [
 struct LiveAdaptiveRouters {
     router: Arc<RouterHandle>,
     strategies: StrategiesSlot,
+    clock: Clock,
 }
 
+#[async_trait]
 impl AdaptiveRouterSnapshots for LiveAdaptiveRouters {
+    async fn observed(&self) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
+        let serving = self.router.get().is_some();
+        let Some(live) = self.strategies.get().filter(|_| serving) else {
+            return Vec::new();
+        };
+        let now = u64::try_from(self.clock.now().timestamp_millis()).unwrap_or_default();
+        live.observed(now).await
+    }
+
     fn snapshots(&self) -> Vec<Vec<StateSnapshot>> {
         let Some(live) = self.strategies.get() else {
             return Vec::new();
@@ -75,6 +89,7 @@ pub(crate) fn mount_models(router: Router, state: &Arc<ServerState>, docs: &Docs
         adaptive_routers: Arc::new(LiveAdaptiveRouters {
             router: Arc::clone(&shared.router),
             strategies: Arc::clone(&shared.strategies),
+            clock: Arc::clone(&state.virtual_key_auth.clock),
         }),
     };
     // the timer checks' own instances, so a status route reports the reloads this pod ran

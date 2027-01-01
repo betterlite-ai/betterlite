@@ -29,17 +29,18 @@ pub async fn mcp_hub(
     State(state): State<ResourceHubsState>,
 ) -> Result<Json<Vec<PublicMcpServer>>, ResourceHubsError> {
     let registry = state.mcp.read().await;
-    Ok(Json(public_mcp_servers(&registry)?))
+    // litellm.public_mcp_servers as make_public or a stored row last set it, read per request; an empty list flags nothing
+    let explicit = registry.public_mcp_servers();
+    Ok(Json(public_mcp_servers(&registry, &explicit)?))
 }
 
 pub fn public_mcp_servers(
     registry: &ServerRegistry,
+    explicit: &[String],
 ) -> Result<Vec<PublicMcpServer>, ResourceHubsError> {
-    // get_mcp_hub reads litellm.public_mcp_servers per request for is_public_explicit
-    let explicit = registry.public_mcp_servers();
     let mut entries = Vec::new();
     for server in registry.public_servers() {
-        entries.push(public_mcp_server(server, &explicit)?);
+        entries.push(public_mcp_server(server, explicit)?);
     }
     Ok(entries)
 }

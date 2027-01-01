@@ -5,9 +5,12 @@ mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
+mod fallback_cooldown_handoff;
+mod fallback_cooldown_walk;
 mod fallback_errors;
 mod runtime_settings;
 pub(crate) mod startup;
+mod strategy_seeded_picks;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

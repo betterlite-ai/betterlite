@@ -1,0 +1,14 @@
+# Only the three known facets are public, so an unknown facet without a bearer fails user_api_key_auth before facet validation.
+name: public-hub-composition-v1-unknown-facet-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /public/v1/model_hub/unknown, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

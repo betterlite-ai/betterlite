@@ -39,7 +39,7 @@ pub struct A2aAgentCore {
     // AWS_BEARER_TOKEN_BEDROCK, the token LiteLLM's _sign_request falls back to when the agent sets no api_key
     pub configured_bearer: Option<SecretString>,
     pub regions: bedrock_aws_endpoints::Settings,
-    // get_async_httpx_client's cached-client timeout: litellm_settings.request_timeout, else 600 s
+    // get_async_httpx_client's cached-client timeout: litellm_settings.request_timeout, else REQUEST_TIMEOUT, else 600 s
     pub timeout: Duration,
     pub now: fn() -> SystemTime,
 }

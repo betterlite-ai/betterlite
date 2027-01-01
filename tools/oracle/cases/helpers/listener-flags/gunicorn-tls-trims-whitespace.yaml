@@ -1,0 +1,5 @@
+kind: helper
+name: gunicorn-tls-trims-whitespace
+call: {"b121": {"argv": ["--run_gunicorn", "--ssl_certfile_path", " cert.pem ", "--ssl_keyfile_path", " key.pem "], "env": {}}}
+env: {}
+compare: {ignore: []}
