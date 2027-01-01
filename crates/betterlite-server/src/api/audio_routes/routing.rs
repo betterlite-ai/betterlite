@@ -159,7 +159,8 @@ impl AudioCall<'_> {
         let explicit =
             data.contains_key("api_key") || data.contains_key("router_settings_override");
         let replan = read_through.is_some() && !explicit && self.state.user_model.is_none();
-        let routing = audio_routing(route, handle, &calls.single, caller.clone(), replan);
+        let single = Arc::clone(&calls.single);
+        let routing = audio_routing(route, handle, single, caller.clone(), replan);
         let parts = MessagesCallParts {
             dispatch: Arc::new(Direct {
                 audio: Arc::clone(&calls.audio),

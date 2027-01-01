@@ -23,8 +23,6 @@ use indexmap::IndexMap;
 use crate::server::chat_setup::provider_call::vertex_operation;
 use crate::state::ServerState;
 
-const REQUEST_TIMEOUT: u16 = 408;
-
 pub(super) struct GeminiCompletions<'call> {
     pub(super) server: &'call ServerState,
     pub(super) deployment: &'call ChatDeployment,
@@ -64,7 +62,7 @@ fn mapped(failure: VertexChatFailure, headers: &OnceLock<ResponseHeaders>) -> Sp
         VertexChatFailure::Rejected {
             status, message, ..
         } => provider(status, &message),
-        VertexChatFailure::Timeout => provider(REQUEST_TIMEOUT, "the Vertex chat call timed out"),
+        VertexChatFailure::Timeout => provider(408, "the Vertex chat timed out"),
         VertexChatFailure::Transport { source } => SpeechCallError::Sdk {
             class: "APIConnectionError",
             message: source.to_string(),
@@ -97,15 +95,10 @@ impl GeminiCompletions<'_> {
 
     async fn dispatch(&self, vertex: &VertexAiRequest) -> Result<Vec<u8>, SpeechCallError> {
         let executor = &self.server.executor;
-        let runtime = vertex
-            .runtime
-            .as_ref()
-            .ok_or_else(|| internal("the Vertex chat dispatch is not installed"))?;
-        let client = executor
-            .client
-            .deployments
-            .get(&self.deployment.model_id)
-            .unwrap_or(&executor.client);
+        let installed = vertex.runtime.as_ref();
+        let runtime = installed.ok_or_else(|| internal("no Vertex chat runtime"))?;
+        let pinned = executor.client.deployments.get(&self.deployment.model_id);
+        let client = pinned.unwrap_or(&executor.client);
         let call = VertexChatCall {
             request: &vertex.call,
             settings: &vertex.settings,

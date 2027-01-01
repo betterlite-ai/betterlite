@@ -1,12 +1,10 @@
 pub(crate) mod audio;
 pub mod failure;
-mod stream;
 mod tests;
 
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
@@ -16,14 +14,15 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_single_calls::RouterSingleCalls;
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure};
-use self::stream::stream_items;
+use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -32,6 +31,8 @@ use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 use crate::shared_stream::call::SharedSource;
+use crate::sse_data_generator::types::ItemStream;
+use crate::stream_chunks::StreamItem;
 
 const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -55,19 +56,18 @@ pub fn table_call_type(route_type: &str) -> Option<&'static str> {
 }
 
 enum RouterTarget {
+    Audio(audio::Audio),
     Generic(Arc<RouterGeneric>),
     Table {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
     },
-    Audio(Arc<RouterSingleCalls>),
 }
 
 struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     target: RouterTarget,
-    caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -81,7 +81,6 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         target: RouterTarget::Generic(generic),
-        caller: None,
     })
 }
 
@@ -105,7 +104,6 @@ pub fn calls_routing(
         route_type,
         views,
         target,
-        caller: None,
     })
 }
 
@@ -198,9 +196,9 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: self.caller.clone(),
+            caller: None,
         };
-        self.dispatch(request, specific_deployment, &scope).await
+        self.dispatch(request, &scope).await
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
@@ -215,14 +213,13 @@ impl MessagesRouting for RouterRouting {
 }
 
 impl RouterRouting {
-    // each target maps its own failure: the audio routes keep their ProxyException answer
     async fn dispatch(
         &self,
         request: RequestMap,
-        specific: bool,
         scope: &AttemptScope,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let outcome = match &self.target {
+            RouterTarget::Audio(audio) => return audio.call(self.route_type, request, scope).await,
             RouterTarget::Generic(generic) => {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, scope)
@@ -240,15 +237,11 @@ impl RouterRouting {
                 };
                 Box::pin(call_types.call_with(call)).await
             }
-            RouterTarget::Audio(single) => {
-                return audio::call(single, self.route_type, request, specific, scope).await;
-            }
         };
         routed(outcome.map_err(generic_failure)?)
     }
 }
 
-// What the router's callable returned, in the shape the messages steps answer
 pub(crate) fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
@@ -290,4 +283,16 @@ pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
             HiddenParams::new()
         }
     }
+}
+
+fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+    stream::unfold(Some(reader), |state| async move {
+        let mut current = state?;
+        match current.next_chunk().await {
+            Ok(Some(chunk)) => Some((Ok(StreamItem::Bytes(Bytes::from(chunk))), Some(current))),
+            Ok(None) => None,
+            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
+        }
+    })
+    .boxed()
 }
