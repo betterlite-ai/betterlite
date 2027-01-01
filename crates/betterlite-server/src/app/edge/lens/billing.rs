@@ -24,7 +24,7 @@ use crate::virtual_key_auth::internal_job::{self, Authorized, Job};
 // the Lens ports hand the runner no identity, so the authorizer parks it under the request's own privacy cell
 #[derive(Default)]
 pub struct Identities {
-    held: Mutex<Vec<(Weak<Mutex<PrivacyContext>>, Authorized)>>,
+    pub(super) held: Mutex<Vec<(Weak<Mutex<PrivacyContext>>, Authorized)>>,
 }
 
 impl Identities {

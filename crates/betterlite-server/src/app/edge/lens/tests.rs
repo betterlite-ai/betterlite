@@ -1,0 +1,576 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{ConnectInfo, Extension, State};
+use axum::http::{Method, Request, StatusCode, header};
+use axum::routing::post;
+use betterlite_auth::auth_identity::errors::AuthError;
+use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+use betterlite_auth::identity_store::error::IdentityStoreError;
+use betterlite_auth::reservation_cost::ModelInfoSource as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
+use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::lens_repository::database::{Database as _, DatabaseError};
+use betterlite_openai::chat::response::ChatResponse;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_server_mcp::lens_access::state::{
+    Clock as RoutesClock, IdSource as _, ModelNames as _,
+};
+use betterlite_server_mcp::lens_billing::completion::{
+    BillingError, ChatRunner as _, InternalAuthorizer as _,
+};
+use betterlite_server_mcp::lens_billing::internal_request::{
+    CHAT_PATH, ClientIp as _, Incoming, InternalRequest, build_request,
+};
+use betterlite_server_mcp::lens_billing::key_validation::KeyResolver as _;
+use betterlite_server_mcp::lens_inference::charge::{CostCalculator as _, CostError, CustomRates};
+use betterlite_server_mcp::lens_inference::ports::{Clock as InferenceClock, ModelCatalog as _};
+use betterlite_server_mcp::lens_inference::quote::{Deployment, DeploymentParams};
+use betterlite_server_mcp::lens_inference::request_body::{AnalysisBody, RequestIds};
+use chrono::Utc;
+use deadpool_postgres::{Manager, Pool, PoolError};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use rust_decimal::Decimal;
+use tokio_postgres::NoTls;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use super::billing::{Identities, JobAuthorizer, TrustedClientIp, header_map};
+use super::chat::{COST_HEADER, LoopbackChat, outbound};
+use super::database::{PoolDatabase, checkout_error};
+use super::keys::{StoreKeys, store_error};
+use super::ports::{RandomIds, RouterModels, RouterPrices, SystemClock};
+use crate::health_access_and_connections::visibility::HealthRouter as _;
+use crate::proxy_router::tests::{load_config, router_from_config};
+use crate::routes::tests::{empty_config, router, state_for};
+use crate::state::ServerState;
+use crate::virtual_key_auth::internal_job::Authorized;
+
+const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";
+const WORKER_AUTHORIZATION: &str = "Bearer lw-not-a-stored-token";
+const HASHED: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const NO_DATABASE: &str = r#"{"detail":"Lens needs a connected Postgres database"}"#;
+const COMPLETION: &str = r#"{"id":"chatcmpl-lens","object":"chat.completion","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}"#;
+const ANALYSIS: AnalysisBody<'static> = AnalysisBody::new(
+    "gpt-4o",
+    "summarize the run",
+    RequestIds {
+        lens_id: "lens-1",
+        run_id: "run-1",
+        worker_id: "worker-1",
+        team_id: None,
+    },
+);
+
+fn keyed_application() -> Router {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-lens-master\n")
+    .unwrap();
+    router(state_for(&config), Router::new(), Router::new())
+}
+
+async fn answer(
+    application: Router,
+    method: Method,
+    path: &str,
+    authorization: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(value) = authorization {
+        request = request.header(header::AUTHORIZATION, value);
+    }
+    let response = application
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn peer() -> SocketAddr {
+    SocketAddr::from(([10_u8, 1, 2, 3], 4000_u16))
+}
+
+fn analysis_request() -> InternalRequest {
+    let incoming = Incoming {
+        client: Some(peer()),
+        ..Incoming::default()
+    };
+    let client_ip = TrustedClientIp {
+        settings: Arc::new(TrustedNetworkSettings::default()),
+    };
+    build_request(&ANALYSIS, &incoming, &client_ip).unwrap()
+}
+
+fn identity(alias: &str) -> Authorized {
+    let fields = BTreeMap::from([("key_alias".to_owned(), JsonData::String(alias.to_owned()))]);
+    Authorized {
+        token: UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
+        principal: None,
+    }
+}
+
+fn completion() -> ChatResponse {
+    serde_json::from_str(COMPLETION).unwrap()
+}
+
+#[rstest]
+#[case::list(Method::GET, "/lens")]
+#[case::create(Method::POST, "/lens")]
+#[case::availability(Method::GET, "/lens/activity/available")]
+#[case::agents(Method::GET, "/lens/agents")]
+#[case::preview(Method::POST, "/lens/preview/sample")]
+#[case::register(Method::POST, "/lens/workers/register")]
+#[case::billing_key(Method::PUT, "/lens/workers/worker-1/billing-key")]
+#[case::revoke(Method::DELETE, "/lens/workers/worker-1")]
+#[case::update(Method::PUT, "/lens/lens-1")]
+#[case::read(Method::GET, "/lens/lens-1")]
+#[case::runs(Method::GET, "/lens/lens-1/runs")]
+#[case::run(Method::POST, "/lens/lens-1/runs")]
+#[case::run_detail(Method::GET, "/lens/lens-1/runs/job-1")]
+#[case::cancel(Method::POST, "/lens/lens-1/cancel")]
+#[case::finding(Method::PATCH, "/lens/lens-1/findings/finding-1")]
+#[case::evidence(Method::GET, "/lens/lens-1/executions/execution-1")]
+#[tokio::test]
+async fn lens_admin_paths_sit_inside_the_key_layer(#[case] method: Method, #[case] path: &str) {
+    let application = keyed_application();
+    let (refused, _) = answer(application.clone(), method.clone(), path, None).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    let (admitted, body) = answer(application, method, path, Some(MASTER_AUTHORIZATION)).await;
+    assert_ne!(admitted, StatusCode::UNAUTHORIZED, "{body}");
+    assert_ne!(admitted, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[rstest]
+#[case::claim(Method::POST, "/lens/worker/claim")]
+#[case::progress(Method::POST, "/lens/worker/lens-1/job-1/progress")]
+#[case::heartbeat(Method::POST, "/lens/worker/lens-1/job-1/heartbeat")]
+#[case::sample(Method::GET, "/lens/worker/lens-1/job-1/sample")]
+#[case::content(Method::GET, "/lens/worker/lens-1/job-1/content")]
+#[case::model(Method::POST, "/lens/worker/lens-1/job-1/model")]
+#[case::result(Method::POST, "/lens/worker/lens-1/job-1/result")]
+#[tokio::test]
+async fn lens_worker_paths_answer_worker_auth_outside_the_key_layer(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let application = keyed_application();
+    let (refused, refusal) = answer(application.clone(), method.clone(), path, None).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    assert_eq!(refusal, r#"{"detail":"Not authenticated"}"#);
+    // a worker token is not the master key, so the key layer would refuse it with its own 401
+    let (status, body) = answer(application, method, path, Some(WORKER_AUTHORIZATION)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, NO_DATABASE);
+}
+
+#[test]
+fn lens_router_models_answer_empty_until_a_router_is_installed() {
+    let state = state_for(&empty_config());
+    let models = RouterModels {
+        router: Arc::clone(&state.shared.router),
+    };
+    assert!(models.get_model_names(None).is_empty());
+    assert!(!models.configured());
+    assert!(models.deployments("chat", None).is_empty());
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&load_config(), false))
+    );
+    let installed = state.shared.router.get().unwrap();
+    let names = models.get_model_names(None);
+    assert!(names.iter().any(|name| name == "chat"));
+    assert_eq!(names, installed.get_model_names(None).unwrap());
+    assert!(models.configured());
+    let expected = ["openai/gpt-4o", "azure/gpt-4o"].map(|model| Deployment {
+        litellm_params: DeploymentParams {
+            model: model.to_owned(),
+            input_cost_per_token: None,
+            output_cost_per_token: None,
+        },
+    });
+    assert_eq!(models.deployments("chat", None), expected.to_vec());
+    // the broken deployment names no model, so it cannot quote and is left out
+    assert_eq!(
+        installed
+            .get_model_list(Some("broken"), None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(models.deployments("broken", None).is_empty());
+}
+
+#[test]
+fn lens_router_prices_read_the_installed_cost_map() {
+    let state = state_for(&empty_config());
+    let prices = RouterPrices {
+        router: Arc::clone(&state.shared.router),
+    };
+    assert_eq!(format!("{prices:?}"), "RouterPrices { has_router: false }");
+    assert_eq!(prices.get_model_info("gpt-4o").unwrap(), None);
+    assert!(matches!(
+        prices.completion_cost(&completion(), None),
+        Err(CostError::Unavailable)
+    ));
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&load_config(), false))
+    );
+    let installed = state.shared.router.get().unwrap();
+    assert_eq!(format!("{prices:?}"), "RouterPrices { has_router: true }");
+    let published = prices.get_model_info("gpt-4o").unwrap();
+    assert!(published.is_some());
+    assert_eq!(published, installed.model_info("gpt-4o", None));
+    assert!(prices.completion_cost(&completion(), None).unwrap() > Decimal::ZERO);
+    let mut unmapped = completion();
+    unmapped.model = "not-a-mapped-model".to_owned();
+    assert!(matches!(
+        prices.completion_cost(&unmapped, None),
+        Err(CostError::Unavailable)
+    ));
+}
+
+#[test]
+fn lens_router_prices_charge_custom_rates_per_token() {
+    let state = state_for(&empty_config());
+    let prices = RouterPrices {
+        router: Arc::clone(&state.shared.router),
+    };
+    let rates = CustomRates {
+        model: "gpt-4o",
+        input_cost_per_token: Decimal::new(5, 1),
+        output_cost_per_token: Decimal::new(25, 2),
+    };
+    // 10 prompt tokens at 0.5 and 20 completion tokens at 0.25
+    assert_eq!(
+        prices.completion_cost(&completion(), Some(&rates)).unwrap(),
+        Decimal::new(10, 0)
+    );
+}
+
+#[test]
+fn lens_system_clock_reads_the_current_utc_time() {
+    let before = Utc::now();
+    let routes = RoutesClock::now(&SystemClock);
+    let inference = InferenceClock::now(&SystemClock);
+    let after = Utc::now();
+    assert!(before <= routes);
+    assert!(routes <= inference);
+    assert!(inference <= after);
+}
+
+#[test]
+fn lens_random_ids_are_uuid_text_and_fresh_bytes() {
+    let ids = RandomIds {
+        rng: Mutex::new(StdRng::seed_from_u64(7)),
+    };
+    let id = ids.new_id();
+    assert_eq!(Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+    assert_ne!(ids.new_id(), id);
+    let first = ids.random_bytes(32);
+    assert_eq!(first.len(), 32);
+    assert_ne!(ids.random_bytes(32), first);
+    assert!(ids.random_bytes(0).is_empty());
+}
+
+#[test]
+fn lens_identities_hand_each_request_its_own_key() {
+    let identities = Identities::default();
+    let first = analysis_request();
+    let second = analysis_request();
+    identities.park(&first, identity("first-key"));
+    identities.park(&second, identity("second-key"));
+    let taken = identities.take(&second).unwrap();
+    assert!(
+        serde_json::to_string(&taken.token)
+            .unwrap()
+            .contains("second-key")
+    );
+    assert!(identities.take(&second).is_none());
+    let kept = identities.take(&first).unwrap();
+    assert!(
+        serde_json::to_string(&kept.token)
+            .unwrap()
+            .contains("first-key")
+    );
+    assert!(identities.take(&first).is_none());
+}
+
+#[test]
+fn lens_identities_drop_a_request_that_ended_before_its_chat_call() {
+    let identities = Identities::default();
+    let ended = analysis_request();
+    identities.park(&ended, identity("ended-key"));
+    drop(ended);
+    let live = analysis_request();
+    identities.park(&live, identity("live-key"));
+    assert_eq!(identities.held.lock().unwrap().len(), 1);
+    assert!(identities.take(&live).is_some());
+}
+
+#[tokio::test]
+async fn lens_outbound_call_carries_the_request_headers_body_and_peer() {
+    let mut request = analysis_request();
+    request.headers.push(("x-lens".to_owned(), "a".to_owned()));
+    request.headers.push(("x-lens".to_owned(), "b".to_owned()));
+    request
+        .headers
+        .push(("bad header".to_owned(), "c".to_owned()));
+    let headers = header_map(&request);
+    assert_eq!(headers.len(), 3);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        headers.get_all("x-lens").iter().collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    let call = outbound(&request);
+    assert_eq!(call.method(), Method::POST);
+    assert_eq!(call.uri().path(), CHAT_PATH);
+    assert_eq!(call.headers(), &headers);
+    let connected = call.extensions().get::<ConnectInfo<SocketAddr>>();
+    assert_eq!(connected.map(|info| info.0), Some(peer()));
+    let body = to_bytes(call.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body.to_vec(), request.body);
+    request.client = Some(("not-an-address".to_owned(), 1_u16));
+    assert!(
+        outbound(&request)
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_none()
+    );
+}
+
+#[derive(Default)]
+struct SeenCall {
+    peer: Option<SocketAddr>,
+    key: String,
+    body: Vec<u8>,
+    served: bool,
+}
+
+async fn recorded_chat(
+    State(seen): State<Arc<Mutex<SeenCall>>>,
+    Extension(token): Extension<UserAPIKeyAuth>,
+    server: Option<Extension<Arc<ServerState>>>,
+    connected: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> ([(&'static str, &'static str); 1], &'static str) {
+    let mut call = seen.lock().unwrap();
+    call.peer = connected.map(|Extension(ConnectInfo(address))| address);
+    call.key = serde_json::to_string(&token).unwrap();
+    call.body = body.to_vec();
+    call.served = server.is_some();
+    ([(COST_HEADER, "0.000225")], COMPLETION)
+}
+
+#[tokio::test]
+async fn lens_loopback_chat_runs_the_parked_identity_through_the_chat_route() {
+    let seen = Arc::new(Mutex::new(SeenCall::default()));
+    let identities = Arc::new(Identities::default());
+    let chat = Router::new()
+        .route(CHAT_PATH, post(recorded_chat))
+        .with_state(Arc::clone(&seen));
+    let runner = LoopbackChat {
+        chat,
+        server: state_for(&empty_config()),
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    let unparked = runner.run(&request, &ANALYSIS).await.unwrap_err();
+    assert!(matches!(unparked, BillingError::Http { status: 401, .. }));
+    identities.park(&request, identity("analysis-key"));
+    let answered = runner.run(&request, &ANALYSIS).await.unwrap();
+    assert_eq!(answered.response, completion());
+    assert_eq!(answered.billed_cost.as_deref(), Some("0.000225"));
+    let call = seen.lock().unwrap();
+    assert_eq!(call.peer, Some(peer()));
+    assert!(call.key.contains("analysis-key"));
+    assert_eq!(call.body, request.body);
+    assert!(call.served);
+    assert!(identities.take(&request).is_none());
+}
+
+#[rstest]
+#[case::error_envelope(
+    StatusCode::TOO_MANY_REQUESTS,
+    r#"{"error":{"message":"slow down"}}"#,
+    429,
+    "slow down"
+)]
+#[case::plain_text(StatusCode::BAD_GATEWAY, "upstream down", 502, "upstream down")]
+#[case::not_a_completion(StatusCode::OK, r#"{"id":1}"#, 500, "")]
+#[tokio::test]
+async fn lens_loopback_chat_maps_a_refused_call(
+    #[case] status: StatusCode,
+    #[case] reply: &'static str,
+    #[case] expected_status: u16,
+    #[case] expected_detail: &str,
+) {
+    let identities = Arc::new(Identities::default());
+    let chat = Router::new().route(CHAT_PATH, post(move || async move { (status, reply) }));
+    let runner = LoopbackChat {
+        chat,
+        server: state_for(&empty_config()),
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    identities.park(&request, identity("analysis-key"));
+    let refused = runner.run(&request, &ANALYSIS).await.unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            BillingError::Http { status: mapped, detail }
+                if *mapped == expected_status && detail.contains(expected_detail)
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn lens_job_authorizer_refuses_an_unknown_key_without_parking_it() {
+    let identities = Arc::new(Identities::default());
+    let authorizer = JobAuthorizer {
+        server: state_for(&empty_config()),
+        identities: Arc::clone(&identities),
+    };
+    let request = analysis_request();
+    let refused = authorizer
+        .authorize(HASHED, &request, &ANALYSIS)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BillingError::Http { status: 401, .. }));
+    assert!(identities.take(&request).is_none());
+    let mut listed = analysis_request();
+    listed.body = b"[]".to_vec();
+    let unreadable = authorizer
+        .authorize(HASHED, &listed, &ANALYSIS)
+        .await
+        .unwrap_err();
+    assert!(matches!(unreadable, BillingError::Request(_)));
+}
+
+#[test]
+fn lens_client_ip_resolves_against_the_trusted_network_settings() {
+    let direct = TrustedClientIp {
+        settings: Arc::new(TrustedNetworkSettings::default()),
+    };
+    let incoming = Incoming {
+        client: Some(peer()),
+        x_forwarded_for: Some("203.0.113.9".to_owned()),
+        ..Incoming::default()
+    };
+    assert_eq!(
+        direct.get_mcp_client_ip(&incoming).as_deref(),
+        Some("10.1.2.3")
+    );
+    let settings = TrustedNetworkSettings {
+        use_x_forwarded_for: true,
+        mcp_trusted_proxy_ranges: Some(vec!["10.0.0.0/8".to_owned()]),
+        ..TrustedNetworkSettings::default()
+    };
+    let expected = get_mcp_client_ip(
+        &NetworkRequest {
+            peer: Some("10.1.2.3"),
+            x_forwarded_for: Some("203.0.113.9"),
+            x_forwarded_proto: None,
+            host: None,
+            scheme: "http",
+        },
+        &settings,
+    );
+    let forwarded = TrustedClientIp {
+        settings: Arc::new(settings),
+    };
+    assert_eq!(forwarded.get_mcp_client_ip(&incoming), expected);
+}
+
+#[rstest]
+#[case::missing(
+    IdentityStoreError::KeyLookup(KeyLookupError::MissingKey { key: HASHED.to_owned() }),
+    AuthError::KeyNotFound { hashed_token: HASHED.to_owned() }
+)]
+#[case::not_in_cache(
+    IdentityStoreError::KeyLookup(KeyLookupError::NotInCache { key: HASHED.to_owned() }),
+    AuthError::KeyNotInCache { hashed_token: HASHED.to_owned() }
+)]
+#[case::no_database(
+    IdentityStoreError::KeyLookup(KeyLookupError::NoDatabase),
+    AuthError::NoDatabaseConnection
+)]
+#[case::no_source_key(
+    IdentityStoreError::PrincipalMissingSourceKey,
+    AuthError::PrincipalMissingSourceKey
+)]
+#[case::bad_row(
+    IdentityStoreError::KeyLookup(KeyLookupError::NotAnObject),
+    AuthError::NoDatabaseConnection
+)]
+#[case::missing_ports(
+    IdentityStoreError::MissingPorts { ports: "cache".to_owned() },
+    AuthError::NoDatabaseConnection
+)]
+fn lens_store_errors_map_into_the_key_resolver_error(
+    #[case] error: IdentityStoreError,
+    #[case] expected: AuthError,
+) {
+    assert_eq!(
+        store_error(HASHED, &error).to_string(),
+        expected.to_string()
+    );
+}
+
+#[tokio::test]
+async fn lens_store_keys_answer_no_database_without_a_connected_store() {
+    let keys = StoreKeys {
+        server: state_for(&empty_config()),
+    };
+    let refused = keys.resolve(HASHED).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        AuthError::NoDatabaseConnection.to_string()
+    );
+}
+
+#[tokio::test]
+async fn lens_pool_database_reports_a_failed_checkout_as_a_query_error() {
+    let mut settings = tokio_postgres::Config::new();
+    settings
+        .host("127.0.0.1")
+        .port(1_u16)
+        .user("lens")
+        .dbname("lens");
+    let pool = Pool::builder(Manager::new(settings, NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
+    let database = PoolDatabase { pool };
+    let queried = database.query_raw("SELECT 1", &[]).await;
+    assert!(matches!(queried, Err(DatabaseError::Query(_))));
+    let executed = database.execute_raw("SELECT 1", &[]).await;
+    assert!(matches!(executed, Err(DatabaseError::Query(_))));
+    assert!(matches!(
+        checkout_error(PoolError::Closed),
+        DatabaseError::Query(_)
+    ));
+}
