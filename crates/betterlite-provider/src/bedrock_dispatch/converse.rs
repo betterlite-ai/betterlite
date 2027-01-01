@@ -1,5 +1,5 @@
 use super::gateway::{classified, malformed, unavailable};
-use super::runtime::{call_values, regions};
+use super::runtime::{call_values, regions, signing_settings};
 use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
 use betterlite_bedrock::{
@@ -18,6 +18,7 @@ use std::mem;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
+use crate::prepared::deployment::Deployment;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::agentcore_stream::adapter::header_pairs;
 use betterlite_bedrock::aws_settings::sources::Credentials;
@@ -55,11 +56,12 @@ use std::time::Duration;
 pub(super) struct Identity<'runtime>(
     pub(super) &'runtime AwsCredentialChain,
     pub(super) &'runtime AwsSettings,
+    pub(super) &'runtime Deployment,
 );
 impl CredentialSource for Identity<'_> {
     #[rustfmt::skip]
     async fn resolve( &self, _settings: AwsSettings, region: String, ) -> Result<Credentials, CredentialError> {
-        self.0.resolve(self.1.clone(), region).boxed().await
+        self.0.resolve(signing_settings(self.1, self.2), region).boxed().await
     }
 }
 
@@ -134,7 +136,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
-        credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
+        credentials: &Identity(&runtime.credentials, aws, input.deployment), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(sources),
         clock: sources.clock,
         redactor: &shared.redactor, betas: &betas, now,

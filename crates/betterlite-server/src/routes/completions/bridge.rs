@@ -154,6 +154,7 @@ async fn streamed_answer(
     let route = StreamRoute {
         usage: StreamUsage::Text,
         runtimes,
+        attempt: None,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
