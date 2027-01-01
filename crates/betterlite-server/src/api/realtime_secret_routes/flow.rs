@@ -179,9 +179,7 @@ async fn prepare(
         token: call.auth.principal.source_key.0.as_ref(),
         max_recurse_depth: call.state.max_recurse_depth,
     };
-    // Erased to a Send future here, where the principal's lifetime is still concrete.
     prepare_client_secret_session(record, &call.auth.principal, None, None::<&()>, &grants)
-        .boxed()
         .await
         .map_err(|error| match error {
             PrepareError::Grant(exception) => Raised::Proxy(exception),
