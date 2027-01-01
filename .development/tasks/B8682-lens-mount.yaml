@@ -65,6 +65,11 @@ description: >-
   result-without-database-503.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/startup/handoff.rs"
+    - "crates/betterlite-server/src/state.rs"
+    - "crates/betterlite-server/src/proxy_logging/failure_ports/dispatch.rs"
+    - "crates/betterlite-server/src/app/inference/success_logging/dispatch.rs"
+    - "crates/betterlite-logging/src/clickhouse/clickhouse_logging/row.rs"
     - crates/betterlite-server/src/app/edge.rs
     - crates/betterlite-server/src/app/edge/lens.rs
     - crates/betterlite-server/src/app/edge/lens/**
