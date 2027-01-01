@@ -450,15 +450,15 @@ model_list:
     .unwrap();
     let state = state_for(&config);
     assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let mut expected = catalog.models[1].model_info.clone();
+    expected.extend(serde_json::from_str::<JsonObject>(fields).unwrap());
     let source = state.health.deployments(&state);
     let rows = source.snapshot().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row.model_name, "configured");
-    let expected: JsonObject = serde_json::from_str(fields).unwrap();
-    for (name, value) in expected {
-        assert_eq!(row.model_info[&name], value);
-    }
+    assert_eq!(row.model_info, expected);
 }
 
 fn shutdown_sleeper() -> (ShutdownSleeper, Arc<ShutdownState>, TaskTracker) {
