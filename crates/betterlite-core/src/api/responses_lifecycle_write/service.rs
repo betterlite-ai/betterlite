@@ -81,24 +81,9 @@ where
         call: &ResponsesLifecycleWriteCall,
         state: &mut LoggingState,
     ) -> Result<(), ResponsesLifecycleWriteError> {
-        let resolved = resolve(call);
-        self.update_marked(&call.decoded(&resolved), state)
-    }
-
-    fn update_marked(
-        &self,
-        call: &ResponsesLifecycleWriteCall,
-        state: &mut LoggingState,
-    ) -> Result<(), ResponsesLifecycleWriteError> {
-        let resolved = resolve(call);
-        let provider = validated(call.operation, &resolved)
-            .map_err(|error| boundary(error, resolved.provider.as_deref()))?;
-        update_logging(state, call, &resolved.response_id, provider).map_err(|error| {
-            boundary(
-                LifecycleWriteError::Logging(error),
-                resolved.provider.as_deref(),
-            )
-        })
+        let decoded = call.decoded(&resolve(call));
+        let resolved = resolve(&decoded);
+        mark(state, &decoded, &resolved)
     }
 
     async fn write(
@@ -108,7 +93,7 @@ where
         env: &PrePostEnv<'_>,
     ) -> Result<WriteOutcome, ResponsesLifecycleWriteError> {
         let resolved = resolve(call);
-        self.update_marked(call, state)?;
+        mark(state, call, &resolved)?;
         let params = WriteParams {
             api_base: call.params.api_base.clone(),
             api_key: call.params.api_key.clone(),
@@ -168,6 +153,21 @@ where
             resolved.provider.as_deref(),
         )
     }
+}
+
+fn mark(
+    state: &mut LoggingState,
+    call: &ResponsesLifecycleWriteCall,
+    resolved: &Resolved<'_>,
+) -> Result<(), ResponsesLifecycleWriteError> {
+    let provider = validated(call.operation, resolved)
+        .map_err(|error| boundary(error, resolved.provider.as_deref()))?;
+    update_logging(state, call, &resolved.response_id, provider).map_err(|error| {
+        boundary(
+            LifecycleWriteError::Logging(error),
+            resolved.provider.as_deref(),
+        )
+    })
 }
 
 fn validated<'call>(
