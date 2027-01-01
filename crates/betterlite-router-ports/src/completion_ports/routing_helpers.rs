@@ -1,3 +1,4 @@
+use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
@@ -123,6 +124,14 @@ impl CandidateView for RoutingView<'_> {
     fn inferred_provider(&self, model: &str) -> Option<String> {
         (self.router.inferred)(model)
     }
+}
+
+pub(super) fn caller_grants(selection: &Selection<'_>) -> Option<KeyGrants> {
+    let token = GrantToken::of(selection.4?);
+    Some(KeyGrants {
+        models: token.models,
+        team_models: token.team_models,
+    })
 }
 
 pub(super) fn group_deployments(snapshot: &DeploymentCatalog, model: &str) -> Vec<DeploymentSpec> {
