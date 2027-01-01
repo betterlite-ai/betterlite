@@ -71,15 +71,6 @@ pub(super) struct CreateCaller {
     pub(super) polled: bool,
 }
 
-impl CreateCaller {
-    fn mcp_caller(&self, source_key: Option<&UserAPIKeyAuth>) -> Option<Caller> {
-        source_key.map(|auth| Caller {
-            auth: Arc::new(auth.clone()),
-            address: self.address.clone(),
-        })
-    }
-}
-
 pub(super) struct Planned {
     pub(super) caller: Option<Caller>,
     pub(super) exit: SuccessExit,
@@ -174,7 +165,10 @@ fn plan(
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
     Ok(Planned {
-        caller: caller.mcp_caller(source_key),
+        caller: source_key.map(|auth| Caller {
+            auth: Arc::new(auth.clone()),
+            address: caller.address.clone(),
+        }),
         exit,
         hooks,
         failure: CreateExit {

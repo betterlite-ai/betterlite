@@ -26,11 +26,8 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_mcp::request_headers::client_headers::MCP_AUTH_HEADER;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_sdk::mcp_loop::responses_ports::{ResponsesMcpPorts, TOOL_TIMEOUT};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset, Utc};
 use rust_decimal::Decimal;
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::bridge::Bridge;
@@ -38,6 +35,7 @@ use super::error::Failure;
 use super::gateway::SessionGateway;
 use super::search::SessionSearches;
 use super::session::SessionState;
+use crate::user_secret_manager::session_secrets;
 
 // The Python session configures no callback handlers, so the pre-call's records go nowhere.
 struct SilentSink;
@@ -76,10 +74,7 @@ pub(crate) async fn run(
     let subscription = &state.subscription;
     let copilot_native = subscription.copilot_responses_supported(&call.model).await;
     let configs = ResponsesConfigs {
-        secrets: &LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(state.environment.clone())),
-        },
+        secrets: &session_secrets(&state.environment),
         subscription,
         copilot_native,
         normalize: |data| {
