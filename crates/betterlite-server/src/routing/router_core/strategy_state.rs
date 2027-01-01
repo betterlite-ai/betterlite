@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_router::usage_v2_accounting::deployment::DeploymentFacts;
 use betterlite_router::usage_v2_accounting::error::RpmLimitExceeded;
 use betterlite_router_ports::router_caches::RouterCaches;
+use tokio::sync::OnceCell;
 
 use super::rpm::Clock;
 use crate::routing::latency_observations::latency_settings;
@@ -35,7 +36,7 @@ pub struct StrategyState {
     pub least_busy: bool,
     pub latency: Option<Arc<LatencyObservations>>,
     // the latency service a runtime routing_strategy switch built when startup built none, kept after its strategy retires
-    pub switched_latency: OnceLock<Arc<LatencyObservations>>,
+    pub switched_latency: OnceCell<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
     pub usage: bool,
     pub usage_v2: Option<Arc<UsageV2Accounting<RoutingStateStore>>>,
@@ -70,7 +71,7 @@ impl StrategyState {
                 .contains(&RoutingStrategy::LatencyBasedRouting)
                 .then(|| latency_observations(config))
                 .flatten(),
-            switched_latency: OnceLock::new(),
+            switched_latency: OnceCell::new(),
             usage: kinds.contains(&RoutingStrategy::UsageBasedRouting),
             cost: kinds
                 .contains(&RoutingStrategy::CostBasedRouting)
