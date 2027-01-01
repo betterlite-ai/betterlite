@@ -160,6 +160,12 @@ steps:
       path: /key/info?key=sk-member
       headers: {authorization: Bearer sk-test}
     capture: [{name: memberembed, pointer: /body/info/spend}]
+  - name: read-member-team-spend
+    request:
+      method: GET
+      path: /team/info?team_id=${capture.team}
+      headers: {authorization: Bearer sk-test}
+    capture: [{name: teamspend, pointer: /body/team_info/spend}]
   - name: read-untouched-spend
     request:
       method: GET
@@ -175,7 +181,7 @@ steps:
       body:
         prompt: report
         complexity_router_config:
-          tiers: {SIMPLE: ["charges-${capture.memberembed}-${capture.untouched}"]}
+          tiers: {SIMPLE: ["charges-${capture.memberembed}-${capture.untouched}-${capture.teamspend}"]}
           keyword_tier_rules: [{keywords: [report], tier: SIMPLE}]
     capture: [{name: memberembedcharges, pointer: /body/routed_model}]
     compare: {body: whole}

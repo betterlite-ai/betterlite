@@ -1,7 +1,7 @@
 kind: http_scenario
 name: auto-router-preview-classifier-budget-denied
 config: |-
-  general_settings: {master_key: sk-test, database_url: "{{postgres}}"}
+  general_settings: {master_key: sk-test, database_url: "{{postgres}}", store_model_in_db: true}
   router_settings: {num_retries: 0}
   model_list:
     - model_name: judge
@@ -10,7 +10,7 @@ config: |-
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
     - model_name: strong
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
-env: {}
+env: {STORE_MODEL_IN_DB: "true"}
 setup:
   users: [{user_id: preview-owner}, {user_id: member}]
   keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}, {token: sk-member, user_id: member, role: internal_user}]
@@ -107,4 +107,30 @@ steps:
           tiers: {SIMPLE: [fast]}
           keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
     capture: [{name: missing-team, pointer: /body/detail/error}]
+    compare: {body: whole}
+
+  - name: add-adaptive-candidate
+    request:
+      method: POST
+      path: /model/new
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model_name: live-candidate
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-live, input_cost_per_token: 0.000002}
+        model_info:
+          mode: chat
+          adaptive_router_preferences: {quality_tier: 2, strengths: [general]}
+    capture: [{name: candidate, pointer: /body/model_id}]
+  - name: adaptive-preview-uses-the-new-deployment
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          adaptive: true
+          adaptive_eligible: classified_tier
+          tiers: {SIMPLE: [live-candidate], MEDIUM: [live-candidate], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: adaptive, pointer: /body/routed_model}]
     compare: {body: whole}
