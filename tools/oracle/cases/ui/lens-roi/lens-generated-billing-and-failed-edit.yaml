@@ -1,0 +1,124 @@
+# WorkerSetup's Settings path with a newly generated key: billing moves from the seeded key to a key the form
+# generated, and once the worker is revoked and that key deleted, the form can generate "Lens analysis" again.
+# Saving billing on the revoked worker then fails, so the component reads /lens, sees no live worker on the new
+# key and deletes it, leaving only the seeded key in the picker.
+name: ui-lens-roi-lens-generated-billing-and-failed-edit
+config: |
+  model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-lens-roi-lens-generated-billing-and-failed-edit}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: lens-owner}]
+    keys: [{token: sk-lens-existing, user_id: lens-owner, key_alias: Lens billing}]
+steps:
+  # the existing-key path registers on the seeded key's hash, sha256 of sk-lens-existing
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body: {name: Lens worker, analysis_key_id: 4e831fbe295154e1d973a78c8c4f166de1d96a4c17506ad009b4211aca988c71}
+    captures:
+      - {name: worker-id, source: {body: {pointer: /worker/id}}}
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  # Settings with "generate a key" selected creates the analysis key first
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *session
+      body: &analysis {key_alias: Lens analysis, models: [ui-review], max_budget: 10, budget_duration: 1mo, metadata: {purpose: lens}}
+    captures:
+      - {name: generated-hash, source: {body: {pointer: /token_id}}, secret: true}
+    compare: &generated
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: &minted derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: *minted}
+        - {pointer: /token, why: *minted}
+        - {pointer: /token_id, why: *minted}
+        - {pointer: /created_at, why: &clock independent database clocks}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  # the billing edit sends the generated token_id, never the secret key
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *session
+      body: {analysis_key_id: "{{capture:generated-hash:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /analysis_key_id, why: *minted}
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /workers/0/id, why: *uuid}
+        - {pointer: /workers/0/analysis_key_id, why: *minted}
+  - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *session, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the revoked row still names the generated hash, but a revoked worker no longer holds it
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare: *listed
+  - request: {method: POST, path: /key/delete, headers: *session, body: {keys: ["{{capture:generated-hash:raw}}"]}}
+    compare: &deleted
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /deleted_keys/0, why: *minted}
+  # with the first analysis key gone the form's fixed alias is free again
+  - request: {method: POST, path: /key/generate, headers: *session, body: *analysis}
+    captures:
+      - {name: retry-hash, source: {body: {pointer: /token_id}}, secret: true}
+    compare: *generated
+  # a billing edit on the revoked worker fails with LiteLLM's own 409 detail
+  - request:
+      method: PUT
+      path: "/lens/workers/{{capture:worker-id:query}}/billing-key"
+      headers: *session
+      body: {analysis_key_id: "{{capture:retry-hash:raw}}"}
+    compare: *plain
+  # the failure path confirms no live worker uses the new key before it deletes it
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare: *listed
+  - request: {method: POST, path: /key/delete, headers: *session, body: {keys: ["{{capture:retry-hash:raw}}"]}}
+    compare: *deleted
+  # the picker's search for the alias now finds only the seeded key
+  - request:
+      method: GET
+      path: "/key/list?page=1&size=25&return_full_object=true&key_alias=Lens&substring_matching=true&include_team_keys=true&include_created_by_keys=true&status=active"
+      headers: *session
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/created_at, why: *clock}
+        - {pointer: /keys/0/updated_at, why: *clock}
