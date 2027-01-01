@@ -1,0 +1,106 @@
+name: ui-logging-settings-fallback-stale-tab-delete
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: primary-model
+      litellm_params: {model: openai/gpt-primary-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: backup-model
+      litellm_params: {model: openai/gpt-backup-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: fallback-model
+      litellm_params: {model: openai/gpt-fallback-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {routing_strategy: simple-shuffle, num_retries: 0, timeout: 30, allowed_fails: 1, cooldown_time: 5}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-fallback-stale-tab-delete}
+upstream: []
+database:
+  seed:
+    users: [{user_id: fallback-admin, user_email: admin@example.com}]
+    keys: [{token: sk-fallback-admin, user_id: fallback-admin, role: proxy_admin}]
+steps:
+  # two tabs load the editor while no fallback is configured
+  - request: &callbacks
+      method: GET
+      path: /get/config/callbacks
+      headers: &admin {authorization: Bearer sk-fallback-admin, content-type: application/json}
+      body: null
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the first tab adds two groups in one save, and the second tab is reloaded after it
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings: &copied
+          routing_strategy_args: {}
+          routing_strategy: simple-shuffle
+          allowed_fails: 1
+          cooldown_time: 5
+          num_retries: 0
+          timeout: 30
+          retry_after: 0
+          fallbacks: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+          context_window_fallbacks: null
+          retry_policy: null
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+          routing_groups: []
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the router settings merge into the stored row and the router is updated from it
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  - request: *callbacks
+    compare: *json
+  # the first tab deletes backup-model from the copy it holds
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{primary-model: [fallback-model]}]
+    compare: *saved
+  # acceptance readback: backup-model is gone before the stale tab saves
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model]}]
+          rust: [{primary-model: [fallback-model]}]
+          why: the first tab's delete removed backup-model from the stored fallbacks
+          link: *update
+  # the second tab still holds both entries, since it rereads only after a failed save, and deletes primary-model
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{backup-model: [fallback-model]}]
+    compare: *saved
+  # acceptance readback: the stale copy brought backup-model back and dropped primary-model
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{backup-model: [fallback-model]}]
+          rust: [{backup-model: [fallback-model]}]
+          why: router_settings.fallbacks is replaced whole by the last save, not merged per entry
+          link: *update
