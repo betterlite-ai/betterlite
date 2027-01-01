@@ -126,7 +126,8 @@ fn automatic_batch_settings() {
     }
     .load(TRACING_CONFIG)
     .unwrap();
-    let automatic = spend_loggers(&config.sections.agent_tracing);
+    let privacy = Arc::new(config.sections.logging_privacy);
+    let automatic = spend_loggers(&config.sections.agent_tracing, privacy);
     assert_eq!(automatic.settings.url.expose_secret(), "http://localhost");
     assert_eq!(automatic.settings.database, "tenant");
     assert_eq!(automatic.settings.batch_size, 10_000);

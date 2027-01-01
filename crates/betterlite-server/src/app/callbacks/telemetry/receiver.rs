@@ -4,6 +4,7 @@ use betterlite_logging::clickhouse::clickhouse_logging::settings::{
     ClickHouseSettings, DEFAULT_BATCH_SIZE, DEFAULT_MAX_BUFFERED_ROWS, DEFAULT_MAX_RETRIES,
 };
 use betterlite_logging::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_server_ops::trace_lifecycle::error::{ReceiverFailure, StartupFailure};
 use betterlite_server_ops::trace_lifecycle::ports::{ReceiverFactory, ReceiverHandle};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
@@ -66,7 +67,10 @@ where
 }
 
 #[must_use]
-pub fn spend_loggers(settings: &Settings) -> ClickHouseSpendLoggers {
+pub fn spend_loggers(
+    settings: &Settings,
+    privacy: Arc<dyn PrivacySource>,
+) -> ClickHouseSpendLoggers {
     // The automatic logger shares the receiver's connection. Its own tracker drains with the batch, after server shutdown.
     let batch = ClickHouseSettings {
         database: settings.clickhouse_database.clone(),
@@ -80,5 +84,6 @@ pub fn spend_loggers(settings: &Settings) -> ClickHouseSpendLoggers {
         settings: batch,
         tasks: TaskTracker::new(),
         lens: LensAnalysis::default(),
+        privacy,
     }
 }

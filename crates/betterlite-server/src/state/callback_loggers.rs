@@ -9,6 +9,7 @@ use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry, TelemetryError};
+use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -18,9 +19,10 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
-use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
+use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use tokio::runtime::Handle;
@@ -104,29 +106,20 @@ impl Slot {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
         let mut startup_error = None;
+        let privacy = live_privacy(config, shared);
         let management = telemetry::management_transport(
             config,
             &shared.environment,
             &shared.client.policy,
             otel_v2_enabled,
+            Arc::clone(&privacy),
         )
         .unwrap_or_else(|error| {
             startup_error = Some(Arc::new(error));
             None
         });
         let shutdown = CancellationToken::new();
-        let (catalog, runtime) = catalog(
-            CatalogInputs {
-                config: Arc::new(config.clone()),
-                http: shared.http.clone(),
-                env: Arc::new(shared.environment.clone()),
-                callback_settings: config.sections.callback_settings.callback_settings.clone(),
-                tracker: shared.http.tracker.clone(),
-                shutdown: shutdown.clone(),
-                aws: Arc::new(shared.aws_credentials.clone()),
-            },
-            shared,
-        );
+        let (catalog, runtime) = catalog(config, shared, privacy, shutdown.clone());
         Self {
             management,
             runtime: startup_error.map_or(runtime, Err),
@@ -225,9 +218,27 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
 // ServerState construction is infallible. The server checks this result before resolving callbacks.
 type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
 
-fn catalog(inputs: CatalogInputs, shared: &Shared) -> (Arc<LoggerCatalog>, BuiltRuntime) {
-    let runtime = telemetry::build(&inputs, shared.trace_exporters.clone()).map_err(Arc::new);
-    let mut catalog = LoggerCatalog::new(inputs).with_zerobus(shared.live_secrets.clone());
+fn catalog(
+    config: &Config,
+    shared: &Shared,
+    privacy: Arc<dyn PrivacySource>,
+    shutdown: CancellationToken,
+) -> (Arc<LoggerCatalog>, BuiltRuntime) {
+    let sources = CatalogSources {
+        privacy,
+        inputs: CatalogInputs {
+            config: Arc::new(config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: config.sections.callback_settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown,
+            aws: Arc::new(shared.aws_credentials.clone()),
+        },
+    };
+    let runtime =
+        telemetry::build(&sources.inputs, shared.trace_exporters.clone()).map_err(Arc::new);
+    let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
     if let Ok(active) = &runtime {
         catalog = catalog.with_runtime(Arc::clone(active));
     }

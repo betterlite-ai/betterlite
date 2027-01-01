@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, Request};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -167,7 +167,7 @@ async fn parking_bills_the_failure_row_through_the_servers_cost_slot() {
     );
 }
 
-fn upstream_frames() -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+fn upstream_frames() -> BoxStream<'static, Result<Vec<u8>, StreamReadError>> {
     let frames = [FIRST, LAST, DONE].map(|frame| Ok(frame.as_bytes().to_vec()));
     stream::iter(frames).boxed()
 }

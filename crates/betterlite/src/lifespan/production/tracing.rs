@@ -42,7 +42,8 @@ where
 {
     let settings = &config.sections.agent_tracing;
     let factory = Factory { settings, connect };
-    let loggers = spend_loggers(settings);
+    // the lifespan port carries no runtime overrides, so spend rows read the startup privacy settings
+    let loggers = spend_loggers(settings, Arc::new(config.sections.logging_privacy));
     let running = trace_lifecycle::start(settings.enabled, &factory, &loggers, callbacks)
         .await
         .map_err(|source| StepError::new("start_tracing", source))?;

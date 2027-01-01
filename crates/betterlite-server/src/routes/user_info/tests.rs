@@ -16,6 +16,7 @@ use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationSystem
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::types::Config;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -402,6 +403,7 @@ fn otel_listed_builds_transport() {
         &environment,
         &proxy,
         false,
+        Arc::new(PrivacySettings::default()),
     )
     .expect("the management transport builds");
     assert!(transport.is_some());
@@ -412,9 +414,14 @@ fn otel_listed_builds_transport() {
 fn absent_without_otel_callback() {
     let environment = BTreeMap::<String, String>::new();
     let proxy = policy();
-    let transport =
-        telemetry::management_transport(&callback_config(""), &environment, &proxy, false)
-            .expect("the management transport resolves");
+    let transport = telemetry::management_transport(
+        &callback_config(""),
+        &environment,
+        &proxy,
+        false,
+        Arc::new(PrivacySettings::default()),
+    )
+    .expect("the management transport resolves");
     assert!(transport.is_none());
 }
 
@@ -428,6 +435,7 @@ fn absent_under_otel_v2() {
         &environment,
         &proxy,
         true,
+        Arc::new(PrivacySettings::default()),
     )
     .expect("the management transport resolves");
     assert!(transport.is_none());

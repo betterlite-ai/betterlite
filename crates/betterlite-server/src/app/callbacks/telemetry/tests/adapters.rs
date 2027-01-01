@@ -466,6 +466,7 @@ fn recording_legacy(list: &str) -> (Arc<ServerState>, InMemorySpanExporter, SdkT
         &state.shared.environment,
         &state.shared.client.policy,
         false,
+        Arc::new(config.sections.logging_privacy),
     )
     .unwrap()
     .unwrap();
@@ -473,7 +474,11 @@ fn recording_legacy(list: &str) -> (Arc<ServerState>, InMemorySpanExporter, SdkT
     // Release the erased logger's lifecycle while substituting the recording tracer.
     transport.logger = state.callback_loggers.existing("otel").unwrap();
     Arc::get_mut(&mut transport.lifecycle).unwrap().tracer = provider.tracer("test");
-    transport.logger = Arc::new(LegacyOtelLogger::new(Arc::clone(&transport.lifecycle)));
+    let privacy = Arc::new(config.sections.logging_privacy);
+    transport.logger = Arc::new(LegacyOtelLogger::new(
+        Arc::clone(&transport.lifecycle),
+        privacy,
+    ));
     let gateway = Arc::get_mut(&mut state).unwrap();
     gateway.auth_key_validation.has_database = true;
     gateway.callback_loggers.management = Some(adapter);
