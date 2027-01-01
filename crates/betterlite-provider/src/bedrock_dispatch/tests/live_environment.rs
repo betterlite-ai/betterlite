@@ -517,7 +517,6 @@ async fn converse_like_chat_completions_region() {
 const DROP_TOKEN: &str = r#""additional_drop_params":["aws_session_token"]"#;
 const KEEP_TOKEN: &str = r#""max_tokens":5"#;
 
-// stages and signs one call that sends these fields, and answers the session token it signed with
 async fn signed_token(live: &mut Live, fields: &str) -> Option<String> {
     stage_fields(live, fields).await;
     let prepared = prepare(&live.inputs, false);

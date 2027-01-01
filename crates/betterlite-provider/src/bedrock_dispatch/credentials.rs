@@ -30,13 +30,12 @@ pub(super) async fn stage(
     if provider == BedrockChat::Nova {
         return nova(deployment).await;
     }
-    let Some(plan) = stage_plan(provider, request, deployment) else {
+    let Some(mut plan) = stage_plan(provider, request, deployment) else {
         return Ok(());
     };
     let mut environment = read_in_order(&plan, &deployment.model)
         .await
         .map_err(|error| provider_error(500, error))?;
-    environment.runtime_endpoint = plan.trusted.clone().or(environment.runtime_endpoint);
     let seeded = deployment.aws_environment.take();
     environment.attempt_keys = seeded.and_then(|attempt| attempt.attempt_keys);
     let keys = environment.attempt_keys.get_or_insert_default();
@@ -47,7 +46,8 @@ pub(super) async fn stage(
         keys.session_token.clone_from(&plan.settings.session_token);
     }
     keys.resolved = Some(plan.settings);
-    keys.mantle_base = plan.trusted.filter(|_| plan.mantle_base);
+    keys.mantle_base = plan.trusted.take_if(|_| plan.mantle_base);
+    environment.runtime_endpoint = plan.trusted.or(environment.runtime_endpoint);
     deployment.aws_environment = Some(environment);
     Ok(())
 }
