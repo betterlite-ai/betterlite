@@ -12,11 +12,11 @@ use crate::app::inference::router_calls::websocket_executors::WebsocketAttempt;
 use crate::pre_call::route_type::RouteType;
 use axum::Router;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_error::error::class_message;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::class_status;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -65,11 +65,13 @@ async fn state_back_after_raise() {
     let attempt = ResponsesAttempt {
         server: state,
         call,
-        limits: ApiLimits::default(),
         router: Router::new(),
         returned: Arc::default(),
     };
-    let error = attempt.serve(&row, &handle).await.unwrap_err();
+    let error = attempt
+        .serve(&row, &handle, &RequestMap::new())
+        .await
+        .unwrap_err();
     assert_eq!(
         class_message(&error),
         "api_base is required for Azure WebSocket"

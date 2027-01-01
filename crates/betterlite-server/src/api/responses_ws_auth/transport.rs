@@ -2,13 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::attempt::ResponsesAttempt;
+use super::attempt::plan::{Plan, prepare};
 use super::managed;
 use async_trait::async_trait;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use betterlite_azure::responses::url::websocket_url;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_contracts::{
     close::{close_after_handshake_refusal, websocket_close_reason},
     error::WebSocketError,
@@ -19,7 +18,7 @@ use betterlite_core::api::responses_ws_auth::{Failure, Status};
 use betterlite_core::api::responses_ws_native::relay::{
     RelaySetup, ResponsesWsRelay, forward::ForwardRelay as _,
 };
-use betterlite_core::api::responses_ws_native::request::{routed_first_frame, ws_request_defaults};
+use betterlite_core::api::responses_ws_native::request::ws_request_defaults;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::tls::{TlsError, websocket_client_config};
 use betterlite_http::websocket_client::connect;
@@ -36,8 +35,6 @@ use futures_util::{
     SinkExt as _, StreamExt as _,
     stream::{SplitSink, SplitStream},
 };
-use http::{HeaderValue, header};
-use secrecy::ExposeSecret as _;
 use tokio::{sync::Mutex, time::timeout};
 use url::Url;
 
@@ -138,13 +135,12 @@ enum SessionError {
     Tls(#[from] TlsError),
     #[error(transparent)]
     Dial(#[from] WebSocketClientError),
-    #[error(transparent)]
-    Relay(#[from] Failure),
 }
 
 pub(super) async fn dispatch(
     attempt: &ResponsesAttempt,
     deployment: &ChatDeployment,
+    args: &JsonObject,
 ) -> Result<Option<Failure>, ErrorClass> {
     let state = &attempt.server;
     let call = &attempt.call;
@@ -161,15 +157,9 @@ pub(super) async fn dispatch(
             }
         }
     };
-    let url = target_url(deployment, &name, provider)?;
-    let result = match open(state, deployment, url, &attempt.limits).await {
-        Ok(mut backend) => relay(&mut backend, provider, &name, state, call)
-            .await
-            .map_err(SessionError::Relay),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(returned) => return Ok(returned),
+    let plan = prepare(state, deployment, args, provider, name)?;
+    match open(state, deployment, &plan).await {
+        Ok(mut backend) => return Ok(relay(&mut backend, plan, state, call).await),
         Err(SessionError::Dial(WebSocketClientError::Status { status })) => {
             let mut socket = Frontend(call.socket.as_ref(), WebSocketScope::default());
             let _closed = close_after_handshake_refusal(&mut socket, status).await;
@@ -213,25 +203,17 @@ pub(super) fn target_url(
 async fn open(
     state: &ServerState,
     deployment: &ChatDeployment,
-    url: Url,
-    limits: &ApiLimits,
+    plan: &Plan,
 ) -> Result<Backend, SessionError> {
     // The realtime SSL context reads only the global ssl_verify.
     let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
         .map_err(TlsError::from)?;
     let tls = websocket_client_config(&policy.verification)?;
-    let mut headers = Vec::new();
-    if let Some(secret) = deployment.credential() {
-        let mut value = HeaderValue::from_str(secret.expose_secret())
-            .map_err(|_invalid| WebSocketClientError::Protocol)?;
-        value.set_sensitive(true);
-        headers.push((header::AUTHORIZATION, value));
-    }
     let connection = connect(WebSocketRequest {
-        url,
-        headers: &headers,
+        url: plan.url.clone(),
+        headers: &plan.headers,
         tls: Some(Arc::new(tls)),
-        max_message_size: limits.max_json_bytes,
+        max_message_size: state.config.sections.openai_realtime.max_message_size_bytes,
         open_timeout: deployment.timeout,
         keepalive: None,
         proxy: None,
@@ -242,58 +224,43 @@ async fn open(
 
 async fn relay(
     backend: &mut Backend,
-    provider: &'static str,
-    name: &str,
+    plan: Plan,
     state: &ServerState,
     call: &Call,
-) -> Result<Option<Failure>, Failure> {
-    let raw = JsonValue::Object(call.data.clone());
-    let mut fields: JsonObject = serde_json::from_value(raw).map_err(|error| Failure {
-        status: Status::Integer(500),
-        message: error.to_string(),
-    })?;
-    let text = call
-        .data
-        .get("first_message")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    let first = routed_first_frame(text, fields.get("input"));
-    backend.first = Some(first.clone());
-    fields.shift_remove("input");
-    fields.shift_remove("previous_response_id");
-    let defaults = request_defaults(&fields)?;
+) -> Option<Failure> {
+    backend.first = Some(plan.first.clone());
     let client = Frontend(call.socket.as_ref(), WebSocketScope::default());
     let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
         websocket: &client,
         backend,
         logging: None,
         user_api_key_dict: Some(&call.key),
-        request_data: Some(fields),
-        first_message: Some(first),
+        request_data: Some(plan.data),
+        first_message: Some(plan.first),
         guardrail_callbacks: None,
         output_guardrail_callbacks: None,
         quota_callbacks: None,
-        authorized_model: Some(name),
-        custom_llm_provider: Some(provider),
-        request_defaults: defaults.as_ref(),
+        authorized_model: Some(&plan.name),
+        custom_llm_provider: Some(plan.provider),
+        request_defaults: plan.defaults.as_ref(),
         redactor: &state.executor.redactor,
     });
-    Ok(relay.bidirectional_forward().await.map(|error| Failure {
+    relay.bidirectional_forward().await.map(|error| Failure {
         status: Status::Integer(i64::from(error.metadata().status_code)),
         message: class_message(&error),
-    }))
+    })
 }
 
 // Proxy metadata is for the relay, never a provider request default.
 pub(super) fn request_defaults(
     fields: &JsonObject,
-) -> Result<Option<WsRequestDefaults<Json>>, Failure> {
+) -> Result<Option<WsRequestDefaults<Json>>, ErrorClass> {
     let mut params = fields.clone();
     params.shift_remove("metadata");
-    let defaults = ws_request_defaults(&params, false).map_err(|error| Failure {
-        status: Status::Integer(500),
-        message: error.to_string(),
-    })?;
+    params.shift_remove("input");
+    params.shift_remove("previous_response_id");
+    let defaults =
+        ws_request_defaults(&params, false).map_err(|error| plain_error(&error.to_string()))?;
     let empty = defaults.fill_missing.is_empty() && defaults.overrides.is_empty();
     Ok((!empty).then_some(defaults))
 }

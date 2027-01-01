@@ -1,3 +1,4 @@
+use crate::api::responses_routes::attempt::policy::Walks;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -7,11 +8,18 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
+use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::ports::FallbackRuns as _;
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, AsyncAttempt, FallbackRun, RetryFailure, RouterError,
+};
+use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
 use std::sync::{Arc, Mutex};
 
 use super::CallExecutors;
@@ -91,11 +99,23 @@ impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
             .attempts
             .stamp(&handle, &request.args, Some(T::NAME))
             .map_err(|error| error.class)?;
-        if let Err(class) = session
+        let retries = if let Some(Json::Number(number)) = request.args.get("num_retries") {
+            number.as_u64().and_then(|count| u32::try_from(count).ok())
+        } else {
+            None
+        };
+        if let Err(mut class) = session
             .run(request.args, self.picker.as_ref(), &handle)
             .await
         {
             self.attempts.failed(&handle, &class, None, started).await;
+            if let ErrorClass::Unclassified(context) = &mut class {
+                context.num_retries = retries;
+            } else if let ErrorClass::Api(details) = &mut class {
+                details.context.num_retries = retries;
+            } else if let ErrorClass::BadRequest(details) = &mut class {
+                details.num_retries = retries;
+            }
             return Err(GenericError::from(class));
         }
         Ok(GenericOutcome::Json(Json::Object(RequestMap::new())))
@@ -149,4 +169,97 @@ pub(crate) fn take_state(
     let placeholder = logging_state(server, model, name, &RequestMap::new())
         .map_err(|error| plain_error(&error.message))?;
     handle.replace_state(placeholder)
+}
+
+// Websockets return only a JSON acknowledgement. Use the same fallback engine with a
+// bridge that retains the wrapper's retry count even on a statusless exception.
+pub(super) struct SessionWalks(pub(super) Arc<GenericFallbacksAdapter>);
+
+struct SessionCall(Arc<dyn GenericAttempt>);
+
+#[async_trait]
+impl GenericFallbacks for SessionWalks {
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError> {
+        self.0.update(model, request, metadata_key)
+    }
+
+    async fn run(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn GenericAttempt>,
+    ) -> Result<GenericOutcome, GenericError> {
+        if !matches!(
+            text(&run.request, "original_generic_function"),
+            Some(RealtimeAttempt::NAME | ResponsesAttempt::NAME)
+        ) {
+            return Walks(Arc::clone(&self.0)).run(run, attempt).await;
+        }
+        let engine = FallbacksAdapter {
+            source: Arc::clone(&self.0.source),
+            config: Arc::clone(&self.0.config),
+        };
+        let answer = engine
+            .run(run, Arc::new(SessionCall(attempt)))
+            .await
+            .map_err(|error| GenericError::from(error.class))?;
+        let AsyncAnswer::Response(body) = answer else {
+            return Err(GenericError::from(plain_error(
+                "unexpected websocket stream",
+            )));
+        };
+        Ok(GenericOutcome::Json(*body))
+    }
+}
+
+fn retry_failure(failure: AttemptFailure) -> RetryFailure {
+    let class = failure.error.class();
+    let count = class.metadata().retry.num_retries;
+    let mut error = RouterError::from(class);
+    error.num_retries = count.map(i64::from);
+    let mut retry = RetryFailure::from(error);
+    retry.pre_routing = failure.stamps;
+    if let GenericError::Failed(details) = failure.error {
+        retry.error.failed_deployment_id = details.failed_deployment_id;
+        retry.retry_skip_deployment_id = details.retry_skip_deployment_id;
+        retry.error.response_headers = details.response_headers;
+    }
+    retry
+}
+
+#[async_trait]
+impl AsyncAttempt for SessionCall {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        self.call_for_retry(request)
+            .await
+            .map_err(RouterError::from)
+    }
+
+    async fn call_for_retry(&self, mut request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        for key in [
+            "original_function",
+            "fallbacks",
+            "context_window_fallbacks",
+            "content_policy_fallbacks",
+            "model_group_retry_policy",
+            "num_retries",
+        ] {
+            request.shift_remove(key);
+        }
+        let success = self
+            .0
+            .call_for_retry(request)
+            .await
+            .map_err(retry_failure)?;
+        let GenericOutcome::Json(body) = success.outcome else {
+            return Err(RetryFailure::from(RouterError::from(
+                "unexpected websocket answer",
+            )));
+        };
+        Ok(AsyncAnswer::Response(Box::new(body)))
+    }
 }

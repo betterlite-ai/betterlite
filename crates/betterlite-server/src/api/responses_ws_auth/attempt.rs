@@ -1,8 +1,8 @@
+pub(super) mod plan;
 mod tests;
 
 use async_trait::async_trait;
 use axum::Router;
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_ws_auth::Failure;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingState;
@@ -25,7 +25,6 @@ pub(crate) struct ResponsesAttempt {
     pub(super) server: Arc<ServerState>,
     pub(super) call: Call,
     pub(super) router: Router,
-    pub(super) limits: ApiLimits,
     pub(super) returned: Arc<Mutex<Option<Failure>>>,
 }
 
@@ -45,19 +44,24 @@ impl WebsocketAttempt for ResponsesAttempt {
     ) -> Result<(), ErrorClass> {
         load_credentials(&self.server, &mut args);
         let row = picker.pick(&args).map_err(|error| error.class)?;
-        self.serve(&row, handle).await
+        self.serve(&row, handle, &args).await
     }
 }
 
 impl ResponsesAttempt {
-    async fn serve(&self, row: &ChatDeployment, handle: &LoggingHandle) -> Result<(), ErrorClass> {
+    async fn serve(
+        &self,
+        row: &ChatDeployment,
+        handle: &LoggingHandle,
+        args: &RequestMap,
+    ) -> Result<(), ErrorClass> {
         let logging = take_state(&self.server, &row.litellm_model, Self::NAME, handle)?;
         let slot = &self.call.logging.slot;
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(StreamLoggingState {
             correlation: logging.correlation.own.clone(),
             logging,
         });
-        let result = Box::pin(transport::dispatch(self, row)).await;
+        let result = Box::pin(transport::dispatch(self, row, args)).await;
         let returned = slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

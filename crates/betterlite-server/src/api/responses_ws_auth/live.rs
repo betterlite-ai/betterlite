@@ -99,7 +99,6 @@ pub(crate) fn gateway(
         services: Arc::new(Live {
             state: Arc::clone(server),
             managed,
-            limits,
         }),
     })
 }
@@ -107,7 +106,6 @@ pub(crate) fn gateway(
 struct Live {
     managed: Router,
     state: Arc<ServerState>,
-    limits: ApiLimits,
 }
 
 #[async_trait]
@@ -161,7 +159,6 @@ impl Services for Live {
             server: Arc::clone(&self.state),
             call: call.clone(),
             router: self.managed.clone(),
-            limits: self.limits,
             returned: Arc::clone(&returned),
         };
         let walk = websocket(

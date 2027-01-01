@@ -228,7 +228,7 @@ async fn check_events(payload: &'static str) {
 }
 
 #[derive(Clone, Default)]
-struct Records(Arc<Mutex<Vec<String>>>);
+pub(super) struct Records(pub(super) Arc<Mutex<Vec<String>>>);
 impl<S> Layer<S> for Records
 where
     S: Subscriber,

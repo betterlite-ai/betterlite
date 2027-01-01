@@ -6,6 +6,7 @@ use futures_util::FutureExt as _;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+use super::super::attempt::tests::completed;
 use super::{CloseCode, Gateway, KEY, LIMIT, refusal};
 use crate::routes::tests::state_in;
 
@@ -70,5 +71,26 @@ async fn walk_status_cools() {
 async fn walk_refusal_not_retried() {
     let gateway = gateway("openai/realtime-a", 2).await;
     refusal(&gateway, PATH, 429, CloseCode::Again).await;
+    completed(&gateway.state, "openai/realtime-a", 1).await;
     assert!(gateway.provider.accept().now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn walk_deployment_retries() {
+    let gateway = gateway("anthropic/claude-3-haiku-20240307, num_retries: 0", 2).await;
+    let state = Arc::clone(&gateway.state);
+    timeout(LIMIT, gateway.relay(PATH, &[KEY], None, "model=realtime-a"))
+        .await
+        .unwrap();
+    let calls = state.shared.router_calls.get().unwrap();
+    let counters = calls.completion.counters.lock().unwrap();
+    assert_eq!(
+        counters
+            .get("anthropic/claude-3-haiku-20240307")
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(counters.get("primary").unwrap().fail, 1);
+    assert_eq!(counters.get("openai/realtime-a").unwrap().total, 1);
 }

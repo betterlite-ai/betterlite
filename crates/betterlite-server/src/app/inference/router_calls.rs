@@ -27,7 +27,7 @@ pub(crate) mod upload_handoff;
 mod vector;
 pub(crate) mod websocket_executors;
 
-use crate::api::responses_routes::attempt::policy::Walks;
+use self::websocket_executors::SessionWalks;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
@@ -192,7 +192,7 @@ fn assemble(
 }
 
 fn install_fallbacks(ports: &mut CallPorts) {
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+    ports.generic.fallbacks = Arc::new(SessionWalks(Arc::new(GenericFallbacksAdapter {
         source: Arc::clone(&ports.source),
         config: Arc::clone(&ports.fallbacks),
     })));

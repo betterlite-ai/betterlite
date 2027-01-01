@@ -30,7 +30,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::{task::yield_now, time::timeout};
 
 #[tokio::test]
 async fn handoff_unknown_key() {
@@ -194,5 +196,27 @@ async fn vertex_fallback_overrides_startup_row() {
     assert_eq!(
         defaults.vertex_credentials,
         Some(Json::Text("cached".to_owned()))
+    );
+}
+
+// A close frame can be sent while the router is still deciding whether to retry.
+pub(crate) async fn completed(server: &ServerState, model: &str, attempts: u64) {
+    let calls = server.shared.router_calls.get().unwrap();
+    let entries = &calls.websockets;
+    timeout(Duration::from_secs(10), async {
+        while !entries.realtime.files.lock().unwrap().is_empty()
+            || !entries.responses.files.lock().unwrap().is_empty()
+        {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let counts = calls.completion.counters.lock().unwrap();
+    assert_eq!(counts.get(model).unwrap().total, attempts);
+    assert_eq!(counts.values().map(|count| count.success).sum::<u64>(), 1);
+    assert_eq!(
+        counts.values().map(|count| count.total).sum::<u64>(),
+        attempts
     );
 }
