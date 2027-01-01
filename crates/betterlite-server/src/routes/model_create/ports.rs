@@ -120,17 +120,22 @@ impl<'db> Ports<'db> {
 }
 
 fn member_failure(stage: Stage, error: &MemberRouterError) -> CreateFailure {
-    let Some(refusal) = error.rejection() else {
-        return match stage {
-            Stage::Initial => CreateFailure::http(400, format!("Authentication Error, {error}")),
-            Stage::Locked => CreateFailure::http(500, WRITE_FAILED.to_owned()),
-        };
+    let proxy = match error.rejection() {
+        Some(refusal) => match refusal.detail {
+            Detail::Message(message) | Detail::Error(message) => {
+                return CreateFailure::http(i64::from(refusal.status.as_u16()), message);
+            }
+            Detail::Proxy(exception) => Some(exception),
+        },
+        None => None,
     };
-    match refusal.detail {
-        Detail::Message(message) | Detail::Error(message) => {
-            CreateFailure::http(i64::from(refusal.status.as_u16()), message)
+    // Only HTTP exceptions escape LiteLLM's database write handler unchanged.
+    match (stage, proxy) {
+        (Stage::Initial, Some(exception)) => CreateFailure { exception },
+        (Stage::Initial, None) => {
+            CreateFailure::http(400, format!("Authentication Error, {error}"))
         }
-        Detail::Proxy(exception) => CreateFailure { exception },
+        (Stage::Locked, _) => CreateFailure::http(500, WRITE_FAILED.to_owned()),
     }
 }
 

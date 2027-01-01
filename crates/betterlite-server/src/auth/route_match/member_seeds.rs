@@ -36,6 +36,17 @@ VALUES ('ann-budget',ARRAY['small','large'],'seed','seed');
 UPDATE "LiteLLM_TeamMembership" SET budget_id='ann-budget' WHERE user_id='ann';
 "#;
 
+pub(super) const NARROW_BUDGET: &str = r#"UPDATE "LiteLLM_BudgetTable" SET allowed_models=ARRAY['small'] WHERE budget_id='ann-budget'"#;
+pub(super) const REVOKE_PERMISSION: &str = r#"UPDATE "LiteLLM_TeamTable" SET team_member_permissions=ARRAY[]::text[] WHERE team_id='research'"#;
+pub(super) const REMOVE_MEMBER: &str =
+    r#"UPDATE "LiteLLM_TeamTable" SET members_with_roles='[]'::jsonb WHERE team_id='research'"#;
+
+pub(super) const LIMITED_KEY: &str =
+    r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
+pub(super) const BOB: &str =
+    r#"{"user_id":"bob","user_role":"internal_user","team_id":"research"}"#;
+pub(super) const ADMIN_PATCH: &str = r#"{"litellm_params":{"use_in_pass_through":false}}"#;
+
 pub(super) const KEY_GROUP: &str = r#"{
     "user_id":"ann","user_role":"internal_user","team_id":"research",
     "models":["small"],"access_group_ids":["by-key"]

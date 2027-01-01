@@ -6,8 +6,9 @@ use super::member_fixture::{
 };
 use super::member_rows::Rows;
 use super::member_seeds::{
-    ANN, BOTH_TIERS, GROUPS, KEY_GROUP, MEMBER_BUDGET, MEMBER_CREATE, MEMBER_PATCH, ORG_LIMIT,
-    PROJECT, PROJECT_LIMIT,
+    ADMIN_PATCH, ANN, BOB, BOTH_TIERS, GROUPS, KEY_GROUP, LIMITED_KEY, MEMBER_BUDGET,
+    MEMBER_CREATE, MEMBER_PATCH, NARROW_BUDGET, ORG_LIMIT, PROJECT, PROJECT_LIMIT, REMOVE_MEMBER,
+    REVOKE_PERMISSION,
 };
 use crate::routes;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
@@ -726,13 +727,10 @@ async fn member_creates_and_edits_only_their_own_router(#[case] public_routes: &
     let row: RouterRow = serde_json::from_slice(&created).unwrap();
     assert!(row.model_info.member_auto_router);
     let path = format!("/model/{}/update", row.model_id);
-    let bob = r#"{"user_id":"bob","user_role":"internal_user","team_id":"research"}"#;
-    model_write(&app, &path, bob, MEMBER_PATCH, StatusCode::FORBIDDEN).await;
-    let blocked = r#"{"litellm_params":{"use_in_pass_through":false}}"#;
-    model_write(&app, &path, ANN, blocked, StatusCode::FORBIDDEN).await;
-    let limited =
-        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
-    model_write(&app, &path, limited, MEMBER_PATCH, StatusCode::FORBIDDEN).await;
+    let denied = StatusCode::FORBIDDEN;
+    model_write(&app, &path, BOB, MEMBER_PATCH, denied).await;
+    model_write(&app, &path, ANN, ADMIN_PATCH, denied).await;
+    model_write(&app, &path, LIMITED_KEY, MEMBER_PATCH, denied).await;
     let updated = model_write(&app, &path, ANN, MEMBER_PATCH, StatusCode::OK).await;
     let saved: RouterRow = serde_json::from_slice(&updated).unwrap();
     assert_eq!(saved.model_id, row.model_id);
@@ -747,10 +745,8 @@ async fn member_writes_keep_team_key_and_catalog_restrictions() {
     model_write(&app, "/model/new", ANN, &explicit, StatusCode::FORBIDDEN).await;
     let foreign = MEMBER_CREATE.replace("research", "foreign");
     model_write(&app, "/model/new", ANN, &foreign, StatusCode::FORBIDDEN).await;
-    let restricted =
-        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
     let denied = StatusCode::FORBIDDEN;
-    model_write(&app, "/model/new", restricted, MEMBER_CREATE, denied).await;
+    model_write(&app, "/model/new", LIMITED_KEY, MEMBER_CREATE, denied).await;
     let unknown = MEMBER_CREATE.replace("large", "absent");
     model_write(&app, "/model/new", ANN, &unknown, StatusCode::BAD_REQUEST).await;
     let collision = MEMBER_CREATE.replace("advisor", "small");
@@ -844,23 +840,24 @@ async fn member_project_write_uses_one_connection() {
 async fn member_budget_narrowed_after_approval_blocks_the_write() {
     let (database, app) = member_app(3).await;
     database.execute(MEMBER_BUDGET).await;
-    let status = StatusCode::FORBIDDEN;
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
     let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
-    let narrow = r#"UPDATE "LiteLLM_BudgetTable" SET allowed_models=ARRAY['small'] WHERE budget_id='ann-budget'"#;
-    change_before_lock(&database, write, narrow, || {}).await;
+    let locked = change_before_lock(&database, write, NARROW_BUDGET, || {}).await;
+    assert_create_auth_error(&locked, status);
     // The next initial check must also see the narrower budget before it can hit a name conflict.
     let collision = MEMBER_CREATE.replace("advisor", "small");
-    model_write(&app, "/model/new", ANN, &collision, status).await;
+    let denied = model_write(&app, "/model/new", ANN, &collision, StatusCode::FORBIDDEN).await;
+    let ProxyFailure { error } = serde_json::from_slice(&denied).unwrap();
+    assert_eq!(error.kind.as_deref(), Some("team_model_access_denied"));
+    assert_eq!(error.code.as_deref(), Some("403"));
+    assert_eq!(error.param.as_deref(), Some("model"));
     assert_no_models(&database).await;
     database.close().await;
 }
 
 #[rstest]
-#[case::revoked(r#"UPDATE "LiteLLM_TeamTable" SET team_member_permissions=ARRAY[]::text[] WHERE team_id='research'"#,StatusCode::FORBIDDEN)]
-#[case::removed(
-    r#"UPDATE "LiteLLM_TeamTable" SET members_with_roles='[]'::jsonb WHERE team_id='research'"#,
-    StatusCode::FORBIDDEN
-)]
+#[case::revoked(REVOKE_PERMISSION, StatusCode::FORBIDDEN)]
+#[case::removed(REMOVE_MEMBER, StatusCode::FORBIDDEN)]
 #[case::still_allowed("SELECT 1", StatusCode::CONFLICT)]
 #[tokio::test]
 async fn locked_team_check_precedes_revision_conflicts(
@@ -928,18 +925,20 @@ async fn member_create_query_failure_preserves_stage(
     let (database, app) = member_app(3).await;
     let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
     let response = membership_outage(&database, write, locked).await;
-    let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
-    assert_eq!(failure.error.kind.as_deref(), Some("auth_error"));
-    assert_eq!(failure.error.code.as_deref(), Some(status.as_str()));
-    assert_eq!(failure.error.param.as_deref(), Some("None"));
-    if locked {
-        assert_eq!(
-            failure.error.message.as_deref(),
-            Some("Failed to add model to db. Check your server logs for more details.")
-        );
-    }
+    assert_create_auth_error(&response, status);
     assert_no_models(&database).await;
     database.close().await;
+}
+
+fn assert_create_auth_error(response: &[u8], status: StatusCode) {
+    let ProxyFailure { error } = serde_json::from_slice(response).unwrap();
+    assert_eq!(error.kind.as_deref(), Some("auth_error"));
+    assert_eq!(error.code.as_deref(), Some(status.as_str()));
+    assert_eq!(error.param.as_deref(), Some("None"));
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        let expected = "Failed to add model to db. Check your server logs for more details.";
+        assert_eq!(error.message.as_deref(), Some(expected));
+    }
 }
 
 #[rstest]
