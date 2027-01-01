@@ -1,6 +1,14 @@
+use crate::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
+use http::Extensions;
 use indexmap::IndexMap;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use tokio::sync::OnceCell;
 
 use crate::registry::prompt_registry_helpers::{
     default_serve_environment, get_base_prompt_id, prompt_environment_or_default,
@@ -9,6 +17,7 @@ use crate::registry::prompt_registry_helpers::{
 
 #[derive(Debug, Default)]
 pub struct InMemoryPromptRegistry {
+    pub registrations: IndexMap<String, Registration>,
     pub in_memory_prompts: IndexMap<String, PromptSpec>,
     pub prompt_id_to_custom_prompt: IndexMap<String, PromptManagementClient>,
 }
@@ -62,6 +71,71 @@ impl InMemoryPromptRegistry {
             get_base_prompt_id(&spec.prompt_id) == base_prompt_id
                 && spec.prompt_info.prompt_type == "config"
         })
+    }
+}
+
+// The server supplies the concrete manager type. Keep its lazy slot with the registration
+// so removal drops it as soon as the last in-flight snapshot is released.
+#[derive(Clone, Debug, Default)]
+pub struct Registration(Arc<Mutex<Extensions>>);
+
+impl Registration {
+    #[must_use]
+    pub fn manager_slot<Manager: Send + Sync + 'static>(&self) -> Arc<OnceCell<Manager>> {
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(slots.get_or_insert_default::<Arc<OnceCell<Manager>>>())
+    }
+}
+
+const PROMPT_CALLBACK_CLASS: &str = "CustomPromptManagement";
+
+pub struct RegistryPromptCallbacks {
+    pub registry: Arc<RwLock<CallbackRegistry>>,
+}
+
+#[must_use]
+pub fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
+    let mut attributes = IndexMap::new();
+    if let Some(prompt_id) = &callback.prompt_id {
+        attributes.insert("prompt_id".to_owned(), Attribute::Text(prompt_id.clone()));
+    }
+    if let Some(model) = &callback.prompt_template_model {
+        attributes.insert(
+            "prompt_template_model".to_owned(),
+            Attribute::Text(model.clone()),
+        );
+    }
+    CallbackIdentity {
+        class_name: PROMPT_CALLBACK_CLASS.to_owned(),
+        attributes,
+    }
+}
+
+impl PromptCallbackManager for RegistryPromptCallbacks {
+    fn add_litellm_callback(&mut self, callback: &PromptManagementClient) {
+        let identity = callback_identity(callback);
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        tracing::debug!("registered prompt callback");
+        let _outcome = registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
+    }
+
+    fn remove_callback_from_all_lists(&mut self, callback: &PromptManagementClient) {
+        let identity = callback_identity(callback);
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        tracing::debug!("removed prompt callback");
+        for list in [
+            CallbackList::Callbacks,
+            CallbackList::Success,
+            CallbackList::Failure,
+        ] {
+            let _removed = registry.remove_from_list(&identity, list);
+        }
     }
 }
 

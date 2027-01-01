@@ -4,7 +4,7 @@ use betterlite_models::prompt_spec::{PromptLiteLLMParams, PromptSpec};
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
 
-use crate::registry::prompt_registry::InMemoryPromptRegistry;
+use crate::registry::prompt_registry::{InMemoryPromptRegistry, Registration};
 use crate::registry::prompt_registry_helpers::{
     get_base_prompt_id, prompt_environment_or_default, registry_key_for_prompt,
 };
@@ -58,6 +58,8 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
         }
         let (parsed_prompt, callback) = build_prompt_callback(prompt)?;
         callbacks.add_litellm_callback(&callback);
+        self.registrations
+            .insert(registry_key.clone(), Registration::default());
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -79,6 +81,8 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
             callbacks.remove_callback_from_all_lists(&stale);
         }
         callbacks.add_litellm_callback(&new_callback);
+        self.registrations
+            .insert(registry_key.clone(), Registration::default());
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -105,6 +109,7 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
     }
 
     fn remove_prompt(&mut self, registry_key: &str, callbacks: &mut dyn PromptCallbackManager) {
+        self.registrations.shift_remove(registry_key);
         self.in_memory_prompts.shift_remove(registry_key);
         let stale_callback = self.prompt_id_to_custom_prompt.shift_remove(registry_key);
         if let Some(stale) = stale_callback {

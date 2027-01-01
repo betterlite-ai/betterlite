@@ -194,6 +194,7 @@ pub(super) fn registry(specs: Vec<PromptSpec>) -> Arc<RwLock<InMemoryPromptRegis
     Arc::new(RwLock::new(InMemoryPromptRegistry {
         in_memory_prompts,
         prompt_id_to_custom_prompt: IndexMap::new(),
+        registrations: IndexMap::new(),
     }))
 }
 
