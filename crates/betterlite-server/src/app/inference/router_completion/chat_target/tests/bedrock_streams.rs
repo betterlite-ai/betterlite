@@ -198,7 +198,7 @@ fn handoff_count(logs: &str) -> usize {
 }
 
 // Bedrock preparation can strip a leaked credential before the upstream body shows it, so the test reads each request at handoff.
-fn recording_router(
+pub(super) fn recording_router(
     state: &Arc<ServerState>,
     handed: &Arc<Mutex<Vec<ChatRequest>>>,
 ) -> RouterCompletion {
