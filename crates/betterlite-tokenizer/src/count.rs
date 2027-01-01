@@ -27,8 +27,7 @@ use request::{SelectedTokenizer, TokenRequest};
 use settings::Settings;
 use text::{Counted, Texter};
 
-// The accounting helpers read the provider through catalog metadata. A removed chat model
-// still belongs to the OpenAI set, so give those helpers just its retained membership.
+// OpenAI chat membership outlives the catalog entry that the accounting helpers read.
 fn chat_accounting(
     model: &str,
     catalog: &ModelCatalog,
