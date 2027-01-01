@@ -34,6 +34,7 @@ use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
+use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use rstest::rstest;
@@ -338,7 +339,7 @@ litellm_settings:
     let shared = &state.shared;
     let runtime = shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     assert!(Arc::ptr_eq(
         inputs.database.as_ref().unwrap(),
         shared.db.as_ref().unwrap()
@@ -366,7 +367,7 @@ async fn reports_shadow_charges_use_the_shared_counter_pair() {
     let shared = &state.shared;
     let runtime = shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     let key = "spend:shadow_eval:reports";
     (inputs.shadow_spend.write_spend)(key.to_owned(), Decimal::ONE)
         .await
@@ -407,19 +408,24 @@ async fn reports_start_registers_only_with_a_database(
     ]);
     let state = with_runtime(&empty_config(), environment, connected);
     start(&state).await;
-    let (callbacks, successes) = {
+    let (callbacks, successes, shadows) = {
         let registry = state.shared.callbacks.read().unwrap();
-        let count = |list| {
+        let count = |list, name: &str| {
             registry
                 .list_identities(list)
                 .iter()
-                .filter(|identity| identity.class_name == CALLBACK_NAME)
+                .filter(|identity| identity.class_name == name)
                 .count()
         };
-        (count(CallbackList::Callbacks), count(CallbackList::Success))
+        (
+            count(CallbackList::Callbacks, CALLBACK_NAME),
+            count(CallbackList::Success, CALLBACK_NAME),
+            count(CallbackList::Success, SHADOW_EVAL_CALLBACK_NAME),
+        )
     };
     assert_eq!(callbacks, registrations);
     assert_eq!(successes, registrations);
+    assert_eq!(shadows, registrations);
     let producer = state.shared.spend_producer.get();
     assert_eq!(producer.is_some(), connected && collector == "true");
     if let Some(handle) = producer {
@@ -468,7 +474,7 @@ async fn reports_writer_charges_the_installed_runtime() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let runtime = state.shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     assert!(!inputs.picker.policy.snapshot().await.0.store_bodies);
     assert_eq!(inputs.picker.spend_updates, SpendUpdates::Allowed);
     let defaults = EndUserCostTrackingSettings::default();
@@ -496,7 +502,7 @@ async fn reports_writer_reloads_prompt_limits_and_generates_fresh_sessions() {
     let shared = &state.shared;
     let runtime = shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     let writer = inputs.parts.unwrap().write;
     let kwargs = serde_json::from_str(
         r#"{"model":"gpt-4o","standard_logging_object":{"response":"answer"}}"#,
@@ -533,7 +539,7 @@ async fn reports_increments_reach_the_auth_counter_cache() {
     let shared = &state.shared;
     let runtime = shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     let ports = inputs.parts.unwrap();
     let key = "spend:user:u1";
     shared
@@ -645,7 +651,8 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     "#,
     )
     .await;
-    let state = state_over(&empty_config(), Some(db.stores.clone()));
+    let config = empty_config();
+    let state = state_over(&config, db.serving(&config));
     let settings = SpendRuntimeSettings::from_policy(
         &state.config.sections.spend_storage,
         &state.shared.environment,
@@ -653,7 +660,7 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     .unwrap();
     let runtime = SpendRuntime::new(settings, parts_with(pricing())).unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, &runtime, &mut registry);
+    let inputs = startup_inputs(&state, &runtime, &mut registry, None);
     let identity = inputs.parts.unwrap().identity.unwrap();
     let facts = identity.key_facts("hashed-id").await.unwrap();
     assert_eq!(facts.user_id.as_deref(), Some("u1"));
@@ -726,7 +733,7 @@ async fn reports_start_exposes_served_model_metadata() {
     assert!(shared.router.install(router_from_config(&config, false)));
     let runtime = shared.spend_runtime.get().unwrap();
     let mut registry = CallbackRegistry::new(8);
-    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let inputs = startup_inputs(&state, runtime, &mut registry, None);
     let deployments = inputs.parts.unwrap().deployments;
     let served = deployments().unwrap();
     assert!(served.model_info("absent").is_none());

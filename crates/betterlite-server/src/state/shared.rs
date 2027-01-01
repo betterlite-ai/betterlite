@@ -45,6 +45,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::{reload::CatalogService, source::CatalogStore};
 use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
@@ -76,6 +77,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
@@ -165,6 +167,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
+    pub anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
@@ -248,9 +251,12 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
-// ChatCalls stays crate-private, so its cell sits behind this pub field
+// ChatCalls and the cache step every rerank router shares, a per-request user_config one too, stay crate-private, so their cells sit behind this pub field
 #[derive(Default)]
-pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+pub struct ChatCallsSlot(
+    pub(crate) OnceLock<Arc<ChatCalls>>,
+    pub(crate) CacheStepSlot,
+);
 
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 

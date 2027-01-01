@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area, router completion, chat calls, router calls, strategy registration and SSO slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion, chat calls, router calls and SSO slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -39,6 +39,7 @@ use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
+use crate::routing::strategy_registration::catalog::CatalogError;
 use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
@@ -58,6 +59,8 @@ pub(crate) const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 #[derive(Debug, Error)]
 pub enum SharedStateError {
+    #[error("strategy registration failed: {0}")]
+    StrategyConfig(#[source] Box<CatalogError>),
     #[error("the AWS credential chain cannot be built")]
     AwsCredentials(#[source] Box<ChainError>),
     #[error("the budget services cannot be built")]
@@ -83,7 +86,6 @@ struct SharedValues {
     block_unpriced: bool,
 }
 
-// what Shared builds once over the lifespan's values
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
@@ -158,7 +160,6 @@ fn audit_and_settings(
 
 #[expect(clippy::too_many_lines, reason = "one line per Shared field")]
 fn assemble(values: SharedValues, derived: Derived) -> Shared {
-    // the lifespan port's slot when the runner installed one, else an empty one nothing fills
     let logging = &values.startup.proxy_logging;
     let semantic_filter = logging
         .core
@@ -169,6 +170,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
     add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
         model_cost: values.model_cost,
+        anthropic_catalogs: Arc::default(),
         http: values.client.clone(),
         client: values.client,
         aws_credentials: derived.aws_credentials,
@@ -234,13 +236,13 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         router_completion: OnceLock::new(),
         chat_calls: ChatCallsSlot::default(),
         router_calls: OnceLock::new(),
-        strategies: Arc::new(OnceLock::new()),
+        strategies: values.startup.strategies,
         spend_logs_row_count: values.startup.spend_logs_row_count,
         sso: OnceLock::new(),
     }
 }
 
-pub(crate) async fn shared_from_startup(
+pub async fn shared_from_startup(
     config: &Config,
     executor: &ChatExecutor,
     startup: StartupOutputs,

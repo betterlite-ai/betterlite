@@ -26,6 +26,14 @@ description: >-
   entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server-inference/src/stream_cleanup/ports.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/tests/replies.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/**"
+    - "crates/betterlite-server/src/app/inference/chat_stream/tests.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/end_of_stream/tests.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/render.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream*"
     - crates/betterlite-provider/src/openai_dispatch.rs
     - crates/betterlite-provider/src/openai_dispatch/tests.rs
     - crates/betterlite-provider/src/stream_frames.rs
@@ -41,6 +49,8 @@ scope:
     - crates/betterlite-server/src/routes/chat/streaming/tests.rs
     - tools/oracle/cases/ui/playground/chat-stream-reported-cost.yaml
     - docs/deviations/B10656.yaml
+    - crates/betterlite-server/src/cost_service/deployment/registration.rs
+    - crates/betterlite-server/src/cost_service/deployment/registration/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2021-L2039
@@ -104,10 +114,11 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - B9694 owns the playground requests. B10651 owns deployment pricing. B2227 owns cost stamping.
+  - "Role and finish-reason bookkeeping around the first and last chunk (a bare stop as the first frame, the role on the first visible delta and on choices other than 0, several choices finishing in one frame), as streaming_handler.py:624-628, 868-880, 970-1028 and 2013-2015 do it: B10672."
 pitfalls:
   - A provider can send usage after finish_reason. Flushing at the stop misses it.
   - A case with cost only on the last frame passes even when the relay forgets every earlier price.
 review_level: standard
 budget:
-  max_changed_lines: 680
+  max_changed_lines: 1250
   max_new_expects: 0

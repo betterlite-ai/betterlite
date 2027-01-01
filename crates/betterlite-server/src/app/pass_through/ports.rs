@@ -19,6 +19,7 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use tokio_util::task::TaskTracker;
 
+use self::live::{LivePorts, live_ports};
 use self::logging::HooksAdapter;
 use self::router::{AllowlistAdapter, PassthroughLookup};
 use self::tokens::CountTokensAdapter;
@@ -68,6 +69,7 @@ pub struct PassThroughPorts {
     pub relay: Arc<RelayAdapter>,
     pub count_tokens: Arc<BedrockCountTokens>,
     pub settings: Arc<ProxySettingsStore>,
+    pub live: LivePorts,
 }
 
 impl PassThroughPorts {
@@ -90,6 +92,7 @@ impl PassThroughPorts {
                 state: Arc::clone(state),
                 random: || StdRng::try_from_rng(&mut SysRng),
             }),
+            live: live_ports(state, inputs.tasks.clone()),
             allowlists: Arc::new(AllowlistAdapter {
                 state: Arc::clone(state),
                 tasks: inputs.tasks,

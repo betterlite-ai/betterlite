@@ -15,6 +15,7 @@ use serde_json::Number;
 
 use crate::loader::{ConfigError, ConfigLoader, parse_view};
 use crate::sections::Section as _;
+use crate::sections::deployment_request_params::text_params::TextDefaults;
 use crate::sections::deployment_request_params::{DeploymentRequestParams, Settings};
 use crate::sections::settings::JsonValue;
 
@@ -41,6 +42,10 @@ fn effort(value: &str) -> DeploymentRequestParams {
         frequency_penalty: None,
         logit_bias: None,
         user: None,
+        size: None,
+        quality: None,
+        style: None,
+        image_config: None,
         response_format: None,
         seed: None,
         guardrails: None,
@@ -66,6 +71,7 @@ fn effort(value: &str) -> DeploymentRequestParams {
         reasoning: None,
         output_config: None,
         extra_body: None,
+        text: TextDefaults::default(),
     }
 }
 
@@ -160,6 +166,10 @@ fn full_params() -> DeploymentRequestParams {
         frequency_penalty: Some(number("0.25")),
         logit_bias: Some(object(&[("50256", Json::Number(number("-100")))])),
         user: Some("alice".to_owned()),
+        size: None,
+        quality: None,
+        style: None,
+        image_config: None,
         response_format: Some(object(&[("type", text("json_object"))])),
         seed: Some(7),
         guardrails: None,
@@ -200,7 +210,29 @@ fn full_params() -> DeploymentRequestParams {
             ("budget_tokens", Json::Number(number("1024"))),
         ])),
         extra_body: Some(object(&[("vendor_flag", Json::Bool(true))])),
+        text: TextDefaults::default(),
     }
+}
+
+#[test]
+fn image_defaults_from_env() {
+    let source = "
+model_list:
+  - model_name: plain
+  - model_name: image
+    litellm_params: {size: os.environ/IMAGE_SIZE, quality: os.environ/QUALITY, style: vivid, imageConfig: {aspectRatio: '1:1'}}
+";
+    let vars = [("IMAGE_SIZE", "1024x1536"), ("QUALITY", "medium")];
+    let rows = settings(source, &vars).unwrap().deployments;
+    assert_eq!(rows[0].size, None);
+    assert_eq!(rows[0].quality, None);
+    assert_eq!(rows[1].size.as_deref(), Some("1024x1536"));
+    assert_eq!(rows[1].quality.as_deref(), Some("medium"));
+    assert_eq!(rows[1].style.as_deref(), Some("vivid"));
+    assert_eq!(
+        rows[1].image_config,
+        Some(object(&[("aspectRatio", text("1:1"))]))
+    );
 }
 
 #[test]
@@ -418,6 +450,10 @@ model_list:
             frequency_penalty: None,
             logit_bias: None,
             user: Some("alice".to_owned()),
+            size: None,
+            quality: None,
+            style: None,
+            image_config: None,
             response_format: None,
             seed: Some(-1),
             guardrails: None,
@@ -443,6 +479,7 @@ model_list:
             reasoning: None,
             output_config: None,
             extra_body: None,
+            text: TextDefaults::default(),
         }]
     );
 }
@@ -484,6 +521,10 @@ model_list:
       frequency_penalty: null
       logit_bias: null
       user: null
+      size: null
+      quality: null
+      style: null
+      imageConfig: null
       response_format: null
       seed: null
       guardrails: null
@@ -517,11 +558,7 @@ model_list:
     let loaded = settings(source, &[]).unwrap();
     assert_eq!(
         loaded.deployments,
-        [
-            DeploymentRequestParams::default(),
-            DeploymentRequestParams::default(),
-            DeploymentRequestParams::default()
-        ]
+        vec![DeploymentRequestParams::default(); 3]
     );
 }
 
@@ -551,47 +588,26 @@ fn a_config_without_deployments_has_an_empty_list(#[case] source: &str) {
 
 #[test]
 fn an_empty_string_is_kept_as_configured() {
-    let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      reasoning_effort: \"\"\n      user: \"\"\n";
+    let source = "
+model_list:
+  - model_name: probe
+    litellm_params:
+      model: openai/probe
+      reasoning_effort: ''
+      user: ''
+      size: ''
+      quality: ''
+      style: ''
+";
     let loaded = settings(source, &[]).unwrap();
     assert_eq!(
         loaded.deployments,
         [DeploymentRequestParams {
-            reasoning_effort: Some(String::new()),
-            temperature: None,
-            top_p: None,
-            choice_count: None,
-            stop: None,
-            max_tokens: None,
-            max_completion_tokens: None,
-            presence_penalty: None,
-            frequency_penalty: None,
-            logit_bias: None,
             user: Some(String::new()),
-            response_format: None,
-            seed: None,
-            guardrails: None,
-            tools: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            logprobs: None,
-            top_logprobs: None,
-            modalities: None,
-            prediction: None,
-            audio: None,
-            functions: None,
-            function_call: None,
-            thinking: None,
-            web_search_options: None,
-            service_tier: None,
-            prompt_cache_key: None,
-            prompt_cache_retention: None,
-            safety_identifier: None,
-            verbosity: None,
-            store: None,
-            metadata: None,
-            reasoning: None,
-            output_config: None,
-            extra_body: None,
+            size: Some(String::new()),
+            quality: Some(String::new()),
+            style: Some(String::new()),
+            ..effort("")
         }]
     );
 }
@@ -653,6 +669,10 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::presence_penalty("presence_penalty", "[0.5]")]
 #[case::frequency_penalty("frequency_penalty", "[0.25]")]
 #[case::user("user", "1")]
+#[case::size("size", "512")]
+#[case::quality("quality", "[high]")]
+#[case::style("style", "[vivid]")]
+#[case::image_config("imageConfig", "5")]
 #[case::seed("seed", "true")]
 #[case::parallel_tool_calls("parallel_tool_calls", "1")]
 #[case::logprobs("logprobs", "1")]
@@ -685,6 +705,10 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::nova_decimal("embeddingDimension", "256.0")]
 #[case::nova_unsupported("embeddingDimension", "512")]
 #[case::nova_alias("embedding_dimension", "255")]
+#[case::best_of_fraction("best_of", "1.5")]
+#[case::best_of_flag("best_of", "true")]
+#[case::echo_number("echo", "1")]
+#[case::allowlist_text("allowed_openai_params", "temperature")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"
@@ -808,6 +832,40 @@ model_list:
     }
 }
 
+// the text options load onto their own row from YAML or the environment, and a misspelled neighbour stays unknown
+#[rstest]
+#[case::literal("2", "true", &[])]
+#[case::environment("os.environ/BEST_OF", "os.environ/ECHO", &[("BEST_OF", "2"), ("ECHO", "yes")])]
+fn text_deployment_params(
+    #[case] best_of: &str,
+    #[case] echo: &str,
+    #[case] variables: &[(&str, &str)],
+) {
+    let source = format!(
+        "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/plain\n  - model_name: text\n    litellm_params:\n      model: text-completion-openai/gpt-3.5-turbo-instruct\n      best_of: {best_of}\n      echo: {echo}\n      allowed_openai_params: [temperature]\n"
+    );
+    let loaded = settings(&source, variables).unwrap();
+    let configured = TextDefaults {
+        api_version: None,
+        best_of: Some(2),
+        echo: Some(true),
+        allowed_openai_params: Some(vec!["temperature".to_owned()]),
+    };
+    let rows: Vec<_> = loaded
+        .deployments
+        .iter()
+        .map(|row| row.text.clone())
+        .collect();
+    assert_eq!(rows, [TextDefaults::default(), configured]);
+    let misspelled = source.replace("      best_of:", "      best_off: 3\n      best_of:");
+    match settings(&misspelled, variables) {
+        Err(ConfigError::Unsupported { paths }) => {
+            assert_eq!(paths, &["model_list.1.litellm_params.best_off".to_owned()]);
+        }
+        other => panic!("a misspelled text param should stay unsupported, got {other:?}"),
+    }
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(
@@ -824,14 +882,7 @@ fn replays_the_config_yaml_corpus(
             assert_eq!(loaded, [effort("low"), effort("none"), effort("high")]);
         }
         Some("deployment-request-params-null.yaml") => {
-            assert_eq!(
-                loaded,
-                [
-                    DeploymentRequestParams::default(),
-                    DeploymentRequestParams::default(),
-                    DeploymentRequestParams::default()
-                ]
-            );
+            assert_eq!(loaded, vec![DeploymentRequestParams::default(); 3]);
         }
         Some("deployment-request-params-all-openai.yaml") => {
             assert_eq!(loaded, [full_params()]);
@@ -855,6 +906,10 @@ fn replays_the_config_yaml_corpus(
                         frequency_penalty: None,
                         logit_bias: None,
                         user: None,
+                        size: None,
+                        quality: None,
+                        style: None,
+                        image_config: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,
@@ -880,6 +935,7 @@ fn replays_the_config_yaml_corpus(
                         reasoning: None,
                         output_config: None,
                         extra_body: None,
+                        text: TextDefaults::default(),
                     },
                     DeploymentRequestParams {
                         reasoning_effort: None,
@@ -893,6 +949,10 @@ fn replays_the_config_yaml_corpus(
                         frequency_penalty: None,
                         logit_bias: None,
                         user: None,
+                        size: None,
+                        quality: None,
+                        style: None,
+                        image_config: None,
                         response_format: None,
                         seed: None,
                         guardrails: None,
@@ -918,6 +978,7 @@ fn replays_the_config_yaml_corpus(
                         reasoning: None,
                         output_config: None,
                         extra_body: None,
+                        text: TextDefaults::default(),
                     },
                 ]
             );
@@ -925,4 +986,12 @@ fn replays_the_config_yaml_corpus(
         Some(other) => panic!("unexpected deployment-request-params seed {other}"),
         None => panic!("every corpus seed has a file name"),
     }
+}
+
+#[test]
+fn azure_version_resolves_on_the_selected_row() {
+    let source = "model_list:\n  - model_name: azure-chat\n    litellm_params:\n      model: azure/chat-up\n      api_version: os.environ/AZURE_VERSION\n";
+    let loaded = settings(source, &[("AZURE_VERSION", "2024-06-01")]).unwrap();
+    let row = loaded.deployments.first().unwrap();
+    assert_eq!(row.text.api_version.as_deref(), Some("2024-06-01"));
 }

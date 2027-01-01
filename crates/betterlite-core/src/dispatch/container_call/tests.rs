@@ -8,6 +8,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_models::decisions::Json;
+use rstest::rstest;
 use uuid::Uuid;
 
 use super::error::ContainerEntryError;
@@ -16,6 +18,7 @@ use crate::api::container_router_calls::types::{
     ContainerCallArgs, ContainerCallError, ContainerCalls, ContainerReply, ContainerRouteType,
     ContainerSdkError,
 };
+use crate::api::user_router_ports::{UserConfigRefusal, UserRouterPorts};
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::{Dispatch, NoRules};
@@ -87,7 +90,160 @@ fn request(
         user_model: user_model.map(str::to_owned),
         router: router_port,
         direct: direct_port,
+        users: user_ports(&recorder("user", false), None),
     }
+}
+
+// records each config it builds from and hands back the given router, or refuses
+struct Users {
+    configs: Mutex<Vec<Json>>,
+    router: Arc<Recorder>,
+    refusal: Option<UserConfigRefusal>,
+}
+
+#[async_trait]
+impl UserRouterPorts<dyn ContainerCalls> for Users {
+    async fn for_config(
+        &self,
+        user_config: Json,
+    ) -> Result<Arc<dyn ContainerCalls>, UserConfigRefusal> {
+        self.configs.lock().unwrap().push(user_config);
+        if let Some(refused) = &self.refusal {
+            return Err(refused.clone());
+        }
+        let port: Arc<dyn ContainerCalls> = Arc::<Recorder>::clone(&self.router);
+        Ok(port)
+    }
+}
+
+fn user_ports(router: &Arc<Recorder>, refusal: Option<UserConfigRefusal>) -> Arc<Users> {
+    Arc::new(Users {
+        configs: Mutex::new(Vec::new()),
+        router: Arc::clone(router),
+        refusal,
+    })
+}
+
+const USER_FIELDS: &str = r#"{"name": "box", "model": "proxy-model", "user_config": {"model_list": [{"model_name": "proxy-model"}]}}"#;
+
+// route_request runs the user_config branch with or without a proxy router, even when --model is set
+#[rstest]
+#[case::create(ContainerRouteType::Create)]
+#[case::upload(ContainerRouteType::UploadFile)]
+#[tokio::test]
+async fn user_config_runs_on_the_user_router(
+    #[case] route: ContainerRouteType,
+    #[values(true, false)] with_router: bool,
+) {
+    let router = recorder("router", false);
+    let direct = recorder("direct", false);
+    let user = recorder("user", false);
+    let users = user_ports(&user, None);
+    let mut call = request(
+        USER_FIELDS,
+        Some("gpt-4o"),
+        with_router.then_some(&router),
+        &direct,
+    );
+    call.route = route;
+    call.users = Arc::<Users>::clone(&users);
+    let reply = run(call).await.unwrap();
+    assert_eq!(
+        reply,
+        ContainerReply::Json(JsonValue::String(String::from("user")))
+    );
+    let config = serde_json::from_str::<Json>(r#"{"model_list": [{"model_name": "proxy-model"}]}"#);
+    assert_eq!(*users.configs.lock().unwrap(), [config.unwrap()]);
+    let rest = args(r#"{"name": "box", "model": "proxy-model"}"#);
+    assert_eq!(*user.calls.lock().unwrap(), vec![(route, rest)]);
+    assert!(router.calls.lock().unwrap().is_empty());
+    assert!(direct.calls.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::invalid(
+    UserConfigRefusal::Invalid { message: String::from("no redis"), param: Some(String::from("redis_host")) },
+    400,
+    Some("redis_host")
+)]
+#[case::build(UserConfigRefusal::Build(String::from("no router")), 500, None)]
+#[tokio::test]
+async fn user_config_refusal_answers_its_status(
+    #[case] refusal: UserConfigRefusal,
+    #[case] expected: u16,
+    #[case] expected_param: Option<&str>,
+) {
+    let router = recorder("router", false);
+    let direct = recorder("direct", false);
+    let user = recorder("user", false);
+    let mut call = request(USER_FIELDS, None, Some(&router), &direct);
+    call.route = ContainerRouteType::Create;
+    call.users = user_ports(&user, Some(refusal.clone()));
+    let error = run(call).await.unwrap_err();
+    assert!(error.class().is_none());
+    let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        code,
+        message,
+    } = error.rejected()
+    else {
+        panic!("rejected always answers Rejected");
+    };
+    assert_eq!((status, code), (expected, expected.to_string()));
+    assert_eq!(param.as_deref(), expected_param);
+    assert_eq!(message, refusal.to_string());
+    assert!(!error_type.is_empty());
+    assert!(user.calls.lock().unwrap().is_empty());
+    assert!(router.calls.lock().unwrap().is_empty());
+}
+
+// a multipart upload's form field is always text, and B10467's builder refuses a config that is not an object
+#[tokio::test]
+async fn user_config_upload_text_answers_the_builders_400() {
+    let router = recorder("router", false);
+    let direct = recorder("direct", false);
+    let user = recorder("user", false);
+    let users = user_ports(
+        &user,
+        Some(UserConfigRefusal::Invalid {
+            message: String::from("user_config must be an object"),
+            param: Some(String::from("user_config")),
+        }),
+    );
+    let form = r#"{"user_config": "{\"model_list\": []}"}"#;
+    let mut call = request(form, None, Some(&router), &direct);
+    call.route = ContainerRouteType::UploadFile;
+    call.users = Arc::<Users>::clone(&users);
+    let answer = run(call).await.unwrap_err().rejected();
+    let DispatchError::Rejected { status, param, .. } = answer else {
+        panic!("rejected always answers Rejected");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(param.as_deref(), Some("user_config"));
+    let text = Json::Text(String::from(r#"{"model_list": []}"#));
+    assert_eq!(*users.configs.lock().unwrap(), [text]);
+    assert!(router.calls.lock().unwrap().is_empty());
+    assert!(direct.calls.lock().unwrap().is_empty());
+    assert!(user.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn user_config_comes_after_the_credential_shortcut() {
+    let router = recorder("router", false);
+    let direct = recorder("direct", false);
+    let user = recorder("user", false);
+    let fields = r#"{"api_key": "sk-x", "user_config": {"model_list": []}}"#;
+    let mut call = request(fields, None, Some(&router), &direct);
+    let users = user_ports(&user, None);
+    call.users = Arc::<Users>::clone(&users);
+    run(call).await.unwrap();
+    assert_eq!(
+        *router.calls.lock().unwrap(),
+        vec![(ContainerRouteType::Retrieve, args(fields))]
+    );
+    assert!(users.configs.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

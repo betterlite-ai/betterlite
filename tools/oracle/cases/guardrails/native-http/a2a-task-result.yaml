@@ -1,0 +1,115 @@
+# A default_on post_call generic guardrail on message/send scans every text location of a task result in one call:
+# status.message parts first, then each artifact's parts, in order. betterlite writes the replacement texts back into
+# those parts and keeps the JSON-RPC envelope, ids and nontext parts. LiteLLM writes them into a model_dump() copy of
+# the response and returns the agent's original texts, so each rewritten location is an expected difference
+# (docs/deviations/B8992.yaml).
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L121-L226
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L362-L444
+name: guardrails-native-http-a2a-task-result
+config: |-
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        protocolVersion: "0.3"
+        name: oracle-agent
+        description: Answers support questions
+        url: "{{upstream}}/agent"
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: true}
+        skills: []
+  guardrails:
+    - guardrail_name: agent-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent/message/send
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-a2a-result
+    x-litellm-trace-id: oracle-trace-a2a-result
+  body:
+    jsonrpc: "2.0"
+    id: req-1
+    method: message/send
+    params:
+      message:
+        kind: message
+        role: user
+        messageId: msg-1
+        parts: [{kind: data, data: {ticket: "7"}}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      protocolVersion: "0.3"
+      name: oracle-agent
+      description: Answers support questions
+      url: "{{upstream}}/agent"
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: true}
+      skills: []
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: upstream-1
+      result:
+        kind: task
+        id: task-1
+        contextId: ctx-1
+        status:
+          state: completed
+          message:
+            kind: message
+            role: agent
+            messageId: status-1
+            parts: [{kind: text, text: "Ana Diaz was approved."}]
+        artifacts:
+          - artifactId: art-1
+            name: summary
+            parts:
+              - {kind: text, text: "Call Ana at 555-0100."}
+              - {kind: data, data: {score: "9"}}
+          - artifactId: art-2
+            parts: [{kind: text, text: "Her email is ana@example.com."}]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: GUARDRAIL_INTERVENED
+      texts: ["[NAME] was approved.", "Call [NAME] at [PHONE].", "Her email is [EMAIL]."]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore:
+    - {pointer: /upstream/1/body/id, why: the A2A client draws each JSON-RPC request id from a fresh uuid4}
+    - {pointer: /upstream/2/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  expected_difference:
+    - pointer: /result/status/message/parts/0/text
+      reference: "Ana Diaz was approved."
+      rust: "[NAME] was approved."
+      why: LiteLLM drops the post_call rewrite of an A2A task result and betterlite writes it back (docs/deviations/B8992.yaml)
+      link: &dropped "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/guardrail_translation/handler.py#L148-L150"
+    - pointer: /result/artifacts/0/parts/0/text
+      reference: "Call Ana at 555-0100."
+      rust: "Call [NAME] at [PHONE]."
+      why: LiteLLM drops the post_call rewrite of an A2A task result and betterlite writes it back (docs/deviations/B8992.yaml)
+      link: *dropped
+    - pointer: /result/artifacts/1/parts/0/text
+      reference: "Her email is ana@example.com."
+      rust: "Her email is [EMAIL]."
+      why: LiteLLM drops the post_call rewrite of an A2A task result and betterlite writes it back (docs/deviations/B8992.yaml)
+      link: *dropped

@@ -1,0 +1,6 @@
+task: B140
+deviations:
+  - what: An explicit no-mcp-servers restriction still blocks discovery when the caller selects a granted toolset.
+    why: Replacing the explicit denial with the toolset's servers would let the caller bypass the key's MCP access restriction.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L204-L229
+kept_bugs: []

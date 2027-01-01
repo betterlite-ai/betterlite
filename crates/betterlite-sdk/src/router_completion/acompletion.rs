@@ -19,6 +19,7 @@ use super::types::{
 use super::{CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::state::LoggingHandle;
 
 // Every retry, fallback hop and stream fallback of one call runs through the same compaction handle.
 pub(crate) struct RouterAsyncAttempt {
@@ -29,6 +30,10 @@ pub(crate) struct RouterAsyncAttempt {
 
 #[async_trait]
 impl AsyncAttempt for RouterAsyncAttempt {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         self.router
             .acompletion_attempt(request, &self.compaction, &self.scope)
@@ -121,8 +126,7 @@ pub(crate) async fn complete_attempt(
         return Err(error);
     }
     let target = parts.async_target.as_ref();
-    let logging = context.scope.logging.as_ref();
-    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
+    let answered = match timed_call(parts, target, ASYNC_CALL, arguments, &context.scope).await {
         Ok(answered) => answered,
         Err(error) => {
             release_slot(slot);

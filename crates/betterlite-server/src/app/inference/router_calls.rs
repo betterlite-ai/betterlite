@@ -1,4 +1,6 @@
 mod assistants;
+mod attempt_executor;
+pub(crate) mod audio_executors;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
@@ -10,6 +12,9 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
+pub(crate) mod realtime_executors;
+mod responses_executors;
+pub(crate) mod responses_read_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
@@ -17,14 +22,17 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
+use crate::api::responses_routes::attempt::policy::Walks;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
+use chrono::Utc;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -33,38 +41,38 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::container_executors;
-use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
+use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
-use self::batch_calls::batch_calls;
-use self::containers::container_sdk;
-use self::decisions::executors::decisions_executors;
-use self::decisions::{ServerDecisions, server_decisions};
-use self::error::RouterCallsError;
-use self::executors::passthrough;
+use self::attempt_executor::attempt_executors;
+use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
+use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::ports::{CallPorts, call_ports};
+use self::realtime_executors::realtime_executors;
+use self::responses_executors::responses_executors;
+use self::responses_read_executors::responses_read_executors;
+use self::{batch_calls::batch_calls, containers::container_sdk};
+use self::{error::RouterCallsError, executors::passthrough};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
-use crate::app::inference::google_sdk_call::GoogleSdkCall;
-use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
-use crate::shared_ports::cache::embedding::CacheEmbedding;
-use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
+use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -73,21 +81,23 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
-    pub batch: Arc<RouterBatchCalls>,
-    pub completion: Arc<RouterCompletion>,
-    pub containers: Arc<dyn ContainerSdk>,
+    pub(crate) audio: Arc<AudioExecutor>,
+    pub(crate) batch: Arc<RouterBatchCalls>,
+    pub(crate) completion: Arc<RouterCompletion>,
+    pub(crate) containers: Arc<dyn ContainerSdk>,
     // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
-    pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
+    pub(crate) agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
-    pub decisions: Arc<ServerDecisions>,
+    pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
-    pub genai: Arc<GoogleSdkCall>,
-    pub generic: Arc<RouterGeneric>,
-    pub call_types: Arc<RouterCallTypes>,
-    pub single: Arc<RouterSingleCalls>,
+    pub(crate) genai: Arc<GoogleSdkCall>,
+    pub(crate) generic: Arc<RouterGeneric>,
+    pub(crate) call_types: Arc<RouterCallTypes>,
+    pub(crate) realtime_failure: Arc<FailureExit>,
+    pub(crate) single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
-    pub semantic: Arc<dyn RoutedEmbeddings>,
-    pub embedding: Arc<dyn GenericCallExecutor>,
+    pub(crate) semantic: Arc<dyn RoutedEmbeddings>,
+    pub(crate) embedding: Arc<dyn GenericCallExecutor>,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -122,9 +132,11 @@ pub(crate) fn calls_over(
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
+    executors.extend(responses_executors(state, seam, Utc::now)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
+    executors.extend(responses_read_executors(state, seam)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
 
@@ -135,66 +147,86 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let AssembledCompletion {
-        completion,
-        summary,
-    } = assembled;
-    let ports = call_ports(state, seam, &completion)?;
+    let mut ports = call_ports(state, seam, &assembled.completion)?;
     let containers = container_sdk(state);
-    let mut listed = container_executors(&containers);
-    listed.extend(video_executors(video_client(state)?.entries()));
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    listed.extend(decisions_executors(&decisions));
-    listed.extend(executors);
+    unwrapped.extend(decisions_executors(&decisions));
+    let picker = Arc::new(chat_target(state, seam));
+    let (audio, media) = audio_executors(state, seam, picker)?;
+    unwrapped.extend(media);
+    let attempts = attempt_logging(state, seam)?;
+    let mut listed = attempt_executors(unwrapped, executors, &attempts);
+    listed.extend(realtime_executors(state, &attempts));
+    install_fallbacks(&mut ports);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    summary.bind_generic(&generic);
+    let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
-    let semantic = single_calls(
-        &ports,
-        vec![(String::from("aembedding"), Arc::clone(&embedding))],
-    )?;
+    let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
+    let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
+        audio,
         batch: Arc::new(batch),
-        completion: Arc::new(completion),
+        completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
         decisions,
         genai,
         generic,
         call_types: table,
+        realtime_failure: Arc::clone(&attempts.exit),
         single,
         semantic,
         embedding,
     })
 }
 
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
-    let executor = &seam.calls.executor;
+fn install_fallbacks(ports: &mut CallPorts) {
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
+}
+
+fn bind_generic(
+    assembled: &AssembledCompletion,
+    ports: &CallPorts,
+    listed: CallExecutors,
+) -> Result<Arc<RouterGeneric>, RouterCallsError> {
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    Ok(generic)
+}
+
+// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
+fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     let runtimes = state.embedding_runtimes();
-    let rows = Arc::new(RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&executor.model_cost),
-        Arc::clone(runtimes.azure),
-    ));
-    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
-    let deployments = Arc::new(ChatTarget {
+    ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows,
+        rows: Arc::new(RowInputs::new(
+            seam.config,
+            state.shared.environment.clone(),
+            Arc::clone(&seam.calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        )),
         leg: Leg::Async,
-    });
+    }
+}
+
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+    let deployments = Arc::new(chat_target(state, seam));
+    let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
-        Arc::clone(executor),
+        Arc::clone(&seam.calls.executor),
         state.shared.cache_reinit.deps.vertex.clone(),
-        runtimes,
+        state.embedding_runtimes(),
     );
     Arc::new(CacheEmbedding {
         gateway: calls,
@@ -209,7 +241,7 @@ fn single_calls(
     executors: CallExecutors,
 ) -> Result<Arc<RouterSingleCalls>, RouterCallsError> {
     let calls = RouterSingleCalls::new(
-        ports.generic.completion.clone(),
+        for_single_calls(&ports.generic.completion),
         Arc::new(BlockingFallbacksAdapter {
             source: Arc::clone(&ports.source),
             config: Arc::clone(&ports.fallbacks),

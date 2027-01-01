@@ -126,22 +126,15 @@ impl AsyncCompletionTarget<'_> {
         }
         Ok(outcome)
     }
-}
-#[async_trait]
-impl CallTarget for AsyncCompletionTarget<'_> {
-    fn name(&self) -> &'static str {
-        "acompletion"
-    }
-    async fn call(
+    async fn answer(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         request::validate_mock(&request, self.inner.stream_bytes)
             .map_err(|error| self.async_error(&error, "", None))?;
-        let encoded = serde_json::to_value(&request)
-            .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
-        let args: CompletionArgs = serde_json::from_value(encoded)
+        let args: CompletionArgs = serde_json::to_value(&request)
+            .and_then(serde_json::from_value)
             .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
@@ -176,6 +169,21 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         tail::agentic(self, converted, &args, provider.as_deref())
             .await
             .map_err(|error| self.async_error(&error, &model, provider.as_deref()))
+    }
+}
+#[async_trait]
+impl CallTarget for AsyncCompletionTarget<'_> {
+    fn name(&self) -> &'static str {
+        "acompletion"
+    }
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let timeout = request.get("timeout").cloned();
+        let answered = Box::pin(self.answer(request, logging)).await;
+        answered.map_err(|error| retry::timed(error, timeout.as_ref()))
     }
     async fn retry(
         &self,

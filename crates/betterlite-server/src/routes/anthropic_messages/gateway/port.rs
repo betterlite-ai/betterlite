@@ -1,11 +1,18 @@
 use std::str::from_utf8;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
+use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
+use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
+use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
+use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_call::seams::{
-    NativeMessagesCall, NativeMessagesPort, NativeMessagesTarget,
+    McpExpansion, MessagesNativeCallSeams, NativeMessagesCall, NativeMessagesPort,
+    NativeMessagesTarget,
 };
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::dispatch::error::DispatchError;
@@ -24,34 +31,25 @@ use betterlite_vertex::vertex_messages::PROVIDER as VERTEX_PROVIDER;
 
 use self::prepare::Target;
 use super::host::{GatewayHost, logging_state};
-use super::{GatewayMessagesConfig, GatewaySetupError};
+use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
+use super::{GatewayMessagesConfig, GatewayParts};
+use crate::state::shared::Shared;
 
 mod logging;
 mod prepare;
-mod stream;
+pub(super) mod stream;
+mod transport;
 mod vertex;
 
 type PortError = Box<NativeMessagesFailure>;
 type Call = NativeMessagesCall<GatewayMessagesConfig>;
 
-// The router has the bare host. The messages entry also carries the request's logging state.
-pub(super) struct GatewayNativePort<Host = Arc<GatewayHost>> {
-    pub(super) host: Result<Host, Arc<GatewaySetupError>>,
-}
-
-#[derive(Clone)]
 pub(super) struct NativeRequest {
     pub(super) host: Arc<GatewayHost>,
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
-}
-
-impl From<Arc<GatewayHost>> for NativeRequest {
-    fn from(host: Arc<GatewayHost>) -> Self {
-        Self {
-            host,
-            logging: None,
-        }
-    }
+    pub(super) shared: Weak<Shared>,
+    pub(super) superseded: Arc<AtomicBool>,
+    pub(super) streams: Option<Arc<stream::StreamServices>>,
 }
 
 enum Reply<'config> {
@@ -60,17 +58,14 @@ enum Reply<'config> {
 }
 
 #[async_trait]
-impl<Host> NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort<Host>
-where
-    Host: Clone + Send + Sync,
-    NativeRequest: From<Host>,
-{
+impl NativeMessagesPort<GatewayMessagesConfig> for NativeRequest {
     async fn execute(&self, call: Call) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        let host = self
-            .host
-            .as_ref()
-            .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-        let request = NativeRequest::from(host.clone());
+        if call.stream
+            && let Some(services) = &self.streams
+            && let Err(error) = services.limits
+        {
+            return Err(MessagesFailure::plain(error.to_string()).into_native());
+        }
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config,
             NativeMessagesTarget::OpenAiLike { cache_control_ttl } => {
@@ -87,16 +82,51 @@ where
         let context = FailureContext {
             model: &call.model,
             provider: Some(provider),
-            redactor: &request.host.anthropic.redactor,
+            redactor: &self.host.anthropic.redactor,
         };
-        request
-            .exchange(&call, config, &context)
+        self.exchange(&call, config, &context)
             .await
             .map_err(|failure| *failure)
     }
 }
 
 impl NativeRequest {
+    pub(super) async fn dispatch(
+        &self,
+        parts: &GatewayParts,
+        mcp: &(dyn McpExpansion + Send + Sync),
+        input: &MessagesDispatchInput,
+    ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {
+        let host = &self.host;
+        let catalogs = CatalogSources {
+            patterns: &host.anthropic.patterns,
+            runtime: &host.anthropic.source,
+            packaged: &host.anthropic.packaged,
+        };
+        let metadata = GatewayMetadata {
+            cost: &host.anthropic.map,
+        };
+        let bridge = GatewayBridge {
+            capabilities: GatewayBridgeCapabilities {
+                metadata: &metadata,
+            },
+        };
+        let native_seams = MessagesNativeCallSeams {
+            selector: &parts.selector,
+            provider: &host.anthropic,
+            bridge: &bridge,
+            cache: &**host,
+            mcp,
+            catalogs: &catalogs,
+        };
+        let answered = MessagesPublicDispatch {
+            native: &native_seams,
+        }
+        .dispatch::<GatewayMessagesConfig, Self>(input, self)
+        .await;
+        answered.map(|answer| answer.outcome)
+    }
+
     async fn exchange(
         &self,
         call: &Call,
@@ -104,7 +134,6 @@ impl NativeRequest {
         context: &FailureContext<'_>,
     ) -> Result<MessagesEntryResult, PortError> {
         let host = &self.host;
-        let client = &host.anthropic.client;
         let (mut request, reply) = match config {
             GatewayMessagesConfig::VertexAi => (
                 vertex::prepare(host, call).await?,
@@ -136,7 +165,7 @@ impl NativeRequest {
         request.deadline = deadline(&call.kwargs, call.stream)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         logging::record(self, &request, &call.custom_llm_provider)?;
-        let response = client
+        let response = transport::client(self, call)
             .send_following(request)
             .await
             .map_err(|error| context.transport(&error).into_native())?;
@@ -156,8 +185,7 @@ impl NativeRequest {
             Reply::Json(_) => context.status(status, text).into_native(),
         };
         if streaming {
-            return stream::answer(response, limits, context, self.logging.as_deref(), classify)
-                .await;
+            return stream::answer(response, self, context, classify).await;
         }
         let upstream = response
             .buffered(limits.body_bytes)

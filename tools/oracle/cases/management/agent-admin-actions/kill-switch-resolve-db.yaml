@@ -1,0 +1,42 @@
+# An agent made through the API, without a card, has a row, so the trigger reads its kill switch from the database.
+# The webhook here has nothing listening, so the transport failure comes back as a 502 with no status code.
+# Create also registers the agent in memory with the same switch, so the Rust test
+# the_database_row_wins_over_the_registry_for_the_kill_switch is what tells the row from the registry.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1109-L1123
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L196-L216
+name: agent-admin-kill-switch-resolve-db
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: agent-admin-kill-switch-resolve-db}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: stoppable
+        kill_switch: {url: "http://127.0.0.1:9/stop", method: DELETE}
+    captures: [{name: agent-id, source: {body: {pointer: /agent_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: "/v1/agents/{{capture:agent-id:query}}/kill_switch"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/agent_id, why: *id}
+        - {pointer: /detail/error, why: LiteLLM names the httpx exception class and betterlite words the transport failure itself}

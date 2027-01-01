@@ -24,18 +24,15 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::read_request;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::{reply::reply, request::read_request, server::serve};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::speech::request::SpeechOptions;
-use futures_util::Stream;
-use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use futures_util::{Stream, StreamExt as _};
 use rcgen::{Certificate, generate_simple_self_signed};
 use rstest::rstest;
 use rustls::{
@@ -61,9 +58,9 @@ use crate::api::audio_routes::calls::{
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup::RoutePreparation;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::tests::router as server_router;
-use crate::routes::tests::{state_for, state_in};
+use crate::routes::tests::{router as server_router, state_for, state_in};
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
 
@@ -822,6 +819,7 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 
 pub(super) fn full_router(config: &Config) -> Router {
     let server_state = state_for(config);
+    assert!(install_router(&server_state, false));
     server_router(server_state, Router::new(), Router::new())
 }
 
@@ -908,7 +906,7 @@ pub(super) fn json_list(items: &[&str]) -> Json {
 
 fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
+        "general_settings: {{master_key: sk-test}}\nrouter_settings: {{num_retries: 0}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
     );
     let pairs = [
         ("EDENAI_API_BASE", base),
@@ -916,6 +914,7 @@ fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     ];
     let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
     let state = state_in(&config_with(&source, &pairs), BTreeMap::from(environment));
+    assert!(install_router(&state, false));
     server_router(state, Router::new(), Router::new())
 }
 
@@ -976,22 +975,23 @@ async fn eden_audio_gateway(#[case] kind: EdenAudio) {
 async fn assert_eden_audio(response: Response, kind: EdenAudio) {
     if matches!(kind, EdenAudio::InvalidTranscription) {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        return;
-    }
-    if let EdenAudio::Embedded(status) = kind {
+    } else if let EdenAudio::Embedded(status) = kind {
         let expected = JsonValue::from((status == 429).then_some("throttling_error"));
         assert_eq!(response.status().as_u16(), status);
         let error = body_json(response).await;
         assert_eq!(error.pointer("/error/type"), Some(&expected));
-        return;
+    } else {
+        assert_eden_success(response, kind).await;
     }
+}
+
+async fn assert_eden_success(response: Response, kind: EdenAudio) {
     assert_eq!(response.status(), StatusCode::OK);
     let cost = header_text(&response, "x-litellm-response-cost");
     let expected = (!matches!(kind, EdenAudio::TranscriptionWithoutCost)).then_some("0.125");
     assert_eq!(cost.as_deref(), expected);
     if matches!(kind, EdenAudio::Speech) {
-        let media = header_text(&response, "content-type");
-        assert_eq!(media.as_deref(), Some("audio/mpeg"));
+        assert_eq!(response.headers()["content-type"], "audio/mpeg");
         assert_eq!(body_bytes(response).await, b"eden-speech");
     } else {
         assert_eq!(body_json(response).await["text"], "lake");

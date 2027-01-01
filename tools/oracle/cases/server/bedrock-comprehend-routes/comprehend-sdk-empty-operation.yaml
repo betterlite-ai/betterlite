@@ -1,0 +1,21 @@
+name: bedrock-comprehend-sdk-empty-operation
+# The right prefix with nothing after its dot answers the expected-header 400.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /comprehendmedical
+  headers:
+    content-type: application/json
+    x-amz-target: ComprehendMedical_20181030.
+    authorization: Bearer oracle-master
+  body:
+    Text: empty operation
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -34,6 +34,19 @@ description: |-
   inputs independent of deployment selection.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs"
+    - "crates/betterlite-provider/src/gateway_provider_dispatch/tests/adapter.rs"
+    - "crates/betterlite-server/src/routes/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route.rs"
+    - "crates/betterlite-server/src/api/file_read_route/ports.rs"
+    - "crates/betterlite-server/src/api/file_read_route/retrieve.rs"
+    - "crates/betterlite-router/src/deployment_credentials/resolve.rs"
+    - "crates/betterlite-core/src/api/model_credentials.rs"
+    - "crates/betterlite-server/src/routes/file_read.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production.rs"
+    - "crates/betterlite-server/src/api/file_content_route/catalog.rs"
+    - "crates/betterlite-provider/src/vertex_service_dispatch/files.rs"
     - crates/betterlite-server/src/api/file_read_route/production/catalog.rs
     - crates/betterlite-server/src/api/file_read_route/tests.rs
     - crates/betterlite-server/src/api/file_read_route/tests/live_catalog.rs
@@ -127,5 +140,5 @@ pitfalls:
   - Mutate the installed catalog after constructing the routes. Rebuilding the server also refreshes startup rows and hides the bug.
   - B034 constructs ConfigCatalog in file_read_route/production.rs and Gateway in batch_create_route/provider.rs. Check the merged wiring before changing either type.
   - A numeric deployment ID can be mistaken for a startup index. Resolve trusted fields before file_deployment sees the private slot.
-budget: {max_changed_lines: 450, max_new_expects: 0}
+budget: {max_changed_lines: 650, max_new_expects: 0}
 review_level: security

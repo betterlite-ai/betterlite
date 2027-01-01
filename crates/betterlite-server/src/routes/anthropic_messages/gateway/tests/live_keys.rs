@@ -270,7 +270,7 @@ async fn live_keys_explicit_row() {
 #[tokio::test]
 async fn live_keys_lookup_failure() {
     let setup = gateway(CLAUDE, "https://unused.test", None, &[]);
-    let host = setup.dispatch.parts.host.as_ref().unwrap();
+    let host = setup.dispatch.parts.host.as_ref().unwrap().current();
     let mut policy = JsonMessagesPolicy {
         descriptor: descriptor(),
     };
@@ -285,7 +285,7 @@ async fn live_keys_lookup_failure() {
         api_key: None,
         api_base: None,
     };
-    let Err(failure) = sources(host, &config, &input).await else {
+    let Err(failure) = sources(&host, &config, &input).await else {
         panic!("a failed credential lookup must stop preparation");
     };
     assert_eq!(failure.class, "Exception");

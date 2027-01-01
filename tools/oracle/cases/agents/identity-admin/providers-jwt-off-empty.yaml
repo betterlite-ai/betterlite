@@ -1,0 +1,24 @@
+# With enable_jwt_auth unset the trusted issuer list is empty, even with issuers configured.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L519-L559
+name: agents-identity-providers-jwt-off-empty
+config: |
+  general_settings:
+    master_key: oracle-master
+    litellm_jwtauth:
+      issuers:
+        - issuer: https://login.example/tenant/v2.0
+          audience: api://agents
+env:
+  JWT_ISSUER: https://issuer.example
+  JWT_AUDIENCE: api://gateway
+request:
+  method: GET
+  path: /v1/agents/identity/providers
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

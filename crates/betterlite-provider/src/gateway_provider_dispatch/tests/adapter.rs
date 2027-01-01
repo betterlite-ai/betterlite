@@ -14,12 +14,13 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+use betterlite_openai::edenai_common::{MISSING_KEY_MESSAGE, RESPONSE_COST_HEADER};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
@@ -311,6 +312,47 @@ fn eden_runtime(client: &ProxiedClient) -> Arc<RegionalRuntime> {
     )
 }
 
+#[rstest]
+#[case::chat(chat(false), Some("live-key"), &["EDENAI_API_BASE", "EDENAI_API_KEY"])]
+#[case::stream(chat(true), Some("live-key"), &["EDENAI_API_BASE", "EDENAI_API_KEY"])]
+#[case::embedding(eden_embedding(), Some("live-key"), &["EDENAI_API_KEY", "EDENAI_API_BASE"])]
+#[case::missing(eden_embedding(), None, &["EDENAI_API_KEY"])]
+#[tokio::test]
+async fn eden_adapter_read_order(
+    #[case] request: OperationRequest,
+    #[case] key: Option<&str>,
+    #[case] expected: &[&str],
+) {
+    let reader = Arc::new(RecordingReader::default());
+    if let Some(value) = key {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert("EDENAI_API_KEY".to_owned(), value.to_owned());
+    }
+    let mut runtime = eden_runtime(&eden_client());
+    Arc::get_mut(&mut runtime).unwrap().secrets =
+        live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let mut row = deployment();
+    row.api_base.clear();
+    row.api_key = None;
+    row.regional = Some(runtime);
+    let prepared = adapter()
+        .prepare_with_secrets(&request, &mut row, &catalog())
+        .await;
+    assert_eq!(*reader.reads.lock().unwrap(), expected);
+    if key.is_some() {
+        prepared.unwrap();
+    } else {
+        let Err(OperationError::Provider { response }) = prepared else {
+            panic!("expected a missing Eden AI key");
+        };
+        assert_eq!(response.status, 401);
+        assert_eq!(response.body, MISSING_KEY_MESSAGE.as_bytes());
+    }
+}
+
 #[tokio::test]
 async fn eden_gateway_projects_buffered_provider_cost() {
     let response = reply(
@@ -459,7 +501,7 @@ async fn eden_stream_frame_grown_past_the_cap_is_refused_downstream() {
     let listed = calls.join(",");
     let closing = "]}}],\"cost\":0.5}\n\n";
     let event = [opening, &padding, "\",\"tool_calls\":[", &listed, closing].concat();
-    assert_eq!(event.len(), 1_048_560);
+    assert_eq!(event.len(), 0x000F_FFF0);
     let (head, lease, _) = eden_served("data: [DONE]\n\n").await;
     let reads = [io::Result::Ok(event.into_bytes())];
     let source = StreamResponse::from_stream(head, lease, stream::iter(reads));

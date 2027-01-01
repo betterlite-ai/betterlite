@@ -1,16 +1,17 @@
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::request::passthrough_headers;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderValue, Method};
+use http::Method;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
@@ -18,13 +19,14 @@ use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::headers::openai_headers;
-use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
+use crate::prepared::body::headers::{openai_headers, supplied_error};
+use crate::prepared::body::{chat_fields, encode, parse};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
+use compose::embedding_prepared;
 
 pub mod call;
 pub mod compose;
@@ -41,7 +43,7 @@ pub mod text;
 pub mod transport;
 
 // the executor's embedding path caps a provider answer at 32 MiB
-const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
+pub(crate) const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAi;
@@ -133,15 +135,26 @@ impl Adapter for OpenAi {
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-enum ReportedCost {
+pub(crate) enum ReportedCost {
     Text(String),
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
 
-#[derive(Deserialize)]
-struct ReportedUsage {
-    cost: Option<ReportedCost>,
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens = IgnoredAny> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
+}
+
+pub(crate) type Incoming<T> = Report<JsonObject, Option<ReportedUsage<T>>>;
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Report<Body, Tokens> {
+    #[serde(flatten)]
+    pub(crate) body: Body,
+    pub(crate) usage: Tokens,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +174,7 @@ struct MessageExtras {
 }
 
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
-    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
+    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.restamped(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
     if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {
         let value = serde_json::to_value(cost)?;
@@ -255,41 +268,44 @@ fn stream_fields(
     }
 }
 
+// What main.py's OpenAI embedding branch hands the SDK: the body fields, the three format sources and the merged headers.
+struct EmbeddingBody<'call> {
+    model: &'call str,
+    request: &'call EmbeddingRequest,
+    explicit_format: Option<&'call str>,
+    configured_format: Option<&'call str>,
+    headers: Option<&'call Headers>,
+    client_model: Option<String>,
+}
+
+fn requested_encoding_format(body: &EmbeddingBody<'_>) -> Option<String> {
+    headers::present_text(body.explicit_format)
+        .or_else(|| body.request.encoding_format.map(compose::encoding_text))
+        .or(body.configured_format)
+        .filter(|format| !format.trim().eq_ignore_ascii_case("none"))
+        .map(str::to_owned)
+}
+
 fn embedding_request(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let mut object = request_fields(&embedding.request, "embeddings")?;
-    object.insert(
-        String::from("model"),
-        JsonValue::Text(embedding.model.clone()),
-    );
-    object.shift_remove("mock_response");
-    object.shift_remove("mock_tool_calls");
-    let bytes = encode(object)?;
-    let authorization = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let http = PreparedHttp {
-        method: Method::POST,
-        url: deployment.endpoint_for("embeddings"),
-        headers,
-        body: bytes,
-        deadline: deployment.timeout,
-        body_limit: Some(EMBEDDING_BODY_LIMIT),
+    let request = &embedding.request;
+    let headers =
+        passthrough_headers(&request.passthrough, None, [None, None]).map_err(supplied_error)?;
+    let body = EmbeddingBody {
+        model: &embedding.model,
+        request,
+        // a row's format text the typed field cannot hold, or the configured default checked_request gave only the OpenAI branch
+        explicit_format: request
+            .passthrough
+            .get("encoding_format")
+            .and_then(|value| value.as_str()),
+        configured_format: None,
+        headers: Some(&headers),
+        client_model: request.model.clone(),
     };
-    Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
-        http,
-        retry: TransformRetry::DISABLED,
-        client_model: embedding.request.model.clone(),
-    })))
+    embedding_prepared(deployment, body)
 }
 
 mod recovery;

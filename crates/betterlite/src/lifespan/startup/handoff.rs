@@ -128,6 +128,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         secrets: shared.secrets,
         environment: shared.environment,
         router: shared.router,
+        strategies: booted.loaded.cache.strategies,
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
         guardrail_runtime: booted.loaded.guardrails.runtime,

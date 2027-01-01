@@ -30,6 +30,8 @@ description: >-
   message content, and the New Relic events carry none; with false each keeps the content.
 scope:
   paths:
+    - "crates/betterlite-logging/src/registry/catalog/otel.rs"
+    - "crates/betterlite-logging/src/registry/catalog/logfire.rs"
     - crates/betterlite-logging/src/audit/tests/callbacks.rs
     - crates/betterlite-logging/src/audit/tests/forwarding.rs
     - crates/betterlite-logging/src/cold_storage_locator/tests.rs

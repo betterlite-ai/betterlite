@@ -1,7 +1,6 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
-use betterlite_config::types::Config;
+use super::openai::{AuthorizationError, Failure, OpenAi, form_parts, params_api_key};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -23,10 +22,11 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
+use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
-use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+use secrecy::SecretString;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -80,7 +80,7 @@ impl Creators {
                 openai: hosted.openai.clone(),
                 env: hosted.eden.env.clone(),
             }),
-            hosted: Creator::Hosted(hosted),
+            hosted: Creator::Hosted(Box::new(hosted)),
         }
     }
 }
@@ -209,21 +209,29 @@ pub(super) struct Eden {
     pub(super) env: EdenAiEnv,
 }
 
+pub(super) fn eden_id(provider: Option<&str>, id: &str) -> bool {
+    provider.map_or_else(
+        || {
+            let decoded = decode_video_id_with_provider(id);
+            decoded.custom_llm_provider.as_deref() == Some(PROVIDER)
+        },
+        |name| name == PROVIDER,
+    )
+}
+
 impl Eden {
-    pub(super) fn configured(openai: &OpenAi, config: &Config) -> Self {
-        let settings = DispatchSettings::from(&config.sections.gateway_provider_keys);
-        let mut env = EdenAiEnv::from(settings);
-        let configured = &config.environment_variables;
-        if let Some(key) = configured.get("EDENAI_API_KEY") {
-            env.api_key.clone_from(key);
-        }
-        if let Some(base) = configured.get("EDENAI_API_BASE") {
-            env.api_base = base.as_ref().map(|value| value.expose_secret().to_owned());
-        }
-        Self {
-            openai: openai.clone(),
-            env,
-        }
+    pub(super) fn video_form(
+        &self,
+        model: &str,
+        prompt: &str,
+        base: &str,
+        params: &Params,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let options = transcode(params)?;
+        let upload = self.openai.upload.as_ref();
+        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
+        let form = edenai_videos::create_request(model, prompt, base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
     }
 
     pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {

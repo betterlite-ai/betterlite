@@ -14,7 +14,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::user_router_ports::{UserConfigRefusal, UserRouterPorts};
+use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::video_content;
@@ -23,6 +24,7 @@ use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -355,6 +357,19 @@ impl Direct for FailingDirect {
     }
 }
 
+// the request carries no user_config, so the entry must never build a user router
+struct NoUserRouter;
+
+#[async_trait]
+impl UserRouterPorts<dyn VideoRouterCalls> for NoUserRouter {
+    async fn for_config(
+        &self,
+        _user_config: Json,
+    ) -> Result<Arc<dyn VideoRouterCalls>, UserConfigRefusal> {
+        panic!("a request without user_config built a user router")
+    }
+}
+
 #[tokio::test]
 async fn direct_content_rejection_keeps_headers() {
     let mut fields = VideoOptions::new();
@@ -368,6 +383,7 @@ async fn direct_content_rejection_keeps_headers() {
         user_model: Some("user".to_owned()),
         view: None,
         router: None,
+        users: Arc::new(NoUserRouter),
         direct: Arc::new(FailingDirect {
             headers: BTreeMap::from([("x-request-id".to_owned(), "direct-id".to_owned())]),
         }),

@@ -65,3 +65,24 @@ fn overflowing_tier_rate_keeps_the_pricing_source() {
     assert!(matches!(error, RegistrationError::Tier(_)));
     assert!(error.source().unwrap().is::<TieredPricingError>());
 }
+
+#[test]
+fn registered_schedule_and_tier_rates_are_stored_as_numbers() {
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::default(),
+        cost_map: Arc::new(ModelCostMap::parse(b"{}").unwrap()),
+        provenance: CatalogProvenance::default(),
+    };
+    let rates = serde_json::from_str(
+        r#"{"off_peak_pricing":{"input_cost_per_token":"0.5"},"tiered_pricing":[{"output_cost_per_token":"0.25"}]}"#,
+    )
+    .unwrap();
+    let store = registered_store(&snapshot, "private".to_owned(), &rates).unwrap();
+    let registered = store.load();
+    let stored = registered.cost_map.entries.get("private").unwrap().get();
+    assert!(stored.contains(r#""input_cost_per_token":0.5"#), "{stored}");
+    assert!(
+        stored.contains(r#""output_cost_per_token":0.25"#),
+        "{stored}"
+    );
+}

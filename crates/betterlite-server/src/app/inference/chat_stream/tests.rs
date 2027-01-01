@@ -1,11 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::ptr;
-use std::str;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use std::{ptr, str};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -18,7 +17,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::responses_create::bridge::StampedResponse;
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_state::correlation::{
@@ -35,8 +34,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::StreamLogging as _;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -154,7 +152,9 @@ pub(crate) async fn assert_invalid_content(event: &str) {
         let data = frame.strip_prefix("data: ").unwrap();
         serde_json::from_str(data).unwrap()
     });
-    let _error = assembled_chunks(&chunks, None, SystemTime::now())
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let calls = state.chat_calls().unwrap();
+    let _error = assembled_chunks(&chunks, None, SystemTime::now(), Some(&calls.counter))
         .await
         .unwrap_err();
 }
@@ -491,7 +491,7 @@ impl StreamCleanup<UserAPIKeyAuth> for SeenCleanup {
     }
 }
 
-pub(crate) fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
+pub(crate) fn sse<Failure>(frames: &[&str]) -> Vec<Result<Vec<u8>, Failure>> {
     frames
         .iter()
         .map(|frame| Ok(frame.as_bytes().to_vec()))
@@ -505,9 +505,13 @@ pub(crate) fn item_source(
     tracker: &TaskTracker,
 ) -> UpstreamItems {
     UpstreamItems {
-        upstream: stream::iter(upstream).chain(stream::pending()).boxed(),
+        upstream: stream::iter(upstream)
+            .map_err(StreamReadError::from)
+            .chain(stream::pending())
+            .boxed(),
         model: "chat".to_owned(),
         include_usage: false,
+        counter: Arc::clone(&state.chat_calls().unwrap().counter),
         executor: Arc::clone(&state.executor),
         hidden: JsonObject::new(),
         end: StreamEnd {
@@ -573,18 +577,18 @@ async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) 
     let address = upstream.address.to_string();
     let first = config(
         &address,
-        "      input_cost_per_token: 1\n      output_cost_per_token: 2\n",
+        "      input_cost_per_token: 1\n      output_cost_per_token: 2\n    model_info: {id: shared}\n",
     );
     let other = config(
         &address,
-        "      input_cost_per_token: 3\n      output_cost_per_token: 4\n",
+        "      input_cost_per_token: 3\n      output_cost_per_token: 4\n    model_info: {id: shared}\n",
     );
     let second = other.strip_prefix("model_list:\n").unwrap();
     let (app, state) = booted(&format!("{first}{second}")).await;
     let executor = &state.executor;
     let rows = &executor.deployments;
     assert_eq!(rows[0].model_id, rows[1].model_id);
-    // Replay the shuffle that chose this row, keeping both the generated IDs and the weights identical.
+    // Replay the shuffle so identical public IDs and weights still exercise each startup slot.
     let target = &rows[slot];
     let seed = (0..64_u64)
         .find(|seed| {
@@ -712,8 +716,9 @@ async fn unrouted_usage_keeps_cost() {
     let usage = frame.usage.unwrap();
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.cost, Some(Decimal::new(4, 2)));
-    assert_eq!(chunks.len(), 3);
-    assert_eq!(log.collected().chunks.len(), 3);
+    assert_eq!(chunks.len(), 4);
+    // Both usage-only reports stay in the snapshot for disconnect cleanup.
+    assert_eq!(log.collected().chunks.len(), 6);
 }
 
 #[tokio::test]
@@ -726,13 +731,13 @@ async fn hidden_usage_is_billed() {
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(br#"{"model":"chat","messages":[],"stream":true}"#).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((0, counter, SystemTime::now()));
+    let selected = Some((0, Arc::clone(&counter), SystemTime::now()));
     let (items, _billing) =
         priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let client: Vec<_> = items.collect().await;
-    assert_eq!(client.len(), 2);
+    assert_eq!(client.len(), 3);
     let stored = log.collected();
-    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now())
+    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now(), Some(&counter))
         .await
         .unwrap()
         .unwrap();
@@ -795,7 +800,7 @@ async fn dropped_body_cleans_up_once() {
     drop(body);
     tracker.close();
     tracker.wait().await;
-    assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 2)]);
     assert_eq!(released.load(Ordering::SeqCst), 1);
     assert_disconnect_usage(&log);
 }
@@ -819,24 +824,18 @@ async fn chunk_log_keeps_chunk_order() {
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
     let log = chunk_log(&data, deployment);
     let after_done = sse(&[FIRST, LAST, DONE, FIRST]);
-    let items: Vec<_> = items_over(&state, after_done, &log, &tracker)
-        .collect()
-        .await;
-    let bodies: Vec<JsonObject> = items
-        .into_iter()
+    let bodies: Vec<_> = items_over(&state, after_done, &log, &tracker)
         .map(|item| {
             let Ok(StreamItem::Chunk(chunk)) = item else {
                 panic!("not a chunk: {item:?}");
             };
+            let model = Json::Text("gpt-4o-mini".to_owned());
+            assert_eq!(chunk.body.get("model"), Some(&model));
             chunk.body
         })
-        .collect();
-    let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
-    let expected = [
-        Some(Json::Text("c1".to_owned())),
-        Some(Json::Text("c2".to_owned())),
-    ];
-    assert_eq!(ids, expected);
+        .collect()
+        .await;
+    assert_split_stop(&bodies);
     let collected = log.collected();
     let (terminal, deltas) = collected.chunks.split_last().unwrap();
     assert_eq!(deltas, bodies);
@@ -849,6 +848,19 @@ async fn chunk_log_keeps_chunk_order() {
     assert_eq!(collected.messages.map(Json::List), Some(messages));
     let unlisted: JsonObject = serde_json::from_str(r#"{"messages":"hi"}"#).unwrap();
     assert_eq!(chunk_log(&unlisted, deployment).collected().messages, None);
+}
+
+fn assert_split_stop(bodies: &[JsonObject]) {
+    let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
+    let expected = ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())));
+    assert_eq!(ids, expected);
+    let events = serde_json::to_value(bodies).unwrap();
+    assert_eq!(events.pointer("/1/choices/0/delta/content").unwrap(), "bye");
+    assert!(events.pointer("/1/choices/0/finish_reason").is_none());
+    assert_eq!(
+        events.pointer("/2/choices/0/finish_reason").unwrap(),
+        "stop"
+    );
 }
 
 // the generator writes this as its error event, so the message, type, param and status are what reaches the client
@@ -881,20 +893,6 @@ async fn provider_error_ends_items(#[case] event: &str, #[case] status: Option<u
     assert_eq!(items.len(), 2, "{items:?}");
     assert_relay_failure(items.last(), status);
     assert_eq!(log.collected().chunks.len(), 1);
-}
-
-#[tokio::test]
-async fn transport_error_ends_items() {
-    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
-    let log = ChunkLog::default();
-    let mut upstream = sse(&[FIRST]);
-    upstream.push(Err(HttpError::Timeout));
-    upstream.extend(sse(&[LAST]));
-    let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
-        .collect()
-        .await;
-    assert_eq!(items.len(), 2, "{items:?}");
-    assert_relay_failure(items.last(), Some(500));
 }
 
 #[tokio::test]
@@ -985,3 +983,6 @@ fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str
     let applied = headers.get("x-litellm-applied-guardrails");
     assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
 }
+mod provider;
+mod relay;
+pub(crate) mod relay_fixture;

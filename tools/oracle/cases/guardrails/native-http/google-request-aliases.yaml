@@ -1,0 +1,102 @@
+# A default_on pre_call generic guardrail scans the systemInstruction text first and then the contents text, skipping
+# the inline image, on all four Google generation routes; its replacement texts land back in those text parts in order,
+# so the provider sees the rewrite and the image part untouched.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L17-L141
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/google_genai/guardrail_translation/handler.py#L60-L181
+kind: http_scenario
+name: guardrails-native-http-google-request-aliases
+config: |-
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: native-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+steps:
+  - name: v1beta-generate-content
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:generateContent
+      headers: &headers
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-google-request
+        x-litellm-trace-id: oracle-trace-google-request
+      body: &request
+        systemInstruction:
+          parts: [{text: You answer for ACME Corp.}]
+        contents:
+          - role: user
+            parts:
+              - {text: My card is 4111 1111 1111 1111.}
+              - {inlineData: {mimeType: image/png, data: iVBORw0KGgo=}}
+              - {text: Describe the receipt.}
+    upstream:
+      - &scan
+        status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["You answer for [ORG].", "My card is [CARD].", Describe the receipt please.]}
+      - &reply
+        status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: A receipt.}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 12, candidatesTokenCount: 3, totalTokenCount: 15}
+          modelVersion: gemini-2.0-flash
+    compare: &compare
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: &host "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: unversioned-generate-content
+    request:
+      method: POST
+      path: /models/studio-flash:generateContent
+      headers: *headers
+      body: *request
+    upstream: [*scan, *reply]
+    compare: *compare
+  - name: v1beta-stream-generate-content
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:streamGenerateContent
+      headers: *headers
+      body: *request
+    upstream:
+      - *scan
+      - &stream
+        status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"candidates":[{"content":{"parts":[{"text":"A receipt."}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":3,"totalTokenCount":15},"modelVersion":"gemini-2.0-flash"}'
+    compare: &stream_compare
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: *host}
+  - name: unversioned-stream-generate-content
+    request:
+      method: POST
+      path: /models/studio-flash:streamGenerateContent
+      headers: *headers
+      body: *request
+    upstream: [*scan, *stream]
+    compare: *stream_compare
