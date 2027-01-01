@@ -159,7 +159,7 @@ fn apply_refresh<'request>(
         Err(failure) => {
             tracing::error!(
                 "Error calling Azure AD token provider: {}. Follow docs - https://docs.litellm.ai/docs/providers/azure/#azure-ad-token-refresh---defaultazurecredential",
-                failure.message
+                failure.class
             );
             return Err(AzureTokenError::Source(failure));
         }

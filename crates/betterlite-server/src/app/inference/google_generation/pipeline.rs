@@ -18,9 +18,9 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
 use crate::app::inference::json_tail::PipelineError;
-use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
@@ -127,22 +127,21 @@ impl GoogleGeneration {
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let route_type = <&'static str>::from(kind.route);
         let shared = &self.state.shared;
-        // LiteLLM's llm_router is None until a router is installed
-        let routing = shared.router_views.current().is_some().then(|| {
-            router_routing(
-                route_type,
-                Arc::clone(&shared.router),
-                Arc::clone(&self.generic),
-            )
+        let dispatch: Arc<dyn MessagesDispatch> = Arc::new(DirectCall {
+            sdk_call: Arc::clone(&self.sdk_call),
+            entry: kind.entry,
+            logging,
         });
+        let agents = AgentRoute {
+            services: self.state.jwt_team_authorization.agents.clone(),
+            key: Some(key.clone()),
+            bridge: Arc::clone(&dispatch),
+        };
+        let routing = agents.routing(shared, route_type, Arc::clone(&self.generic), None);
         let steps = MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
-                dispatch: Arc::new(DirectCall {
-                    sdk_call: Arc::clone(&self.sdk_call),
-                    entry: kind.entry,
-                    logging,
-                }),
+                dispatch,
                 routing,
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,

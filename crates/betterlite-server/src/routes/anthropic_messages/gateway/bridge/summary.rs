@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use betterlite_core::api::summary_execution::completion::SummaryCall;
+use betterlite_core::api::summary_execution::completion::{SummaryCall, SummaryCallFailure};
 use betterlite_core::api::summary_execution::extract::{
     CompletionAnswer, CompletionChoice, ExtractionError, extract_usage,
 };
+use betterlite_logging::logging_failure::FailureTiming;
 use betterlite_logging::logging_metadata::params::metadata_from_litellm_params;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
@@ -23,6 +24,7 @@ use serde_json::Number;
 use thiserror::Error;
 
 use super::logging::BridgeLogging;
+use crate::app::inference::failure_logging::call_exception;
 use crate::app::inference::success_logging::{SuccessExit, chat_reply};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
@@ -66,7 +68,7 @@ pub(in super::super) fn start(
         data: &mut data,
         route_type: RouteType::Completion,
         start_time: logging.success.handler.clock.now(),
-        call_id: &(logging.next_id)().to_string(),
+        call_id: &(logging.streams.next_id)().to_string(),
         loggers: logging.loggers.as_ref(),
         redactor: &logging.redactor,
     };
@@ -167,4 +169,25 @@ pub(in super::super) fn log(
     let full = chat_reply(&serde_json::to_vec(&reply)?, answered_at)?;
     exit.log_full_reply(&Arc::new(Mutex::new(state)), full);
     Ok(())
+}
+
+// the summary's own acompletion logs its failure before the editor forwards the request uncompacted
+pub(in super::super) async fn log_failure(
+    logging: &BridgeLogging,
+    started: Result<LoggingState, SummaryLogError>,
+    failure: &SummaryCallFailure,
+) {
+    match started {
+        Ok(state) => {
+            let timing = FailureTiming {
+                start_time: state.start_time,
+                end_time: logging.success.handler.clock.now(),
+            };
+            let exception = call_exception(&failure.message, None, &[]);
+            logging
+                .log_failure(&Arc::new(Mutex::new(state)), exception, timing)
+                .await;
+        }
+        Err(error) => tracing::warn!(%error, "the failed compaction summary could not be logged"),
+    }
 }
