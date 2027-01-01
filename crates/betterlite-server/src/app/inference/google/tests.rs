@@ -377,9 +377,9 @@ fn reserve_background(state: &ServerState) {
         "model": "gemini-2.0-flash", "input": "research", "background": true,
         "custom_llm_provider": "gemini",
         "litellm_metadata": {"user_api_key_budget_reservation": {
-            "reserved_cost": 5, "input_cost": 1, "finalized": false, "callback_bound": false,
+            "reserved_cost": 5_i32, "input_cost": 1_i32, "finalized": false, "callback_bound": false,
             "entries": [{"entity_type": "User", "entity_id": "interaction-owner",
-                "counter_key": COUNTER, "reserved_cost": 5, "applied_adjustment": 0}]
+                "counter_key": COUNTER, "reserved_cost": 5_i32, "applied_adjustment": 0_i32}]
         }}
     });
     hooks.set_pre_call(Ok(Some(data.as_object().unwrap().clone())));

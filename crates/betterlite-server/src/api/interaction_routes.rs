@@ -7,26 +7,73 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
+use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_vertex::studio_interactions::config::GoogleInteractionsShared;
 
-use self::processing::{InteractionCall, InteractionProcessing, Operation};
+use self::polls::Polls;
+use self::processing::{InteractionCall, InteractionProcessing};
 use crate::api::agents::collection_routes::merge::{PROVIDER_FIELD, default_provider};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::oauth_routes::body_failure;
 use crate::passthrough_saas_routes::body::{JsonBodyError, request_json_body};
+use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::state::ServerState;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::state::{ServerState, logging_wiring};
 
+pub(crate) mod calls;
+pub(crate) mod create;
+pub(crate) mod polls;
 pub mod processing;
-mod reply;
+pub(crate) mod reply;
 mod tests;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) struct Resources {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) google: Arc<GoogleInteractionsShared>,
+    pub(crate) callbacks: Arc<OwnedSuccessHandler>,
+    pub(crate) tls: TlsPolicy,
+    pub(crate) polling: Result<PollSettings, PollSettingsError>,
+    pub(crate) polls: Polls,
+}
+
+pub(crate) fn resources(server: &Arc<ServerState>) -> Result<Resources, RouterCallsError> {
+    let sections = &server.config.sections;
+    let shared = &server.shared;
+    let wiring = logging_wiring::Slot::wiring(server)
+        .map_err(|error| RouterCallsError::Logging(Box::new(error)))?;
+    let resources = Resources {
+        server: Arc::clone(server),
+        google: Arc::new(GoogleInteractionsShared {
+            studio: sections.studio_identity.clone(),
+            vertex: sections.vertex_credential_sources.clone(),
+            mint: Arc::new(vertex_credential_cache(server)),
+            tables: CatalogTables::new(Arc::clone(&shared.model_cost)),
+            model_alias_map: sections
+                .bedrock_services_batch_records
+                .model_alias_map
+                .clone(),
+        }),
+        callbacks: Arc::clone(&wiring.success),
+        tls: TlsPolicy::resolve(&server.config, &shared.environment, None)
+            .map_err(RouterCallsError::Agents)?,
+        polling: PollSettings::from_env_map(&shared.environment),
+        polls: Polls::default(),
+    };
+    Ok(resources)
+}
 
 struct Routes {
     server: Arc<ServerState>,
@@ -53,6 +100,26 @@ pub fn routes(
             .route(&format!("{item}/cancel"), post(handle));
     }
     router.with_state(Arc::new(state))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Create,
+    Get,
+    Delete,
+    Cancel,
+}
+
+impl Operation {
+    #[must_use]
+    pub const fn route(self) -> RouteType {
+        match self {
+            Self::Create => RouteType::CreateInteraction,
+            Self::Get => RouteType::GetInteraction,
+            Self::Delete => RouteType::DeleteInteraction,
+            Self::Cancel => RouteType::CancelInteraction,
+        }
+    }
 }
 
 async fn handle(

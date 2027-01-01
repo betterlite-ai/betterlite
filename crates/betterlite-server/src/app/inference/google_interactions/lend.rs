@@ -17,31 +17,21 @@ use indexmap::IndexMap;
 
 use crate::state::ServerState;
 
-pub(crate) enum Lend<'slot> {
-    Fresh(LoggingState),
-    Slot {
-        slot: &'slot Mutex<LoggingState>,
-        stand_in: LoggingState,
-    },
+pub(crate) struct Lend<'slot> {
+    pub(super) slot: Option<&'slot Mutex<LoggingState>>,
+    pub(super) stand_in: LoggingState,
 }
 
 impl<'slot> Lend<'slot> {
-    pub(crate) fn new(origin: Option<&'slot Mutex<LoggingState>>, stand_in: LoggingState) -> Self {
-        match origin {
-            Some(slot) => Self::Slot { slot, stand_in },
-            None => Self::Fresh(stand_in),
+    pub(super) fn lent(mut self) -> (LoggingState, Option<&'slot Mutex<LoggingState>>) {
+        if let Some(slot) = self.slot {
+            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            self.stand_in
+                .litellm_params
+                .clone_from(&held.litellm_params);
+            return (replace(&mut *held, self.stand_in), self.slot);
         }
-    }
-
-    pub(super) fn lent(self) -> (LoggingState, Option<&'slot Mutex<LoggingState>>) {
-        match self {
-            Self::Fresh(state) => (state, None),
-            Self::Slot { slot, mut stand_in } => {
-                let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-                stand_in.litellm_params.clone_from(&held.litellm_params);
-                (replace(&mut *held, stand_in), Some(slot))
-            }
-        }
+        (self.stand_in, None)
     }
 }
 

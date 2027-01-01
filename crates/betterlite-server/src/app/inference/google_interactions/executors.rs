@@ -17,17 +17,21 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRunt
 use chrono::{DateTime, FixedOffset};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
-use super::calls::{InteractionCalls, SetupError};
+use super::SharedCalls;
+use super::calls::InteractionCalls;
 use super::lend::{Lend, fresh_logging, text};
-use super::stream::{Answer, InteractionStream, framed};
-use crate::api::interaction_routes::processing::Operation;
+use super::stream::{InteractionStream, framed};
+use crate::api::interaction_routes::Operation;
+use crate::api::interaction_routes::reply::Answer;
+use crate::api::interaction_routes::resources;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::{CallExecutors, error::RouterCallsError};
-use crate::app::spend::budget::{InteractionRelease, interaction_release};
+use crate::app::spend::budget::interaction_release;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -42,8 +46,7 @@ const CALLS: [(&str, Operation); 4] = [
 struct Executor {
     operation: Operation,
     name: &'static str,
-    calls: Arc<InteractionCalls<InteractionRelease>>,
-    state: Arc<ServerState>,
+    calls: SharedCalls,
     metadata: Arc<AttemptMetadata>,
     runtime: Arc<SdkRuntime>,
 }
@@ -52,17 +55,19 @@ pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
     executors: &mut CallExecutors,
     failure: &Arc<FailureExit>,
-) -> Result<Arc<InteractionCalls<InteractionRelease>>, RouterCallsError> {
-    let built = InteractionCalls::new(
-        state,
-        interaction_release(&state.shared),
-        Arc::clone(failure),
-    )
-    .map_err(|error| match error {
-        SetupError::Logging(source) => RouterCallsError::Logging(source),
-        SetupError::Tls(source) => RouterCallsError::Agents(source),
-    })?;
-    let calls = Arc::new(built);
+) -> Result<SharedCalls, RouterCallsError> {
+    let shared = &state.shared;
+    let calls = Arc::new(InteractionCalls {
+        resources: resources(state)?,
+        rows: Arc::new(RowInputs::new(
+            &state.config,
+            shared.environment.clone(),
+            Arc::clone(&shared.model_cost),
+            Arc::clone(state.embedding_runtimes().azure),
+        )),
+        release: interaction_release(shared),
+        failure: Arc::clone(failure),
+    });
     let metadata = Arc::new(router_metadata(state)?);
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
@@ -72,7 +77,6 @@ pub(crate) fn interaction_executors(
             operation,
             name,
             calls: Arc::clone(&calls),
-            state: Arc::clone(state),
             metadata: Arc::clone(&metadata),
             runtime: Arc::clone(&runtime),
         });
@@ -85,11 +89,12 @@ pub(crate) fn interaction_executors(
 impl GenericCallExecutor for Executor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.runtime.now();
-        let fresh = fresh_logging(&self.state, &request.call_type, &request.args)?;
-        let lend = Lend::new(
-            request.logging.as_ref().map(|held| held.state.as_ref()),
-            fresh,
-        );
+        let server = &self.calls.resources.server;
+        let stand_in = fresh_logging(server, &request.call_type, &request.args)?;
+        let lend = Lend {
+            slot: request.logging.as_ref().map(|held| held.state.as_ref()),
+            stand_in,
+        };
         let data: Object = converted(request.args.clone())?;
         let answer = Box::pin(self.calls.call(self.operation, data, lend, request.caller))
             .await

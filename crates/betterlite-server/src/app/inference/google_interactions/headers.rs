@@ -16,7 +16,7 @@ use betterlite_vertex::studio_interactions::config::error::GoogleInteractionErro
 use betterlite_vertex::studio_interactions::error::StudioInteractionError;
 use indexmap::IndexMap;
 
-use super::calls::Failure;
+use crate::api::interaction_routes::calls::Failure;
 use crate::api::responses_routes::provider::bridge::BridgedError;
 
 impl Failure {
@@ -45,8 +45,8 @@ impl Failure {
     }
 }
 
-fn lifecycle<E: std::error::Error + Send + Sync + 'static>(
-    failure: &InteractionLifecycleError<GoogleInteractionError, E>,
+fn lifecycle<Settlement: std::error::Error + Send + Sync + 'static>(
+    failure: &InteractionLifecycleError<GoogleInteractionError, Settlement>,
 ) -> Option<ResponseHeaders> {
     match failure {
         InteractionLifecycleError::Transport(error) => status_headers(error),

@@ -86,6 +86,7 @@ impl Callbacks {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
     }
+
     fn restore(&self, state: StreamLoggingState) {
         *self
             .logging
@@ -196,15 +197,13 @@ impl ResponsesCostCalculator for Callbacks {
             return Ok(None);
         };
         let response = match target {
-            CostTarget::Model(model) => transcode(*model)?,
-            CostTarget::Object(fields) => Json::Object((*fields).clone()),
+            CostTarget::Model(model) => SuccessResult::Typed(transcode(*model)?),
+            CostTarget::Object(fields) => SuccessResult::Other(Json::Object((*fields).clone())),
         };
         let Some(mut held) = self.take() else {
             return Ok(None);
         };
-        let priced = cost
-            .response_cost(&mut held.logging, &SuccessResult::Other(response))
-            .await;
+        let priced = cost.response_cost(&mut held.logging, &response).await;
         self.restore(held);
         Ok(priced)
     }

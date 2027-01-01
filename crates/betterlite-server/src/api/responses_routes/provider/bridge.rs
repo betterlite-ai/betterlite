@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::api::responses_stream_primitives::StreamDurationError;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::interactions::create::error::operation::{ClassScope, OperationFailure};
 use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError;
 use betterlite_core::api::responses_create::bridge::Created;
@@ -39,6 +40,7 @@ mod events;
 
 pub(crate) struct ResponsesBridge {
     pub(crate) state: Arc<ServerState>,
+    pub(crate) limits: ApiLimits,
     pub(crate) rows: Arc<RowInputs>,
     pub(crate) caller: Option<Arc<UserAPIKeyAuth>>,
     pub(crate) callbacks: Arc<OwnedSuccessHandler>,

@@ -62,8 +62,7 @@ pub(super) async fn json_tail(
     call: &Caller<'_>,
     data: &mut JsonMap,
     call_id: &str,
-    mut body: JsonMap,
-    hidden: JsonMap,
+    (mut body, hidden): (JsonMap, JsonMap),
 ) -> Result<Response, LlmApiFailure> {
     let tail = logged_tail(state, call, call_id)?;
     body.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));

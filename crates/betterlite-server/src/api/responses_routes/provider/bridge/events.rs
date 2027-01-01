@@ -63,7 +63,7 @@ pub(super) fn live_events(
     let duration = loads_stream_duration_settings(&bridge.state.shared.environment)?;
     let details = logging.model_call_details.clone();
     let callbacks = Arc::new(Callbacks::new(bridge, logging));
-    let limits = ApiLimits::default();
+    let limits = bridge.limits;
     let stream = async_stream::stream! {
         let hooks = callbacks.hooks(&provider);
         let transform = Transform(&live.setup.custom_llm_provider);
@@ -76,11 +76,19 @@ pub(super) fn live_events(
             details,
             limits: &limits,
         };
-        let mut driver = start(engine, &provider, &live.setup, live.source, duration.max_streaming_duration_seconds);
+        let mut driver = start(
+            engine,
+            &provider,
+            &live.setup,
+            live.source,
+            duration.max_streaming_duration_seconds,
+        );
         while let Some(item) = driver.next_event().await.transpose() {
             let failed = item.is_err();
             yield item;
-            if failed { break; }
+            if failed {
+                break;
+            }
         }
     };
     Ok(Events(stream.boxed()))
@@ -127,7 +135,9 @@ impl ResponsesEventTransform for Transform<'_> {
         match decoded {
             DecodedStreamResponse::Known { record, .. } => Ok(Event::Known(record)),
             DecodedStreamResponse::Generic(record) => Ok(Event::Generic(record)),
-            DecodedStreamResponse::Lax { fields, .. } => Ok(transcode(&fields)?),
+            DecodedStreamResponse::Lax { fields: lax, .. } => {
+                transcode(&lax).map_err(EventError::Rewrite)
+            }
         }
     }
 }
@@ -183,7 +193,10 @@ impl UsageTokenization for Provider {
     }
 
     async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
-        let chat = self.chat.as_ref().map_err(|_| CountError::MissingInput)?;
+        let chat = self
+            .chat
+            .as_ref()
+            .map_err(|_error| CountError::MissingInput)?;
         let counter = TokenizerCounter {
             counter: Arc::clone(&chat.counter),
         };

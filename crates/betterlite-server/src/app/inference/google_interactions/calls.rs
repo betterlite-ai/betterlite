@@ -1,178 +1,36 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, TryFromFloatSecsError};
+use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_core::api::interactions::create::AsyncFailure;
-use betterlite_core::api::interactions::get::{
-    InteractionGetDeps, InteractionGetRequest, aget, error::InteractionGetFailureError,
-};
+use betterlite_core::api::interactions::get::{InteractionGetDeps, InteractionGetRequest, aget};
 use betterlite_core::api::interactions::lifecycle::{
     InteractionLifecycleDeps, acancel, adelete,
-    error::InteractionLifecycleFailure,
     request::{BackgroundSettlement, InteractionLifecycleRequest},
 };
 use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
-use betterlite_core::api::interactions::utils::selection::InteractionConfigs;
-use betterlite_error::error::ErrorClass;
-use betterlite_http::interactions::base::{Logging, clients::HttpClients};
-use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
-use betterlite_logging::logging_interactions::completion::BillingError;
-use betterlite_logging::logging_interactions::reservation::ReservationRelease;
-use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_http::interactions::base::Logging;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
-use betterlite_vertex::studio_interactions::config::{
-    GoogleInteractionsConfig, GoogleInteractionsShared, interaction_configs,
-};
-use serde::{Deserialize, de::DeserializeOwned};
-use thiserror::Error;
-use tokio_util::task::TaskTracker;
+use betterlite_vertex::studio_interactions::config::interaction_configs;
 
 use super::create::create;
 use super::lend::{Lend, give_back};
-use super::polls::Polls;
-use super::stream::Answer;
-use crate::api::interaction_routes::processing::Operation;
-use crate::api::responses_routes::provider::bridge::ResponsesBridge;
+use crate::api::interaction_routes::{
+    Operation, Resources,
+    calls::{Configs, Failure, Item, decode},
+    reply::Answer,
+};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::app::inference::sdk_hooks::messages::status_class;
-use crate::server::ServerError;
+use crate::app::spend::budget::InteractionRelease;
 use crate::server::chat_setup::entry::RowInputs;
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
-use crate::state::{ServerState, logging_wiring};
 
-pub(super) type Configs = InteractionConfigs<GoogleInteractionsConfig>;
-pub(super) type CreateFailure = AsyncFailure<Configs, ResponsesBridge>;
-
-#[derive(Debug, Error)]
-pub enum SetupError {
-    #[error("could not start interaction callbacks")]
-    Logging(#[source] Box<ServerError>),
-    #[error(transparent)]
-    Tls(#[from] TlsPolicyError),
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum Failure {
-    #[error("invalid interaction argument at {0}")]
-    Argument(#[source] Box<serde_path_to_error::Error<serde_json::Error>>),
-    #[error("timeout must be a non-negative number of seconds")]
-    Timeout(#[from] TryFromFloatSecsError),
-    #[error(transparent)]
-    Create(#[from] CreateFailure),
-    #[error(transparent)]
-    Get(#[from] Box<InteractionGetFailureError<GoogleInteractionError>>),
-    #[error(transparent)]
-    Delete(#[from] Box<InteractionLifecycleFailure<GoogleInteractionError, BillingError>>),
-    #[error(transparent)]
-    Cancel(#[from] Box<InteractionLifecycleFailure<GoogleInteractionError>>),
-    #[error("invalid interaction response")]
-    Response(#[from] serde_json::Error),
-    #[error("invalid interaction polling settings")]
-    Poll(#[from] PollSettingsError),
-}
-
-impl Failure {
-    pub(crate) fn class(&self) -> ErrorClass {
-        let argument =
-            |message: String| status_class(400, &message).unwrap_or_else(|| plain_error(&message));
-        match self {
-            Self::Create(error) => error.class.clone(),
-            Self::Get(error) => error.class.clone(),
-            Self::Cancel(error) => error.class.clone(),
-            Self::Delete(error) => error.class.clone(),
-            Self::Argument(error) => {
-                argument(format!("invalid interaction field {}", error.path()))
-            }
-            Self::Timeout(_) => argument("invalid interaction field timeout".to_owned()),
-            Self::Poll(error) => plain_error(&error.to_string()),
-            Self::Response(_) => plain_error(&self.to_string()),
-        }
-    }
-}
-
-pub(super) fn decode<T>(data: Object) -> Result<T, Failure>
-where
-    T: DeserializeOwned,
-{
-    serde_path_to_error::deserialize(JsonValue::Object(data))
-        .map_err(|error| Failure::Argument(Box::new(error)))
-}
-
-#[derive(Deserialize)]
-struct Item {
-    interaction_id: String,
-    custom_llm_provider: String,
-    extra_headers: Option<BTreeMap<String, String>>,
-    timeout: Option<f64>,
-    #[serde(flatten)]
-    kwargs: JsonObject,
-}
-
-pub(crate) struct InteractionCalls<Release> {
-    pub(super) state: Arc<ServerState>,
-    pub(super) google: Arc<GoogleInteractionsShared>,
-    pub(super) callbacks: Arc<OwnedSuccessHandler>,
-    pub(super) tasks: TaskTracker,
-    pub(super) tls: TlsPolicy,
-    pub(super) polling: Result<PollSettings, PollSettingsError>,
-    pub(super) polls: Polls<Release>,
+pub(crate) struct InteractionCalls {
+    pub(super) resources: Resources,
     pub(super) rows: Arc<RowInputs>,
-    pub(super) release: Release,
+    pub(super) release: InteractionRelease,
     pub(super) failure: Arc<FailureExit>,
 }
 
-impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
-    pub(crate) fn new(
-        state: &Arc<ServerState>,
-        release: Release,
-        failure: Arc<FailureExit>,
-    ) -> Result<Self, SetupError> {
-        let sections = &state.config.sections;
-        let shared = &state.shared;
-        let wiring = logging_wiring::Slot::wiring(state)
-            .map_err(|error| SetupError::Logging(Box::new(error)))?;
-        Ok(Self {
-            state: Arc::clone(state),
-            google: Arc::new(GoogleInteractionsShared {
-                studio: sections.studio_identity.clone(),
-                vertex: sections.vertex_credential_sources.clone(),
-                mint: Arc::new(vertex_credential_cache(state)),
-                tables: CatalogTables::new(Arc::clone(&shared.model_cost)),
-                model_alias_map: sections
-                    .bedrock_services_batch_records
-                    .model_alias_map
-                    .clone(),
-            }),
-            callbacks: Arc::clone(&wiring.success),
-            tasks: shared.http.tracker.clone(),
-            tls: TlsPolicy::resolve(&state.config, &shared.environment, None)?,
-            polling: PollSettings::from_env_map(&shared.environment),
-            polls: Polls::default(),
-            rows: Arc::new(RowInputs::new(
-                &state.config,
-                shared.environment.clone(),
-                Arc::clone(&shared.model_cost),
-                Arc::clone(state.embedding_runtimes().azure),
-            )),
-            release,
-            failure,
-        })
-    }
-
-    pub(super) fn clients(&self) -> HttpClients {
-        HttpClients::new(
-            self.tls.clone(),
-            Arc::clone(&self.state.shared.client.policy),
-        )
-    }
-
+impl InteractionCalls {
     pub(crate) async fn call(
         &self,
         operation: Operation,
@@ -182,20 +40,20 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
     ) -> Result<Answer, Failure> {
         let handles = StreamHandles {
             state: Arc::default(),
-            callbacks: Arc::clone(&self.callbacks),
-            tasks: self.tasks.clone(),
+            callbacks: Arc::clone(&self.resources.callbacks),
+            tasks: self.resources.server.shared.http.tracker.clone(),
         };
-        let configs = interaction_configs(&self.google, &handles);
+        let configs = interaction_configs(&self.resources.google, &handles);
         if matches!(operation, Operation::Create) {
             return create(self, data, (handles, lend), &configs, caller).await;
         }
         let item = decode(data)?;
         let (mut logging, slot) = lend.lent();
         let deps = InteractionLifecycleDeps {
-            clients: self.clients(),
+            clients: self.resources.clients(),
             http: &mut Logging::default(),
             logging: &mut logging,
-            redactor: &self.state.executor.redactor,
+            redactor: &self.resources.server.executor.redactor,
         };
         let answer = self.dispatch_item(operation, item, deps, &configs).await;
         give_back(slot, logging);
@@ -231,13 +89,14 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
             let result = aget(configs, retrieval, &request).await.map_err(Box::new)?;
             return Answer::json(&result, &result.hidden_params);
         }
+        let server = &self.resources.server;
         let request = InteractionLifecycleRequest {
             interaction_id,
             custom_llm_provider,
             extra_headers,
             timeout,
             kwargs,
-            request_timeout: self.state.config.sections.routing_timeouts.global,
+            request_timeout: server.config.sections.routing_timeouts.global,
         };
         if matches!(operation, Operation::Delete) {
             return self.delete(configs, deps, &request).await;
@@ -253,6 +112,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         request: &InteractionLifecycleRequest<'_>,
     ) -> Result<Answer, Failure> {
         let registry = self
+            .resources
             .polls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -261,7 +121,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
             .unwrap_or_default();
         let settlement = BackgroundSettlement {
             registry: registry.as_ref(),
-            fetch: self.fetch(configs),
+            fetch: self.resources.fetch(configs),
         };
         let result = adelete(configs, deps, request, settlement)
             .await

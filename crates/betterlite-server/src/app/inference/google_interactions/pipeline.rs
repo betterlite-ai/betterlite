@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
@@ -16,8 +15,9 @@ use futures_util::{TryFutureExt as _, future::try_join};
 
 use self::direct::InteractionDirect;
 use self::tail::{Caller, json_tail, stream_tail};
-use crate::api::interaction_routes::processing::{
-    InteractionCall, InteractionProcessing, Operation,
+use crate::api::interaction_routes::{
+    Operation,
+    processing::{InteractionCall, InteractionProcessing},
 };
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, convert::RouteCallError, handle_llm_api_exception, logged_model_id,
@@ -28,7 +28,7 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
-use crate::route_read_through::{ModelReadThrough, route_with_read_through};
+use crate::route_read_through::route_with_read_through;
 use crate::state::ServerState;
 
 const CALL_ID: &str = "litellm_call_id";
@@ -36,9 +36,6 @@ const CALL_ID: &str = "litellm_call_id";
 pub struct InteractionProcessor {
     state: Arc<ServerState>,
     calls: Arc<RouterCalls>,
-    read_through: Option<Arc<dyn ModelReadThrough>>,
-    mock: MockTestingParams,
-    user_model: Option<String>,
 }
 
 impl InteractionProcessor {
@@ -47,34 +44,22 @@ impl InteractionProcessor {
         Self {
             state: Arc::clone(state),
             calls: Arc::new(calls.clone()),
-            read_through: state.model_read_through.read_through.clone(),
-            mock: state.config.sections.mock_testing_params,
-            user_model: state.shared.cli.user_model.clone(),
         }
     }
 
     async fn processed(&self, call: InteractionCall<'_>) -> Response {
-        let InteractionCall {
-            data,
-            logging,
-            request,
-            key,
-            operation,
-            client_model,
-            version,
-        } = call;
-        let mut data = data.clone();
-        let logging = Arc::new(Mutex::new(logging));
+        let mut data = call.data.clone();
+        let logging = Arc::new(Mutex::new(call.logging));
         let caller = Caller {
-            key,
-            request,
-            client_model,
-            version,
+            key: call.key,
+            request: call.request,
+            client_model: call.client_model,
+            version: call.version,
             logging: &logging,
         };
-        match Box::pin(self.attempt(&caller, operation, &mut data)).await {
+        match Box::pin(self.attempt(&caller, call.operation, &mut data)).await {
             Ok(response) => response,
-            Err(failure) => Box::pin(self.failed(failure, data, key, Some(&logging))).await,
+            Err(failure) => Box::pin(self.failed(failure, data, call.key, Some(&logging))).await,
         }
     }
 
@@ -131,7 +116,7 @@ impl InteractionProcessor {
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         match outcome {
             MessagesOutcome::Message { body, hidden } => {
-                json_tail(&self.state, caller, data, &call_id, body, hidden).await
+                json_tail(&self.state, caller, data, &call_id, (body, hidden)).await
             }
             MessagesOutcome::Stream { source, hidden } => {
                 stream_tail(&self.state, caller, data, &call_id, (source, hidden)).await
@@ -162,12 +147,11 @@ impl InteractionProcessor {
                     operation,
                     calls: Arc::clone(&self.calls.interactions),
                     caller,
-                    state: Arc::clone(&self.state),
                 }),
                 routing,
                 read_through: None,
-                mock: self.mock,
-                user_model: self.user_model.clone(),
+                mock: self.state.config.sections.mock_testing_params,
+                user_model: shared.cli.user_model.clone(),
             },
         )
     }
@@ -193,7 +177,7 @@ impl InteractionProcessor {
             let logging = Arc::clone(logging);
             async move { steps.call(source, admin, Some(&logging)).await }
         };
-        let reader = self.read_through.as_deref();
+        let reader = self.state.model_read_through.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = match operation {

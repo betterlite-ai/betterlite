@@ -5,28 +5,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
 
+use super::Operation;
 use crate::api::llm_api_exception::LlmApiFailure;
-use crate::pre_call::route_type::RouteType;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operation {
-    Create,
-    Get,
-    Delete,
-    Cancel,
-}
-
-impl Operation {
-    #[must_use]
-    pub const fn route(self) -> RouteType {
-        match self {
-            Self::Create => RouteType::CreateInteraction,
-            Self::Get => RouteType::GetInteraction,
-            Self::Delete => RouteType::DeleteInteraction,
-            Self::Cancel => RouteType::CancelInteraction,
-        }
-    }
-}
 
 pub struct InteractionCall<'call> {
     pub data: &'call Object,

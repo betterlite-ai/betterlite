@@ -63,11 +63,11 @@ impl RecordingAdapter {
         }
     }
 
-    fn replay(&mut self, state: &ServerState) {
+    fn replay(&mut self, state: &ServerState, id: &str) {
         let view = CallerView::from_principal(&self.caller.principal).unwrap();
         let cache = request_tool_calls(state, Some(&view.key));
         let result = IndexMap::from([
-            ("call_id".to_owned(), Json::Text("call_1".to_owned())),
+            ("call_id".to_owned(), Json::Text(id.to_owned())),
             ("output".to_owned(), Json::Text("x".to_owned())),
         ]);
         let messages = tool_call_output_messages(&result, &cache).unwrap();
@@ -92,9 +92,13 @@ impl RecordingAdapter {
 
 #[tokio::test]
 async fn interaction_bridge_recovers_the_callers_tool_call_after_a_retry() {
+    let after_retry = CHAT_TOOL
+        .replace("call_1", "call_2")
+        .replace("lookup", "search");
     let upstream = serve_each(vec![
-        reply("500 Internal Server Error", &JSON_TYPE, FAILURE),
         reply("200 OK", &JSON_TYPE, CHAT_TOOL),
+        reply("500 Internal Server Error", &JSON_TYPE, FAILURE),
+        reply("200 OK", &JSON_TYPE, &after_retry),
         reply("200 OK", &JSON_TYPE, CHAT_PLAIN),
     ])
     .unwrap();
@@ -104,15 +108,18 @@ async fn interaction_bridge_recovers_the_callers_tool_call_after_a_retry() {
     let mut alice = RecordingAdapter::new(ALICE);
     let mut bob = RecordingAdapter::new(BOB);
 
+    alice.create(&app).await;
     let headers = alice.create(&app).await;
     assert_eq!(headers["x-litellm-attempted-retries"], "1");
-    alice.replay(&state);
+    alice.replay(&state, "call_1");
+    alice.replay(&state, "call_2");
     bob.create(&app).await;
-    bob.replay(&state);
-    assert_eq!(alice.recovered, ["lookup"]);
+    bob.replay(&state, "call_1");
+    bob.replay(&state, "call_2");
+    assert_eq!(alice.recovered, ["lookup", "search"]);
     assert!(bob.recovered.is_empty());
     let sent = upstream.finish().unwrap();
-    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.len(), 4);
     assert!(
         sent.iter()
             .all(|call| call.line == "POST /v1/chat/completions HTTP/1.1")
@@ -133,11 +140,11 @@ async fn interaction_bridge_isolates_the_same_tool_id_for_two_callers() {
     let mut alice = RecordingAdapter::new(ALICE);
     let mut bob = RecordingAdapter::new(BOB);
     bob.create(&app).await;
-    alice.replay(&state);
+    alice.replay(&state, "call_1");
     assert!(alice.recovered.is_empty());
     alice.create(&app).await;
-    bob.replay(&state);
-    alice.replay(&state);
+    bob.replay(&state, "call_1");
+    alice.replay(&state, "call_1");
     assert_eq!(bob.recovered, ["lookup"]);
     assert_eq!(alice.recovered, ["search"]);
     assert_eq!(upstream.finish().unwrap().len(), 2);
