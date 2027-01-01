@@ -32,9 +32,9 @@ steps:
       {pointer: /agent_id, why: &id each peer generates its own agent uuid4},
       {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
       {pointer: /updated_at, why: *clock},
-      {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL},
-      {pointer: /agent_card_params/provider/url, why: *base}]}
+      {pointer: /agent_card_params/supportedInterfaces, why: &interfaces betterlite stores the card without supportedInterfaces as docs/deviations/B4785.yaml lists},
+      {pointer: /agent_card_params/provider/url, why: &base the card names each peer's own base URL}]}
   - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /0/agent_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock},
-      {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}, {pointer: /0/agent_card_params/provider/url, why: *base}]}
+      {pointer: /0/agent_card_params/supportedInterfaces, why: *interfaces}, {pointer: /0/agent_card_params/provider/url, why: *base}]}

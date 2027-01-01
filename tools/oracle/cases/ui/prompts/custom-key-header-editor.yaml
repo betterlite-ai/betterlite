@@ -1,0 +1,109 @@
+# With general_settings.litellm_key_header_name set, every prompt page call sends "Bearer <session key>" under that header:
+# apiClient's list, info, save and delete, the versions and converter fetches, and useConversation's preview fetch. The
+# converter sends only that header and lets the browser pick the multipart boundary. The key check reads only the configured
+# header, so the same save and delete sent with Authorization alone are refused and the saved version stays. The preview's
+# upstream call carries the deployment's own key and never the gateway key header.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4420-L4545
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/prompts/_components/prompt_editor_view/conversation_panel/useConversation.ts#L88-L100
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1532-L1538
+name: ui-prompts-custom-key-header-editor
+config: |
+  general_settings: {master_key: oracle-master, litellm_key_header_name: X-Oracle-Key}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {ORACLE_CASE_GROUP: ui-prompts-custom-key-header-editor}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-header","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-header","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"The deploy finished on time."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-header","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+database: {}
+steps:
+  # the editor saves "Status Update" as status_update in its initial development environment
+  - request:
+      method: POST
+      path: /prompts
+      headers: &page {x-oracle-key: Bearer oracle-master, content-type: application/json}
+      body: &save
+        prompt_id: status_update
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: status_update
+          dotprompt_content: &status_text "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    team: string\noutput:\n  format: text\n---\n\nSystem: You write short release status notes.\n\nUser: Summarize today's deploy for {{team}}."
+        prompt_info: {prompt_type: db, environment: development}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # the table filtered to development and the history of that environment
+  - request: {method: GET, path: "/prompts/list?environment=development", headers: *page, body: null}
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+  - request: {method: GET, path: "/prompts/status_update/versions?environment=development", headers: *page, body: null}
+    compare: *one_row
+  - request: {method: GET, path: "/prompts/status_update/info?environment=development", headers: *page, body: null}
+    compare: &spec
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: *clock}
+        - {pointer: /prompt_spec/updated_at, why: *clock}
+  # the Add Prompt upload sends the configured header and no content type of its own
+  - request:
+      method: POST
+      path: /utils/dotprompt_json_converter
+      headers: {x-oracle-key: Bearer oracle-master}
+      body_kind: multipart
+      body: {parts: [{name: file, filename: weekly_digest.prompt, content_type: application/octet-stream, text: "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    week: string\n---\nSystem: You write weekly digests.\nUser: Summarize week {{week}}.\n"}]}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the preview's first turn streams, and the upstream sees the deployment key, not the gateway header
+  - request:
+      method: POST
+      path: /prompts/test
+      headers: *page
+      body: {dotprompt_content: *status_text, prompt_variables: {team: payments}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-oracle-key]
+      ignore:
+        - {pointer: /0/id, why: &stream_id each gateway generates its own stream identifier}
+        - {pointer: /0/created, why: &stream_clock each gateway timestamps its stream chunks}
+        - {pointer: /1/id, why: *stream_id}
+        - {pointer: /1/created, why: *stream_clock}
+        - {pointer: /2/id, why: *stream_id}
+        - {pointer: /2/created, why: *stream_clock}
+  # the stock header alone is not read once a custom name is configured, so the save and delete are refused
+  - request:
+      method: PUT
+      path: /prompts/status_update
+      headers: &stock {authorization: Bearer oracle-master, content-type: application/json}
+      body: *save
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request: {method: DELETE, path: /prompts/status_update, headers: *stock, body: null}
+    compare: *refused
+  # the refused calls left the one development version in place
+  - request: {method: GET, path: "/prompts/status_update/versions?environment=development", headers: *page, body: null}
+    compare: *one_row
+  # the info view's delete under the configured header removes every environment
+  - request: {method: DELETE, path: /prompts/status_update, headers: *page, body: null}
+    compare: *plain
+  - request: {method: GET, path: /prompts/list, headers: *page, body: null}
+    compare: *plain
