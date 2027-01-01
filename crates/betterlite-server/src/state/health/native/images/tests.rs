@@ -8,6 +8,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::health_probe_modes::calls::ProbeCall;
+use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::ImageGenerationProbeCall as _;
 use secrecy::SecretString;
 
@@ -53,4 +54,19 @@ async fn generation_sends_the_health_prompt_to_the_provider() {
     );
     assert!(!request.body.contains("fixture-key"));
     assert!(!request.body.contains("api_base"));
+}
+
+#[tokio::test]
+async fn generation_requires_a_prompt_before_selecting_a_provider() {
+    let server = state_for(&empty_config());
+    let result = SdkProbes(Arc::downgrade(&server))
+        .generate(ProbeCall {
+            parameters: JsonObject::new(),
+            api_key: None,
+            logging: None,
+        })
+        .await;
+    assert!(
+        matches!(result, Err(HealthProbeError::Backend {message, ..}) if message == "the prompt value must be text")
+    );
 }

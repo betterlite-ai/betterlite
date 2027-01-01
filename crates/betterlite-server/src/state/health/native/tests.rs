@@ -115,6 +115,10 @@ async fn native_health_probes_send_the_mode_specific_request(
     result.unwrap();
     let (headers, uploaded) = requests.try_recv().unwrap();
     assert_eq!(headers["authorization"], "Bearer sk-health-provider");
+    if mode == "image_edit" {
+        let png = b"\x89PNG\r\n\x1a\n";
+        assert!(uploaded.windows(png.len()).any(|bytes| bytes == png));
+    }
     assert!(
         uploaded
             .windows(expected_body.len())

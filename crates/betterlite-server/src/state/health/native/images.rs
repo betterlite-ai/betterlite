@@ -1,12 +1,7 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::image_edit::{ImageEditCall as Edit, ImageEditFiles};
-use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_models::decisions::Json;
+use betterlite_core::operation::image_edit::{ImageEditCall as _, ImageEditFiles};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::error::field_error;
@@ -22,40 +17,47 @@ use secrecy::SecretString;
 
 use crate::api::image_routes::transport::RecordingClient;
 use crate::app::inference::completion_target::Client;
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
-use crate::state::ServerState;
+use crate::app::inference::router_calls::router_calls;
 
 use super::sdk::SdkProbes;
 use super::{json_reply, status_failure, unclassified};
 
 mod tests;
 
-fn image_parts(
-    server: &Arc<ServerState>,
-    fields: &JsonObject,
-    key: Option<&SecretString>,
-) -> Result<(ChatDeployment, RouterCalls), HealthProbeError> {
-    let chat = server.chat_calls().map_err(unclassified)?;
-    let client = Client::over_calls(server, chat);
-    let deployment = client
-        .deployment(&ProviderLookup {
-            model: text(fields, "model")
-                .ok_or_else(|| unclassified(field_error("model", "text")))?,
-            api_key: key,
-            api_base: text(fields, "api_base"),
-            custom_llm_provider: text(fields, "custom_llm_provider"),
-        })
-        .map_err(unclassified)?;
-    let calls = router_calls(server).map_err(unclassified)?;
-    Ok((deployment, calls))
-}
-
-fn image_reply(
-    result: Result<Json, ImageRouteFailure>,
-) -> Result<HealthProbeReply, HealthProbeError> {
-    result
-        .map(|body| json_reply(&body))
-        .map_err(|error| status_failure(error.status, DispatchError::from(error)))
+impl SdkProbes {
+    async fn image_probe(
+        &self,
+        fields: &JsonObject,
+        key: Option<&SecretString>,
+        edit: Option<(&str, ImageEditFiles<'_>)>,
+    ) -> Result<HealthProbeReply, HealthProbeError> {
+        let server = self.server()?;
+        let chat = server.chat_calls().map_err(unclassified)?;
+        let deployment = Client::over_calls(&server, chat)
+            .deployment(&ProviderLookup {
+                model: text(fields, "model")
+                    .ok_or_else(|| unclassified(field_error("model", "text")))?,
+                api_key: key,
+                api_base: text(fields, "api_base"),
+                custom_llm_provider: text(fields, "custom_llm_provider"),
+            })
+            .map_err(unclassified)?;
+        let calls = router_calls(&server).map_err(unclassified)?;
+        let provider = &calls.images.provider;
+        let result = if let Some((prompt, files)) = edit {
+            provider
+                .calls
+                .edit(deployment, Some(prompt), files, fields)
+                .await
+                .map(|response| response.body)
+        } else {
+            let transport = RecordingClient::from(provider.calls.as_ref());
+            Box::pin(provider.send(&deployment, fields, None, transport)).await
+        };
+        result
+            .map(|body| json_reply(&body))
+            .map_err(|error| status_failure(error.status, DispatchError::from(error)))
+    }
 }
 
 #[async_trait]
@@ -64,19 +66,14 @@ impl ImageGenerationProbeCall for SdkProbes {
         if text(&call.parameters, "prompt").is_none() {
             return Err(unclassified(field_error("prompt", "text")));
         }
-        let (deployment, calls) =
-            image_parts(&self.server()?, &call.parameters, call.api_key.as_ref())?;
-        let provider = &calls.images.provider;
-        let client = RecordingClient::from(provider.calls.as_ref());
-        image_reply(Box::pin(provider.send(&deployment, &call.parameters, None, client)).await)
+        self.image_probe(&call.parameters, call.api_key.as_ref(), None)
+            .await
     }
 }
 
 #[async_trait]
 impl ImageEditProbeCall for SdkProbes {
     async fn edit(&self, call: ImageEditCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let (deployment, calls) =
-            image_parts(&self.server()?, &call.parameters, call.api_key.as_ref())?;
         let uploads = [ImageEditFile {
             content: call.image,
             name: None,
@@ -85,12 +82,11 @@ impl ImageEditProbeCall for SdkProbes {
             image: Some(&uploads),
             mask: None,
         };
-        let response = calls
-            .images
-            .provider
-            .calls
-            .edit(deployment, Some(call.prompt), files, &call.parameters)
-            .await;
-        image_reply(response.map(|result| result.body))
+        self.image_probe(
+            &call.parameters,
+            call.api_key.as_ref(),
+            Some((call.prompt, files)),
+        )
+        .await
     }
 }
