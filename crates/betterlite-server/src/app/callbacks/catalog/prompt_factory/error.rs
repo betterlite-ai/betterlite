@@ -1,6 +1,9 @@
+use std::io;
+
 use betterlite_logging::humanloop::http_transport::HttpTransportError;
 use betterlite_logging::humanloop::logger::HumanloopError;
 use betterlite_logging::langfuse_prompt_management::LangfusePromptManagementError;
+use betterlite_models::generic_prompt_api::error::PromptCompileError;
 use betterlite_prompts::anthropic_cache_callbacks::error::CacheControlCallbackError;
 use betterlite_prompts::bitbucket::error::BitBucketPromptError;
 use betterlite_prompts::dotprompt_compilation::compile::CompileError as DotpromptError;
@@ -22,4 +25,6 @@ pub enum PromptFactoryError {
     Langfuse(#[from] LangfusePromptManagementError),
     #[error(transparent)]
     CacheControl(#[from] CacheControlCallbackError),
+    #[error(transparent)]
+    Generic(#[from] PromptCompileError<io::Error>),
 }

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::app::inference::prompt_runtime::install_prompt_runtime;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::mcp::state::McpState;
 use crate::app::pass_through::routes::deps::runtime::shared_runtime;
@@ -66,6 +67,8 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     agents::start(state).await;
     cache_secrets::start(state).await;
     callbacks::start(state).await?;
+    // the prompt hook reads the callback slot callbacks::start filled
+    install_prompt_runtime(state);
     spend::start(state).await;
     guardrails::start(state).await;
     management::start(state).await;

@@ -1,0 +1,9 @@
+task: B117
+deviations:
+  - what: While a create, update, delete or database poll holds the prompt registry's write lock, a request's registry lookup finds no prompt and the request goes on as if that prompt_id were unregistered.
+    why: The pre-call's PromptTemplates lookups are synchronous and the shared registry sits behind an async lock, so the lookup takes it with try_read rather than blocking a runtime worker. LiteLLM reads its dict without a lock, so it never sees this window.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2095-L2104
+  - what: A prompt registered from the database or the API with integration dotprompt ignores litellm_settings.global_prompt_directory.
+    why: The directory reaches only the configured dotprompt callback; the registry initializer takes a GlobalPromptDirectory whose cell is private to betterlite-prompts, and the task forbids reaching into it. A registered prompt names its own prompt_data, prompt_file or dotprompt_content, so no working registry prompt depends on the global directory.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/dotprompt/dotprompt_manager.py#L44-L84
+kept_bugs: []
