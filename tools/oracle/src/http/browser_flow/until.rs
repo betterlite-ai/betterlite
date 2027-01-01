@@ -20,17 +20,9 @@ where
 {
     let timeout = Duration::from_millis(condition.timeout_ms);
     let started = Instant::now();
-    let mut missing = condition
-        .present
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    while started.elapsed() < timeout {
-        let result = send();
-        if started.elapsed() >= timeout {
-            break;
-        }
-        let (response, headers) = result?;
+    let mut missing: Vec<&str> = Vec::new();
+    loop {
+        let (response, headers) = send()?;
         missing.clear();
         for pointer in &condition.present {
             if response.body.pointer(pointer).is_none() {
@@ -40,19 +32,15 @@ where
         if missing.is_empty() {
             return Ok((response, headers));
         }
-        wait_for_retry(timeout.saturating_sub(started.elapsed()));
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(INTERVAL.min(remaining));
     }
     Err(OracleError::from(BrowserFlowError::PollTimeout {
         index,
         gateway: gateway.to_owned(),
         missing: missing.join(", "),
     }))
-}
-
-fn wait_for_retry(remaining: Duration) {
-    let delay = INTERVAL.min(remaining);
-    let waiting = Instant::now();
-    while waiting.elapsed() < delay {
-        thread::park_timeout(delay.saturating_sub(waiting.elapsed()));
-    }
 }
