@@ -20,6 +20,7 @@ use super::steps::{
 use super::{CallFailure, Context, MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::keepalive_interval::DeploymentLookup;
 use crate::route_read_through::{ModelNotFoundCause as _, ModelReadThrough};
+use user_config::FakeUserConfig;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Flag(pub bool);
@@ -229,6 +230,7 @@ fn call_steps(
             read_through: read_through.map(read_through_port),
             mock: MockTestingParams { allowed },
             user_model: user_model.map(str::to_owned),
+            user_config: Arc::new(FakeUserConfig::default()),
         },
     )
 }
@@ -243,6 +245,7 @@ async fn steps_name_their_route_type_in_not_found() {
             read_through: None,
             mock: MockTestingParams { allowed: false },
             user_model: None,
+            user_config: Arc::new(FakeUserConfig::default()),
         },
     );
     let Err(error) = steps
@@ -795,36 +798,6 @@ async fn a_missing_model_answers_a_bad_request_naming_the_field() {
 }
 
 #[tokio::test]
-async fn a_user_config_body_answers_the_deviation() {
-    let routing = Arc::new(empty_routing());
-    let steps = call_steps(
-        Arc::new(FakeDispatch::default()),
-        Some(routing),
-        None,
-        false,
-        None,
-    );
-    let Err(error) = steps
-        .call(
-            object(&[
-                ("model", text("m")),
-                ("user_config", JsonValue::Object(JsonMap::new())),
-            ]),
-            false,
-            None,
-        )
-        .await
-    else {
-        panic!("user_config is refused");
-    };
-    assert_eq!(error.status(), 400);
-    assert_eq!(
-        error.to_string(),
-        "user_config is not supported on /v1/messages"
-    );
-}
-
-#[tokio::test]
 async fn an_unserved_model_answers_the_litellm_not_found() {
     let routing = Arc::new(empty_routing());
     let steps = call_steps(
@@ -995,3 +968,4 @@ mod edges;
 mod overrides;
 mod route_lists;
 mod standalone;
+mod user_config;

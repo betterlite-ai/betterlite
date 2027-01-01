@@ -39,6 +39,7 @@ use crate::app::inference::json_tail::{LoggedTail, PipelineError, TailCall, fini
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::calls_routing;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -184,6 +185,7 @@ impl VectorFileProcessor {
             read_through: None,
             mock: self.mock,
             user_model: self.user_model.clone(),
+            user_config: user_config_router(&self.state),
         };
         MessagesCallSteps::new(route_type, parts)
     }

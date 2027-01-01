@@ -27,6 +27,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::decisions::ServerDecisions;
 use crate::app::inference::router_calls::decisions::executors::{DecisionCall, DecisionsExecutor};
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::app::inference::router_routing::{router_routing, take_hidden_params};
 use crate::app::inference::search_routes::refusal;
 use crate::app::inference::user_router::{UserRouterSource, take_user_config};
@@ -155,6 +156,7 @@ impl RouterDecisions {
                 mock: self.users.state.config.sections.mock_testing_params,
                 // both decisions routes pass no user_model, so without a router only api_key, api_base or router_settings_override reach the call
                 user_model: None,
+                user_config: user_config_router(&self.users.state),
             },
         )
     }

@@ -19,6 +19,7 @@ use futures_util::FutureExt as _;
 use tokio::task::JoinError;
 
 use super::failure::{class_failure, generic_failure};
+use super::user_config::user_config_router;
 use super::{calls_routing, routed};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
@@ -112,6 +113,7 @@ async fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
+        user_config: user_config_router(state),
     };
     Ok(MessagesCallSteps::new(route_type, parts))
 }

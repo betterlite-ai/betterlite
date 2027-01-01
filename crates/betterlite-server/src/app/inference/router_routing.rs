@@ -9,6 +9,7 @@ pub(crate) mod responses;
 pub(crate) mod single;
 mod target;
 mod tests;
+pub mod user_config;
 
 use std::sync::{Arc, Mutex};
 

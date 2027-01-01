@@ -18,7 +18,7 @@ use crate::proxy_logging::adapters::rate_limited_exception;
 const BAD_REQUEST: u16 = 400;
 const FORBIDDEN: u16 = 403;
 
-// A call step's error with the route type it ran under, since the user_config answer names the route
+// A call step's error with the route type it ran under
 pub struct RouteCallError {
     pub route_type: &'static str,
     pub error: MessagesCallError,
@@ -104,7 +104,7 @@ impl From<(u16, JsonValue)> for LlmApiFailure {
 
 impl From<RouteCallError> for LlmApiFailure {
     fn from(failed: RouteCallError) -> Self {
-        let RouteCallError { route_type, error } = failed;
+        let error = failed.error;
         // the mock gate and the unknown model raise HTTPExceptions with a {"error": ...} detail
         if let Some(detail) = error.http_detail() {
             return Self::from((error.status(), detail));
@@ -123,12 +123,6 @@ impl From<RouteCallError> for LlmApiFailure {
                 })));
             }
             MessagesCallError::Call(failure) => return Self::from(*failure),
-            MessagesCallError::UserConfig => {
-                return Self::from(Raised {
-                    status: Some(BAD_REQUEST),
-                    message: format!("user_config is not supported on {route_type}"),
-                });
-            }
             MessagesCallError::Context(context) => Some(context.status),
             MessagesCallError::Blocked => Some(FORBIDDEN),
             // LiteLLM's data["model"] lookup is a KeyError, which carries no status

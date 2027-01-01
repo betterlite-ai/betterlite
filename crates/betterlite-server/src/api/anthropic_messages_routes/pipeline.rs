@@ -237,6 +237,7 @@ impl MessagesPipeline {
             read_through: self.calls.read_through.clone(),
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
+            user_config: Arc::clone(&self.calls.user_config),
         };
         let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
         let tokenizer = request.extensions.get::<Arc<Counter>>().cloned();

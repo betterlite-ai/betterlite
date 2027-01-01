@@ -16,6 +16,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 
 use super::failure::{class_failure, generic_failure};
+use super::user_config::user_config_router;
 use super::{AgentRoute, RouterRouting, RouterTarget, SPECIFIC_DEPLOYMENT, routed};
 use crate::api::image_routes::ImageState;
 use crate::api::image_routes::provider::{GENERATE, ImageProvider, RAW_PROMPT};
@@ -82,6 +83,7 @@ pub(crate) fn steps(
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),
+        user_config: user_config_router(server),
     };
     MessagesCallSteps::new(route_type, parts)
 }

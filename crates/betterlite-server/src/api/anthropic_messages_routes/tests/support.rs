@@ -45,6 +45,7 @@ use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
 use crate::app::agents::services::AgentServices;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -724,14 +725,15 @@ pub(crate) fn harness_with(
     });
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
+    let (server, recorder) = recording_server();
     let calls = MessagesCallParts {
         dispatch: Arc::<FakeDispatch>::clone(&dispatch),
         routing,
         read_through: None,
         mock: MockTestingParams::default(),
         user_model,
+        user_config: user_config_router(&server),
     };
-    let (server, recorder) = recording_server();
     let parts = MessagesRouteParts {
         server: Arc::clone(&server),
         agents: Arc::new(AgentServices::new(&server.config, &server.shared)),

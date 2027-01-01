@@ -9,6 +9,7 @@ use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 
 use super::support::{DispatchReply, harness, hidden, message_body, messages_body};
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::route_read_through::ModelReadThrough;
 
@@ -53,6 +54,7 @@ async fn read_through_skips_ineligible_calls(
             read_through: Some(read_through),
             mock: MockTestingParams { allowed: false },
             user_model: None,
+            user_config: user_config_router(&fixture.server),
         },
     );
     let mut data = messages_body(None);

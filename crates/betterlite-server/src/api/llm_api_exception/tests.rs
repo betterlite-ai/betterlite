@@ -497,7 +497,6 @@ async fn no_bug_report_notice_for_a_status_or_a_disabled_link(
 }
 
 #[rstest]
-#[case::user_config(MessagesCallError::UserConfig, Some(400))]
 #[case::blocked(MessagesCallError::Blocked, Some(403))]
 #[case::missing_model(MessagesCallError::MissingModel, None)]
 #[case::context(
@@ -521,18 +520,6 @@ fn a_call_step_error_keeps_its_status(
         error,
     });
     assert_eq!(failure_status(&failure), expected);
-}
-
-#[test]
-fn user_config_names_the_route_type() {
-    let failure = LlmApiFailure::from(RouteCallError {
-        route_type: "agenerate_content",
-        error: MessagesCallError::UserConfig,
-    });
-    assert_eq!(
-        failure.to_string(),
-        "user_config is not supported on agenerate_content"
-    );
 }
 
 #[test]

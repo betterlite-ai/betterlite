@@ -38,8 +38,8 @@ pub(crate) fn audio_routing(
 }
 
 pub(super) struct Audio {
-    single: Arc<RouterSingleCalls>,
-    caller: Option<Arc<UserAPIKeyAuth>>,
+    pub(super) single: Arc<RouterSingleCalls>,
+    pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 impl Audio {

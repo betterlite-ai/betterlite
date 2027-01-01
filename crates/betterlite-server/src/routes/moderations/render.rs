@@ -60,8 +60,7 @@ pub(super) fn routed_failure(error: &MessagesCallError) -> ModerationFailure {
         MessagesCallError::Steps(_)
         | MessagesCallError::Context(_)
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig => (
+        | MessagesCallError::NotFound(_) => (
             error.status(),
             Some(String::from("None")),
             Some(String::from("None")),

@@ -19,6 +19,7 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use super::completion::completion_outcome;
 use super::failure::generic_failure;
+use super::user_config::user_config_router;
 use super::{
     AgentRoute, AttemptScope, Json, JsonMap, JsonValue, LoggingHandle, LoggingState, RequestMap,
     RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, class_failure, converted,
@@ -167,7 +168,31 @@ fn parts(
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: None,
+        user_config: user_config_router(state),
     })
+}
+
+// Router.atext_completion or Router.aembedding on a per-request router's own single calls and executor
+pub(super) async fn user_single(
+    state: &Arc<ServerState>,
+    calls: &RouterCalls,
+    route: &'static str,
+    data: JsonMap,
+    scope: AttemptScope,
+) -> Outcome {
+    let executor = calls
+        .call_types
+        .executors
+        .executor(route)
+        .map_err(generic_failure)?;
+    let single = Single {
+        calls: Arc::clone(&calls.single),
+        state: Arc::clone(state),
+        executor,
+        route,
+        scope,
+    };
+    single.routed(data, false).await
 }
 
 impl Single {
@@ -175,6 +200,10 @@ impl Single {
         if self.state.shared.router.get().is_none() {
             return self.dispatch(data, None).await;
         }
+        self.routed(data, specific).await
+    }
+
+    async fn routed(&self, data: JsonMap, specific: bool) -> Outcome {
         let mut args: RequestMap = converted(data).map_err(|error| class_failure(&error))?;
         let model = text_of(&args, "model").ok_or(MessagesCallError::MissingModel)?;
         if specific {

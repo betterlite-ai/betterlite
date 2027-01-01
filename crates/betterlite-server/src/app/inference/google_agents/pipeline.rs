@@ -20,6 +20,7 @@ use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::json_tail::{TailCall, finish_json};
 use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -141,6 +142,7 @@ fn agent_steps(
             read_through: None,
             mock: state.config.sections.mock_testing_params,
             user_model: None,
+            user_config: user_config_router(state),
         },
     )
 }

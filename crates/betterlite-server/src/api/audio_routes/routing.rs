@@ -28,6 +28,7 @@ use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::audio::audio_routing;
 use crate::app::inference::router_routing::failure::{audio_failure, class_failure};
 use crate::app::inference::router_routing::routed;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
@@ -147,7 +148,7 @@ impl AudioCall<'_> {
 
     fn steps(
         &self,
-        server: &ServerState,
+        server: &Arc<ServerState>,
         calls: &RouterCalls,
         route: &'static str,
         data: &JsonMap,
@@ -171,6 +172,7 @@ impl AudioCall<'_> {
             read_through,
             mock: server.config.sections.mock_testing_params,
             user_model: self.state.user_model.clone(),
+            user_config: user_config_router(server),
         };
         MessagesCallSteps::new(route, parts)
     }

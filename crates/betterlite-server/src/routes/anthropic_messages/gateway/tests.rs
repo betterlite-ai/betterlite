@@ -194,8 +194,7 @@ fn entry_of(error: MessagesCallError) -> String {
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 
@@ -206,8 +205,7 @@ fn failure_of(result: Result<MessagesOutcome, MessagesCallError>) -> CallFailure
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 
@@ -753,8 +751,7 @@ async fn a_compaction_trigger_error_is_the_context_management_failure() {
         | MessagesCallError::Call(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
+        | MessagesCallError::NotFound(_)) => panic!("the call answered {other}"),
     }
 }
 

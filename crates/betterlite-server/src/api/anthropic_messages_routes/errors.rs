@@ -71,15 +71,15 @@ impl MessagesFailure {
             },
             MessagesCallError::Call(failure) => FailureKind::Ordinary(Box::new(ordinary(&failure))),
             MessagesCallError::Context(context) => FailureKind::Context(context),
-            MessagesCallError::Blocked
-            | MessagesCallError::MissingModel
-            | MessagesCallError::UserConfig => FailureKind::Ordinary(Box::new(OrdinaryFailure {
-                status,
-                message,
-                error_type: None,
-                param: None,
-                timeout: None,
-            })),
+            MessagesCallError::Blocked | MessagesCallError::MissingModel => {
+                FailureKind::Ordinary(Box::new(OrdinaryFailure {
+                    status,
+                    message,
+                    error_type: None,
+                    param: None,
+                    timeout: None,
+                }))
+            }
         };
         Self { kind, data }
     }

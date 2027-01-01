@@ -21,6 +21,7 @@ use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
 use crate::app::agents::services::AgentServices;
+use crate::app::inference::router_routing::user_config::user_config_router;
 
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::pre_call::pre_call_step;
@@ -69,6 +70,7 @@ fn messages_router(
         read_through: state.model_read_through.read_through.clone(),
         mock: config.sections.mock_testing_params,
         user_model: None,
+        user_config: user_config_router(state),
     };
     let parts = MessagesRouteParts {
         server: Arc::clone(state),
@@ -241,8 +243,7 @@ fn sub_call_failure(error: MessagesCallError) -> MessagesExecuteError {
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => {
+        | MessagesCallError::NotFound(_)) => {
             let status = other.status();
             raised(status_class(Some(status)), other.to_string(), Some(status))
         }

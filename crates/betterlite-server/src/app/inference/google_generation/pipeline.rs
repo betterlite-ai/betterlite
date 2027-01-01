@@ -19,6 +19,7 @@ use crate::api::llm_api_exception::{
 };
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -146,6 +147,7 @@ impl GoogleGeneration {
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: None,
+                user_config: user_config_router(&self.state),
             },
         );
         let routed = steps

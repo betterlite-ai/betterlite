@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
+use super::user_config::FakeUserConfig;
 use super::{
     FakeDispatch, FakeRouting, Flag, MessagesCallError, MessagesCallParts, MessagesCallSteps,
     dispatch_port, names, object, routing_port, routing_with_groups, text,
@@ -26,6 +27,7 @@ fn steps_for(
             read_through: None,
             mock: MockTestingParams { allowed: false },
             user_model: None,
+            user_config: Arc::new(FakeUserConfig::default()),
         },
     )
 }
