@@ -363,9 +363,9 @@ async fn logs_proxy_success() {
         panic!("expected one REST and one proxy success: {successes:?}");
     };
     assert_eq!(proxy_event["litellm_call_id"], Uuid::nil().to_string());
-    for field in ["call_type", "model", "response_cost"] {
-        assert_eq!(proxy_event[field], rest_event[field], "{field}");
-    }
+    assert_eq!(proxy_event["call_type"], rest_event["call_type"]);
+    assert_eq!(proxy_event["model"], rest_event["model"]);
+    assert_eq!(proxy_event["response_cost"], rest_event["response_cost"]);
     let metadata = &proxy_event["metadata"];
     assert_eq!(
         metadata["mcp_tool_call_metadata"],
