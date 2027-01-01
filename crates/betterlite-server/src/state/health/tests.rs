@@ -396,21 +396,43 @@ fn start_logs_the_background_health_check_configuration() {
 }
 
 #[tokio::test]
-async fn unavailable_health_provider_reports_its_probe_failure() {
-    use betterlite_models::model_registration::JsonObject;
-    use betterlite_server_management::health_cycle::ports::{ProbeRequest, ProviderHealth as _};
-
-    let error = super::UnavailableProvider
-        .check(ProbeRequest {
-            params: JsonObject::new(),
-            mode: None,
-            prompt: String::new(),
-            input: Vec::new(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.message,
-        "health check provider adapter is unavailable"
+async fn live_health_probes_chat() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[
+                ("content-type", "application/json"),
+                ("x-ratelimit-remaining-requests", "17"),
+            ],
+            r#"{"id":"chatcmpl-health","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "general_settings:\n  master_key: sk-health-master\nmodel_list:\n  - model_name: health-model\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{}/v1\n      api_key: health-provider-key\n",
+        upstream.address
     );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = router(state_for(&config), axum::Router::new(), axum::Router::new());
+    let response = app
+        .oneshot(
+            Request::get("/health")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    let body = std::str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("\"healthy_count\":1"));
+    assert!(body.contains("\"x-ratelimit-remaining-requests\":\"17\""));
 }
