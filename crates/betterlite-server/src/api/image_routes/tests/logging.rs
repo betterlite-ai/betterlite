@@ -25,11 +25,12 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{
-    ANSWER, Fixture, Held, HookBehavior, Mutation, answer, edit_request, executor, header_of, load,
-    mount,
+    ANSWER, Answer, Fixture, Held, HookBehavior, Mutation, answer, edit_request, executor,
+    header_of, load, mount,
 };
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::record_successes;
+use crate::guardrails::callback_caps::errors::HttpException;
 use crate::pre_call::failure::PreCallFailure;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
@@ -41,17 +42,39 @@ const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const CALL_ID: &str = "edit-call";
 const FAILED: &str = r#"{"error":{"message":"provider failed","type":"server_error"}}"#;
 
-// what each success event carries, and the call id of each failure event
-struct Success {
+// what each success or failure event carries
+struct Logged {
     call_id: Option<String>,
     model_id: Option<String>,
     response: Option<Json>,
+    api_base: String,
+    provider: Option<String>,
+}
+
+impl From<&LoggerEvent> for Logged {
+    fn from(event: &LoggerEvent) -> Self {
+        let payload = &event.payload;
+        Self {
+            call_id: payload.litellm_call_id.clone(),
+            model_id: payload.model_id.clone(),
+            response: payload.response.clone(),
+            api_base: payload.api_base.clone(),
+            provider: payload.custom_llm_provider.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Served {
-    successes: Mutex<Vec<Success>>,
-    failures: Mutex<Vec<Option<String>>>,
+    successes: Mutex<Vec<Logged>>,
+    failures: Mutex<Vec<Logged>>,
+}
+
+impl Served {
+    fn failed_ids(&self) -> Vec<Option<String>> {
+        let failed = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.iter().map(|event| event.call_id.clone()).collect()
+    }
 }
 
 #[async_trait]
@@ -61,25 +84,30 @@ impl CallbackLogger for Served {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let payload = &event.payload;
-        let served = Success {
-            call_id: payload.litellm_call_id.clone(),
-            model_id: payload.model_id.clone(),
-            response: payload.response.clone(),
-        };
         let mut logged = self
             .successes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        logged.push(served);
+        logged.push(Logged::from(&*event));
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let mut logged = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        logged.push(event.payload.litellm_call_id.clone());
+        logged.push(Logged::from(&*event));
         Ok(())
     }
+}
+
+// the failure callback's HTTPException replaces the refusal, and ProxyException writes the type its status stands for
+fn assert_replaced(answered: &Answer) {
+    assert_eq!(answered.status, 418, "{:?}", answered.body);
+    let error = &answered.body.as_ref().unwrap()["error"];
+    assert_eq!(error.get("message"), Some(&JsonValue::from("replaced")));
+    let error_type = error.get("type");
+    assert_eq!(error_type, Some(&JsonValue::from("invalid_request_error")));
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error.get("code"), Some(&JsonValue::from("418")));
 }
 
 fn edit_fixture(address: SocketAddr) -> Fixture {
@@ -194,15 +222,29 @@ async fn edit_log_a_failed_edit_reaches_the_failure_logger_and_the_failure_hook_
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 500, "{:?}", answered.body);
     drain_tasks(&fixture.server).await;
-    let failed = served.failures.lock().unwrap();
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].as_deref(), Some(CALL_ID));
+    assert_eq!(served.failed_ids(), [Some(CALL_ID.to_owned())]);
     assert_eq!(hooks.handed_failures().len(), 1);
     let handed = hooks.failure_logging();
     assert_eq!(handed.len(), 1);
     let stored = handed[0].details().standard_logging_object.unwrap();
     assert_eq!(stored["litellm_call_id"].as_str(), Some(CALL_ID));
     assert!(served.successes.lock().unwrap().is_empty());
+}
+
+// with no x-litellm-call-id the pre-call step mints the request's id, and the failure answers with the logged one
+#[tokio::test]
+async fn edit_log_a_failed_edit_without_a_call_id_header_answers_the_logged_id() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let fixture = edit_fixture(upstream.address);
+    let served = record_both(&fixture.server);
+    let mut request = edit_for("art");
+    request.headers_mut().remove("x-litellm-call-id");
+    let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let answered_id = header_of(&answered.headers, "x-litellm-call-id");
+    assert!(answered_id.is_some());
+    assert_eq!(served.failed_ids(), [answered_id]);
 }
 
 #[tokio::test]
@@ -216,14 +258,20 @@ async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing
             detail: JsonValue::String(String::from("forbidden")),
         }));
     let hooks = recording_hooks(&fixture.server);
-    let served = Arc::new(Served::default());
-    record_successes(&fixture.server, &served);
+    hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: String::from("replaced"),
+    }));
+    let served = record_both(&fixture.server);
     let request = edit_for("art");
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
-    assert_eq!(answered.status, 403, "{:?}", answered.body);
+    assert_replaced(&answered);
     drain_tasks(&fixture.server).await;
     assert_eq!(hooks.handed_failures().len(), 1);
+    // the refusal comes before the route shares its logging object, so the hook gets none
+    assert!(hooks.failure_logging().is_empty());
     assert!(served.successes.lock().unwrap().is_empty());
+    assert!(served.failed_ids().is_empty());
 }
 
 // a post_call guardrail is active, so the success log waits for the post-success hook
@@ -285,9 +333,13 @@ async fn edit_log_a_guarded_edit_logs_its_success_only_after_the_hook_accepts() 
 async fn edit_log_a_guarded_edit_the_hook_refuses_logs_no_success_and_reaches_the_failure_hook() {
     let (fixture, served, hooks) = guarded_fixture().await;
     fixture.hooks.set_behavior(HookBehavior::FailPostSuccess);
+    hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: String::from("replaced"),
+    }));
     let request = edit_for("art");
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
-    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    assert_replaced(&answered);
     drain_tasks(&fixture.server).await;
     assert!(served.successes.lock().unwrap().is_empty());
     let refusals = hooks.handed_failures();
@@ -319,7 +371,11 @@ async fn edit_log_a_direct_edit_logs_its_success_once_with_the_pre_call_id() {
     let logged = served.successes.lock().unwrap();
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id.as_deref(), Some(CALL_ID));
-    assert!(served.failures.lock().unwrap().is_empty());
+    // image_edit's update and the handler's pre_call land on the request's object: the resolved provider and the complete URL
+    assert_eq!(logged[0].provider.as_deref(), Some("openai"));
+    let url = format!("http://{}/v1/images/edits", upstream.address);
+    assert_eq!(logged[0].api_base, url);
+    assert!(served.failed_ids().is_empty());
     let sent = upstream.finish().unwrap();
     assert!(
         sent[0]
@@ -340,7 +396,11 @@ async fn edit_log_a_failed_direct_edit_logs_one_failure_and_runs_the_failure_hoo
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 500, "{:?}", answered.body);
     drain_tasks(&fixture.server).await;
-    assert_eq!(*served.failures.lock().unwrap(), [Some(CALL_ID.to_owned())]);
+    assert_eq!(served.failed_ids(), [Some(CALL_ID.to_owned())]);
+    let failed = served.failures.lock().unwrap();
+    assert_eq!(failed[0].provider.as_deref(), Some("openai"));
+    let url = format!("http://{}/v1/images/edits", upstream.address);
+    assert_eq!(failed[0].api_base, url);
     assert_eq!(hooks.handed_failures().len(), 1);
     assert!(served.successes.lock().unwrap().is_empty());
 }
@@ -354,7 +414,7 @@ async fn edit_log_a_direct_edit_with_no_provider_logs_one_failure_and_calls_noth
     let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
     assert_eq!(answered.status, 400, "{:?}", answered.body);
     drain_tasks(&fixture.server).await;
-    assert_eq!(*served.failures.lock().unwrap(), [Some(CALL_ID.to_owned())]);
+    assert_eq!(served.failed_ids(), [Some(CALL_ID.to_owned())]);
     assert_eq!(hooks.handed_failures().len(), 1);
     assert!(upstream.finish().unwrap().is_empty());
 }

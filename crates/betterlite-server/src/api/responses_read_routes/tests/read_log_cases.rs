@@ -168,13 +168,14 @@ impl ResponsesProcessor for Capturing {
         auth: &UserAPIKeyAuth,
         logging: Shared,
     ) -> Response {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(
-            states.is_empty(),
-            "a denied read never reached the provider"
-        );
-        states.push(Arc::clone(&logging));
-        drop(states);
+        {
+            let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(
+                states.is_empty(),
+                "a denied read never reached the provider"
+            );
+            states.push(Arc::clone(&logging));
+        }
         self.inner.denied(error, data, auth, logging).await
     }
 }
@@ -230,7 +231,7 @@ fn text(value: &str) -> Json {
     Json::Text(value.to_owned())
 }
 
-// the value under a path of nested objects in the state's litellm_params
+// the value under a path of nested objects, in the state's litellm_params or a callback's metadata
 fn nested<'params>(
     params: &'params IndexMap<String, Json>,
     path: &[&str],
@@ -246,10 +247,16 @@ fn nested<'params>(
     Some(found)
 }
 
-// the router's model_group is the decoded deployment id, and the configured name sits beside it
-fn assert_router_metadata(metadata: &IndexMap<String, Json>, deployment: &str, name: &str) {
-    assert_eq!(metadata.get("model_group"), Some(&text(deployment)));
+// the router's model_group is the decoded deployment id; _update_kwargs_with_deployment writes the deployment, its model_info and the configured name beside it
+fn assert_router_metadata(
+    metadata: &IndexMap<String, Json>,
+    id: &str,
+    (name, model): (&str, &str),
+) {
+    assert_eq!(metadata.get("model_group"), Some(&text(id)));
     assert_eq!(metadata.get("deployment_model_name"), Some(&text(name)));
+    assert_eq!(metadata.get("deployment"), Some(&text(model)));
+    assert_eq!(nested(metadata, &["model_info", "id"]), Some(&text(id)));
 }
 
 // the read functions write the router's copy into the metadata only, never a top-level model_info
@@ -285,7 +292,8 @@ async fn read_log_a_served_read_logs_one_success(
     let logged = run.logs.seen.of("success");
     assert_eq!(logged.len(), 1);
     assert_eq!(logged[0].call_id.as_deref(), Some("read-call"));
-    assert_router_metadata(&logged[0].metadata, "dep-b", "second-group");
+    let second = ("second-group", "openai/second-model");
+    assert_router_metadata(&logged[0].metadata, "dep-b", second);
     assert!(run.logs.seen.of("failure").is_empty());
     let state = run.state.lock().unwrap();
     let stored = state
@@ -363,8 +371,9 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let logged_base = format!("{base}/responses");
     assert_eq!(failure.api_base, logged_base);
     assert_eq!(success.api_base, logged_base);
-    assert_router_metadata(&failure.metadata, "dep-a", "only-group");
-    assert_router_metadata(&success.metadata, "dep-a", "only-group");
+    let only = ("only-group", "openai/only-model");
+    assert_router_metadata(&failure.metadata, "dep-a", only);
+    assert_router_metadata(&success.metadata, "dep-a", only);
     drop(events);
     assert!(logs.hooks.handed_failures().is_empty());
     let shared = capturing.only();
