@@ -64,7 +64,7 @@ async fn read_default(
 // runs on the blocking pool and the resolution is sync, so each pass blocks on the one name it missed first until a pass misses none
 pub(super) fn prepare(
     mut target: ChatTarget,
-    request: RequestMap,
+    mut request: RequestMap,
 ) -> Result<(ChatTarget, RequestMap), CallError> {
     if let Some(Json::Text(org)) = request.get("organization") {
         Arc::make_mut(&mut target.rows).defaults.organization = Some(org.clone());
@@ -74,12 +74,13 @@ pub(super) fn prepare(
     let runtime = Handle::current();
     let mut reads = Reads::new();
     loop {
-        let mut arguments = request.clone();
-        let (prepared, missed) = resolve_pass(&target, &mut arguments, &reads);
+        let untouched = request.clone();
+        let (prepared, missed) = resolve_pass(&target, &mut request, &reads);
         let Some(name) = missed else {
             Arc::make_mut(&mut target.rows).prepared = Some(prepared?);
-            return Ok((target, arguments));
+            return Ok((target, request));
         };
+        request = untouched;
         let read = runtime.block_on(read_default(&secrets, &target.rows.environment, &name));
         reads.insert(name, read);
     }
