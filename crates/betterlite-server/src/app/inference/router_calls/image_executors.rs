@@ -1,16 +1,13 @@
-use betterlite_error::dispatch::{DispatchInput, dispatch};
 use std::mem;
 use std::sync::{Arc, PoisonError};
 use std::time::{Instant, SystemTime};
-use uuid::Uuid;
 
-use crate::api::image_routes::transport::{Recorded, RecordingClient};
-use crate::proxy_router::handle::RouterHandle;
 use async_trait::async_trait;
 use betterlite_core::api::image_generation_call::error::provider_failure;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_error::error::message::set_class_message;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_models::call_helpers::response_metadata::RESPONSE_MS;
@@ -26,6 +23,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use serde_json::Number;
+use uuid::Uuid;
 
 use super::upload_handoff::UploadHandoff;
 use super::{CallExecutors, RouterCallsError, chat_target};
@@ -33,6 +31,7 @@ use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::edit::Uploads;
 use crate::api::image_routes::operations::GenerationSetup;
 use crate::api::image_routes::provider::{EDIT, GENERATE, ImageProvider};
+use crate::api::image_routes::transport::{Recorded, RecordingClient};
 use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -40,6 +39,7 @@ use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, record_attempt};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 pub struct ImageExecutor {
@@ -60,13 +60,13 @@ pub(super) fn image_executors(
         start: Instant::now(),
     });
     let images = Arc::new(ImageExecutor {
+        uploads: UploadHandoff::default(),
+        failure: FailureExit::for_server(state)
+            .map_err(|error| RouterPortError::Logging(Box::new(error)))?,
         picker: chat_target(state, seam),
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
-        failure: FailureExit::for_server(state)
-            .map_err(|error| RouterPortError::Logging(Box::new(error)))?,
         provider: provider(state, seam),
-        uploads: UploadHandoff::default(),
     });
     // Generation has no request logging object to drive the router's deployment callbacks.
     let generation = Callbacks {
@@ -106,9 +106,7 @@ fn provider(state: &Arc<ServerState>, seam: &RouterSeam<'_>) -> ImageProvider {
 #[async_trait]
 impl GenericCallExecutor for ImageExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        // The router's attempt wrapper already stamps the request and logs failures.
-        let deployment = self.pick(&request)?;
-        self.send(&self.provider, &request, &deployment, None).await
+        self.run(&request, None).await
     }
 }
 
@@ -120,33 +118,21 @@ struct Attempt<'call> {
 }
 
 impl ImageExecutor {
-    fn pick(&self, request: &GenericRequest) -> Result<ChatDeployment, GenericError> {
-        self.picker
-            .pick(&request.args)
-            .map_err(|error| GenericError::from(error.class))
-    }
-
     pub(crate) async fn run(
         &self,
-        provider: &ImageProvider,
-        request: GenericRequest,
+        request: &GenericRequest,
+        direct: Option<&ImageProvider>,
     ) -> Result<GenericOutcome, GenericError> {
-        let deployment = self.pick(&request)?;
-        let logging = request.logging.as_ref();
-        if let Some(handle) = logging {
+        let deployment = self
+            .picker
+            .pick(&request.args)
+            .map_err(|error| GenericError::from(error.class))?;
+        // Routed calls already run inside the router's attempt logging wrapper.
+        let direct_logging = direct.and(request.logging.as_ref());
+        if let Some(handle) = direct_logging {
             record_attempt(handle, &request.args)
                 .map_err(|error| GenericError::from(error.class))?;
         }
-        self.send(provider, &request, &deployment, logging).await
-    }
-
-    async fn send(
-        &self,
-        provider: &ImageProvider,
-        request: &GenericRequest,
-        deployment: &ChatDeployment,
-        direct_logging: Option<&LoggingHandle>,
-    ) -> Result<GenericOutcome, GenericError> {
         let files = if request.call_type == EDIT {
             let Some(Json::Text(key)) = request.args.get("file") else {
                 let error = plain_error("missing upload key for image edit");
@@ -156,15 +142,16 @@ impl ImageExecutor {
         } else {
             None
         };
+        let provider = direct.unwrap_or(&self.provider);
         let client = RecordingClient::from(provider.calls.as_ref());
         let record = Arc::clone(&client.record);
         let start = self.clock.now();
-        let call = provider.send(deployment, &request.args, files.as_deref(), client);
+        let call = provider.send(&deployment, &request.args, files.as_deref(), client);
         let reply = Box::pin(call).await;
         let end = self.clock.now();
         let attempt = Attempt {
-            deployment,
             request,
+            deployment: &deployment,
             times: CallTimes { start, end },
             recorded: mem::take(&mut *record.lock().unwrap_or_else(PoisonError::into_inner)),
         };

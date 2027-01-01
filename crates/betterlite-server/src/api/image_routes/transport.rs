@@ -97,8 +97,8 @@ impl From<&ImageCalls> for RecordingClient {
     fn from(calls: &ImageCalls) -> Self {
         Self {
             inner: calls.executor.client.clone(),
-            record: Arc::default(),
             extra: HeaderMap::new(),
+            record: Arc::default(),
         }
     }
 }

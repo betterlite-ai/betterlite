@@ -82,25 +82,25 @@ impl<'call> RouteEditProviders<'call> {
                 kept,
             },
             azure: AzureEdits {
-                client,
                 calls,
+                client,
                 credentials: azure,
                 kept,
             },
             stability: StabilityEdits { calls, catalog },
             bedrock: BedrockEdits { calls, catalog },
             hosted_vllm: HostedVllmEdits {
-                client,
                 calls,
+                client,
                 kept,
             },
-            recraft: RecraftEdits { client, calls },
+            recraft: RecraftEdits { calls, client },
             fal: FalEdits {
                 calls,
                 kept,
                 catalog,
             },
-            bfl: BflEdits { client, calls },
+            bfl: BflEdits { calls, client },
         }
     }
 }

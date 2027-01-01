@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -12,7 +13,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
-use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 
 use super::edit::Uploads;
@@ -28,8 +28,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::image_executors::ImageExecutor;
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::images::image_routing;
-use crate::app::inference::router_routing::routed;
+use crate::app::inference::router_routing::{images::image_routing, routed};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
@@ -92,7 +91,7 @@ impl MessagesDispatch for Direct {
         };
         let outcome = self
             .images
-            .run(&self.provider, request)
+            .run(&request, Some(&self.provider))
             .await
             .map_err(generic_failure)?;
         routed(outcome)
@@ -107,7 +106,6 @@ fn steps(
     route_type: &'static str,
 ) -> MessagesCallSteps {
     let parts = MessagesCallParts {
-        routing: image_routing(route_type, &server.shared.router, calls, &incoming.auth),
         dispatch: Arc::new(Direct {
             route_type,
             images: Arc::clone(&calls.images),
@@ -119,8 +117,9 @@ fn steps(
                 id: calls.images.provider.id,
             },
         }),
-        mock: server.config.sections.mock_testing_params,
+        routing: image_routing(route_type, &server.shared.router, calls, &incoming.auth),
         read_through: server.model_read_through.read_through.clone(),
+        mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),
     };
     MessagesCallSteps::new(route_type, parts)
@@ -204,8 +203,8 @@ async fn failed(
     let error = ProxyHookError::from(&LlmApiFailure::from(failure));
     let hook = HookStep {
         data: &answer.data,
-        key: &incoming.auth,
         error: &error,
+        key: &incoming.auth,
         route: Some(incoming.parts.uri.path()),
     };
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;

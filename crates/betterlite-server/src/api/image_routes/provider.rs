@@ -1,8 +1,3 @@
-use crate::api::rerank_routes::direct::environment;
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
-use crate::state::ServerState;
-use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
-use betterlite_vertex::credential_sources::sdk::SystemClock;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::SystemTime;
 
@@ -18,11 +13,16 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::text_completion_execution::request::check_size;
+use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_vertex::credential_sources::sdk::SystemClock;
 use uuid::Uuid;
 
 use super::error::{dispatch_failure, provider_failure};
 use super::{ImageCalls, edit::Uploads, transport::RecordingClient};
+use crate::api::rerank_routes::direct::environment;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::state::ServerState;
 
 pub(crate) const GENERATE: &str = "aimage_generation";
 pub(crate) const EDIT: &str = "aimage_edit";
@@ -177,12 +177,12 @@ fn operation(
         return Operation::ImageEdit(ImageEditRequest {
             call_id,
             model_id,
-            dispatch,
-            calls,
-            options,
             prompt,
             image: (!uploads.image.is_empty()).then(|| uploads.image.clone()),
             mask: (!uploads.mask.is_empty()).then(|| uploads.mask.clone()),
+            options,
+            dispatch,
+            calls,
         });
     }
     if let Some(raw) = options.shift_remove(RAW_PROMPT) {
@@ -191,9 +191,9 @@ fn operation(
     Operation::ImageGeneration(ImageGenerationRequest {
         call_id,
         model_id,
-        dispatch,
-        calls,
         prompt: prompt.unwrap_or_default(),
         optional_params: options,
+        dispatch,
+        calls,
     })
 }

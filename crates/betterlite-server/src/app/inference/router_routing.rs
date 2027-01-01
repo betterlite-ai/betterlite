@@ -1,6 +1,5 @@
 pub mod failure;
 pub(crate) mod images;
-mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -14,19 +13,17 @@ use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
-use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::{router_generic::RouterGeneric, router_single_calls::RouterSingleCalls};
 use bytes::Bytes;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
 use self::failure::{class_failure, generic_failure, stream_failure};
-use self::target::RouterTarget;
-use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::{google_sdk_call::converted, router_calls::RouterCalls};
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -55,6 +52,15 @@ pub fn table_call_type(route_type: &str) -> Option<&'static str> {
         .into_iter()
         .find(|(route, _call_type)| *route == route_type)
         .map(|(_route, call_type)| call_type)
+}
+
+enum RouterTarget {
+    Generic(Arc<RouterGeneric>),
+    Generation(Arc<RouterSingleCalls>),
+    Table {
+        call_type: &'static str,
+        call_types: Arc<RouterCallTypes>,
+    },
 }
 
 struct RouterRouting {
@@ -206,6 +212,35 @@ impl MessagesRouting for RouterRouting {
                 "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
             ))))
         })
+    }
+}
+
+impl RouterRouting {
+    async fn dispatch(
+        &self,
+        request: RequestMap,
+        scope: &AttemptScope,
+    ) -> Result<GenericOutcome, GenericError> {
+        match &self.target {
+            RouterTarget::Generic(generic) => {
+                generic
+                    .dispatch_generic_call_type(self.route_type, request, scope)
+                    .await
+            }
+            RouterTarget::Generation(single) => images::generation(single, request, scope).await,
+            RouterTarget::Table {
+                call_type,
+                call_types,
+            } => {
+                let call = GenericRequest {
+                    call_type: (*call_type).to_owned(),
+                    args: request,
+                    logging: scope.logging.clone(),
+                    caller: None,
+                };
+                Box::pin(call_types.call_with(call)).await
+            }
+        }
     }
 }
 

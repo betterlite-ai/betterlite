@@ -10,8 +10,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 
-use super::target::RouterTarget;
-use super::{RouterRouting, SPECIFIC_DEPLOYMENT};
+use super::{RouterRouting, RouterTarget, SPECIFIC_DEPLOYMENT};
 use crate::api::image_routes::provider::{GENERATE, RAW_PROMPT};
 use crate::app::inference::router_calls::RouterCalls;
 use crate::messages_call::outcome::MessagesRouting;
@@ -26,7 +25,7 @@ pub(crate) fn image_routing(
 ) -> Option<Arc<dyn MessagesRouting>> {
     router.get()?;
     let target = if route_type == GENERATE {
-        RouterTarget::ImageGeneration(Arc::clone(&calls.single))
+        RouterTarget::Generation(Arc::clone(&calls.single))
     } else {
         RouterTarget::Generic(Arc::clone(&calls.generic))
     };
@@ -46,7 +45,7 @@ pub(super) async fn generation(
     scope: &AttemptScope,
 ) -> Result<GenericOutcome, GenericError> {
     let model = text_of(&request, "model").unwrap_or_default();
-    if let Some(Json::Bool(true)) = request.get(SPECIFIC_DEPLOYMENT) {
+    if matches!(request.get(SPECIFIC_DEPLOYMENT), Some(Json::Bool(true))) {
         request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
     }
     // RouterSingleCalls binds a string. Keep an explicit null for the SDK body that overrides it.

@@ -154,7 +154,14 @@ fn assemble(
     unwrapped.extend(image_calls);
     let listed = attempt_executors(unwrapped, executors, &attempt_logging(state, seam)?);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let (generic, agents) = generic_and_agents(state, &ports, listed.clone(), &assembled)?;
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed.clone())
+            .map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
+        .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
     let semantic = single_calls(
         &ports,
@@ -166,31 +173,15 @@ fn assemble(
         completion: Arc::new(assembled.completion),
         containers,
         agents: Arc::new(agents),
-        images,
         decisions,
         genai,
+        images,
         generic,
         call_types: table,
         single,
         semantic,
         embedding,
     })
-}
-
-fn generic_and_agents(
-    state: &Arc<ServerState>,
-    ports: &CallPorts,
-    listed: CallExecutors,
-    assembled: &AssembledCompletion,
-) -> Result<(Arc<RouterGeneric>, GoogleAgents), RouterCallsError> {
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
-    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
-        .map_err(RouterCallsError::Agents)?;
-    Ok((generic, agents))
 }
 
 // the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
