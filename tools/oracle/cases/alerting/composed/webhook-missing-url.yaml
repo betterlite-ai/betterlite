@@ -1,0 +1,24 @@
+# The same budget probe with WEBHOOK_URL unset: send_webhook_alert raises, and the route answers 500 auth_error.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1193-L1207
+name: alerting-composed-webhook-missing-url
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [webhook]
+    alert_types: [budget_alerts]
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=webhook
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

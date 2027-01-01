@@ -9,47 +9,14 @@ use betterlite_cache::write_completion::wrap::{ResultKind, StreamCacheHandler, S
 use betterlite_cache::write_completion::wrap::wrap_streaming_result_for_cache;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::messages_sse_events::stream::MessagesProviderStream;
 use betterlite_core::api::messages_stream_restamp::cache_stream::{
-    CacheWriteFailure, MessagesStreamCacheDeps, MessagesStreamCacheError,
-    MessagesStreamCacheSettings, MessagesStreamCacheTarget, MessagesStreamCacheWriter,
-};
-use betterlite_core::api::messages_stream_restamp::replay::{
-    CachedMessagesReplay, CachedStreamLogging,
+    CacheWriteFailure, MessagesStreamCacheDeps, MessagesStreamCacheSettings,
+    MessagesStreamCacheTarget, MessagesStreamCacheWriter,
 };
 use betterlite_models::decisions::Json;
-use bytes::Bytes;
-use futures_util::StreamExt as _;
 use uuid::Uuid;
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
-use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::{ItemStream, StreamFailure};
-use crate::stream_chunks::StreamItem;
-use crate::stream_chunks::frames::sse_data_frame;
-use crate::stream_chunks::serialize::serialize_chunk;
-
-// the route's items as the provider stream B980's writer reads; the gateway answers bytes, and a chunk is the frame the generator would send
-struct ItemChunks {
-    items: ItemStream,
-}
-
-#[async_trait]
-impl MessagesProviderStream for ItemChunks {
-    type Error = StreamFailure;
-
-    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, StreamFailure> {
-        match self.items.next().await {
-            Some(Ok(StreamItem::Bytes(bytes))) => Ok(Some(bytes.to_vec())),
-            Some(Ok(StreamItem::Text(text))) => Ok(Some(text.into_bytes())),
-            Some(Ok(StreamItem::Chunk(chunk))) => {
-                Ok(Some(sse_data_frame(&serialize_chunk(&chunk)).into_bytes()))
-            }
-            Some(Err(failure)) => Err(failure),
-            None => Ok(None),
-        }
-    }
-}
 
 // cache.async_add_cache(payload, **request_kwargs) on the cache the slot held when the call began, with no dual cache over it
 struct StreamTarget {
@@ -69,48 +36,6 @@ impl MessagesStreamCacheTarget for StreamTarget {
             .map_err(|error| CacheWriteFailure {
                 message: error.to_string(),
             })
-    }
-}
-
-// the Messages route logs no success yet (B10347, B10348), so the replay has no logging object to stamp or bill; docs/deviations/B125.yaml
-pub(super) struct UnloggedReplay;
-
-impl CachedStreamLogging for UnloggedReplay {
-    fn stamp_cache_hit(&self) {}
-
-    fn bill_cached_chunks(&self, _collected_chunks: Vec<Vec<u8>>) {}
-}
-
-// B980's CachedAnthropicMessagesStreamIterator: the stored events replayed as the stream's chunks
-pub(super) fn replayed(events: Vec<String>) -> SharedSource {
-    let mut replay = CachedMessagesReplay::new(events, UnloggedReplay);
-    let items = async_stream::stream! {
-        while let Ok(Some(chunk)) = replay.next_chunk().await {
-            yield Ok(StreamItem::Bytes(Bytes::from(chunk)));
-        }
-    }
-    .boxed();
-    SharedSource {
-        items,
-        snapshot: None,
-        buffered: None,
-    }
-}
-
-// wrapper_async's stream branch: B4304 decides, and a wrapped stream goes through B980's writer, which stores it once when it ends
-pub(super) fn written(attempt: Box<CacheAttempt>, source: SharedSource) -> SharedSource {
-    if !wraps(&attempt) {
-        return source;
-    }
-    let SharedSource {
-        items,
-        snapshot,
-        buffered,
-    } = source;
-    SharedSource {
-        items: writer_items(writer(attempt, ItemChunks { items })),
-        snapshot,
-        buffered,
     }
 }
 
@@ -154,25 +79,4 @@ pub(super) fn writer<S>(attempt: Box<CacheAttempt>, stream: S) -> MessagesStream
         limits: ApiLimits::default(),
     };
     MessagesStreamCacheWriter::new(stream, settings, deps)
-}
-
-// the writer's chunks go back out as the route's items; its store step runs after the last chunk, and LiteLLM never turns a cache write problem into a stream error
-fn writer_items(mut writer: MessagesStreamCacheWriter<ItemChunks>) -> ItemStream {
-    async_stream::stream! {
-        loop {
-            match writer.next_chunk().await {
-                Ok(Some(chunk)) => yield Ok(StreamItem::Bytes(Bytes::from(chunk))),
-                Ok(None) => break,
-                Err(MessagesStreamCacheError::Stream(failure)) => {
-                    yield Err(failure);
-                    break;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "the stream was not stored in the response cache");
-                    break;
-                }
-            }
-        }
-    }
-    .boxed()
 }

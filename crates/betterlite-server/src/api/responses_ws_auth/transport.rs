@@ -16,7 +16,6 @@ use betterlite_core::api::responses_ws_native::relay::{
 };
 use betterlite_core::api::responses_ws_native::request::{routed_first_frame, ws_request_defaults};
 use betterlite_error::error::class_message;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_http::tls::{TlsError, websocket_client_config};
 use betterlite_http::websocket_client::connect;
 use betterlite_http::websocket_client::error::WebSocketClientError;
@@ -39,7 +38,10 @@ use url::Url;
 
 use super::relay::{Backend, NoGuard};
 use super::{Call, Socket, SocketError};
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::{
+    DialCall, Served, served, websocket_failure,
+};
 use crate::state::ServerState;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -104,25 +106,13 @@ impl ResponsesClientWebSocket for Frontend<'_> {
 }
 
 pub(super) async fn dispatch(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     limits: &ApiLimits,
     call: &Call<'_>,
     router: &Router,
 ) -> Result<Option<Failure>, Failure> {
-    let model = call
-        .data
-        .get("model")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    let route = <&str>::from(call.route_type);
-    let deployment = pick_deployment(&state.executor, model).map_err(|_missing| {
-        let endpoint = route_endpoint(route).unwrap_or(route);
-        let error = ProxyModelNotFoundError::new(endpoint, model, true);
-        Failure {
-            status: Status::Integer(400),
-            message: format!("400: {{'error': '{error}'}}"),
-        }
-    })?;
+    let picked = selected(state, call).await?;
+    let deployment = &picked.deployment;
     let (provider, name) = match &deployment.provider {
         Provider::OpenAi { model: upstream } => {
             ("openai", strip_responses_routing_prefix(upstream))
@@ -147,7 +137,32 @@ pub(super) async fn dispatch(
     let mut backend = open(deployment, &name, provider, limits, Arc::new(tls))
         .await
         .map_err(|error| connect_failure(&error))?;
-    relay(&mut backend, provider, &name, state, call).await
+    relay(&mut backend, (provider, &name), state, call, &picked).await
+}
+
+// _aresponses_websocket's route_request and pick, with the kwargs the router's filters edited
+async fn selected(state: &Arc<ServerState>, call: &Call<'_>) -> Result<Served, Failure> {
+    let internal = |message: String| Failure {
+        status: Status::Integer(500),
+        message,
+    };
+    let model = call
+        .data
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let calls = request_calls(state)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let dial = DialCall {
+        route_type: <&str>::from(call.route_type),
+        model,
+        data: &call.data,
+        caller: Some(call.key),
+    };
+    Box::pin(served(state, &calls, dial))
+        .await
+        .map_err(websocket_failure)
 }
 
 fn connect_failure(error: &WebSocketClientError) -> Failure {
@@ -216,16 +231,12 @@ async fn open(
 
 async fn relay(
     backend: &mut Backend,
-    provider: &'static str,
-    name: &str,
+    (provider, name): (&'static str, &str),
     state: &ServerState,
     call: &Call<'_>,
+    picked: &Served,
 ) -> Result<Option<Failure>, Failure> {
-    let raw = JsonValue::Object(call.data.clone());
-    let mut fields: JsonObject = serde_json::from_value(raw).map_err(|error| Failure {
-        status: Status::Integer(500),
-        message: error.to_string(),
-    })?;
+    let mut fields = picked.request.clone();
     let text = call
         .data
         .get("first_message")
@@ -235,7 +246,12 @@ async fn relay(
     backend.first = Some(first.clone());
     fields.shift_remove("input");
     fields.shift_remove("previous_response_id");
-    let defaults = request_defaults(&fields)?;
+    // the generic call's kwargs: the selected row's litellm_params under the request's own keys, without the routing hints
+    let mut kwargs = picked.row.litellm_params.clone();
+    kwargs.extend(fields.clone());
+    kwargs.shift_remove("input");
+    kwargs.shift_remove("previous_response_id");
+    let defaults = request_defaults(&kwargs)?;
     let client = Frontend(call.socket);
     let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
         websocket: &client,
