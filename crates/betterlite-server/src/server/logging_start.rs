@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
@@ -234,14 +234,7 @@ fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry)
     let loggers = SelectorLoggers::of_server(state);
     loggers.register(registry);
     if let Some(runtime) = &state.token_limits {
-        let live = LiveSelectors {
-            registry: Arc::clone(&state.shared.callbacks),
-            loggers,
-            listed: Mutex::new(None),
-        };
-        if runtime.strategies.selector_loggers.set(live).is_err() {
-            tracing::debug!("the routing strategy switch already holds the selector loggers");
-        }
+        LiveSelectors::attach(state, runtime, loggers);
     }
     if let Some(successes) = RouterSuccesses::of_server(state) {
         let identity = CallbackIdentity {
