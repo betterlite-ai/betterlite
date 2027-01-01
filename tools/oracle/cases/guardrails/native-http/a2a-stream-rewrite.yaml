@@ -68,7 +68,7 @@ upstream:
 compare:
   headers: [content-type]
   headers_present: []
-  upstream_headers: [authorization, content-type]
+  upstream_headers: [authorization, content-type, x-api-key]
   ignore:
     - {pointer: /0/result/id, why: &task the bridge draws the task id from a fresh uuid4}
     - {pointer: /0/result/contextId, why: &context the bridge draws the context id from a fresh uuid4}

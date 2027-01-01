@@ -10,6 +10,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GenericGuardrailAPISetti
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use tokio::task::JoinSet;
 
 use super::support::{body, value};
 use crate::guardrails::a2a_translation::A2aTranslationError;
@@ -45,7 +46,9 @@ async fn pre_call_sends_an_a2a_message_without_content_and_writes_the_rewrite() 
     process_input_messages(&mut data, &scanner(upstream.address), None)
         .await
         .unwrap();
-    let request = upstream.finish().unwrap();
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || upstream.finish());
+    let request = finishing.join_next().await.unwrap().unwrap().unwrap();
     assert!(request.line.starts_with(SCAN_LINE), "{}", request.line);
     let sent = body(&request.body);
     assert_eq!(sent.get("structured_messages"), Some(&value(SENT_MESSAGES)));
@@ -66,7 +69,9 @@ async fn pre_call_blocks_an_a2a_message_without_content() {
     let error = process_input_messages(&mut data, &scanner(upstream.address), None)
         .await
         .unwrap_err();
-    let request = upstream.finish().unwrap();
+    let mut finishing = JoinSet::new();
+    finishing.spawn_blocking(move || upstream.finish());
+    let request = finishing.join_next().await.unwrap().unwrap().unwrap();
     assert!(request.line.starts_with(SCAN_LINE), "{}", request.line);
     let blocked = GuardrailFailure::GuardrailRaised {
         guardrail_name: Some(GENERIC_GUARDRAIL_NAME.to_owned()),

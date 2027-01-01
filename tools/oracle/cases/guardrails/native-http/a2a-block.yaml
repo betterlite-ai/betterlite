@@ -60,12 +60,16 @@ steps:
         headers: {content-type: application/json}
         body: {error: scanner unavailable}
     compare: &compare
+      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: [x-api-key, content-type]
       ignore:
+        - {pointer: /error/message, why: "both answer Internal error: Generic Guardrail API failed: with the HTTP client's own wording of the 503 after it"}
         - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
-        - {pointer: /upstream/0/body/structured_messages, why: "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite sends the message as the caller wrote it (docs/deviations/B8992.yaml)"}
+        - {pointer: /upstream/0/body/structured_messages/0/kind, why: &a2a "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite also sends the message's own A2A fields (docs/deviations/B8992.yaml)"}
+        - {pointer: /upstream/0/body/structured_messages/0/messageId, why: *a2a}
+        - {pointer: /upstream/0/body/structured_messages/0/parts, why: *a2a}
   - name: message-send-route
     request:
       method: POST

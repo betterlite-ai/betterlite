@@ -95,7 +95,10 @@ steps:
       upstream_headers: [x-api-key, content-type]
       ignore:
         - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
-        - {pointer: /upstream/0/body/structured_messages, why: "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite sends the message as the caller wrote it (docs/deviations/B8992.yaml)"}
+        - {pointer: /upstream/0/body/structured_messages/0/kind, why: &a2a "LiteLLM validates the A2A message as a chat message and sends only role and content, where betterlite also sends the message's own A2A fields (docs/deviations/B8992.yaml)"}
+        - {pointer: /upstream/0/body/structured_messages/0/messageId, why: *a2a}
+        - {pointer: /upstream/0/body/structured_messages/0/contextId, why: *a2a}
+        - {pointer: /upstream/0/body/structured_messages/0/parts, why: *a2a}
         - {pointer: /upstream/2/body/id, why: the A2A client draws each JSON-RPC request id from a fresh uuid4}
   - name: message-send-route
     request:
