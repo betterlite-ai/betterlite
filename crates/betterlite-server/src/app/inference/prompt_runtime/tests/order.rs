@@ -223,3 +223,31 @@ async fn a_prefix_winner_leaves_the_callback_directory_cold() {
     fs::write(&path, "User: After {{name}}").unwrap();
     assert!(auto_detect(&state, "greeting").await.contains("After Lin"));
 }
+
+#[tokio::test]
+async fn duplicate_inline_callbacks_keep_the_first_registration() {
+    let state = configured(NO_PROMPTS);
+    register(&state, &spec("first", "dotprompt", "Hello", 1)).await;
+    let mut second = spec("second", "dotprompt", "Hidden", 1);
+    second.litellm_params.extra.insert(
+        "prompt_data".to_owned(),
+        serde_json::from_str(
+            r#"{"only-second":{"content":"User: Hidden {{name}}","metadata":{}}}"#,
+        )
+        .unwrap(),
+    );
+    register(&state, &second).await;
+    let runtime = PromptRuntime::for_server(&state);
+    assert_eq!(runtime.configured().await.unwrap().len(), 1);
+    assert_eq!(auto_detect(&state, "only-second").await, "[]");
+    let mut callbacks = RegistryPromptCallbacks {
+        registry: Arc::clone(&state.shared.callbacks),
+    };
+    state
+        .shared
+        .prompts
+        .write()
+        .await
+        .remove_prompt(&registry_key_for_prompt(&second), &mut callbacks);
+    assert!(auto_detect(&state, "greeting").await.contains("Hello Lin"));
+}

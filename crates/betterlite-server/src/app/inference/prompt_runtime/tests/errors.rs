@@ -1,6 +1,8 @@
 use super::{NO_PROMPTS, configured, greeting, register};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use rstest::rstest;
 
 #[tokio::test]
 async fn sdk_maps_the_typed_compile_failure() {
@@ -57,7 +59,7 @@ fn proxy_maps_a_redacted_initialization_error() {
 }
 
 #[test]
-fn transport_failures_are_distinct_from_invalid_templates() {
+fn generic_fetch_failure_preserves_the_proxy_status() {
     use betterlite_core::api::responses_provider_selection::prompting::{
         PromptFactoryError, PromptRuntimeError,
     };
@@ -82,7 +84,7 @@ fn transport_failures_are_distinct_from_invalid_templates() {
     let mapped = RouterError::from(PromptFailure {
         source: Box::new(source),
     });
-    assert_eq!(mapped.class.metadata().status_code, 502);
+    assert_eq!(mapped.class.metadata().status_code, 500);
     assert!(!mapped.to_string().contains("private"));
 }
 
@@ -126,19 +128,52 @@ async fn registered_validation_returns_bad_request_before_dispatch() {
     stop(&proxy).await;
 }
 
+fn assert_server_error(text: &str) {
+    let body: JsonMap = serde_json::from_str(text).unwrap();
+    let error = &body["error"];
+    assert_eq!(error["type"], "internal_server_error", "{text}");
+    assert!(error["param"].is_null(), "{text}");
+    assert_eq!(error["code"], "500", "{text}");
+    assert!(!text.contains("private"));
+}
+
+#[rstest]
+#[case::registered("openai/gpt-4o-mini", "external")]
+#[case::router(
+    "gitlab/writer\n      custom_llm_provider: openai\n      prompt_id: default",
+    "unrelated"
+)]
 #[tokio::test]
-async fn registered_transport_failure_is_a_redacted_bad_gateway() {
+async fn generic_fetch_is_a_redacted_server_error(#[case] deployment: &str, #[case] id: &str) {
     use super::{ANSWER, CONFIG, answering, boot, chat, key, provider_calls, stop};
     use betterlite_test_ports::refused_port::RefusedPort;
     let refused = RefusedPort::bind().unwrap();
-    let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
+    let config = CONFIG.replace("openai/gpt-4o-mini", deployment);
+    let proxy = boot(&config, &[], key("{}"), answering(ANSWER)).await;
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"external","litellm_params":{{"prompt_id":"private-id","prompt_integration":"generic_prompt_management","api_base":"http://{}","api_key":"private-token"}}}}"#,refused.address)).unwrap();
     register(&proxy.state, &prompt).await;
-    let data = r#"{"model":"limited-chat","messages":[{"role":"user","content":"hello"}],"prompt_id":"external"}"#;
-    let failed = chat(&proxy, data).await;
-    assert_eq!(failed.status.as_u16(), 502, "{}", failed.text);
-    assert!(!failed.text.contains("private"));
+    let data = format!(
+        r#"{{"model":"limited-chat","messages":[{{"role":"user","content":"hello"}}],"prompt_id":"{id}"}}"#
+    );
+    let failed = chat(&proxy, &data).await;
+    assert_eq!(failed.status.as_u16(), 500, "{}", failed.text);
+    assert_server_error(&failed.text);
     assert!(!failed.text.contains(&refused.address.to_string()));
+    assert_eq!(provider_calls(&proxy), 0);
+    stop(&proxy).await;
+}
+
+#[tokio::test]
+async fn malformed_template_is_a_server_error() {
+    use super::{ANSWER, CONFIG, answering, boot, chat, key, provider_calls, stop};
+    let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
+    let mut prompt = greeting("Private");
+    prompt.litellm_params.dotprompt_content = Some("User: {{ private".to_owned());
+    register(&proxy.state, &prompt).await;
+    let request = r#"{"model":"limited-chat","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#;
+    let response = chat(&proxy, request).await;
+    assert_eq!(response.status.as_u16(), 500, "{}", response.text);
+    assert_server_error(&response.text);
     assert_eq!(provider_calls(&proxy), 0);
     stop(&proxy).await;
 }

@@ -8,7 +8,6 @@ use betterlite_prompts::dotprompt_compilation::compile::{
     CompileError as DotpromptError, CompileFailure,
 };
 use betterlite_prompts::dotprompt_templates::render::RenderError;
-use betterlite_prompts::dotprompt_templates::validation::ValidationError;
 use betterlite_prompts::gitlab_prompt_compiler::error::{
     CompileError as GitLabError, GetPromptError,
 };
@@ -130,12 +129,6 @@ fn compile_status(source: &PromptFactoryError) -> u16 {
     match source {
         PromptFactoryError::Worker(_)
         | PromptFactoryError::Admission(_)
-        | PromptFactoryError::Humanloop(HumanloopError::SecretRead { .. })
-        | PromptFactoryError::Langfuse(
-            LangfuseError::Logger(_) | LangfuseError::Client(_) | LangfuseError::TraceCache(_),
-        ) => 500,
-        PromptFactoryError::Humanloop(HumanloopError::Fetch(_))
-        | PromptFactoryError::Langfuse(LangfuseError::Rest(_))
         | PromptFactoryError::Generic(PromptCompileError::Fetch {
             source:
                 PromptFetchError::Transport { .. }
@@ -143,6 +136,12 @@ fn compile_status(source: &PromptFactoryError) -> u16 {
                 | PromptFetchError::Parse { .. },
             ..
         })
+        | PromptFactoryError::Humanloop(HumanloopError::SecretRead { .. })
+        | PromptFactoryError::Langfuse(
+            LangfuseError::Logger(_) | LangfuseError::Client(_) | LangfuseError::TraceCache(_),
+        ) => 500,
+        PromptFactoryError::Humanloop(HumanloopError::Fetch(_))
+        | PromptFactoryError::Langfuse(LangfuseError::Rest(_))
         | PromptFactoryError::BitBucket(BitBucketPromptError::Compile {
             source:
                 BitBucketFailure::Manager(
@@ -163,19 +162,13 @@ fn compile_status(source: &PromptFactoryError) -> u16 {
 }
 
 fn dotprompt_status(error: &DotpromptError) -> u16 {
-    // A malformed schema is a configuration error. A caller can only correct the supplied variables.
-    if matches!(
-        error,
+    match error {
         DotpromptError::Compile {
-            source: CompileFailure::Render(RenderError::Validation(
-                ValidationError::SchemaTypeNotString { .. }
-            )),
+            source: CompileFailure::Render(RenderError::Template { .. }),
             ..
-        }
-    ) {
-        return 500;
+        } => 500,
+        DotpromptError::PromptIdRequired | DotpromptError::Compile { .. } => 400,
     }
-    400
 }
 
 fn gitlab_status(cause: &GitLabError) -> u16 {

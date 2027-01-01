@@ -41,13 +41,16 @@ impl From<PromptFailure> for RouterError {
     fn from(error: PromptFailure) -> Self {
         let details = context(error.to_string(), None, None);
         let class = match prompt_status(&error.source) {
-            502 if matches!(
-                error.source.as_ref(),
-                PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
-                    source: BackendError::GitLab(_),
-                    ..
-                })
-            ) =>
+            500 | 502
+                if matches!(
+                    error.source.as_ref(),
+                    PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+                        source: BackendError::GitLab(_)
+                            | BackendError::Generic(_)
+                            | BackendError::Dotprompt(_),
+                        ..
+                    })
+                ) =>
             {
                 ErrorClass::Unclassified(Box::new(details))
             }
