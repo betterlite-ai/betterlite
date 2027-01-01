@@ -38,9 +38,11 @@ pub(super) async fn stage(
         };
         (shared.secrets.clone(), reads)
     };
-    let environment = read_environment(&secrets, &reads)
+    let mut environment = read_environment(&secrets, &reads)
         .await
         .map_err(|error| provider_error(500, error))?;
+    let seeded = deployment.aws_environment.take();
+    environment.attempt_keys = seeded.and_then(|attempt| attempt.attempt_keys);
     deployment.aws_environment = Some(environment);
     Ok(())
 }

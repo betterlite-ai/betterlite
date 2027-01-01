@@ -5,6 +5,7 @@ use std::pin::Pin;
 
 use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
+use serde::Deserialize;
 
 pub type CustomSecretFuture<'borrowed, T> =
     Pin<Box<dyn Future<Output = Result<T, CustomSecretError>> + Send + 'borrowed>>;
@@ -12,11 +13,14 @@ pub type CustomSecretFuture<'borrowed, T> =
 pub type CustomParams = BTreeMap<String, CustomValue>;
 pub type CustomResponse = BTreeMap<String, CustomValue>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// a KeyManagementSettings model_dump reads into this; a float or an int past i64 has no variant
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
 pub enum CustomValue {
     Null,
     Bool(bool),
     Integer(i64),
+    #[serde(skip_deserializing)]
     Number(String),
     String(String),
     Array(Vec<Self>),

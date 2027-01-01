@@ -110,7 +110,7 @@ fn httpx_class(cause: &(dyn StdError + 'static), incomplete: bool) -> Option<&'s
     if let Some(read) = cause.downcast_ref::<IoError>()
         && read
             .get_ref()
-            .is_some_and(|inner| inner.is::<transport::DecodingError>())
+            .is_some_and(<dyn StdError + Send + Sync>::is::<transport::DecodingError>)
     {
         return Some("DecodingError");
     }

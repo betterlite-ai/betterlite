@@ -27,6 +27,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
+use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -183,6 +184,35 @@ impl ServerProcessor {
             logger_fn: None,
             now: Utc::now().fixed_offset(),
         }
+    }
+
+    // _handle_llm_api_exception over self.data, the call id and no logging object
+    async fn failed(
+        &self,
+        failure: LlmApiFailure,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+    ) -> Response {
+        let state = &self.state;
+        let call_id = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        let call = FailureCall {
+            key: auth,
+            data,
+            call_id: call_id.as_deref(),
+            model_id: None,
+            version: Some(env!("CARGO_PKG_VERSION")),
+            redactor: &state.redactor,
+            notices: &state.proxy_diagnostics.notices,
+            timing: state.config.sections.detailed_timing,
+            logging: None,
+        };
+        let sections = &state.config.sections;
+        handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
+            .await
+            .response(sections.error_body_call_id.include_call_id_in_error_body)
     }
 }
 

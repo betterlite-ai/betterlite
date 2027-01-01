@@ -52,7 +52,7 @@ pub(in crate::app::mcp) fn routes(state: &Arc<ServerState>, mcp: &Arc<McpState>)
         catalog,
         tracing: Arc::new(Tracing(effects.hooks)),
         otel_v2_enabled: effects.otel_v2_enabled,
-        body_settings: sections.request_body.clone(),
+        body_settings: sections.request_body,
         limits: ApiLimits::default(),
         clock: effects.clock,
         rules: mcp.core.payload.as_ref().clone(),
@@ -153,14 +153,14 @@ impl ManagementTracing for Tracing {
             .get::<RequestParentSpan>()
             .map(|span| span.0.clone())
     }
-    async fn emit_success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
         if let Some(hooks) = &self.0 {
-            hooks.success(payload, parent).await;
+            hooks.success(payload, parent_otel_span).await;
         }
     }
-    async fn emit_failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
         if let Some(hooks) = &self.0 {
-            hooks.failure(payload, parent).await;
+            hooks.failure(payload, parent_otel_span).await;
         }
     }
 }

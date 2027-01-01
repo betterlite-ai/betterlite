@@ -39,7 +39,9 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use crate::routes::completions::streaming::system_first::system_messages_first;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
+use crate::server::chat_setup::provider_call::{
+    CallAttempt, Runtimes, answer_chat, control_options,
+};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
 
@@ -52,7 +54,7 @@ pub(crate) struct ChatCalls {
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) owns_bedrock: bool,
-    pub(crate) bedrock_key: Option<String>,
+    pub(crate) attempt: CallAttempt,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -81,7 +83,7 @@ impl ChatCalls {
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
             owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
-            bedrock_key: None,
+            attempt: CallAttempt::default(),
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -97,7 +99,7 @@ impl ChatCalls {
     }
 
     fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
-        if let Some(key) = &self.bedrock_key {
+        if let Some((key, _)) = &self.attempt.bedrock {
             deployment.model_id.clone_from(key);
         }
     }
@@ -173,8 +175,9 @@ impl ChatCall for ChatCalls {
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
         self.apply_bedrock_key(&mut call.deployment);
+        let handoff = |answer| live::capture(answer, &self.executor);
         if let Some(answered) = resolved_stream(&self.executor, &call)? {
-            return Ok(answered);
+            return Ok(handoff(answered));
         }
         let started = Instant::now();
         let (result, upstream_headers) = provider_stream(
@@ -185,6 +188,7 @@ impl ChatCall for ChatCalls {
             StreamRoute {
                 usage: StreamUsage::Chat,
                 runtimes: self.runtimes(call.logging),
+                attempt: Some(&self.attempt),
             },
         )
         .await
@@ -196,15 +200,16 @@ impl ChatCall for ChatCalls {
             else {
                 return Err(ChatFailure::Mismatched);
             };
-            return Ok(answer);
+            return Ok(handoff(answer));
         }
         if let OperationResult::OutputLimit { sent } = &result {
-            return recovery::stream(self, sent, upstream_headers, upstream_time).await;
+            let recovered = recovery::stream(self, sent, upstream_headers, upstream_time);
+            return recovered.await.map(handoff);
         }
         let body = relayed_stream(result)?;
         #[rustfmt::skip]
         let answer=ChatStreamAnswer { body, upstream_headers, upstream_time };
-        Ok(answer)
+        Ok(handoff(answer))
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
@@ -290,6 +295,7 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
 }
 
 pub(crate) mod items;
+mod live;
 mod mock;
 pub(crate) mod recovery;
 pub(in crate::routes) mod relay;
