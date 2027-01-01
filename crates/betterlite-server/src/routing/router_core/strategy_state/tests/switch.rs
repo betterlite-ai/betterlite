@@ -1,14 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ptr;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::latency_observations::event::{Channel, RequestChannels, SuccessEvent};
+use betterlite_router::least_busy::identity::request_count_key;
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::usage_routing::window::{Counts, window_keys};
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use chrono::{TimeDelta, Utc};
 use rust_decimal::Decimal;
 
 use crate::app::inference::router_completion::tests::{
@@ -102,4 +109,88 @@ async fn strategy_switch_keeps_the_latency_service_after_its_strategy_retires() 
     picked(&adapter).await;
     let rebuilt = adapter.config.services.latency().unwrap();
     assert!(ptr::eq(built, rebuilt));
+}
+
+#[tokio::test]
+async fn strategy_switch_exposes_the_existing_in_flight_store_to_a_new_group() {
+    let state = state_from(CONFIG, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let adapter = routing_adapter(&state);
+    assert!(adapter.config.services.least_busy().is_none());
+    let store = state.routing.services().least_busy().unwrap();
+    let key = request_count_key("chat", "dep-one").unwrap();
+    assert!(store.add_local(&key, 3).is_none());
+    let group = RoutingGroup::new(
+        "pool".to_owned(),
+        vec!["chat".to_owned()],
+        "least-busy",
+        None,
+        None,
+    )
+    .unwrap();
+    let known = BTreeSet::from(["chat".to_owned()]);
+    let built = RoutingGroupIndex::build(vec![group], &known, &BTreeMap::new()).unwrap();
+    let router = state.shared.router.get().unwrap();
+    {
+        let mut indexes = router.indexes.write().unwrap();
+        Arc::make_mut(&mut indexes).routing_groups = built.index;
+    }
+    assert_eq!(picked(&adapter).await, "dep-two");
+    let active = adapter.config.services.least_busy().unwrap();
+    assert!(Arc::ptr_eq(&active, &store));
+}
+
+#[tokio::test]
+async fn strategy_switch_usage_reads_the_rpm_windows_on_the_blocking_path() {
+    let state = state_from(CONFIG, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let adapter = routing_adapter(&state);
+    assert!(adapter.config.services.usage().is_none());
+    apply(&state, "usage-based-routing");
+    picked(&adapter).await;
+    let windows = adapter.config.services.usage().unwrap();
+    let mut counts = Counts::new();
+    counts.insert("dep-one".to_owned(), 5);
+    // Cover a minute boundary between the write and the pick.
+    let now = Utc::now();
+    let next = now.checked_add_signed(TimeDelta::minutes(1)).unwrap();
+    let (key, _) = window_keys("chat", now);
+    windows.write(&key, &counts, 60).unwrap();
+    windows
+        .write(&window_keys("chat", next).0, &counts, 60)
+        .unwrap();
+    assert!(state.shared.cache.get_cache(&key, true).is_some());
+    assert_eq!(picked_sync(&adapter).await, "dep-two");
+}
+
+#[tokio::test]
+async fn strategy_switch_shares_cost_and_v2_services_across_adapters_and_retirement() {
+    let state = state_from(CONFIG, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let first = routing_adapter(&state);
+    let second = routing_adapter(&state);
+    let services = &first.config.services;
+    assert!(Arc::ptr_eq(
+        &services.strategy_switch().unwrap().kept,
+        &second.config.services.strategy_switch().unwrap().kept,
+    ));
+    assert!(services.cost().is_none());
+    assert!(services.usage_v2().is_none());
+    apply(&state, "cost-based-routing");
+    picked(&first).await;
+    let cost = services.cost().unwrap();
+    assert!(services.usage_v2().is_none());
+    apply(&state, "usage-based-routing-v2");
+    picked(&second).await;
+    let accounting = services.usage_v2().unwrap();
+    assert_eq!(accounting.ttl, Duration::from_secs(60));
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&accounting.counters, &runtime.counters));
+    apply(&state, "cost-based-routing");
+    picked(&second).await;
+    assert!(ptr::eq(cost, second.config.services.cost().unwrap()));
+    assert!(ptr::eq(
+        accounting,
+        second.config.services.usage_v2().unwrap()
+    ));
 }

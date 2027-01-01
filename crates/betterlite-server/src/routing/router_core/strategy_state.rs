@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -10,6 +11,7 @@ use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::settings::Settings;
+use betterlite_router::router_core::services::KeptDispatch;
 use betterlite_router::router_observations::logged::deployment_usage;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
@@ -34,15 +36,19 @@ mod tests;
 
 // The selectors routing_strategy_init and _init_routing_groups build: one per strategy kind, since every selector keys Router.cache by model group
 pub struct StrategyState {
+    // Completion and single-call adapters over this runtime must see the same last applied settings.
+    pub kept: Arc<Mutex<Option<KeptDispatch>>>,
+    pub caches: RouterCaches,
     // the server's RoutingState holds the one in-flight store, which pass-through selection reads too
-    pub least_busy: bool,
+    pub least_busy: AtomicBool,
     pub latency: Option<Arc<LatencyObservations>>,
     // the latency service a runtime routing_strategy switch built when startup built none, kept after its strategy retires
     pub switched_latency: OnceCell<Arc<LatencyObservations>>,
     // LowestTPMLoggingHandler keeps its windows in Router.cache's own map values, which the rpm check's window view already reads
-    pub usage: bool,
+    pub usage: AtomicBool,
     pub usage_v2: Option<Arc<UsageV2Accounting<RoutingStateStore>>>,
-    pub cost: Option<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
+    pub switched_usage_v2: OnceCell<UsageV2Accounting<RoutingStateStore>>,
+    pub cost: OnceCell<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
     // _replace_routing_groups registers a group's selector in litellm.callbacks too, and the class-name dedup keeps one v2 check
     pub pre_call: Option<Arc<UsageV2PreCall>>,
 }
@@ -68,16 +74,21 @@ impl StrategyState {
             })
         });
         Self {
-            least_busy: kinds.contains(&RoutingStrategy::LeastBusy),
+            kept: Arc::new(Mutex::new(None)),
+            caches: caches.clone(),
+            least_busy: AtomicBool::new(kinds.contains(&RoutingStrategy::LeastBusy)),
             latency: kinds
                 .contains(&RoutingStrategy::LatencyBasedRouting)
                 .then(|| latency_observations(config))
                 .flatten(),
             switched_latency: OnceCell::new(),
-            usage: kinds.contains(&RoutingStrategy::UsageBasedRouting),
-            cost: kinds
-                .contains(&RoutingStrategy::CostBasedRouting)
-                .then(|| cost_router(caches)),
+            usage: AtomicBool::new(kinds.contains(&RoutingStrategy::UsageBasedRouting)),
+            switched_usage_v2: OnceCell::new(),
+            cost: OnceCell::new_with(
+                kinds
+                    .contains(&RoutingStrategy::CostBasedRouting)
+                    .then(|| cost_router(caches)),
+            ),
             usage_v2,
             pre_call,
         }

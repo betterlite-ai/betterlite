@@ -60,7 +60,7 @@ pub struct KeptDispatch {
 
 // The kept dispatch, absent before the first selection, and where its changes go
 pub struct StrategySwitch {
-    pub kept: Mutex<Option<KeptDispatch>>,
+    pub kept: Arc<Mutex<Option<KeptDispatch>>>,
     pub changes: Arc<dyn SelectorChanges>,
 }
 

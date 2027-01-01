@@ -1,5 +1,6 @@
 use std::future::ready;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_router::cooldown_state::filter::HealthInputs;
@@ -108,6 +109,9 @@ impl RouteServices for RouterServices {
 
     // a router without the strategy's selector has no state to read, so its arm picks as a cold router does
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        if !self.strategies.as_ref()?.least_busy.load(Ordering::Relaxed) {
+            return None;
+        }
         self.in_flight.as_ref().map(Arc::clone)
     }
 
@@ -121,17 +125,21 @@ impl RouteServices for RouterServices {
 
     // LowestTPMLoggingHandler keeps its windows in Router.cache, the same windows the rpm check reads
     fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
-        if !self.strategies.as_ref()?.usage {
+        if !self.strategies.as_ref()?.usage.load(Ordering::Relaxed) {
             return None;
         }
         self.rpm.windows.as_deref()
     }
 
     fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
-        self.strategies.as_ref()?.usage_v2.as_deref()
+        let state = self.strategies.as_ref()?;
+        state
+            .usage_v2
+            .as_deref()
+            .or_else(|| state.switched_usage_v2.get())
     }
 
     fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
-        self.strategies.as_ref()?.cost.as_deref()
+        self.strategies.as_ref()?.cost.get().map(Arc::as_ref)
     }
 }

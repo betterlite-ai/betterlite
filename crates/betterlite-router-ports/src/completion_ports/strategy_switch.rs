@@ -32,20 +32,23 @@ impl From<AppliedStrategy> for Settled {
     }
 }
 
-// update_settings over the dispatch the services keep: a change applies once, under the lock, and the seam hears it after
+// Publish the services before another selection can see the new strategy.
 pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Settled, RouterError> {
-    let applied = router.applied_settings().strategy;
     let Some(switch) = config.services.strategy_switch() else {
         // a router that keeps no dispatch builds one per call from the applied value, else from startup's
         let boot = Settled {
             strategy: config.strategy,
             args: None,
         };
-        return Ok(applied.map_or(boot, Settled::from));
+        return Ok(router
+            .applied_settings()
+            .strategy
+            .map_or(boot, Settled::from));
     };
     let failed = |error: StrategyDispatchError| RouterError::from(error.to_string());
-    let indexes = router.indexes_snapshot();
     let mut held = switch.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let applied = router.applied_settings().strategy;
+    let indexes = router.indexes_snapshot();
     let mut kept = match held.take() {
         Some(stored) => stored,
         None => KeptDispatch {
@@ -60,10 +63,10 @@ pub(crate) fn settle(config: &RoutingConfig, router: &ProxyRouter) -> Result<Set
     let state = kept.dispatch.state();
     let strategy = kept.strategy;
     *held = Some(kept);
-    drop(held);
     if changed.map_err(failed)? {
         switch.changes.changed(&state);
     }
+    drop(held);
     Ok(Settled {
         strategy,
         args: state.selector.map(|selector| selector.args),

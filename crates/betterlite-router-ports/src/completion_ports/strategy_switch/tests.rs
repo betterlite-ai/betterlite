@@ -49,7 +49,7 @@ fn switching() -> (RoutingConfig, Arc<Recorded>) {
     let changes = Arc::<Recorded>::clone(&recorded);
     let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
     config.services = Arc::new(Switching(StrategySwitch {
-        kept: Mutex::new(None),
+        kept: Arc::new(Mutex::new(None)),
         changes,
     }));
     (config, recorded)

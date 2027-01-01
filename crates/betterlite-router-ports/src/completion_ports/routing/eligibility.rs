@@ -10,6 +10,8 @@ use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::cost_routing::service::CostRouter;
+use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
 use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::least_busy::LeastBusy;
@@ -20,7 +22,10 @@ use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
 };
 use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::rpm::RpmUsage;
+use betterlite_router::usage_routing::window::UsageWindows;
+use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use std::sync::Arc;
@@ -55,6 +60,15 @@ impl RouteServices for SyncRouteServices {
     }
     fn latency(&self) -> Option<&LatencyObservations> {
         self.0.latency()
+    }
+    fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
+        self.0.usage()
+    }
+    fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        self.0.usage_v2()
+    }
+    fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
+        self.0.cost()
     }
 }
 // ComplexityRouter._model_group_can_serve asks the same lookup the route asks, flagged as a health probe

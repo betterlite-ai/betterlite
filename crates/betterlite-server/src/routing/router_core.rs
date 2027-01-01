@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::types::Config;
@@ -172,9 +172,9 @@ impl RouterServices {
         state: Arc<StrategyState>,
         in_flight: Option<Arc<LeastBusy>>,
     ) -> Self {
-        self.in_flight = in_flight.filter(|_store| state.least_busy);
+        self.in_flight = in_flight;
         self.switch = Some(StrategySwitch {
-            kept: Mutex::new(None),
+            kept: Arc::clone(&state.kept),
             changes: Arc::<StrategyState>::clone(&state),
         });
         self.strategies = Some(state);
