@@ -13,7 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 
-use super::pending::{Pending, PendingLog, log_before_failure, pending_log};
+use super::pending::{Pending, PendingLog, SettleGuard, pending_log, settle_guard};
 use super::{BodyResponse, ProviderCompletion, authorize, body_response};
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::responses_read_routes::error::{denial_response, internal};
@@ -67,6 +67,7 @@ struct ReadCall<'call> {
     data: JsonMap,
     logging: Arc<Mutex<LoggingState>>,
     pending: PendingLog,
+    settle: SettleGuard,
 }
 
 // the authorized data with the litellm_call_id add_litellm_data_to_request writes, which the failure answer reads
@@ -95,6 +96,7 @@ fn read_call<'call>(
         data,
         pending: pending_log(exit, Arc::clone(&logging)),
         logging,
+        settle: settle_guard(state, call_id, completion.auth),
     })
 }
 
@@ -110,14 +112,7 @@ async fn served(
     read.data
         .entry(String::from("model"))
         .or_insert(JsonValue::Null);
-    // a read never streams
-    read.pending
-        .exit
-        .defer_for_guardrails(&read.logging, false)
-        .await;
-    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
-    read.pending.armed = !held.deferred.defer_async_logging;
-    drop(held);
+    arm(read).await;
     let sent = read.data.clone();
     let call = state.processor.invoke(operation, sent, auth, &read.logging);
     let invoked = answered(call, &read.pending);
@@ -141,7 +136,19 @@ async fn served(
         Err(failure) => return Err(refused(read, failure).await),
     }
     read.pending.armed = true;
+    // post_call_success_hook settled the parallel limiter's side of the request
+    read.settle.settled = true;
     Ok(outcome)
+}
+
+// a read never streams, so only a post_call guardrail defers its log; an undeferred log is owed as soon as the call answers
+async fn arm(read: &mut ReadCall<'_>) {
+    let exit = &read.pending.exit;
+    exit.defer_for_guardrails(&read.logging, false).await;
+    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let deferred = held.deferred.defer_async_logging;
+    drop(held);
+    read.pending.armed = !deferred;
 }
 
 // the routed call; wrapper_async keeps the provider's answer for the success log, stamped when it answered
@@ -156,11 +163,15 @@ where
     Ok(outcome)
 }
 
-// the failure answer; an answer the provider gave logs before it, unless a post_call guardrail deferred the log
+// the failure answer first, with no wait on the success callbacks; an answer the provider gave then logs over the call details the failure handler found, unless a post_call guardrail deferred it
 async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
-    log_before_failure(&mut read.pending).await;
+    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    read.pending.details = Some(held.model_call_details.clone());
+    drop(held);
     let data = read.data.clone();
     let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
+    // the failure hook settled the parallel limiter's side of the request
+    read.settle.settled = true;
     Box::new(response)
 }
 
