@@ -173,7 +173,13 @@ pub(super) async fn selected(
         synchronous: true,
         settled,
     };
-    Ok(adapter.unhooked(&router, selection, shape).await?)
+    // the two strategies with no async selector run no hook, so the arming table arms the call
+    table_arm(selection).await?;
+    Ok(Picked {
+        deployment: adapter.pick(&router, selection, shape).await?,
+        edits: RequestMap::new(),
+        removed: Vec::new(),
+    })
 }
 
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route

@@ -176,20 +176,6 @@ impl RoutingAdapter {
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }
-    // LiteLLM's sync get_available_deployment runs no pre-routing hook, so the arming table arms the call
-    async fn unhooked(
-        &self,
-        router: &ProxyRouter,
-        selection: &Selection<'_>,
-        shape: RouteShape<'_>,
-    ) -> Result<Picked, RouterError> {
-        pre_routing::table_arm(selection).await?;
-        Ok(Picked {
-            deployment: self.pick(router, selection, shape).await?,
-            edits: RequestMap::new(),
-            removed: Vec::new(),
-        })
-    }
 }
 #[async_trait]
 impl Routing for RoutingAdapter {
@@ -205,8 +191,9 @@ impl Routing for RoutingAdapter {
             synchronous: true,
             settled: settle(&self.config, &router)?,
         };
-        let picked = self.unhooked(&router, selection, shape);
-        Ok(picked.await?.deployment)
+        // LiteLLM's sync get_available_deployment runs no pre-routing hook, so the arming table arms the call
+        pre_routing::table_arm(selection).await?;
+        self.pick(&router, selection, shape).await
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         Ok(self.select_for_retry(selection).await?)
