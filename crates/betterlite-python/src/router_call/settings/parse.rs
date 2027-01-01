@@ -7,7 +7,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::targets::validate_fallbacks;
-use betterlite_router::strategy_dispatch::accepted::accepted;
+use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::RouterSettings;
 use indexmap::IndexMap;
@@ -70,8 +70,22 @@ pub(super) fn read_settings(text: &str) -> Result<JsonObject, ConvertError> {
 pub(super) fn routing_strategy(fields: &JsonObject) -> Result<RoutingStrategy, ConvertError> {
     let name = field::<TextValue>(fields, "routing_strategy")?;
     let strategy = RoutingStrategy::parse(name.as_deref().unwrap_or(DEFAULT_ROUTING_STRATEGY))?;
-    accepted(strategy)?;
-    Ok(strategy)
+    // the Python router builds no selector services, so it serves the shuffle alone
+    match strategy {
+        RoutingStrategy::SimpleShuffle => Ok(strategy),
+        RoutingStrategy::Lar1
+        | RoutingStrategy::LeastBusy
+        | RoutingStrategy::LatencyBasedRouting
+        | RoutingStrategy::CostBasedRouting
+        | RoutingStrategy::UsageBasedRoutingV2
+        | RoutingStrategy::UsageBasedRouting
+        | RoutingStrategy::ProviderBudgetRouting => Err(ConvertError::from(
+            StrategyDispatchError::InvalidRoutingStrategy {
+                value: strategy.wire_name().to_owned(),
+                valid: "simple-shuffle, the one strategy the Python router serves",
+            },
+        )),
+    }
 }
 
 pub(super) fn fallback_lists(fields: &JsonObject) -> Result<FallbackLists, ConvertError> {

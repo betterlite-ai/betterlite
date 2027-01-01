@@ -96,7 +96,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
-    mount(request, |incoming| admit_route(incoming, next, &route)).await
+    mount(request, |incoming| inference::serve(incoming, next, &route)).await
 }
 
 async fn admit_route(request: Request, next: Next, route: &str) -> Response {

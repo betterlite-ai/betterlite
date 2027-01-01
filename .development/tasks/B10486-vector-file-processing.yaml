@@ -84,6 +84,9 @@ scope:
     - crates/betterlite-server/src/api/response_tail/**
     - crates/betterlite-server/src/app/inference/google_generation/pipeline.rs
     - crates/betterlite-server/src/app/inference/google_agents/pipeline.rs
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/usage_headers.rs
+    - crates/betterlite-python/src/router_call/native/video_usage.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2461-L2978
