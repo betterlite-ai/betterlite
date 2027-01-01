@@ -17,16 +17,17 @@ use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
-use betterlite_logging::generic_api_logger::compat_callbacks::{
-    CompatibleCallbacks, is_callback_compatible,
-};
+use betterlite_logging::generic_api_logger::compat_callbacks::{self, CompatibleCallbacks};
 use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
+use betterlite_logging::otel::logger_runtime::types::V2Logger;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use tokio::runtime::Handle;
+use tokio::sync::OnceCell;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -59,6 +60,7 @@ type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
 type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 pub struct Slot {
     pub(crate) runtime: BuiltRuntime,
+    pub(crate) selected: Arc<OnceCell<Arc<V2Logger>>>,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) legacy_logger: LegacyLogger,
     pub(crate) otel_v2_enabled: bool,
@@ -95,28 +97,52 @@ impl LoggerResolver for Slot {
             || HookName::try_from(name).is_ok()
             || InterceptionName::from_name(name).is_some()
             || self.server.generic_only.contains(name)
-            || is_callback_compatible(&self.server.compatible, name)
+            || compat_callbacks::is_callback_compatible(&self.server.compatible, name)
         {
             return Ok(None);
+        }
+        self.resolve_catalog(name)
+    }
+}
+
+impl Slot {
+    fn resolve_catalog(
+        &self,
+        name: &str,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        if name == "otel"
+            && let Err(error) = &self.runtime
+        {
+            tracing::error!(%error, "OpenTelemetry startup failed");
+            return Err(RegistryError::UnavailableAdapter {
+                name: name.to_owned(),
+            });
         }
         if name == "otel" && self.management.is_some() {
             return Ok(self.existing(name));
         }
         self.catalog.resolve_logger(name)
     }
-}
 
-impl Slot {
+    // The router needs the selected tracer before startup publishes it to the process.
+    pub(crate) fn select_provider(&self) {
+        let Ok(runtime) = &self.runtime else { return };
+        if !runtime.v2_enabled || self.selected.initialized() {
+            return;
+        }
+        let built = self.catalog.in_memory_loggers();
+        match publish_global_v2_provider(runtime, &built, &|_provider| {}) {
+            Ok(logger) => {
+                let _first = self.selected.set(logger);
+            }
+            Err(error) => tracing::debug!(%error, "OpenTelemetry provider selection failed"),
+        }
+    }
+
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
-        let management = telemetry::management_transport(
-            config,
-            &shared.environment,
-            &shared.client.policy,
-            otel_v2_enabled,
-        )
-        .map_err(Arc::new);
+        let management = telemetry::management(config, shared, otel_v2_enabled);
         let shutdown = CancellationToken::new();
         let sources = CatalogSources {
             privacy: live_privacy(config, shared),
@@ -133,6 +159,7 @@ impl Slot {
         let transport = management.as_ref().ok().and_then(Option::as_deref);
         let (catalog, runtime, legacy_logger) = catalog(sources, shared, transport);
         Self {
+            selected: Arc::new(OnceCell::new()),
             runtime: management.as_ref().map_err(Arc::clone).and(runtime),
             management: management.ok().flatten(),
             legacy_logger,
@@ -153,6 +180,7 @@ impl Slot {
     #[must_use]
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
         Arc::new(Self {
+            selected: Arc::clone(&self.selected),
             runtime: self.runtime.clone(),
             management: self.management.as_ref().map(Arc::clone),
             legacy_logger: self.legacy_logger.as_ref().map(Arc::clone),

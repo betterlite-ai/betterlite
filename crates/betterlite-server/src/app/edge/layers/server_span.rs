@@ -14,31 +14,49 @@ use betterlite_logging::otel::proxy_runtime::slot::{
 use betterlite_logging::otel::server_span_policy::{ServerSpanPolicy, passthrough_span_name};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use opentelemetry::context::FutureExt as _;
+use opentelemetry::global::BoxedTracer;
+use opentelemetry::propagation::TextMapPropagator as _;
+use opentelemetry::trace::noop::NoopTracer;
 use opentelemetry::trace::{Span as _, SpanKind, Status, TraceContextExt as _, Tracer as _};
-use opentelemetry::{Context, KeyValue, global};
+use opentelemetry::{Context, KeyValue};
 use opentelemetry_http::HeaderExtractor;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 
 use crate::app::callbacks::telemetry::otel_v2_enabled;
 
-pub(crate) fn policy(env: &BTreeMap<String, String>) -> Option<ServerSpanPolicy> {
+pub(crate) struct ServerSpans {
+    policy: ServerSpanPolicy,
+    tracer: BoxedTracer,
+    propagator: TraceContextPropagator,
+}
+
+pub(crate) fn policy(
+    env: &BTreeMap<String, String>,
+    tracer: Option<BoxedTracer>,
+) -> Option<ServerSpans> {
     let enabled = otel_v2_enabled(env);
-    ServerSpanPolicy::from_gate(enabled, env).unwrap_or_else(|error| {
+    let policy = ServerSpanPolicy::from_gate(enabled, env).unwrap_or_else(|error| {
         tracing::debug!(%error, "skipping OpenTelemetry server spans");
         None
+    })?;
+    Some(ServerSpans {
+        policy,
+        tracer: tracer.unwrap_or_else(|| BoxedTracer::new(Box::new(NoopTracer::new()))),
+        propagator: TraceContextPropagator::new(),
     })
 }
 
 pub(crate) async fn trace(
-    State(policy): State<Arc<ServerSpanPolicy>>,
+    State(spans): State<Arc<ServerSpans>>,
     request: Request,
     next: Next,
 ) -> Response {
-    if policy.is_excluded(request.uri().path()) {
+    if spans.policy.is_excluded(request.uri().path()) {
         let (_, response) = request_slot_scope(next.run(request)).await;
         return response;
     }
     let (slot, (live, response)) = request_slot_scope(async move {
-        let live = open(&request);
+        let live = open(&request, &spans);
         let response = next.run(request).with_context(live.clone()).await;
         (live, response)
     })
@@ -54,21 +72,21 @@ pub(crate) async fn trace(
     response.map(|body| Body::new(TracedBody { body, slot, live }))
 }
 
-fn open(request: &Request) -> Context {
-    let parent = global::get_text_map_propagator(|propagator| {
-        propagator.extract(&HeaderExtractor(request.headers()))
-    });
+fn open(request: &Request, spans: &ServerSpans) -> Context {
+    let parent = spans
+        .propagator
+        .extract(&HeaderExtractor(request.headers()));
     let method = request.method().as_str();
     let path = request.uri().path();
-    let tracer = global::tracer("betterlite-server");
-    let mut span = tracer
+    let mut span = spans
+        .tracer
         .span_builder(format!("{method} {path}"))
         .with_kind(SpanKind::Server)
         .with_attributes([
             KeyValue::new("http.request.method", method.to_owned()),
             KeyValue::new("url.path", path.to_owned()),
         ])
-        .start_with_context(&tracer, &parent);
+        .start_with_context(&spans.tracer, &parent);
     let route = if span.is_recording()
         && let Some(passthrough) = passthrough_span_name(method, path)
     {
@@ -103,13 +121,13 @@ impl HttpBody for TracedBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let _attached = this.live.clone().attach();
-        let frame = enter_request_slot_sync(Some(Arc::clone(&this.slot)), || {
-            Pin::new(&mut this.body).poll_frame(cx)
-        });
-        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
-            this.live.span().end();
-        }
-        frame
+        enter_request_slot_sync(Some(Arc::clone(&this.slot)), || {
+            let frame = Pin::new(&mut this.body).poll_frame(cx);
+            if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
+                this.live.span().end();
+            }
+            frame
+        })
     }
 
     fn is_end_stream(&self) -> bool {
@@ -123,6 +141,7 @@ impl HttpBody for TracedBody {
 
 impl Drop for TracedBody {
     fn drop(&mut self) {
-        self.live.span().end();
+        let _attached = self.live.clone().attach();
+        enter_request_slot_sync(Some(Arc::clone(&self.slot)), || self.live.span().end());
     }
 }

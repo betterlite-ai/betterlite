@@ -5,11 +5,11 @@ use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::state::ServerState;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
-use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::otel::v2_callback::registry::{CALLBACK_LISTS, V2Registry};
 use betterlite_logging::registry::{identity::CallbackIdentity, sink::CallbackSink};
 use indexmap::IndexMap;
+use opentelemetry::global::BoxedTracer;
 use opentelemetry::trace::{Span, SpanBuilder, SpanContext, SpanKind, Status};
 use opentelemetry::trace::{Tracer, TracerProvider};
 use opentelemetry::{Context, InstrumentationScope, KeyValue, global};
@@ -106,21 +106,22 @@ pub(crate) async fn stop(state: &ServerState) {
     }
 }
 
+pub(crate) fn server_tracer(runtime: &LoggerRuntime, provider: &SdkTracerProvider) -> BoxedTracer {
+    let tracer = provider.tracer("betterlite-server");
+    let registered = Arc::downgrade(&runtime.registered);
+    BoxedTracer::new(Box::new(ProxyTracer(tracer, registered)))
+}
+
 fn publish(
     state: &ServerState,
     runtime: &LoggerRuntime,
 ) -> Option<(Mode, Arc<dyn CallbackLogger>)> {
-    let loggers = state.callback_loggers.catalog.in_memory_loggers();
-    let result = publish_global_v2_provider(runtime, &loggers, &|provider| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-        global::set_tracer_provider(Published {
-            provider: provider.clone(),
-            registry: Arc::downgrade(&runtime.registered),
-        });
+    let selected = state.callback_loggers.selected.get()?;
+    global::set_text_map_propagator(TraceContextPropagator::new());
+    global::set_tracer_provider(Published {
+        provider: selected.provider.clone(),
+        registry: Arc::downgrade(&runtime.registered),
     });
-    let selected = result
-        .inspect_err(|error| tracing::debug!(%error, "OTel publication failed"))
-        .ok()?;
     // Match register_configured's identity so the selected callback runs once per phase.
     let callbacks = &state.shared.callbacks;
     let mut registry = callbacks.write().unwrap_or_else(PoisonError::into_inner);

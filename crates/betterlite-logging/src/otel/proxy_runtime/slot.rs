@@ -75,6 +75,23 @@ pub fn set_destinations(destinations: Vec<OtelDestination>) {
     }
 }
 
+// A persistent session can run many messages. LoggingState must capture a distinct slot for each one.
+pub async fn enter_message_slot<F>(
+    trace: RequestTraceContext,
+    live: Context,
+    future: F,
+) -> F::Output
+where
+    F: Future,
+{
+    let slot = Arc::new(RequestSlot {
+        trace: Mutex::new(trace),
+        live_root: Mutex::new(live.clone()),
+        sealed: OnceCell::from(live),
+    });
+    enter_request_slot(Some(slot), future).await
+}
+
 // litellm.integrations.otel.plumbing.context's ContextVars ride the request task; a nested scope joins the outer slot the way betterlite-redis's batch scope does
 pub async fn request_slot_scope<F>(future: F) -> (Arc<RequestSlot>, F::Output)
 where

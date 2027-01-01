@@ -18,8 +18,10 @@ use betterlite_server_base::middleware::billable_request_metrics::record_billabl
 use betterlite_server_ops::prometheus_auth_middleware::{
     PrometheusAuthMiddleware, prometheus_auth,
 };
+use opentelemetry_sdk::trace::SdkTracerProvider;
 
 use self::layers::{billable, cors, error_map, metrics, release, server_span};
+use crate::app::callbacks::telemetry::published::server_tracer;
 use crate::docs_routes::{DocsRouteConfig, docs_router};
 use crate::public_endpoints::providers::providers_routes;
 use crate::state::ServerState;
@@ -72,8 +74,28 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 }
 
 pub fn wrap(router: Router, state: &Arc<ServerState>) -> Router {
+    wrap_with_provider(
+        router,
+        state,
+        state
+            .callback_loggers
+            .selected
+            .get()
+            .map(|logger| &logger.provider),
+    )
+}
+
+fn wrap_with_provider(
+    router: Router,
+    state: &Arc<ServerState>,
+    provider: Option<&SdkTracerProvider>,
+) -> Router {
     let environment = process_environment();
-    let policy = server_span::policy(&environment);
+    let runtime = state.callback_loggers.runtime.as_ref().ok();
+    let tracer = provider
+        .zip(runtime)
+        .map(|(active, logger)| server_tracer(logger, active));
+    let policy = server_span::policy(&state.shared.environment, tracer);
     let catalog = route_directory::RouteCatalog::registered(&router, &docs_urls(&environment));
     let auth = PrometheusAuthMiddleware::new(
         &state.config.sections.auth_headers,

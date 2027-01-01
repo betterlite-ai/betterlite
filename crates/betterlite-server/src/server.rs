@@ -12,7 +12,7 @@ use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::server::listener::{ListenerOptions, Listening};
-use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
+use crate::state::{ServerState, auth_key_lookup::Slot, shared::Shared};
 use crate::{middleware::request_stack, shutdown::build_shutdown_signal};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
@@ -124,13 +124,7 @@ async fn launch(
         Box::pin(serve(Router::clone(&gateway), shared, background, bound)).await
     }
     .await;
-    if let Some(runtime) = state.shared.pass_through_logging.get() {
-        runtime.stop_workers().await;
-    } else {
-        tracing::debug!("[LoggingWorker] atexit: No queue initialized");
-    }
-    logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
-    telemetry::published::stop(&state).await;
+    steps::stop_logging(&state).await?;
     served
 }
 
@@ -183,7 +177,8 @@ pub(crate) async fn application(
     shared: Arc<Shared>,
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
-    let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    let (state, executor, vertex) =
+        Box::pin(steps::build_state(config, chat, &shared, tasks)).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
     let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;

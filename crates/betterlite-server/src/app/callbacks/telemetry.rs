@@ -16,6 +16,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
@@ -30,8 +31,9 @@ use betterlite_logging::clickhouse::clickhouse_logging::settings::{
 use betterlite_logging::otel::config::{
     OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
 };
-use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
-use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
+use betterlite_logging::otel::legacy_exporters::{
+    error::LegacyExporterError, tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS,
+};
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
     LegacyLifecycle, LegacyLifecycleOptions,
 };
@@ -57,8 +59,7 @@ use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
 use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
-use chrono::Local;
-use futures_util::FutureExt as _;
+use chrono::{Local, Utc};
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
@@ -107,31 +108,10 @@ pub struct ManagementTelemetry {
     _providers: GlobalProviders,
 }
 
-// the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
-#[async_trait]
-trait ManagementHooks: Send + Sync {
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
-
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
-}
-
 fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
     explicit
         .cloned()
         .or_else(|| RequestState::current()?.legacy.get().cloned())
-}
-
-#[async_trait]
-impl ManagementHooks for ManagementTelemetry {
-    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        let live = management_parent(parent);
-        async_management_success_hook(&self.lifecycle, payload, live.as_ref());
-    }
-
-    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
-        let live = management_parent(parent);
-        async_management_failure_hook(&self.lifecycle, payload, live.as_ref(), &self.error_info);
-    }
 }
 
 #[async_trait]
@@ -144,7 +124,9 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.success(payload, parent_otel_span).map(Ok).await
+        let live = management_parent(parent_otel_span);
+        async_management_success_hook(&self.lifecycle, payload, live.as_ref());
+        Ok(())
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -153,7 +135,9 @@ impl ManagementSpanTransport for ManagementTelemetry {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.failure(payload, parent_otel_span).map(Ok).await
+        let live = management_parent(parent_otel_span);
+        async_management_failure_hook(&self.lifecycle, payload, live.as_ref(), &self.error_info);
+        Ok(())
     }
 }
 
@@ -165,6 +149,16 @@ pub fn otel_v2_enabled(environment: &BTreeMap<String, String>) -> bool {
         tracing::warn!(%error, "LITELLM_OTEL_V2 is not a boolean; treating OTEL V2 as off");
         false
     })
+}
+
+pub(crate) fn management(
+    config: &Config,
+    shared: &Shared,
+    enabled: bool,
+) -> Result<Option<Arc<ManagementTelemetry>>, Arc<TelemetryError>> {
+    management_transport(config, &shared.environment, &shared.client.policy, enabled)
+        .inspect_err(|error| tracing::warn!(%error, "the management span transport is unavailable"))
+        .map_err(Arc::new)
 }
 
 // LiteLLM emits management spans only when its legacy otel logger exists, and never under V2
@@ -260,7 +254,10 @@ fn exporter_client(
         .map_err(TelemetryError::Client)
 }
 
-pub struct LangfuseStreamAssembler;
+pub(crate) struct LangfuseStreamAssembler<I> {
+    pub(crate) now: fn() -> i64,
+    pub(crate) ids: I,
+}
 
 pub(crate) fn build(
     inputs: &CatalogInputs,
@@ -273,7 +270,10 @@ pub(crate) fn build(
         http_clients: otlp_http_clients(inputs)?,
         callback_settings: Arc::new(attributes::AttributeSettings::from_settings(settings)),
         configured_exclusions: settings.configured_excluded_services.clone(),
-        assembler: Arc::new(LangfuseStreamAssembler),
+        assembler: Arc::new(LangfuseStreamAssembler {
+            now: || Utc::now().timestamp(),
+            ids: UuidV4,
+        }),
         utc_offset: *Local::now().offset(),
         sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
     })?;

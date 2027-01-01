@@ -134,25 +134,22 @@ async fn launch(
     capture: &str,
     recording: Recording,
 ) -> Boot {
-    let (config, environment) = settings(model, upstream, callback, capture, recording);
+    let (config, mut environment) = settings(model, upstream, callback, capture, recording);
+    if matches!(recording, Recording::ExcludeChat) {
+        environment.insert(
+            "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS".to_owned(),
+            "^/v1/chat/completions$".to_owned(),
+        );
+    }
     let (chat, mut shared) = executor_and_shared(&config, environment, None);
     let sinks = RecordingSinks::new();
     if !matches!(recording, Unreachable) {
         shared.trace_exporters = Some(sinks.factories());
     }
     let tasks = TaskTracker::new();
-    let (router, state) = temp_env::async_with_vars(
-        [
-            ("LITELLM_OTEL_V2", Some("true")),
-            (
-                "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
-                matches!(recording, Recording::ExcludeChat).then_some("^/v1/chat/completions$"),
-            ),
-        ],
-        application(&config, chat, Arc::new(shared), &tasks),
-    )
-    .await
-    .unwrap();
+    let (router, state) = application(&config, chat, Arc::new(shared), &tasks)
+        .await
+        .unwrap();
     app::start(&state).await.unwrap();
     telemetry::published::start(&state);
     verify_logger(&state, callback, capture);

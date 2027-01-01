@@ -1,5 +1,5 @@
 use super::LangfuseStreamAssembler;
-use betterlite_anthropic::stream_state::state::UuidV4;
+use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
@@ -21,31 +21,41 @@ use futures_util::FutureExt as _;
 use tokio::sync::OnceCell;
 
 // ResponseRecord omits fields Langfuse reads from the complete chat object.
-struct Anthropic(OnceCell<OtelModelValue>);
-impl SseAssembler for Anthropic {
+struct Anthropic<'ids> {
+    ids: &'ids dyn IdSource,
+    now: i64,
+    output: OnceCell<OtelModelValue>,
+}
+impl SseAssembler for Anthropic<'_> {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
         let events = parsed_sse_events(sse_stream);
         let services = StreamServices {
             costs: &NoCosts,
             counter: &CollectedCounter::bundled()?,
             redactor: silent_hooks().ok()?.redactor,
-            ids: &UuidV4,
-            now: 0,
+            ids: self.ids,
+            now: self.now,
         };
         let response = assemble_anthropic_chat(&events, &services).await?;
         let encoded = serde_json::to_vec(&response).ok()?;
         let record = serde_json::from_slice(&encoded).ok()?;
-        self.0.set(serde_json::from_slice(&encoded).ok()?).ok()?;
+        self.output
+            .set(serde_json::from_slice(&encoded).ok()?)
+            .ok()?;
         Some(record)
     }
 }
-impl StreamOutputAssembler for LangfuseStreamAssembler {
+impl<I: IdSource> StreamOutputAssembler for LangfuseStreamAssembler<I> {
     fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
         let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
-        let assembler = Anthropic(OnceCell::new());
+        let assembler = Anthropic {
+            ids: &self.ids,
+            now: (self.now)(),
+            output: OnceCell::new(),
+        };
         // Both builders use only local services, with no logging or I/O to await.
         assemble_anthropic_sse_stream(&items, &assembler, false).now_or_never()??;
-        assembler.0.into_inner()
+        assembler.output.into_inner()
     }
     fn assemble_chat(
         &self,
@@ -62,7 +72,7 @@ impl StreamOutputAssembler for LangfuseStreamAssembler {
             costs: &NoCosts,
             counter: &CollectedCounter::bundled()?,
             metadata: None,
-            now: 0,
+            now: (self.now)(),
         };
         let Response::Chat(chat) = stream_chunk_builder(&request, &silent_hooks().ok()?)
             .now_or_never()?

@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod core;
+mod gateway_parity;
 pub mod gateway_sessions;
 pub mod identity;
 pub mod llm_tools;
@@ -18,11 +19,11 @@ pub mod user_routes;
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::{MatchedPath, Request};
 use axum::http::Method;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, delete_service};
+use axum::{Extension, Router};
 use betterlite_mcp::server_record::MCPServer;
 use tower::ServiceExt as _;
 
@@ -58,7 +59,12 @@ fn server_management(state: &Arc<ServerState>, mcp: &Arc<McpState>) -> Router {
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
     let public = layered_oauth(state, &mcp).merge(oauth_browser::router(&mcp, state));
-    let transport = transport::routes(state);
+    let mut transport = transport::routes(state);
+    if let Ok(runtime) = &state.callback_loggers.runtime
+        && runtime.v2_enabled
+    {
+        transport = transport.layer(Extension(Arc::clone(&runtime.scope)));
+    }
     // Axum prefers /mcp/{*rest} over the named OAuth routes, regardless of merge order.
     let overlap = |method: Method| {
         let named = public.clone();
