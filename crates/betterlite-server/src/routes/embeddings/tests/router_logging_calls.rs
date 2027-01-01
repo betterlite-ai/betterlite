@@ -25,6 +25,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use indexmap::IndexMap;
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
@@ -93,6 +94,31 @@ fn recording(state: &Arc<ServerState>) -> Arc<Attempts> {
 }
 
 impl Endpoint {
+    pub(crate) async fn path_model(&self, path: &str) {
+        let upstream = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let extra = format!(
+            "  - model_name: org/model\n    model_info: {{id: path-model}}\n    litellm_params: {{model: {}, api_key: path-key, api_base: http://{}/v1}}\ngeneral_settings: {{master_key: oracle-master}}",
+            self.model, upstream.address
+        );
+        let (app, state, _) = routed_app(self.model, upstream.address, &extra).await;
+        let denied = app
+            .clone()
+            .oneshot(posted(path, self.request))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let mut request = posted(path, self.request);
+        request.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_static("Bearer oracle-master"),
+        );
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-litellm-model-id"], "path-model");
+        assert!(upstream.finish().unwrap().head.contains("Bearer path-key"));
+        drain_tasks(&state).await;
+    }
+
     pub(crate) async fn retry(&self) {
         let server = serve_each(vec![
             reply("500 Internal Server Error", &JSON, BROKEN),
@@ -178,6 +204,14 @@ impl Endpoint {
         assert!(server.finish().unwrap().head.contains("Bearer live-key"));
         drain_tasks(&state).await;
     }
+}
+
+#[rstest]
+#[case::engines("/engines/org/model/embeddings")]
+#[case::deployments("/openai/deployments/org/model/embeddings")]
+#[tokio::test]
+async fn router_slash_model(#[case] path: &str) {
+    EMBEDDING.path_model(path).await;
 }
 
 #[tokio::test]

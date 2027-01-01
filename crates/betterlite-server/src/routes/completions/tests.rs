@@ -375,11 +375,10 @@ async fn alias(path: &str, model: &str) {
     assert_eq!(answered.body.model.as_deref(), Some(model));
 }
 
-// matchit 0.8 refuses a catch-all with a literal suffix, so the alias paths take one model segment
 #[tokio::test]
-async fn a_slash_model_answers_not_found_on_the_alias_paths() {
+async fn the_text_handler_leaves_chat_aliases_to_chat() {
     let answered = call(
-        "/engines/openai/text-model/completions",
+        "/engines/text-model/chat/completions",
         r#"{"model":"text-model","prompt":"hello"}"#,
         200,
         ANSWER,

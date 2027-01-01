@@ -23,6 +23,14 @@ const TEXT: Endpoint = Endpoint {
     answer: ANSWER,
 };
 
+#[rstest]
+#[case::engines("/engines/org/model/completions")]
+#[case::deployments("/openai/deployments/org/model/completions")]
+#[tokio::test]
+async fn router_slash_model(#[case] path: &str) {
+    TEXT.path_model(path).await;
+}
+
 #[tokio::test]
 async fn router_added_after_startup() {
     TEXT.added().await;
