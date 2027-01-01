@@ -107,6 +107,7 @@ oracle_cases:
   - tools/oracle/cases/ui/logging-settings/spend-log-retention-and-clear.yaml
   - tools/oracle/cases/ui/logging-settings/plugin-array-replacement.yaml
   - tools/oracle/cases/ui/logging-settings/fallback-save-test-and-clear.yaml
+  - tools/oracle/cases/ui/logging-settings/fallback-stale-tab-delete.yaml
   - tools/oracle/cases/ui/logging-settings/email-events-stock-not-found.yaml
   - tools/oracle/cases/ui/logging-settings/non-admin-config-write.yaml
   - tools/oracle/cases/management/callback-metadata/phase-membership-and-catalog.yaml
