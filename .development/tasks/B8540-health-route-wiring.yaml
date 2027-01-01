@@ -62,6 +62,12 @@ description: >-
   (general_settings.alerting ["ms_teams"], no MS_TEAMS_WEBHOOK_URL, the 422). The 17 HTTP cases of B4448 in tools/oracle/cases/health/ (readiness-public to active-callbacks, listed under oracle_cases) move here, because this task is the first to mount B4448's router; write each from B4448's text.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/entity_model_access/content.rs"
+    - "crates/betterlite-server/src/state/end_user_identity.rs"
+    - "crates/betterlite-server/src/state/central_auth_checks/resources.rs"
+    - "crates/betterlite-server/src/state/central_auth_checks/collaborators.rs"
+    - "crates/betterlite-server/src/state/auth_key_validation.rs"
+    - "crates/betterlite-server/src/api/vector_search_routes/registry.rs"
     - "crates/betterlite-server/src/state/jwt_provisioning/build.rs"
     - "crates/betterlite-server/src/state/jwt_auth/key_resolution.rs"
     - "crates/betterlite-server/src/state/central_auth_checks/build/memberships.rs"
