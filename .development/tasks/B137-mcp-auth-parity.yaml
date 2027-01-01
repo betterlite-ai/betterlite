@@ -117,6 +117,8 @@ description: >-
   scenario, so the existing decoders replay them.
 scope:
   paths:
+    - "tools/oracle/src/compare/upstream/tests.rs"
+    - "tools/oracle/src/compare/upstream.rs"
     - "tools/oracle/fixtures/multipart-oracle/mcp-auth-parity/**"
     - "tools/oracle/src/runner/config.rs"
     - "tools/oracle/src/runner/config/**"
