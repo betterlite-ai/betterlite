@@ -13,7 +13,7 @@ const DIRECTORY_PATH: &str = "litellm_settings.global_prompt_directory";
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
-    litellm_settings: RawSettings,
+    pub litellm_settings: RawSettings,
     #[serde(default)]
     pub model_list: Vec<Deployment>,
 }
@@ -35,8 +35,8 @@ pub struct PromptDefaults {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct RawSettings {
-    global_prompt_directory: Option<String>,
+pub struct RawSettings {
+    pub global_prompt_directory: Option<String>,
 }
 
 // dotprompt reads no environment variable for the directory, so unset stays None and never means the working directory
