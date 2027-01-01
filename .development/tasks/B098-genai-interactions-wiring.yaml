@@ -359,5 +359,5 @@ pitfalls:
   - "Gemini's interactions URL is {api_base}/v1beta/interactions, with ?alt=sse added on a stream, and it raises before any request when no api_key is set."
 review_level: security
 budget:
-  max_changed_lines: 3000
+  max_changed_lines: 3600
   max_new_expects: 0
