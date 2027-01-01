@@ -16,6 +16,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::compaction_executor::native_compaction_call;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -23,7 +24,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use serde_json::Number;
+use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -43,6 +44,11 @@ const RESPONSES_ANSWER: &str = r#"{"id":"resp_a","object":"response","created_at
 const CHILD_FAILED: &str = "Native compaction child request failed (HTTP 500)";
 const CALLER_AUTH: &str = "Bearer sk-master";
 
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
 fn config(upstream: &str) -> String {
     format!(
         "model_list:
@@ -54,10 +60,10 @@ fn config(upstream: &str) -> String {
         tiers: {{SIMPLE: tier-model, MEDIUM: tier-model, COMPLEX: tier-model, REASONING: tier-model}}
         context_compaction: {{model: compactor-model, trigger_ratio: 0.5, max_tokens: 512}}
   - model_name: tier-model
-    model_info: {{id: tier-id}}
+    model_info: {{id: tier-id, max_input_tokens: 1200, max_output_tokens: 200}}
     litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{upstream}/v1', api_key: sk-test}}
   - model_name: compactor-model
-    model_info: {{id: compactor-id}}
+    model_info: {{id: compactor-id, max_input_tokens: 4000}}
     litellm_params: {{model: anthropic/claude-sonnet-4-6, api_base: 'http://{upstream}/v1', api_key: sk-test}}
 router_settings:
   routing_strategy: simple-shuffle
@@ -78,10 +84,11 @@ fn environment() -> BTreeMap<String, String> {
 
 // the booted proxy's routes, with the loopback target its router stack installs and the tier's small window
 async fn booted(upstream: &str) -> Router {
+    let source = config(upstream);
     let loaded = ConfigLoader {
         lookup: environment(),
     }
-    .load(&config(upstream))
+    .load(&source)
     .unwrap();
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let shared = shared_from_process(&loaded, &executor, Arc::new(PythonHooks::new(None))).unwrap();
@@ -89,26 +96,9 @@ async fn booted(upstream: &str) -> Router {
         .await
         .unwrap();
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    // betterlite-config declares no model_info token-limit keys, so the test hands the rows their values here
-    for entry in &mut parts.entries {
-        if matches!(entry.model_name.as_str(), "auto-compact" | "tier-model") {
-            entry.model_info.insert(
-                String::from("max_input_tokens"),
-                Json::Number(Number::from(1_200_u32)),
-            );
-            entry.model_info.insert(
-                String::from("max_output_tokens"),
-                Json::Number(Number::from(200_u32)),
-            );
-        }
-        // the summary child fits 4000 * 0.9 - 512 tokens, and a child over that is refused
-        if entry.model_name == "compactor-model" {
-            entry.model_info.insert(
-                String::from("max_input_tokens"),
-                Json::Number(Number::from(4_000_u32)),
-            );
-        }
-    }
+    // Like router boot, keep the full model_info of each row, including its token limits.
+    let deployments: Deployments = serde_saphyr::from_str(&source).unwrap();
+    parts.entries = deployments.model_list;
     assert!(
         state
             .shared
@@ -355,7 +345,7 @@ async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
 // B336's child check: a child over the compactor's 4000 * 0.9 - 512 token budget is refused before any upstream call
 #[tokio::test]
 async fn plain_an_oversized_compaction_child_is_refused() {
-    let (status, text) = child("127.0.0.1:9", &"alpha ".repeat(3_000)).await;
+    let (status, text) = child("127.0.0.1:9", &"alpha ".repeat(3_500)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert!(text.contains("exceeds its input budget"), "{text}");
 }
