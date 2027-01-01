@@ -59,7 +59,7 @@ enum Outcome {
 }
 
 // a routed reply from the deployment in group chat: the given seconds long, four completion and five total tokens
-pub(crate) fn logged(call_type: &str, deployment: &str, seconds: i64) -> Arc<LoggerEvent> {
+fn logged(call_type: &str, deployment: &str, seconds: i64) -> Arc<LoggerEvent> {
     let mut reply = payload();
     call_type.clone_into(&mut reply.call_type);
     reply.completion_tokens = 4_i64;

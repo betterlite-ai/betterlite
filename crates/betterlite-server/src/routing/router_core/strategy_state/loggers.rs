@@ -2,7 +2,7 @@ pub mod cost;
 pub mod latency;
 pub mod least_busy;
 pub mod selectors;
-pub(crate) mod tests;
+mod tests;
 pub mod usage;
 
 use std::sync::Arc;
