@@ -160,8 +160,11 @@ async fn embed_routes_on_the_step_model(#[case] path: &str, #[case] model: &str)
     assert_eq!(received["model"], model);
 }
 
+#[rstest]
+#[case::versioned("/v1/embeddings?api-version=2024-10-21")]
+#[case::deployment("/openai/deployments/org/model/embeddings?api-version=2024-10-21")]
 #[tokio::test]
-async fn azure_uses_query_api_version() {
+async fn azure_uses_query_api_version(#[case] path: &str) {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -171,13 +174,10 @@ async fn azure_uses_query_api_version() {
     let (app, _state, _test) = routed_app(
         "azure/embed-up",
         upstream.address,
-        "      api_version: '2024-06-01'\n",
+        "      api_version: '2024-06-01'\nlitellm_settings:\n  model_alias_map: {org/model: routed}\n",
     )
     .await;
-    let request = posted(
-        "/v1/embeddings?api-version=2024-10-21",
-        r#"{"model":"routed","input":"hello"}"#,
-    );
+    let request = posted(path, r#"{"model":"routed","input":"hello"}"#);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let sent = upstream.finish().unwrap();
