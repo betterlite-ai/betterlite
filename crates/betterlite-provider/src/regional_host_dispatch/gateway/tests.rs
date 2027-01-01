@@ -16,8 +16,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::lookup::resolve::split_model;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
@@ -29,15 +30,17 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
+use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use crate::azure_dispatch::call::Composition;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
-use crate::provider::Provider;
+use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gigachat::{
     GigachatFilesSettings, GigachatTokenBearer, chat_config,
 };
+use crate::xai_mistral::XaiMistral;
 
 use super::Regional;
 use super::decode::client_reply;
@@ -448,4 +451,50 @@ fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
         serde_json::to_string(&answer).expect("the answer serializes"),
         r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi","annotations":[{"type":"url_citation"}],"audio":{"id":"audio-1"},"provider_specific_fields":{"refusal":"no"}},"finish_reason":"stop","provider_specific_fields":{}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
     );
+}
+
+// a Mistral deployment whose regional and Anthropic runtimes read one store
+pub(crate) fn live_mistral() -> (Arc<CatalogStore>, Deployment) {
+    let config = config();
+    let client = client();
+    let store = Arc::new(CatalogStore::default());
+    let secrets = || environment_secrets(BTreeMap::new());
+    let regional = RegionalRuntime::new(&config, &client, Arc::clone(&store), secrets()).unwrap();
+    let anthropic = live_runtime(&config, &client, Arc::clone(&store), secrets());
+    let fields = r#"{"model":"mistral/mistral-live","api_key":"secret","api_base":"https://example.com/v1"}"#;
+    let mut deployment = Deployment::from_params(serde_json::from_str(fields).unwrap()).unwrap();
+    deployment.anthropic = Some(Arc::new(anthropic));
+    deployment.regional = Some(Arc::new(regional));
+    (store, deployment)
+}
+
+pub(crate) fn swapped_chat(
+    store: &CatalogStore,
+    deployment: &Deployment,
+    source: &str,
+) -> OperationRequest {
+    store.store(Arc::new(CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    }));
+    OperationRequest::Chat(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#).unwrap(),
+    }))
+}
+
+#[test]
+fn mistral_refuses_reasoning_effort_a_qualified_entry_turns_off() {
+    let (store, deployment) = live_mistral();
+    let source = r#"{"mistral/mistral-canonical":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":false,"aliases":["mistral/mistral-live"]},"mistral-live":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true}}"#;
+    let chat = swapped_chat(&store, &deployment, source);
+    let Err(OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    }) = XaiMistral.prepare(&chat, &deployment, &catalog())
+    else {
+        panic!("an explicit false must not fall back to the bare entry")
+    };
+    assert_eq!(names, ["reasoning_effort".to_owned()]);
 }
