@@ -75,11 +75,11 @@ impl SkillsCallError {
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
 #[must_use]
 pub fn failure(
-    error: SkillsCallError,
+    raised: SkillsCallError,
     call: &SkillCall<'_>,
     redactor: &Redactor,
 ) -> SkillsFailureError {
-    let (error, response_headers) = error.without_headers();
+    let (error, response_headers) = raised.without_headers();
     let provider = call.params.provider();
     let class = dispatch(
         &DispatchInput::Raw(Box::new(raw_exception(&error, provider))),

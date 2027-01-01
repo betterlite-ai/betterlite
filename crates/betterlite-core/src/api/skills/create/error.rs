@@ -65,11 +65,11 @@ impl CreateSkillError {
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
 #[must_use]
 pub fn failure(
-    error: CreateSkillError,
+    raised: CreateSkillError,
     call: &CreateSkillCall<'_>,
     redactor: &Redactor,
 ) -> CreateSkillFailureError {
-    let (error, response_headers) = error.without_headers();
+    let (error, response_headers) = raised.without_headers();
     let provider = call.params.provider();
     let class = match &error {
         // docs/compatibility.md rejects a value outside the declared type with a 400 naming the field, not a provider error
