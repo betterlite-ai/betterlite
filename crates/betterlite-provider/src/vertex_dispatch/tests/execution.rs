@@ -297,9 +297,8 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
     .load("{}")
     .expect("an empty config loads");
-    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
-        Arc::clone(&catalog),
-    ))));
+    let snapshot = CatalogSnapshot::from(Arc::clone(&catalog));
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(snapshot)));
     let counter =
         runtime_counter(&config, &transport_client, &model_cost).expect("the token counter builds");
     let llm = VertexLlm {

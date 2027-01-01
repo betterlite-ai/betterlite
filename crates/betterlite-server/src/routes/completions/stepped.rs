@@ -16,6 +16,7 @@ use betterlite_openai::completion_chat_bridge::openai as openai_text;
 use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::{Capabilities, Reasoning};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_provider::azure_dispatch;
@@ -184,7 +185,7 @@ pub(super) async fn chat(
     let stream = matches!(mode, ChatCallMode::Streamed);
     let slug = Provider::slug(&call.deployment);
     let live = calls.execution.model_cost.load();
-    let sets = calls.execution.sets(&live);
+    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
     let openai = slug == "openai"
         && openai_text::uses_model_policy(call.request, &call.deployment.litellm_model, &sets);
     if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
@@ -270,7 +271,7 @@ async fn openai_operation(
 ) -> Result<OperationRequest, OperationError> {
     let request = &mut chat.request;
     let live = calls.execution.model_cost.load();
-    let sets = calls.execution.sets(&live);
+    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
     let flags = Capabilities::live(&live, &calls.catalog_keys);
     let config = Reasoning::for_model(&chat.model, flags, Some(&sets));
     let metadata = MetadataState::build(&calls.state.config, &live, None);

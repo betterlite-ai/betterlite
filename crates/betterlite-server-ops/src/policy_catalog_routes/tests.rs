@@ -561,11 +561,8 @@ async fn sdk_model_forces_one_tool_and_reads_first_call() {
     };
     let app = Router::new().route("/chat/completions", post(handler));
     let (url, mut server) = start(app).await;
-    let model = SdkSuggestModel::new(
-        client(),
-        environment(url),
-        &Arc::new(CatalogStore::bundled()),
-    );
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let model = SdkSuggestModel::new(client(), environment(url), &model_cost);
     let request = sdk_request();
     let answer = Box::pin(model.select_templates(&request)).await.unwrap();
     assert_eq!(answer.tool_arguments.as_deref(), Some("{}"));

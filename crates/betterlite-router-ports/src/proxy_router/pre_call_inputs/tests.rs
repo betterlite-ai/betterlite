@@ -10,6 +10,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::context_placement::error::PlacementError;

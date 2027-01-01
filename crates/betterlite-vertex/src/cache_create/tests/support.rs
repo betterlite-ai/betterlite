@@ -204,9 +204,8 @@ fn counter(catalog: &Arc<ModelCatalog>) -> Counter {
         tokens,
         Arc::new(Instant::now),
     ));
-    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
-        Arc::clone(catalog),
-    ))));
+    let snapshot = CatalogSnapshot::from(Arc::clone(catalog));
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(snapshot)));
     let selector = Arc::new(Selector::new(
         fetcher,
         downloader,
