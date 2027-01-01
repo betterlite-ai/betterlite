@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::UuidV4;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::interactions::create::request::{
@@ -88,7 +90,7 @@ pub(super) async fn create<Release>(
     data: Object,
     handles: StreamHandles,
     configs: &Configs,
-    release: Release,
+    (release, caller): (Release, Option<Arc<UserAPIKeyAuth>>),
 ) -> Result<Answer, Failure>
 where
     Release: ReservationRelease + Clone + 'static,
@@ -121,7 +123,11 @@ where
             settings,
         },
     };
-    let bridge = ResponsesBridge::new(&calls.state, &calls.rows);
+    let bridge = ResponsesBridge {
+        state: Arc::clone(&calls.state),
+        rows: Arc::clone(&calls.rows),
+        caller,
+    };
     match Box::pin(acreate(deps, configs, &bridge, (), &request)).await? {
         CreateAnswer::Complete(response) => {
             if let Some(id) = &response.id {

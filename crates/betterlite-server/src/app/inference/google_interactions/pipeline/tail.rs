@@ -42,10 +42,9 @@ pub(super) async fn json_tail(
     call: &Caller<'_>,
     data: &mut JsonMap,
     call_id: &str,
-    mut body: JsonMap,
+    body: JsonMap,
     hidden: JsonMap,
 ) -> Result<Response, LlmApiFailure> {
-    override_model(&mut body, &hidden, data, call.client_model);
     let tail = TailCall {
         state,
         key: call.key,
@@ -53,7 +52,9 @@ pub(super) async fn json_tail(
         call_id: Some(call_id),
         version: call.version,
     };
-    let answer = finish_json::<JsonValue, _>(&tail, data, body, hidden).await?;
+    let mut answer = finish_json::<JsonMap, _>(&tail, data, body, hidden.clone()).await?;
+    // the success hook runs first, so a hook that rewrites the model cannot leave the provider's name on the answer
+    override_model(&mut answer.body, &hidden, data, call.client_model);
     let mut response = (StatusCode::OK, AxumJson(answer.body)).into_response();
     response.headers_mut().extend(answer.headers);
     Ok(response)

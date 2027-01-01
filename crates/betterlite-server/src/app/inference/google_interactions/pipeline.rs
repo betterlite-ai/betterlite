@@ -18,7 +18,6 @@ use futures_util::future::try_join;
 
 use self::direct::InteractionDirect;
 use self::tail::{Caller, json_tail, stream_tail};
-use super::calls::InteractionCalls;
 use crate::api::interaction_routes::processing::{
     InteractionCall, InteractionProcessing, Operation,
 };
@@ -40,8 +39,6 @@ const CALL_ID: &str = "litellm_call_id";
 pub struct InteractionProcessor {
     state: Arc<ServerState>,
     calls: Arc<RouterCalls>,
-    // the no-router branch's SDK calls; a setup error the executors already raised at startup reaches the call instead of the mount
-    direct: Result<Arc<InteractionCalls<InteractionRelease>>, Arc<str>>,
     release: InteractionRelease,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
@@ -54,9 +51,6 @@ impl InteractionProcessor {
         Self {
             state: Arc::clone(state),
             calls: Arc::new(calls.clone()),
-            direct: InteractionCalls::new(state)
-                .map(Arc::new)
-                .map_err(|error| Arc::from(error.to_string())),
             release,
             read_through: state.model_read_through.read_through.clone(),
             mock: state.config.sections.mock_testing_params,
@@ -142,6 +136,7 @@ impl InteractionProcessor {
         &self,
         route_type: &'static str,
         operation: Operation,
+        caller: Arc<UserAPIKeyAuth>,
         logging: Arc<Mutex<Option<LoggingState>>>,
     ) -> MessagesCallSteps {
         let shared = &self.state.shared;
@@ -156,8 +151,9 @@ impl InteractionProcessor {
             MessagesCallParts {
                 dispatch: Arc::new(InteractionDirect {
                     operation,
-                    calls: self.direct.clone(),
+                    calls: Arc::clone(&self.calls.interactions),
                     release: self.release.clone(),
+                    caller,
                     logging,
                 }),
                 routing,
@@ -179,13 +175,14 @@ impl InteractionProcessor {
         let route_type = <&'static str>::from(operation.route());
         let source = data.clone();
         let admin = auth_is_proxy_admin(caller.key);
+        let key = Arc::new(caller.key.clone());
         let model = data
             .get("model")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
         let attempt = move || {
-            let steps = self.steps(route_type, operation, Arc::clone(logging));
+            let steps = self.steps(route_type, operation, Arc::clone(&key), Arc::clone(logging));
             let source = source.clone();
             async move { steps.call(source, admin, None).await }
         };

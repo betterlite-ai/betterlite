@@ -47,7 +47,7 @@ fn request(call_type: &str, args: &str) -> GenericRequest {
 #[tokio::test]
 async fn the_four_interaction_call_types_are_registered() {
     let mock = upstream("200 OK", RESULT);
-    let executors = interaction_executors(&state(&mock)).unwrap();
+    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
     let names: Vec<&str> = executors.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -63,7 +63,7 @@ async fn the_four_interaction_call_types_are_registered() {
 #[tokio::test]
 async fn a_get_call_answers_its_body_with_the_hidden_params_lifted() {
     let mock = upstream("200 OK", RESULT);
-    let executors = interaction_executors(&state(&mock)).unwrap();
+    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
     let (_, executor) = &executors[1];
     let args =
         r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","litellm_call_id":"get-id"}"#;
@@ -92,7 +92,7 @@ async fn a_provider_failure_keeps_its_status() {
         "404 Not Found",
         r#"{"error":{"message":"gone","status":"NOT_FOUND"}}"#,
     );
-    let executors = interaction_executors(&state(&mock)).unwrap();
+    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
     let (_, executor) = &executors[2];
     let args = r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#;
     let Err(error) = executor.call(request("adelete_interaction", args)).await else {
@@ -105,7 +105,7 @@ async fn a_provider_failure_keeps_its_status() {
 #[tokio::test]
 async fn an_invalid_argument_is_a_400_before_any_request() {
     let mock = upstream("200 OK", RESULT);
-    let executors = interaction_executors(&state(&mock)).unwrap();
+    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
     let (_, executor) = &executors[1];
     let args = r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","timeout":-1}"#;
     let Err(error) = executor.call(request("aget_interaction", args)).await else {

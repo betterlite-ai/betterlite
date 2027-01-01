@@ -397,7 +397,7 @@ router_settings:
     build(&yaml, BTreeMap::new(), None)
 }
 
-const BRIDGED: &str = r#"{"model":"oracle-chat","input":"hello","custom_llm_provider":"openai"}"#;
+const BRIDGED: &str = r#"{"model":"oracle-chat","input":"hello"}"#;
 
 #[tokio::test]
 async fn bridge_answers_a_complete_interaction_from_the_responses_call() {
@@ -422,8 +422,7 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
     let events = reply("200 OK", &stream_type, RESPONSES_EVENTS);
     let responses = serve(events, Duration::ZERO).unwrap();
     let harness = bridged(responses.address);
-    let body =
-        r#"{"model":"oracle-chat","input":"hello","custom_llm_provider":"openai","stream":true}"#;
+    let body = r#"{"model":"oracle-chat","input":"hello","stream":true}"#;
     let response = send(&harness, Method::POST, "/interactions", body).await;
     let status = response.status();
     let mime = response.headers()[CONTENT_TYPE]
@@ -440,6 +439,28 @@ async fn bridge_streams_interaction_events_from_the_responses_events() {
     assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
     let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(data["stream"], true);
+}
+
+#[rstest]
+#[case::failed_response(
+    r#"{"type":"response.failed","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"status":"failed","model":"oracle-model","output":[],"error":{"code":"server_error","message":"upstream broke"}}}"#
+)]
+#[case::error_event(
+    r#"{"type":"error","sequence_number":1,"code":"server_error","message":"upstream broke"}"#
+)]
+#[tokio::test]
+async fn bridge_failure_event_never_ends_as_a_completed_interaction(#[case] failure: &str) {
+    let created = r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","created_at":1,"status":"in_progress","model":"oracle-model","output":[]}}"#;
+    let events = format!("data: {created}\n\ndata: {failure}\n\n");
+    let stream_type = [("content-type", "text/event-stream")];
+    let responses = serve(reply("200 OK", &stream_type, &events), Duration::ZERO).unwrap();
+    let harness = bridged(responses.address);
+    let body = r#"{"model":"oracle-chat","input":"hello","stream":true}"#;
+    let response = send(&harness, Method::POST, "/interactions", body).await;
+    let answered = text(response).await;
+    assert!(!answered.contains("interaction.completed"), "{answered}");
+    assert!(answered.contains("upstream broke"), "{answered}");
+    responses.finish().unwrap();
 }
 
 #[tokio::test]

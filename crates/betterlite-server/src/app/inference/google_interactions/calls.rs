@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_core::api::interactions::create::AsyncFailure;
@@ -175,6 +176,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
         data: Object,
         mut logging: LoggingState,
         release: Release,
+        caller: Option<Arc<UserAPIKeyAuth>>,
     ) -> Result<Answer, Failure> {
         let handles = StreamHandles {
             state: Arc::default(),
@@ -188,7 +190,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
                     logging,
                     correlation: CorrelationContext::default(),
                 });
-            return create(self, data, handles, &configs, release).await;
+            return create(self, data, handles, &configs, (release, caller)).await;
         }
         let deps = InteractionLifecycleDeps {
             clients: self.clients(),

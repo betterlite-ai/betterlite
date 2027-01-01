@@ -1,4 +1,4 @@
-# The second turn sends the first answer's id as previous_interaction_id.
+# The Playground sends the selected model with stream true, and the second turn sends the first stream's interaction id as previous_interaction_id.
 kind: http_scenario
 name: ui-playground-interactions-two-turns
 config: |
@@ -16,11 +16,11 @@ config: |
 env: {"GEMINI_API_BASE": "{{upstream}}", "GEMINI_API_KEY": "env-gemini-key"}
 steps:
   - name: first-turn
-    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-turn-one"}, "body": {"agent": "research", "input": "Name a prime."}}
-    capture: [{"name": "first_id", "pointer": "/body/id"}]
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
-    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-turn-one"}, "body": {"model": "gemini-group", "input": "Name a prime.", "stream": true}}
+    capture: [{"name": "first_id", "pointer": "/body/0/interaction/id"}]
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"event_type\": \"interaction.start\", \"interaction\": {\"id\": \"oracle-job\", \"status\": \"in_progress\"}}", "{\"event_type\": \"content.delta\", \"delta\": {\"type\": \"text\", \"text\": \"seven\"}}", "{\"event_type\": \"interaction.completed\", \"interaction\": {\"id\": \"oracle-job\", \"status\": \"completed\"}}"]}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": [], "body": "whole"}
   - name: second-turn
-    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-turn-two"}, "body": {"agent": "research", "input": "And the next?", "previous_interaction_id": "${capture.first_id}"}}
-    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "oracle-job-two", "status": "completed", "agent": "research", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "hello from the interaction"}]}]}}]
-    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": []}
+    request: {"method": "POST", "path": "/v1beta/interactions", "headers": {"content-type": "application/json", "authorization": "Bearer oracle-master", "x-litellm-call-id": "oracle-call-turn-two"}, "body": {"model": "gemini-group", "input": "And the next?", "stream": true, "previous_interaction_id": "${capture.first_id}"}}
+    upstream: [{"status": 200, "headers": {"content-type": "text/event-stream"}, "events": ["{\"event_type\": \"interaction.start\", \"interaction\": {\"id\": \"oracle-job-two\", \"status\": \"in_progress\"}}", "{\"event_type\": \"content.delta\", \"delta\": {\"type\": \"text\", \"text\": \"seven\"}}", "{\"event_type\": \"interaction.completed\", \"interaction\": {\"id\": \"oracle-job-two\", \"status\": \"completed\"}}"]}]
+    compare: {"headers": ["content-type", "x-litellm-call-id"], "headers_present": [], "upstream_headers": ["x-goog-api-key", "content-type"], "ignore": [], "body": "whole"}

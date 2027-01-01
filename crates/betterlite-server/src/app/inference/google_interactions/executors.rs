@@ -55,10 +55,10 @@ struct Executor {
     runtime: Arc<SdkRuntime>,
 }
 
-// one instance holds the polls map, so every one of the four executors answers from the same set of background interactions
+// the calls are built once: the executors, the direct branch and the polls map of background interactions all hold this instance
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
-) -> Result<CallExecutors, RouterCallsError> {
+) -> Result<(Arc<InteractionCalls<InteractionRelease>>, CallExecutors), RouterCallsError> {
     let built = InteractionCalls::new(state).map_err(|error| match error {
         SetupError::Logging(source) => RouterCallsError::Logging(source),
         SetupError::Tls(source) => RouterCallsError::Agents(source),
@@ -69,7 +69,7 @@ pub(crate) fn interaction_executors(
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
     });
-    Ok(CALLS
+    let listed = CALLS
         .into_iter()
         .map(|(name, operation)| {
             let executor: Arc<dyn GenericCallExecutor> = Arc::new(Executor {
@@ -83,7 +83,8 @@ pub(crate) fn interaction_executors(
             });
             (name.to_owned(), executor)
         })
-        .collect())
+        .collect();
+    Ok((calls, listed))
 }
 
 fn text(args: &RequestMap, key: &str) -> Option<String> {
@@ -146,10 +147,13 @@ impl GenericCallExecutor for Executor {
         let start = self.runtime.now();
         let logging = self.logging(&request)?;
         let data: Object = converted(request.args.clone())?;
-        let answer = Box::pin(
-            self.calls
-                .call(self.operation, data, logging, self.release.clone()),
-        )
+        let answer = Box::pin(self.calls.call(
+            self.operation,
+            data,
+            logging,
+            self.release.clone(),
+            request.caller.clone(),
+        ))
         .await
         .map_err(|failure| GenericError::from(failure.class()))?;
         let mut body = match answer {
