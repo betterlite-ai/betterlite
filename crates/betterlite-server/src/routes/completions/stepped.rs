@@ -30,15 +30,16 @@ use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETI
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
-use crate::routes::chat::call_hooks::RouteHooks;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
+use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
 use crate::utility_routes::metadata::MetadataState;
 
 use super::bridge::{MISMATCHED, chat_bridge};
-use super::error::{chat_call_failure, chat_reply};
+use super::error::{chat_call_failure, chat_reply, internal_failure};
 use super::failed::pre_call_failed;
 use super::options::chat_input;
 use super::{CompletionCalls, CompletionEndpoint, CompletionState, routed};
@@ -71,15 +72,35 @@ pub(super) async fn stepped_completion(
     };
     let outcome = state.step.pre_call(input).await;
     match outcome {
-        Ok(output) => {
-            let (id, step) = hooks.attach(output);
-            Box::pin(routed::completion(state, request, step, id)).await
-        }
+        Ok(output) => Box::pin(routed_completion(state, request, hooks, output)).await,
         Err(error) => {
             let path = request.parts.uri.path();
             Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
         }
     }
+}
+
+async fn routed_completion(
+    state: &CompletionState,
+    request: StepRequest<'_>,
+    hooks: RouteHooks,
+    output: PreCallOutput,
+) -> Response {
+    let include = state.include_call_id;
+    let (call_id, hooked) = hooks.attach(output);
+    let streamed = matches!(hooked.data.get("stream"), Some(JsonValue::Bool(true)));
+    let exit = match SuccessExit::for_step(&state.state, Some(&hooked.logging), streamed).await {
+        Ok(exit) => exit,
+        Err(error) => return internal_failure(&error.to_string(), &call_id, include),
+    };
+    let call = RouteCall {
+        id: &call_id,
+        started: request.started,
+        include_call_id: include,
+        stepped: Some(hooked),
+        exit,
+    };
+    Box::pin(routed::completion(state, request, call, streamed)).await
 }
 
 pub(super) fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {

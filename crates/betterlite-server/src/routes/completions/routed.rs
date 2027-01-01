@@ -21,7 +21,7 @@ use crate::app::inference::router_calls::text_executors::COMPLETION;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome};
-use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteCall};
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall};
 use crate::sse_data_generator::types::ItemStream;
 use crate::stream_chunks::StreamItem;
 use crate::stream_chunks::fallback::{client_requested_model, fallback_metadata};
@@ -38,29 +38,17 @@ pub(super) struct TextStep {
 pub(super) async fn completion(
     state: &CompletionState,
     request: StepRequest<'_>,
-    step: Hooked,
-    id: String,
+    mut call: RouteCall<'_>,
+    streamed: bool,
 ) -> Response {
-    let streamed = matches!(step.data.get("stream"), Some(JsonValue::Bool(true)));
-    let include = state.include_call_id;
-    let exit = match SuccessExit::for_step(&state.state, Some(&step.logging), streamed).await {
-        Ok(exit) => exit,
-        Err(error) => return internal_failure(&error.to_string(), &id, include),
-    };
-    let mut call = RouteCall {
-        id: &id,
-        started: request.started,
-        include_call_id: include,
-        stepped: Some(step),
-        exit,
-    };
+    let (id, include) = (call.id, call.include_call_id);
     let failure = match step_failure(state, &call).await {
         Ok(failure) => failure,
-        Err(error) => return internal_failure(&error.to_string(), &id, include),
+        Err(error) => return internal_failure(&error.to_string(), id, include),
     };
     let exits = stream_exits(&call, failure.as_ref(), streamed).map(Arc::new);
     let Some(hook) = call.stepped.as_mut() else {
-        return internal_failure("missing completion hooks", &id, include);
+        return internal_failure("missing completion hooks", id, include);
     };
     let saved = Arc::default();
     let context = Context::current_with_value(TextStep {
@@ -70,7 +58,7 @@ pub(super) async fn completion(
         failure: Arc::clone(&saved),
     });
     let read = state.state.model_read_through.read_through.clone();
-    let future = single::invoke(&state.state, COMPLETION, hook, (&id, request.parts), read);
+    let future = single::invoke(&state.state, COMPLETION, hook, (id, request.parts), read);
     let result = Box::pin(future.with_context(context)).await;
     match result {
         Ok((outcome, headers)) => render(outcome, &request.data, call, headers, exits).await,

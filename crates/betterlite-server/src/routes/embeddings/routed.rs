@@ -2,7 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::wildcard::{self, Source};
-use super::{EmbeddingState, Ports, embeddings, internal_message, render, setup};
+use super::{EmbeddingState, embeddings, internal_message, render, setup};
 use crate::api::request_intake::IntakeCaller;
 use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
@@ -136,6 +136,18 @@ fn restore_provider_error(
     Some(id)
 }
 
+pub(super) fn lookup<'a>(model: &'a str, caller: Option<&'a UserAPIKeyAuth>) -> LookupRequest<'a> {
+    let authority = Authority {
+        team_id: caller.and_then(team_id),
+        proxy_admin: caller.is_some_and(auth_is_proxy_admin),
+    };
+    LookupRequest {
+        model,
+        authority,
+        specific_deployment: false,
+    }
+}
+
 // An inaccessible deployment ID must never fall through to a public pattern.
 pub(crate) fn admit(
     state: &ServerState,
@@ -147,10 +159,8 @@ pub(crate) fn admit(
         return Ok(());
     };
     let snapshot = router.catalog_snapshot();
-    let authority = Authority {
-        team_id: caller.and_then(team_id),
-        proxy_admin: caller.is_some_and(auth_is_proxy_admin),
-    };
+    let request = lookup(model, caller);
+    let authority = request.authority;
     let missing =
         || MessagesCallError::NotFound(ProxyModelNotFoundError::new("/embeddings", model, true));
     if snapshot.model_names.contains(model) {
@@ -163,14 +173,9 @@ pub(crate) fn admit(
             .ok_or_else(missing);
     }
     // Only adapters that support the expanded embedding model may compete.
-    let lookup = LookupRequest {
-        model,
-        authority,
-        specific_deployment: false,
-    };
     let indexes = router.indexes_snapshot();
     let catalog = (&*router, &*snapshot, &*indexes);
-    let Ok((found, Source::Pattern(pairs))) = wildcard::candidates(catalog, &lookup, state) else {
+    let Ok((found, Source::Pattern(pairs))) = wildcard::candidates(catalog, &request, state) else {
         return Ok(());
     };
     let eligible = found.candidates.deployments();
@@ -235,5 +240,5 @@ pub(super) fn state_for_server(server: &ServerState) -> EmbeddingState {
     let vertex = server.shared.cache_reinit.deps.vertex.clone();
     let read = server.model_read_through.read_through.clone();
     let executor = Arc::clone(&server.executor);
-    setup(executor, Ports(vertex, read), server.embedding_runtimes())
+    setup(executor, vertex, read, server.embedding_runtimes())
 }
