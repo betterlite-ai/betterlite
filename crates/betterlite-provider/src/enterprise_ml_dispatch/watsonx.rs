@@ -15,10 +15,8 @@ use super::error::EnterpriseError;
 pub async fn environment(
     source: &EnvironmentSource<'_>,
 ) -> Result<WatsonxEnvironment, EnterpriseError> {
-    let mut read = WatsonxEnvironment {
-        watsonx_iam_url: source.text("WATSONX_IAM_URL").await?,
-        ..WatsonxEnvironment::default()
-    };
+    let iam_url = source.text("WATSONX_IAM_URL").await?;
+    let mut read = WatsonxEnvironment::default();
     let secrets = [
         ("WX_API_KEY", &mut read.wx_api_key),
         ("WATSONX_API_KEY", &mut read.watsonx_api_key),
@@ -51,6 +49,7 @@ pub async fn environment(
     for (name, slot) in texts {
         *slot = source.text(name).await?;
     }
+    read.watsonx_iam_url = iam_url;
     Ok(read)
 }
 
