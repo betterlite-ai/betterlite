@@ -31,6 +31,7 @@ use crate::app::inference::attempt_logging::own_call::OwnRoute;
 use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, record_own, said};
 use crate::app::inference::evals::tests::capture;
 use crate::app::inference::own_call_logging::OwnCallLogging;
+use crate::app::inference::router_calls::attempt_executor::attempt_executors;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
@@ -178,13 +179,12 @@ async fn own_log_classifier_responses_table(
     let state = installed(primary.address, backup.address);
     let seam = proxy_seam(&state).unwrap();
     let mut calls = calls_over(&state, &seam, router_completion(&state).unwrap()).unwrap();
-    // Only the call-type table knows this executor, so direct generic dispatch would fail.
+    // the production attempt step stamps the deployment and logs a failed attempt around the fake provider
+    let fake: Arc<dyn GenericCallExecutor> = Arc::new(Responses { fail });
+    let listed = vec![("aresponses".to_owned(), fake)];
+    let wrapped = attempt_executors(listed, Vec::new(), &calls.images.attempts);
     let table = Arc::get_mut(&mut calls.call_types).unwrap();
-    table.executors = GenericExecutors::new(vec![(
-        "aresponses".to_owned(),
-        Arc::new(Responses { fail }),
-    )])
-    .unwrap();
+    table.executors = GenericExecutors::new(wrapped).unwrap();
     state.shared.router_calls.get_or_init(|| calls);
     let logged = record_own(&state);
     let mut request = forwarded();

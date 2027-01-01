@@ -13,7 +13,6 @@ use betterlite_core::api::rerank_provider_plan::plan::{RerankException, RerankPl
 use betterlite_error::error::message::set_class_message;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_streams::duration::DURATION_KEY;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
@@ -27,7 +26,6 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
-use serde_json::Number;
 use tokio::sync::OnceCell;
 
 use self::served::looked_up;
@@ -133,8 +131,8 @@ impl DirectRerank {
         // the kwargs @client sees: query, documents and the other named arguments beside the rest
         let (model, mut request) = router_request(args.clone());
         request.insert("model".to_owned(), Json::Text(model.clone()));
-        let (call, state) = self.opened(&model, &request).await?;
-        let lent = OwnCallLogging::handle(state);
+        let (call, opened_state) = self.opened(&model, &request).await?;
+        let lent = OwnCallLogging::handle(opened_state);
         if let Some(lookup) = cache.as_deref_mut()
             && let Some(mut response) = looked_up(lookup, handed.unwrap_or(&lent)).await
         {
@@ -180,6 +178,7 @@ impl DirectRerank {
             server: self.server.as_ref(),
             redactor,
             vertex_mint: &self.vertex_mint,
+            clock: self.clock.as_ref(),
         });
         let plan = RerankPlan {
             identity: &identity,
@@ -194,15 +193,7 @@ impl DirectRerank {
             entry: &entry,
             redactor,
         };
-        let entered = self.clock.monotonic();
-        let answered = arerank(&async_plan, args, logging).await;
-        // track_llm_api_timing's provider time, which the overhead takes out of the call's window
-        let took = self.clock.monotonic().saturating_sub(entered);
-        let took_ms = Number::from_f64(took.as_secs_f64().mul_add(1000.0_f64, 0.0_f64));
-        let duration = took_ms.map_or(Json::Null, Json::Number);
-        let details = &mut logging.model_call_details;
-        details.insert(DURATION_KEY.to_owned(), duration);
-        answered
+        arerank(&async_plan, args, logging).await
     }
 }
 

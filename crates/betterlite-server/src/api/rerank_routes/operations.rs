@@ -11,6 +11,7 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_streams::duration::DURATION_KEY;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::BaseRerankConfig;
@@ -23,9 +24,11 @@ use betterlite_provider::embedding_rerank_providers::rerank::environment_key::se
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
+use serde_json::Number;
 use uuid::Uuid;
 
 use crate::state::ServerState;
@@ -47,6 +50,7 @@ pub(crate) struct RerankContext<'call> {
     pub(crate) server: &'call ServerState,
     pub(crate) redactor: &'call Redactor,
     pub(crate) vertex_mint: &'call CredentialCache,
+    pub(crate) clock: &'call dyn WrapperClock,
 }
 
 pub(crate) struct ProxyOperations<'call> {
@@ -142,15 +146,21 @@ impl<'call> ProxyOperations<'call> {
     where
         Config: BaseRerankConfig,
     {
-        send_via(
-            config,
-            request,
-            logging,
-            &self.client,
-            self.context.redactor,
-        )
-        .await
+        let entered = self.context.clock.monotonic();
+        let client = &self.client;
+        let answered = send_via(config, request, logging, client, self.context.redactor).await;
+        timed(logging, self.context.clock, entered);
+        answered
     }
+}
+
+// track_llm_api_timing times the HTTP post alone, so the credential lookup and the mapping before it stay overhead
+fn timed(logging: &mut LoggingState, clock: &dyn WrapperClock, entered: Duration) {
+    let took = clock.monotonic().saturating_sub(entered);
+    let took_ms = Number::from_f64(took.as_secs_f64().mul_add(1000.0_f64, 0.0_f64));
+    let duration = took_ms.map_or(Json::Null, Json::Number);
+    let details = &mut logging.model_call_details;
+    details.insert(DURATION_KEY.to_owned(), duration);
 }
 
 impl RerankOperations for ProxyOperations<'_> {
@@ -199,9 +209,10 @@ impl RerankOperations for ProxyOperations<'_> {
     ) -> Result<RerankResponse, Box<RawException>> {
         let (provider, model) = (request.provider, request.model);
         if provider == "together_ai" {
-            return together::send(&self.client, &request)
-                .await
-                .map_err(|error| error.exception(&request));
+            let entered = self.context.clock.monotonic();
+            let answered = together::send(&self.client, &request).await;
+            timed(logging, self.context.clock, entered);
+            return answered.map_err(|error| error.exception(&request));
         }
         if request.config == SelectedConfig::VertexAi {
             return self.send_vertex(request, logging).await;
