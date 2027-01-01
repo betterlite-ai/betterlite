@@ -17,6 +17,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{mount, mount_public};
+use crate::app::inference::evals::tests::capture;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
 
 #[rstest]
@@ -150,7 +151,10 @@ async fn pointfive_health_checks_at_init_and_reads_again_for_one_ping() {
     let healthy = pointfive_health(&app).await;
     assert_eq!(healthy.status, "healthy");
     assert_eq!(*reader.reads.lock().unwrap(), [key, key, url, key, url]);
-    let ping = api.finish().unwrap();
+    let ping = timeout(Duration::from_secs(10), capture(api))
+        .await
+        .expect("the PointFive ping fixture finishes")
+        .unwrap();
     assert_eq!(ping.line, "POST /ping HTTP/1.1");
     assert!(
         ping.head

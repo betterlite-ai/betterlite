@@ -194,7 +194,12 @@ async fn delivered(extra: &str, enable_redaction: bool) -> (Recorder, Vec<String
     drop(app);
     let mut finished = JoinSet::new();
     finished.spawn_blocking(move || upstream.finish());
-    let asked = finished.join_next().await.unwrap().unwrap().unwrap();
+    let asked = timeout(PATIENCE, finished.join_next())
+        .await
+        .expect("the chat upstream fixture finishes")
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(asked.len(), 2);
     drain_tasks(&state).await;
     timeout(PATIENCE, stop_logging(&state))

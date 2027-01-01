@@ -35,6 +35,7 @@ use tokio::time::{Instant, advance, sleep, timeout};
 use tower::ServiceExt as _;
 
 use super::capture_logs;
+use crate::app::inference::evals::tests::capture;
 use crate::health_services::mock_requests::MOCK_REQUEST;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{router, state_for, state_in};
@@ -319,7 +320,10 @@ async fn integration_services_forward_the_configured_credentials(
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
     assert!(std::str::from_utf8(&body).unwrap().contains(message));
-    let captured = upstream.finish().unwrap();
+    let captured = timeout(Duration::from_secs(10), capture(upstream))
+        .await
+        .expect("the integration health fixture finishes")
+        .unwrap();
     assert_eq!(captured.line, request_line);
     assert!(captured.head.to_ascii_lowercase().contains(authorization));
 }
@@ -339,7 +343,10 @@ async fn sqs_sends_a_signed_health_payload_to_the_configured_queue() {
     let app = router(state_for(&settings), Router::new(), Router::new());
     let response = get_health(app, "/health/services?service=sqs").await;
     assert_eq!(response.status(), StatusCode::OK);
-    let captured = upstream.finish().unwrap();
+    let captured = timeout(Duration::from_secs(10), capture(upstream))
+        .await
+        .expect("the SQS health fixture finishes")
+        .unwrap();
     assert_eq!(captured.line, "POST /account/queue HTTP/1.1");
     assert!(captured.body.contains("sqs-health-check"));
     assert!(captured.head.contains("Credential=health-access-key/"));
