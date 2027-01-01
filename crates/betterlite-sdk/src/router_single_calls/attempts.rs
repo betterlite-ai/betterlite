@@ -15,12 +15,14 @@ use super::types::{
 };
 use super::{MODEL, MODEL_GROUP, RouterSingleCalls};
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
 use crate::router_completion::ports::{DeploymentClients, FallbackRuns, Routing};
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, RouterError, Selection,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, RetryFailure, RouterError,
+    Selection,
 };
 
 // One attempt of Router._<call>: bind, pick with the call's selection, update with the deployment, count, hold the slot or run the pre-call check, then call the executor.
@@ -260,13 +262,34 @@ pub(crate) struct AsyncExecutorAttempt {
     pub(crate) scope: AttemptScope,
 }
 
+impl AsyncExecutorAttempt {
+    async fn execute(&self, request: RequestMap) -> Result<AsyncAnswer, GenericError> {
+        let executor = self.executor.as_ref();
+        let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope).await?;
+        carry_json(self.call.executor, outcome)
+    }
+}
+
 #[async_trait]
 impl AsyncAttempt for AsyncExecutorAttempt {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.scope.logging.as_ref()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let executor = self.executor.as_ref();
-        let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope)
-            .await
-            .map_err(router_from_generic)?;
-        carry_json(self.call.executor, outcome).map_err(router_from_generic)
+        self.execute(request).await.map_err(router_from_generic)
+    }
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        self.execute(request).await.map_err(|mut error| {
+            let retry_skip_deployment_id = match &mut error {
+                GenericError::Failed(failure) => failure.retry_skip_deployment_id.take(),
+                GenericError::UnknownCallType(_) => None,
+            };
+            RetryFailure {
+                error: Box::new(router_from_generic(error)),
+                retry_skip_deployment_id,
+            }
+        })
     }
 }

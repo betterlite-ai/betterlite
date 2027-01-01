@@ -103,14 +103,6 @@ impl ProviderFailure {
         }
     }
 
-    pub(crate) fn deployment(model: Option<&str>) -> Self {
-        let shown = model.unwrap_or("None");
-        Self::status(
-            400,
-            format!("You passed in model={shown}. There are no healthy deployments for this model"),
-        )
-    }
-
     pub(crate) fn status(status: u16, message: String) -> Self {
         let error_type = match status {
             401 => "authentication_error",
