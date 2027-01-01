@@ -1,0 +1,17 @@
+# limit=0 fails the query validation (ge=1) with a 422 before the database check runs.
+name: health-routes-status-history-limit-zero-422
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/history?limit=0"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

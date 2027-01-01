@@ -46,10 +46,11 @@ impl Gateway {
         process
             .args(spec.args)
             .current_dir(spec.cwd)
-            // Only a case may supply billing credentials, recording mode or startup hooks.
+            // Only a case may supply billing credentials, recording mode, startup hooks or the Teams webhook.
             .env_remove(ADMIN_KEY_VARIABLE)
             .env_remove(MODE_VARIABLE)
             .env_remove(STARTUP_HOOKS_VARIABLE)
+            .env_remove("MS_TEAMS_WEBHOOK_URL")
             .envs(spec.env)
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(stderr));

@@ -1,0 +1,29 @@
+# An internal_user key still sees its deployment's health, without api_base, and gets the Litellm-Health-Field-Notice header.
+name: health-routes-access-non-admin-hides-routing-fields
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {ORACLE_CASE_GROUP: health-routes-access-non-admin-hides-routing-fields}
+database:
+  seed:
+    users: [{user_id: health-member}]
+    keys: [{token: sk-health-member, user_id: health-member, role: internal_user}]
+request:
+  method: GET
+  path: /health
+  headers: {authorization: Bearer sk-health-member}
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}
+    body: {id: chatcmpl-probe, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: ok}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}}
+compare:
+  headers: [content-type, litellm-health-field-notice]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}

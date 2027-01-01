@@ -1,0 +1,27 @@
+# A targeted GET /health with no healthy endpoint answers 503 with the usual body.
+name: health-probe-model-name-unhealthy-503
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {}
+request:
+  method: GET
+  path: "/health?model=probe-a"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 401
+    headers: {content-type: application/json}
+    body: {error: {message: Incorrect API key provided, type: invalid_request_error, param: null, code: invalid_api_key}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}
+    - {pointer: /unhealthy_endpoints/0/error, why: "B6750's deviation, the text after the message is the cause chain and not a Python traceback"}
+    - {pointer: /unhealthy_endpoints/0/raw_request_typed_dict/raw_request_body/messages, why: the probe message is drawn at random}

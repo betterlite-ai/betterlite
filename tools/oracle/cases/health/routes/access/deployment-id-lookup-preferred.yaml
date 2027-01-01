@@ -1,0 +1,29 @@
+# Two deployments serve the same provider model; model_info.id picks probe-b, so the probe carries probe-b's key.
+name: health-routes-access-deployment-id-lookup-preferred
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+    - model_name: probe-b
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-b}
+      model_info: {id: probe-b-id}
+env: {ORACLE_CASE_GROUP: health-routes-access-deployment-id-lookup-preferred}
+database: {}
+request:
+  method: POST
+  path: /health/test_connection
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {mode: chat, litellm_params: {model: openai/gpt-4o-mini}, model_info: {id: probe-b-id}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}
+    body: {id: chatcmpl-probe, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: ok}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 1, total_tokens: 6}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: LiteLLM draws one of two probe messages at random}

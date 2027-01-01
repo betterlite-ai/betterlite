@@ -1,0 +1,18 @@
+# GET /health/services without a key is the auth pipeline's 401.
+name: health-routes-services-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=openmeter"
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
