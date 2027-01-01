@@ -3,4 +3,7 @@ deviations:
   - what: Health checks report embedding and text completion deployments as unhealthy.
     why: B10448 supplies the direct provider operations for these modes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L216-L223
+  - what: Azure batch health checks report an unsupported provider.
+    why: B1129 prepares the Azure listing request and the server's batch transport has no Azure executor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L821-L847
 kept_bugs: []

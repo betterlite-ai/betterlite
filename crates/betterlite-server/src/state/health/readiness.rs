@@ -3,15 +3,16 @@ use std::sync::{Arc, PoisonError, RwLock};
 use crate::health_readiness::callback_listing::{
     CallbackEntry, CallbackNameSource, CallbackNames, callback_name,
 };
-use crate::health_readiness::db_readiness::{DbReadiness, StallTracker};
+use crate::health_readiness::db_readiness::DbReadiness;
 use crate::health_readiness::readiness_details::{
     CacheReport, ReadinessSourceError, ReadinessSources,
 };
-use crate::health_readiness::readiness_routes::{ReadinessPorts, ReadinessState};
+use crate::health_readiness::readiness_routes::ReadinessState;
 use async_trait::async_trait;
 use betterlite_auth::auth_context_sources::sso::{
     SsoConfiguration, SsoRuntime, is_provider_configured,
 };
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_prometheus::collector_factory::collector::MetricValue;
@@ -26,6 +27,7 @@ use crate::health_readiness::readiness_routes;
 use crate::health_readiness::readiness_routes::{AdmissionCounter, AdmissionCounters};
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::ServerState;
+use crate::state::central_auth_checks::build::tracker;
 
 use self::database::Database;
 
@@ -38,27 +40,23 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
     let readiness_config = &config.sections.health_readiness;
     let db = Arc::new(DbReadiness::new(
         Arc::new(Database::from(shared)),
-        Arc::new(NoStall),
+        Arc::new(tracker()),
         config.sections.database_availability.allow_requests.clone(),
         readiness_config.db_lookup_stall_window_seconds,
         readiness_config.disable_no_redis_warning,
     ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let ports = ReadinessPorts {
+    readiness_routes(ReadinessState {
+        shutdown: Arc::clone(&shared.shutdown),
         in_flight: Arc::<InFlightRequests>::clone(&shared.in_flight),
         admission: Arc::new(AdmissionMetrics(Arc::clone(&shared.prometheus_registry))),
         db,
         sources: Arc::new(Sources::new(server, Arc::clone(&callbacks))),
         callbacks,
-    };
-    let mut state = ReadinessState::new(
-        ports,
-        readiness_config.clone(),
-        config.sections.env_credential_login.clone(),
-        config.sections.aiohttp_transport_toggle.clone(),
-    );
-    state.shutdown = Arc::clone(&shared.shutdown);
-    readiness_routes(state)
+        settings: readiness_config.clone(),
+        env_credential_login: config.sections.env_credential_login.clone(),
+        aiohttp_transport: config.sections.aiohttp_transport_toggle.clone(),
+    })
 }
 
 struct AdmissionMetrics(Arc<CollectorRegistry>);
@@ -93,15 +91,7 @@ fn sample_count(sample: Sample) -> u64 {
     number.to_u64().unwrap_or_default()
 }
 
-struct NoStall;
-
-impl StallTracker for NoStall {
-    fn stalled_within_window(&self, _window_seconds: f64) -> bool {
-        false
-    }
-}
-
-struct Callbacks(Arc<RwLock<CallbackRegistry>>);
+pub(super) struct Callbacks(pub(super) Arc<RwLock<CallbackRegistry>>);
 
 impl CallbackNameSource for Callbacks {
     fn callback_names(&self) -> CallbackNames {
@@ -159,8 +149,11 @@ impl ReadinessSources for Sources {
         let Some((cache, semantic)) = self.response_cache.snapshot() else {
             return Ok(None);
         };
-        let name = cache_type(&cache.cache_type);
-        Ok(Some(cache_report(name, semantic.as_deref()).await))
+        let name: String =
+            transcode(&cache.cache_type).map_err(|error| ReadinessSourceError::Unavailable {
+                message: error.to_string(),
+            })?;
+        Ok(Some(cache_report(&name, semantic.as_deref()).await))
     }
 
     fn redis_configured(&self) -> bool {
@@ -198,19 +191,4 @@ async fn cache_report(name: &str, semantic: Option<&SemanticBackend>) -> CacheRe
         };
     }
     CacheReport::Plain(cache_type)
-}
-
-fn cache_type(cache: &betterlite_cache::types::cache_type::LiteLlmCacheType) -> &'static str {
-    use betterlite_cache::types::cache_type::LiteLlmCacheType as CacheType;
-    match cache {
-        CacheType::Local => "local",
-        CacheType::Redis => "redis",
-        CacheType::RedisSemantic => "redis-semantic",
-        CacheType::ValkeySemantic => "valkey-semantic",
-        CacheType::S3 => "s3",
-        CacheType::Disk => "disk",
-        CacheType::QdrantSemantic => "qdrant-semantic",
-        CacheType::AzureBlob => "azure-blob",
-        CacheType::Gcs => "gcs",
-    }
 }

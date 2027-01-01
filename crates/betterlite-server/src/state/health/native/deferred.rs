@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use betterlite_server_management::health_probe_modes::calls::{HealthProbeReply, ProbeCall};
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::{
-    BatchProbeCall, EmbeddingProbeCall, TextCompletionProbeCall,
+    EmbeddingProbeCall, TextCompletionProbeCall,
 };
 
 mod tests;
@@ -23,4 +23,3 @@ macro_rules! unavailable {
 
 unavailable!(EmbeddingProbeCall, embed, ProbeCall, "embedding");
 unavailable!(TextCompletionProbeCall, complete, ProbeCall, "completion");
-unavailable!(BatchProbeCall, list_batches, ProbeCall, "batch");

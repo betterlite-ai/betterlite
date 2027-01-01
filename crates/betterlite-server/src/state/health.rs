@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -23,15 +22,12 @@ mod native;
 mod readiness;
 mod services;
 mod shared_status;
-#[cfg(test)]
 mod tests;
 
 pub struct HealthSlot {
     shared_status: Router,
     settings: HealthCheckSettings,
     results: Arc<HealthResultsCache>,
-    health_check_routing: bool,
-    model_groups: Option<BTreeSet<String>>,
 }
 
 impl HealthSlot {
@@ -42,8 +38,6 @@ impl HealthSlot {
             shared_status,
             settings: config.sections.health_check_settings.clone(),
             results: Arc::new(HealthResultsCache::default()),
-            health_check_routing: config.sections.cooldown_state.enable_health_check_routing,
-            model_groups: config.sections.health_probe_policy.model_groups.clone(),
         }
     }
 
@@ -60,7 +54,7 @@ impl HealthSlot {
             .merge(readiness::routes(server))
     }
 
-    pub(crate) fn start(&self) {
+    pub(crate) fn start(&self, config: &Config) {
         tracing::info!(
             "background_health_check_config enabled={} shared={} interval_seconds={} max_concurrency={:?} details={} health_check_routing={} model_groups={:?}",
             self.settings.background_health_checks,
@@ -68,8 +62,8 @@ impl HealthSlot {
             self.settings.health_check_interval,
             self.settings.health_check_concurrency,
             self.settings.health_check_details,
-            self.health_check_routing,
-            self.model_groups,
+            config.sections.cooldown_state.enable_health_check_routing,
+            config.sections.health_probe_policy.model_groups,
         );
     }
 }

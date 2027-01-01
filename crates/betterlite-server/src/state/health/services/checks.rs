@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,7 +22,6 @@ use betterlite_logging::exporter_options::health::IntegrationHealthStatus;
 use betterlite_logging::finops::pointfive::logger::client::{
     PointFiveService, UploadClientSource as _,
 };
-use betterlite_logging::finops::pointfive::logger::{PointFiveDeps, PointFiveLogger};
 use betterlite_logging::finops::pointfive::upload::transport::PointFiveHttp;
 use betterlite_logging::galileo::delivery::config::GalileoConfig;
 use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
@@ -43,7 +42,6 @@ use betterlite_logging::sqs_logging::settings::{
 use betterlite_logging::sqs_logging::{SqsDeps, SqsLogger};
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::service_error;
@@ -100,12 +98,7 @@ impl Checks {
                 .unwrap_or_default(),
             pointfive_service: Arc::new(pointfive_service),
             privacy: config.sections.logging_privacy,
-            tasks: shared
-                .audit
-                .tasks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            tasks: shared.http.tracker.clone(),
         }
     }
 }
@@ -157,7 +150,7 @@ impl IntegrationChecks for Checks {
 
     async fn galileo(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
         let config = GalileoConfig::from_environment(self.environment.as_ref());
-        galileo::probe(config, self.client.clone()).await
+        galileo::probe(config, self.client.clone(), &self.tasks).await
     }
 
     async fn newrelic(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
@@ -208,18 +201,10 @@ impl IntegrationChecks for Checks {
             .map_err(|error| PointFiveSetupError {
                 message: error.to_string(),
             })?;
-        let logger = PointFiveLogger::new(
-            self.pointfive_params.clone(),
-            PointFiveDeps {
-                source: Arc::<PointFiveService>::clone(&self.pointfive_service),
-                given_upload_client: Some(upload),
-                global_message_redaction: self.privacy.turn_off_message_logging,
-                start_periodic_flush: false,
-                tasks: self.tasks.clone(),
-                shutdown: CancellationToken::new(),
-            },
-        );
-        Ok(logger.async_health_check().await)
+        Ok(match upload.ping().await {
+            Ok(()) => IntegrationHealthStatus::healthy(),
+            Err(error) => IntegrationHealthStatus::unhealthy(error.detail),
+        })
     }
 
     async fn langfuse_auth_check(&self) -> Result<Option<String>, ServiceTestError> {

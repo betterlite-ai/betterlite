@@ -48,6 +48,6 @@ struct ShutdownBody {
 
 #[cfg_attr(test, mutants::skip)]
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
-    state.health.start();
+    state.health.start(&state.config);
     ready(())
 }

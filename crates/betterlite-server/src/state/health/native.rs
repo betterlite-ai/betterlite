@@ -4,6 +4,9 @@ use async_trait::async_trait;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_env::EnvError;
+use betterlite_error::facts::ResponseFacts;
+use betterlite_error::parse::extract_facts;
+use betterlite_error::status::status_error_class;
 use betterlite_models::call_helpers::headers::provider_response_headers;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
@@ -11,7 +14,6 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::{
     CatalogTables, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
-use betterlite_ocr::ocr_error::OcrError;
 use betterlite_sdk::call_wrapper::error::{class_status, plain_error};
 use betterlite_server_management::health_check_entry::ports::ProviderResolver;
 use betterlite_server_management::health_check_entry::{
@@ -65,6 +67,22 @@ fn unclassified<Source: Error + Send + Sync + 'static>(source: Source) -> Health
     }
 }
 
+fn status_failure<Source: Error + Send + Sync + 'static>(
+    status: u16,
+    source: Source,
+) -> HealthProbeError {
+    let message = source.to_string();
+    let mut facts = extract_facts(message.as_bytes(), Some(status));
+    facts.response = ResponseFacts::base_llm_exception(Some(status));
+    let class = status_error_class(&facts, &message, "", None, None)
+        .unwrap_or_else(|| plain_error(&message));
+    HealthProbeError::Backend {
+        class,
+        message,
+        source: Box::new(source),
+    }
+}
+
 fn reply(hidden: Option<&Json>) -> HealthProbeReply {
     HealthProbeReply {
         hidden_headers: provider_response_headers(hidden)
@@ -103,10 +121,12 @@ fn backend(
     let mut models = ProviderModelSets::default();
     models.add_known_models(catalog);
     let completion = router_completion(server)?;
-    let prices = server.cost_service.service.as_ref().map_err(|error| {
-        tracing::warn!(%error, "health probe pricing unavailable");
-        BuildError::Prices
-    })?;
+    let prices = server
+        .cost_service
+        .service
+        .as_ref()
+        .inspect_err(|error| tracing::warn!(%error, "health probe pricing unavailable"))
+        .map_err(|_error| BuildError::Prices)?;
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     let images = Arc::new(images::Images::from(server));
     Ok(NativeHealthBackend {
@@ -117,11 +137,11 @@ fn backend(
         audio_transcription: Arc::<sdk::SdkProbes>::clone(&probes),
         image_generation: Arc::<images::Images>::clone(&images),
         image_edit: images,
-        batch: Arc::new(deferred::UnavailableProbe),
+        batch: Arc::<sdk::SdkProbes>::clone(&probes),
         rerank: Arc::<sdk::SdkProbes>::clone(&probes),
         responses: Arc::<sdk::SdkProbes>::clone(&probes),
         evaluation: Arc::<sdk::SdkProbes>::clone(&probes),
-        video_generation: Arc::<sdk::SdkProbes>::clone(&probes),
+        video_generation: probes,
         ocr: Arc::new(ocr::OcrProbe(Arc::downgrade(server))),
         realtime_probe: Arc::new(realtime::build(server, catalog)?),
         prices: Arc::new(ServicePrices(Arc::clone(prices))),
@@ -187,16 +207,10 @@ impl ProviderHealth for Provider {
 
 fn failed(failure: HealthCheckFailure) -> ProbeFailure {
     let status_code = if let HealthEntryError::Probe {
-        source: HealthProbeError::Backend { class, source, .. },
+        source: HealthProbeError::Backend { class, .. },
     } = &failure.exception
     {
-        class_status(class)
-            .or_else(|| {
-                source
-                    .downcast_ref::<OcrError>()
-                    .and_then(OcrError::http_status_code)
-            })
-            .unwrap_or(500)
+        class_status(class).unwrap_or(500)
     } else {
         500
     };

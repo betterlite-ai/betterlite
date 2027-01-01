@@ -3,16 +3,13 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_edit::{ImageEditCall as Edit, ImageEditFiles};
-use betterlite_core::operation::image_generation::{ImageGenerationCall, ImageRouteFailure};
-use betterlite_error::facts::ResponseFacts;
-use betterlite_error::parse::extract_facts;
-use betterlite_error::status::status_error_class;
+use betterlite_core::operation::image_generation::ImageGenerationCall;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_sdk::call_wrapper::error::{field_error, plain_error};
+use betterlite_sdk::call_wrapper::error::field_error;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
 use betterlite_server_management::health_probe_modes::calls::{
     HealthProbeReply, ImageEditCall, ProbeCall,
@@ -28,7 +25,7 @@ use crate::api::rerank_routes::direct::environment;
 use crate::app::inference::completion_target::Client;
 use crate::state::ServerState;
 
-use super::{Unavailable, json_reply, unclassified};
+use super::{Unavailable, json_reply, status_failure, unclassified};
 
 mod tests;
 
@@ -90,7 +87,7 @@ impl ImageGenerationProbeCall for Images {
             .calls
             .generate(deployment, &prompt, &call.parameters)
             .await
-            .map_err(failure)?;
+            .map_err(|error| status_failure(error.status, DispatchError::from(error)))?;
         Ok(json_reply(&result.body))
     }
 }
@@ -111,20 +108,7 @@ impl ImageEditProbeCall for Images {
             .calls
             .edit(deployment, Some(call.prompt), files, &call.parameters)
             .await
-            .map_err(failure)?;
+            .map_err(|error| status_failure(error.status, DispatchError::from(error)))?;
         Ok(json_reply(&result.body))
-    }
-}
-
-fn failure(error: ImageRouteFailure) -> HealthProbeError {
-    let status_code = Some(error.status);
-    let mut facts = extract_facts(error.message.as_bytes(), status_code);
-    facts.response = ResponseFacts::base_llm_exception(status_code);
-    let class = status_error_class(&facts, &error.message, "image", None, None)
-        .unwrap_or_else(|| plain_error(&error.message));
-    HealthProbeError::Backend {
-        class,
-        message: error.message.clone(),
-        source: Box::new(DispatchError::from(error)),
     }
 }

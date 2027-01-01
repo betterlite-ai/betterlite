@@ -16,6 +16,7 @@ use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
+use crate::app::inference::router_completion::tests::install_router;
 use crate::health_readiness::db_readiness::DatabaseProbe as _;
 use crate::routes::tests::{
     CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for, state_in,
@@ -417,7 +418,7 @@ fn start_logs_the_background_health_check_configuration() {
     .unwrap();
     let state = state_for(&config);
     let (logs, _guard) = capture_logs();
-    state.health.start();
+    state.health.start(&state.config);
     assert!(
         logs.text()
             .contains("background_health_check_config enabled=true")
@@ -447,7 +448,9 @@ async fn live_health_probes_chat() {
     }
     .load(&source)
     .unwrap();
-    let app = router(state_for(&config), axum::Router::new(), axum::Router::new());
+    let state = state_for(&config);
+    assert!(install_router(&state, false));
+    let app = router(state, axum::Router::new(), axum::Router::new());
     let response = app
         .oneshot(
             Request::get("/health")

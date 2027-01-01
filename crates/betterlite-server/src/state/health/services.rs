@@ -1,15 +1,15 @@
 use std::fmt::Display;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use chrono::{DateTime, FixedOffset, Local, Utc};
 
+use crate::app::callbacks::alerting::jobs::SpendReportTarget;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::SdkBlockingTarget;
 use crate::app::inference::own_call_logging::OwnCallLogging;
@@ -24,17 +24,20 @@ mod alerts;
 mod checks;
 
 use self::alerts::Alerts;
+use super::readiness::Callbacks;
 
 pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
     let config = &server.config;
     let shared = &server.shared;
     let callbacks: Arc<dyn CallbackSource> = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
     let state = HealthServicesState {
-        mock: Arc::new(MockCompletion::new(server)),
+        mock: Arc::new(completion_ports(server)),
         checks: Arc::new(checks::Checks::new(config, shared)),
         alerts: Arc::new(Alerts {
-            shared: Arc::clone(&shared.proxy_logging),
-            database: shared.db.as_ref().map(Arc::clone),
+            reports: Arc::new(SpendReportTarget {
+                logging: Arc::clone(&shared.proxy_logging),
+                db: shared.db.as_ref().map(Arc::clone),
+            }),
             tasks: shared.http.tracker.clone(),
         }),
         callbacks,
@@ -45,57 +48,41 @@ pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
     health_services_routes(state)
 }
 
-struct MockCompletion {
-    ports: Result<CompletionPorts, ServiceTestError>,
-}
-
 struct CompletionPorts {
     target: SdkBlockingTarget,
     logging: OwnCallLogging,
 }
 
-impl MockCompletion {
-    fn new(server: &Arc<ServerState>) -> Self {
-        let ports = Client::from_server(server)
-            .map_err(service_error)
-            .and_then(|client| {
-                let logging = OwnCallLogging::for_server(server).map_err(service_error)?;
-                Ok(CompletionPorts {
-                    target: SdkBlockingTarget {
-                        client: Arc::new(client),
-                    },
-                    logging,
-                })
-            });
-        Self { ports }
-    }
+fn completion_ports(server: &Arc<ServerState>) -> Result<CompletionPorts, ServiceTestError> {
+    let client = Client::from_server(server).map_err(service_error)?;
+    Ok(CompletionPorts {
+        target: SdkBlockingTarget {
+            client: Arc::new(client),
+        },
+        logging: OwnCallLogging::for_server(server).map_err(service_error)?,
+    })
 }
 
 #[async_trait]
-impl MockRequests for MockCompletion {
+impl MockRequests for Result<CompletionPorts, ServiceTestError> {
     async fn send_mock_request(&self, request: &MockRequest) -> Result<(), ServiceTestError> {
-        let ports = self.ports.as_ref().map_err(Clone::clone)?;
+        let ports = self.as_ref().map_err(Clone::clone)?;
+        let text = |value: &str| Json::Text(value.to_owned());
         let messages = request
             .messages
             .iter()
             .map(|message| {
                 Json::Object(RequestMap::from([
-                    (String::from("role"), Json::Text(message.role.to_owned())),
-                    (
-                        String::from("content"),
-                        Json::Text(message.content.to_owned()),
-                    ),
+                    (String::from("role"), text(message.role)),
+                    (String::from("content"), text(message.content)),
                 ]))
             })
             .collect();
         let mut arguments = RequestMap::from([
-            (String::from("model"), Json::Text(request.model.to_owned())),
+            (String::from("model"), text(request.model)),
             (String::from("messages"), Json::List(messages)),
-            (String::from("user"), Json::Text(request.user.to_owned())),
-            (
-                String::from("mock_response"),
-                Json::Text(request.mock_response.to_owned()),
-            ),
+            (String::from("user"), text(request.user)),
+            (String::from("mock_response"), text(request.mock_response)),
         ]);
         let logging = ports
             .logging
@@ -119,8 +106,6 @@ impl MockRequests for MockCompletion {
         Ok(())
     }
 }
-
-struct Callbacks(Arc<RwLock<CallbackRegistry>>);
 
 impl CallbackSource for Callbacks {
     fn success_callback_entries(&self) -> Vec<CallbackEntry> {

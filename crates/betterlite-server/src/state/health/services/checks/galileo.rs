@@ -16,7 +16,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use tokio::runtime::Handle;
-use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 use url::{Url, form_urlencoded};
 
 use crate::health_services::service_probes::ServiceTestError;
@@ -26,36 +26,28 @@ use super::service_error;
 pub(super) async fn probe(
     config: GalileoConfig,
     client: ProxiedClient,
+    tasks: &TaskTracker,
 ) -> Result<IntegrationHealthStatus, ServiceTestError> {
-    let delivery = GalileoDelivery {
-        config,
-        state: Mutex::new(State::default()),
-    };
-    let transport = HealthTransport {
-        client,
-        runtime: Handle::current(),
-    };
-    let mut tasks = JoinSet::new();
-    drop(tasks.spawn_blocking(move || check(&delivery, &transport)));
     let answer = tasks
-        .join_next()
+        .spawn_blocking(move || {
+            let delivery = GalileoDelivery {
+                config,
+                state: Mutex::new(State::default()),
+            };
+            check(&delivery, &HealthTransport(client))
+        })
         .await
-        .ok_or_else(|| service_error("the Galileo health check did not start"))?
         .map_err(service_error)?;
-    let result = match answer.status {
+    Ok(match answer.status {
         HealthState::Healthy => IntegrationHealthStatus::healthy(),
         HealthState::Unhealthy => IntegrationHealthStatus {
             status: IntegrationState::Unhealthy,
             error_message: answer.error_message,
         },
-    };
-    Ok(result)
+    })
 }
 
-struct HealthTransport {
-    client: ProxiedClient,
-    runtime: Handle,
-}
+struct HealthTransport(ProxiedClient);
 
 impl HealthTransport {
     fn exchange(
@@ -87,9 +79,8 @@ impl HealthTransport {
             body,
             deadline: Duration::from_secs(10),
         };
-        let reply = self
-            .runtime
-            .block_on(self.client.send_buffered(request))
+        let reply = Handle::current()
+            .block_on(self.0.send_buffered(request))
             .map_err(|source| error(source.to_string()))?;
         Ok(HttpResponse {
             status: reply.status,

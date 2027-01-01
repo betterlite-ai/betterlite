@@ -18,16 +18,13 @@ pub(super) fn router(
     entry: Option<&Arc<HealthCheckEntry>>,
 ) -> axum::Router {
     let config = &server.config;
-    let timeout = config.sections.health_probe_policy.timeout;
-    let probe = entry.map_or_else(
-        || -> Arc<dyn ConnectionProbe> { Arc::new(UnavailableConnectionProbe) },
-        |entry| -> Arc<dyn ConnectionProbe> {
-            Arc::new(EntryProbe {
-                entry: Arc::clone(entry),
-                timeout,
-            })
-        },
-    );
+    let probe: Arc<dyn ConnectionProbe> = match entry {
+        Some(entry) => Arc::new(EntryProbe {
+            entry: Arc::clone(entry),
+            timeout: config.sections.health_probe_policy.timeout,
+        }),
+        None => Arc::new(UnavailableConnectionProbe),
+    };
     let authorizer = routed_stores(server)
         .zip(server.auth_key_validation.user_lookup(server, None))
         .map(|(stores, users)| {

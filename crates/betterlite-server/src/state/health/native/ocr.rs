@@ -14,7 +14,7 @@ use betterlite_server_management::health_probe_modes::calls::{HealthProbeReply, 
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::OcrProbeCall;
 
-use super::{reply, unclassified};
+use super::{reply, status_failure, unclassified};
 use crate::api::ocr_wiring::client;
 use crate::state::ServerState;
 
@@ -29,17 +29,24 @@ impl OcrProbeCall for OcrProbe {
             .0
             .upgrade()
             .ok_or(OcrError::Unsupported("the proxy shut down"))
-            .map_err(unclassified)?;
-        let request = prepare(call).map_err(unclassified)?;
+            .map_err(failure)?;
+        let request = prepare(call).map_err(failure)?;
         let ports = client(&server, None, request.config)
             .await
-            .map_err(unclassified)?;
-        let result = Box::pin(aocr(ports, request)).await.map_err(unclassified)?;
+            .map_err(failure)?;
+        let result = Box::pin(aocr(ports, request)).await.map_err(failure)?;
         let headers = result
             .extra
             .get("_hidden_params")
             .and_then(|hidden| transcode(hidden).ok());
         Ok(reply(headers.as_ref()))
+    }
+}
+
+fn failure(error: OcrError) -> HealthProbeError {
+    match error.http_status_code() {
+        Some(status) => status_failure(status, error),
+        None => unclassified(error),
     }
 }
 
