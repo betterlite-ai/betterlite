@@ -97,6 +97,11 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite/src/deployment_sync/router_sync.rs"
+  - "crates/betterlite/src/deployment_sync/ports.rs"
+  - "crates/betterlite/src/deployment_sync/router_port.rs"
+  - "crates/betterlite/src/deployment_sync/router_port/catalog.rs"
+  - "crates/betterlite-secret-managers/src/secret_read_dispatch/custom.rs"
   - "crates/betterlite-server-ops/src/server_registries/mcp/tests/config_load.rs"
   - "crates/betterlite-router/src/automatic_router_pipeline/complexity.rs"
   - "crates/betterlite-router/src/pre_routing_registry/support.rs"
