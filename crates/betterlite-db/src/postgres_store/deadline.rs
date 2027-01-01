@@ -2,8 +2,7 @@ use std::future::Future;
 use std::time::{Duration, TryFromFloatSecsError};
 
 use thiserror::Error;
-use tokio::time::error::Elapsed;
-use tokio::time::timeout;
+use tokio::time::{error::Elapsed, timeout};
 
 use crate::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
 
@@ -43,14 +42,11 @@ pub fn deadline_budget(
     })
 }
 
-pub async fn within_deadline<Output, Work>(
+pub async fn within_deadline<Work: Future>(
     operation: &'static str,
     deadline_seconds: f64,
     work: Work,
-) -> Result<Output, StoreDeadlineError>
-where
-    Work: Future<Output = Output>,
-{
+) -> Result<Work::Output, StoreDeadlineError> {
     let limit = deadline_budget(operation, deadline_seconds)?;
     timeout(limit, work)
         .await
