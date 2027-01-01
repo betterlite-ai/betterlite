@@ -13,6 +13,7 @@ use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::router_completion::deadlines::record_deadline;
+use crate::app::inference::router_routing::user_config::cache;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
 
 impl LoggedTarget {
@@ -43,8 +44,11 @@ impl LoggedTarget {
                 .await;
         }
         let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock)).await;
-        if let (Some(opened), Ok(reply)) = (&own, &outcome) {
-            opened.served(reply);
+        if let (Some(opened), Ok(reply)) = (&own, &outcome)
+            && !matches!(reply, CallOutcome::ChatStream(chat) if chat.model_response == Json::Null)
+        {
+            let replay = cache::buffered_hit(reply, &opened.handle);
+            opened.served(replay.as_ref().unwrap_or(reply));
         }
         outcome
     }
@@ -97,6 +101,6 @@ impl LoggedTarget {
             clock,
         };
         let modified = gateway.pre_call(&arguments).await?;
-        Box::pin(gateway.send(modified, attempt)).await
+        Box::pin(cache::send(&gateway, modified, attempt, self.now)).await
     }
 }

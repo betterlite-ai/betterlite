@@ -19,6 +19,7 @@ pub mod plan;
 mod router_call;
 pub mod steps;
 mod stream_cache;
+pub mod user_config;
 
 mod tests;
 
@@ -26,6 +27,7 @@ use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, plan_messages_route, route_input};
 use router_call::{call_router, routing_missing};
 use steps::{CallStepError, shared_steps};
+use user_config::UserConfigRouting;
 
 const OVERRIDE_KEYS: [&str; 8] = [
     "fallbacks",
@@ -44,6 +46,7 @@ pub struct MessagesCallParts {
     pub read_through: Option<Arc<dyn ModelReadThrough>>,
     pub mock: MockTestingParams,
     pub user_model: Option<String>,
+    pub user_config: Arc<dyn UserConfigRouting>,
 }
 
 pub struct MessagesCallSteps {
@@ -54,6 +57,7 @@ pub struct MessagesCallSteps {
     read_through: Option<Arc<dyn ModelReadThrough>>,
     mock: MockTestingParams,
     user_model: Option<String>,
+    user_config: Arc<dyn UserConfigRouting>,
 }
 
 impl MessagesCallSteps {
@@ -67,6 +71,7 @@ impl MessagesCallSteps {
             read_through: parts.read_through,
             mock: parts.mock,
             user_model: parts.user_model,
+            user_config: parts.user_config,
         }
     }
 
@@ -140,17 +145,31 @@ impl MessagesCallSteps {
             }
             MessagesRoute::Direct => self.dispatch.dispatch(data, logging.cloned()).await,
             MessagesRoute::A2aAgent => self.call_a2a(data, input).await,
-            MessagesRoute::UserConfig => Err(MessagesCallError::UserConfig),
+            MessagesRoute::UserConfig => self.call_user_config(data, logging).await,
             MessagesRoute::Blocked => Err(MessagesCallError::Blocked),
             MessagesRoute::MissingModel => Err(MessagesCallError::MissingModel),
-            MessagesRoute::NotFound => {
-                Err(MessagesCallError::NotFound(ProxyModelNotFoundError::new(
-                    route_endpoint(self.route_type).unwrap_or(self.route_type),
-                    input.model.as_deref().unwrap_or_default(),
-                    true,
-                )))
-            }
+            MessagesRoute::NotFound => Err(self.not_found(input)),
         }
+    }
+
+    fn not_found(&self, input: &MessagesRouteInput) -> MessagesCallError {
+        MessagesCallError::NotFound(ProxyModelNotFoundError::new(
+            route_endpoint(self.route_type).unwrap_or(self.route_type),
+            input.model.as_deref().unwrap_or_default(),
+            true,
+        ))
+    }
+
+    async fn call_user_config(
+        &self,
+        mut data: JsonMap,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        // data.pop("user_config"), so the provider request never carries it; the plan chose this arm because the key is there
+        let config = data.remove("user_config").unwrap_or_default();
+        self.user_config
+            .route(self.route_type, config, data, logging.cloned())
+            .await
     }
 
     async fn call_a2a(
@@ -165,11 +184,7 @@ impl MessagesCallSteps {
             .route_agent(data, self.agents.as_ref(), input.is_proxy_admin)
             .await
         else {
-            return Err(MessagesCallError::NotFound(ProxyModelNotFoundError::new(
-                route_endpoint(self.route_type).unwrap_or(self.route_type),
-                input.model.as_deref().unwrap_or_default(),
-                true,
-            )));
+            return Err(self.not_found(input));
         };
         result
     }
@@ -231,8 +246,6 @@ pub enum MessagesCallError {
     MissingModel,
     #[error(transparent)]
     NotFound(#[from] ProxyModelNotFoundError),
-    #[error("user_config is not supported on /v1/messages")]
-    UserConfig,
 }
 
 impl MessagesCallError {
@@ -243,8 +256,7 @@ impl MessagesCallError {
                 CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. },
             )
             | Self::MissingModel
-            | Self::NotFound(_)
-            | Self::UserConfig => 400,
+            | Self::NotFound(_) => 400,
             Self::Call(failure) => failure.status.unwrap_or(500),
             Self::Context(context) => context.status,
             Self::Blocked => 403,
@@ -262,8 +274,7 @@ impl MessagesCallError {
             | Self::Call(_)
             | Self::Context(_)
             | Self::Blocked
-            | Self::MissingModel
-            | Self::UserConfig => None,
+            | Self::MissingModel => None,
         }
     }
 }
@@ -282,8 +293,7 @@ impl ModelNotFoundCause for MessagesCallError {
             | Self::Call(_)
             | Self::Context(_)
             | Self::Blocked
-            | Self::MissingModel
-            | Self::UserConfig => None,
+            | Self::MissingModel => None,
         }
     }
 }

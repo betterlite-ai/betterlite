@@ -130,6 +130,7 @@ oracle_cases:
   - tools/oracle/cases/http/lens-postgres/admin-records-history.yaml
   - tools/oracle/cases/http/lens-postgres/credentials-protocol.yaml
   - tools/oracle/cases/http/lens-postgres/access-roles.yaml
+  - tools/oracle/cases/http/lens-postgres/missing-records.yaml
 deviations: []
 out_of_scope:
   - B4500 owns Lens records and state transitions; B4501 owns every repository method; B4502 owns SourceReader; B4503/B4505 own every endpoint and its nested transforms; this task owns their missing database-backed HTTP proof only.

@@ -23,6 +23,7 @@ use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, convert::RouteCallError, handle_llm_api_exception, logged_model_id,
 };
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::app::inference::router_routing::{RouterRouting, table_call_type};
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -140,6 +141,7 @@ impl InteractionProcessor {
                 Some(Arc::clone(&caller)),
             )
         });
+        let user_config = user_config_router(&self.state, Some(Arc::clone(&caller)));
         MessagesCallSteps::new(
             route_type,
             MessagesCallParts {
@@ -152,6 +154,7 @@ impl InteractionProcessor {
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: shared.cli.user_model.clone(),
+                user_config,
             },
         )
     }

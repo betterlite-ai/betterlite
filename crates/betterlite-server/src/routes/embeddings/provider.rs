@@ -25,6 +25,7 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::text_executors::{
     Answer, INVALID_ROW, Output, ProviderCall, failed,
 };
+use crate::app::inference::router_routing::single::RoutedOn;
 
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -107,7 +108,9 @@ impl ProviderCall<'_> {
         let Some(id) = facts.deployment_id else {
             return direct();
         };
-        let Some(router) = self.server.shared.router.get() else {
+        let context = Context::current();
+        let on = context.get::<RoutedOn>().map(|routed| &routed.0);
+        let Some(router) = on.unwrap_or(&self.server.shared.router).get() else {
             return startup_settings(&self.server, &self.row)
                 .map_or_else(direct, |settings| settings.routed(args, None));
         };

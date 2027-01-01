@@ -10,6 +10,7 @@ pub(crate) mod selection;
 pub(crate) mod single;
 mod target;
 mod tests;
+pub mod user_config;
 
 use std::sync::{Arc, Mutex};
 
@@ -26,12 +27,10 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
 use self::failure::{class_failure, class_stream_failure};
-use self::target::RouterTarget;
-use self::{agents::AgentRoute, completion::CompletionCall};
+use self::{agents::AgentRoute, completion::CompletionCall, target::RouterTarget};
 use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
