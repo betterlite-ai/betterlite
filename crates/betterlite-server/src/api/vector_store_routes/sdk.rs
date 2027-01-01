@@ -83,6 +83,28 @@ pub(super) fn prepare(
 }
 
 impl Arguments {
+    // Bind only SDK inputs. Credential values must never spill into the logged kwargs.
+    fn fill_credentials(
+        &mut self,
+        registry: &CredentialRegistry,
+        action: Action,
+    ) -> Result<(), Failure> {
+        let Some(name) = self.litellm_credential_name.as_deref() else {
+            return Ok(());
+        };
+        if matches!(action, Action::Update) {
+            return Ok(());
+        }
+        let Some(mut item) = registry.find_credential(name) else {
+            tracing::warn!(
+                "litellm_credential_name={name} matched none of the {} loaded credentials; the request runs without it",
+                registry.credential_list().len()
+            );
+            return Ok(());
+        };
+        credentials::fill_defaults(self, &mut item.credential_values, action)
+    }
+
     // the direct branch and the router's executor bind here; the outer error is the registry's own credential error, answered by each caller
     pub(super) fn bind(
         stores: &Stores,
