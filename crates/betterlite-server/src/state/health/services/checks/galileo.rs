@@ -38,25 +38,21 @@ pub(super) async fn probe(
         })
         .await
         .map_err(service_error)?;
-    Ok(match answer.status {
-        HealthState::Healthy => IntegrationHealthStatus::healthy(),
-        HealthState::Unhealthy => IntegrationHealthStatus {
-            status: IntegrationState::Unhealthy,
-            error_message: answer.error_message,
+    Ok(IntegrationHealthStatus {
+        status: match answer.status {
+            HealthState::Healthy => IntegrationState::Healthy,
+            HealthState::Unhealthy => IntegrationState::Unhealthy,
         },
+        error_message: answer.error_message,
     })
 }
 
 struct HealthTransport(ProxiedClient);
+type Reply = Result<HttpResponse, TransportError>;
+type Payload = IndexMap<String, Json>;
 
 impl HealthTransport {
-    fn exchange(
-        &self,
-        method: Method,
-        url: &str,
-        headers: &[Header],
-        body: RequestBody,
-    ) -> Result<HttpResponse, TransportError> {
+    fn exchange(&self, method: Method, url: &str, headers: &[Header], body: RequestBody) -> Reply {
         let error = |reason| TransportError {
             url: url.to_owned(),
             reason,
@@ -90,36 +86,30 @@ impl HealthTransport {
 }
 
 impl Transport for HealthTransport {
-    fn get(&self, url: &str, headers: &[Header]) -> Result<HttpResponse, TransportError> {
+    fn get(&self, url: &str, headers: &[Header]) -> Reply {
         self.exchange(Method::GET, url, headers, RequestBody::Empty)
     }
 
-    fn post_form(
-        &self,
-        url: &str,
-        headers: &[Header],
-        form: &[(&str, &str)],
-    ) -> Result<HttpResponse, TransportError> {
-        let form_body = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form.iter().copied())
-            .finish();
-        let body = RequestBody::Bytes {
-            content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
-            data: form_body.into_bytes(),
-        };
-        self.exchange(Method::POST, url, headers, body)
+    fn post_form(&self, url: &str, headers: &[Header], form: &[(&str, &str)]) -> Reply {
+        self.exchange(
+            Method::POST,
+            url,
+            headers,
+            RequestBody::Bytes {
+                content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
+                data: form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(form.iter().copied())
+                    .finish()
+                    .into_bytes(),
+            },
+        )
     }
 
-    fn post_json(
-        &self,
-        url: &str,
-        headers: &[Header],
-        payload: &IndexMap<String, Json>,
-    ) -> Result<HttpResponse, TransportError> {
-        let bytes = serde_json::to_vec(payload).map_err(|error| TransportError {
+    fn post_json(&self, url: &str, headers: &[Header], payload: &Payload) -> Reply {
+        let body = serde_json::to_vec(payload).map_err(|source| TransportError {
             url: url.to_owned(),
-            reason: error.to_string(),
+            reason: source.to_string(),
         })?;
-        self.exchange(Method::POST, url, headers, RequestBody::Json(bytes))
+        self.exchange(Method::POST, url, headers, RequestBody::Json(body))
     }
 }

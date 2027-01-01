@@ -121,12 +121,10 @@ fn backend(
     let mut models = ProviderModelSets::default();
     models.add_known_models(catalog);
     let completion = router_completion(server)?;
-    let prices = server
-        .cost_service
-        .service
-        .as_ref()
-        .inspect_err(|error| tracing::warn!(%error, "health probe pricing unavailable"))
-        .map_err(|_error| BuildError::Prices)?;
+    let prices = server.cost_service.service.as_ref().map_err(|error| {
+        tracing::warn!(%error, "health probe pricing unavailable");
+        BuildError::Prices
+    })?;
     let probes = Arc::new(sdk::SdkProbes(Arc::downgrade(server)));
     let images = Arc::new(images::Images::from(server));
     Ok(NativeHealthBackend {
@@ -156,13 +154,10 @@ impl From<&ServerState> for Resolver {
         let shared = &server.shared;
         let mut tables = CatalogTables::new(Arc::clone(&shared.model_cost));
         tables.environment.clone_from(&shared.environment);
-        tables.known_model_names.extend(
-            server
-                .auth_context_sources
-                .models
-                .iter()
-                .map(|row| row.model_name.clone()),
-        );
+        let models = &server.auth_context_sources.models;
+        tables
+            .known_model_names
+            .extend(models.iter().map(|row| row.model_name.clone()));
         Self(tables)
     }
 }

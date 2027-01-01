@@ -46,12 +46,20 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
         readiness_config.disable_no_redis_warning,
     ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
+    let routing = server.token_limits.as_ref();
+    let sources = Sources {
+        callbacks: Arc::clone(&callbacks),
+        response_cache: Arc::clone(&shared.response_cache),
+        redis_configured: shared.redis.usage.is_some()
+            || routing.is_some_and(|runtime| runtime.io.remote.is_some()),
+        sso: Arc::clone(&server.auth_context_sources.sso),
+    };
     readiness_routes(ReadinessState {
         shutdown: Arc::clone(&shared.shutdown),
         in_flight: Arc::<InFlightRequests>::clone(&shared.in_flight),
         admission: Arc::new(AdmissionMetrics(Arc::clone(&shared.prometheus_registry))),
         db,
-        sources: Arc::new(Sources::new(server, Arc::clone(&callbacks))),
+        sources: Arc::new(sources),
         callbacks,
         settings: readiness_config.clone(),
         env_credential_login: config.sections.env_credential_login.clone(),
@@ -122,21 +130,6 @@ struct Sources {
     response_cache: Arc<ResponseCacheSlot>,
     redis_configured: bool,
     sso: Arc<SsoConfiguration>,
-}
-
-impl Sources {
-    fn new(server: &ServerState, callbacks: Arc<Callbacks>) -> Self {
-        let router_has_redis = server
-            .token_limits
-            .as_ref()
-            .is_some_and(|runtime| runtime.io.remote.is_some());
-        Self {
-            callbacks,
-            response_cache: Arc::clone(&server.shared.response_cache),
-            redis_configured: server.shared.redis.usage.is_some() || router_has_redis,
-            sso: Arc::clone(&server.auth_context_sources.sso),
-        }
-    }
 }
 
 #[async_trait]

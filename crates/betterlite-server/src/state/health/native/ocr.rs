@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -67,7 +68,9 @@ fn prepare(call: OcrCall) -> Result<LiteLLMOcrRequest, OcrError> {
     let mut connection = OcrConnectionInputs {
         api_key: call.api_key,
         api_base: text(fields, "api_base").map(str::to_owned),
-        ..OcrConnectionInputs::default()
+        extra_headers: Object::new(),
+        timeout: None,
+        input_sources: BTreeMap::new(),
     };
     if let Some(headers) = fields.get("extra_headers") {
         connection.extra_headers = transcode(headers).map_err(|_error| invalid("extra_headers"))?;

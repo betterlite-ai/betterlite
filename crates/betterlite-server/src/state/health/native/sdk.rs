@@ -1,21 +1,18 @@
-use crate::api::batch_list_route::{BatchListRouteState, list};
+use std::sync::{Arc, Weak};
+
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::parse::extract_facts;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::error::field_error;
-use betterlite_server_management::health_probe_modes::calls::{HealthProbeReply, ProbeCall};
-use betterlite_server_ops::health_native_backend::seams::BatchProbeCall;
-use std::sync::{Arc, Weak};
-use url::form_urlencoded::Serializer;
-
-use async_trait::async_trait;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_models::decisions::Json;
-use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
@@ -27,9 +24,11 @@ use betterlite_server_ops::health_native_backend::seams::{
     BatchProbeCall, EvaluationProbeCall, RerankProbeCall, ResponsesProbeCall, SpeechProbeCall,
     TranscriptionProbeCall, VideoGenerationProbeCall,
 };
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
+use url::form_urlencoded::Serializer;
 
 use super::{Unavailable, json_reply, reply, status_failure, unclassified};
+use crate::api::batch_list_route::{BatchListRouteState, list};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::state::ServerState;
 
@@ -47,12 +46,7 @@ impl SdkProbes {
 
 fn arguments(name: &str, call: ProbeCall) -> GenericRequest {
     let mut args = call.parameters;
-    if let Some(key) = call.api_key {
-        args.insert(
-            String::from("api_key"),
-            Json::Text(key.expose_secret().to_owned()),
-        );
-    }
+    set_key(&mut args, call.api_key.as_ref());
     GenericRequest {
         call_type: name.to_owned(),
         args,
@@ -64,6 +58,15 @@ fn arguments(name: &str, call: ProbeCall) -> GenericRequest {
             })
         }),
         caller: None,
+    }
+}
+
+fn set_key(args: &mut JsonObject, key: Option<&SecretString>) {
+    if let Some(key) = key {
+        args.insert(
+            "api_key".to_owned(),
+            Json::Text(key.expose_secret().to_owned()),
+        );
     }
 }
 
@@ -152,36 +155,23 @@ impl TranscriptionProbeCall for SdkProbes {
 #[async_trait]
 impl EvaluationProbeCall for SdkProbes {
     async fn evaluate(&self, call: EvaluationCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let parameters = transcode(&call.params).map_err(unclassified)?;
-        let request = arguments(
-            "asystemone",
-            ProbeCall {
-                parameters,
-                api_key: call.params.api_key,
-                logging: call.logging,
-            },
-        );
+        let probe = ProbeCall {
+            parameters: transcode(&call.params).map_err(unclassified)?,
+            api_key: call.params.api_key,
+            logging: call.logging,
+        };
         let calls = router_calls(&self.server()?).map_err(unclassified)?;
-        run(&calls, request).await
+        run(&calls, arguments("asystemone", probe)).await
     }
 }
 
 #[async_trait]
 impl BatchProbeCall for SdkProbes {
     async fn list_batches(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let server = self.server()?;
         let request = provider_request(call)?;
+        let state = State(Arc::new(BatchListRouteState::new(&self.server()?)));
         // A request without an AuthContext bypasses the managed page and team credentials.
-        let response = Box::pin(list(
-            State(Arc::new(BatchListRouteState::new(&server))),
-            request,
-        ))
-        .await;
-        if response.status().is_success() {
-            Ok(HealthProbeReply::default())
-        } else {
-            Err(provider_failure(response).await)
-        }
+        batch_reply(Box::pin(list(state, request)).await).await
     }
 }
 
@@ -206,12 +196,7 @@ fn provider_request(mut call: ProbeCall) -> Result<Request<Body>, HealthProbeErr
         "vertex_credentials",
     ];
     fields.retain(|name, _| forwarded.contains(&name.as_str()));
-    if let Some(key) = call.api_key {
-        fields.insert(
-            "api_key".to_owned(),
-            Json::Text(key.expose_secret().to_owned()),
-        );
-    }
+    set_key(fields, call.api_key.as_ref());
     let body = serde_json::to_vec(fields).map_err(unclassified)?;
     Request::get(uri)
         .body(Body::from(body))
@@ -222,12 +207,15 @@ fn provider_request(mut call: ProbeCall) -> Result<Request<Body>, HealthProbeErr
 #[error("{0}")]
 struct BatchFailure(String);
 
-async fn provider_failure(response: Response) -> HealthProbeError {
+async fn batch_reply(response: Response) -> Result<HealthProbeReply, HealthProbeError> {
     let status = response.status();
+    if status.is_success() {
+        return Ok(HealthProbeReply::default());
+    }
     let body = to_bytes(response.into_body(), ApiLimits::default().max_json_bytes).await;
     let facts = extract_facts(body.as_deref().unwrap_or_default(), Some(status.as_u16()));
     let message = facts
         .message
         .unwrap_or_else(|| format!("batch listing failed ({status})"));
-    status_failure(status.as_u16(), BatchFailure(message))
+    Err(status_failure(status.as_u16(), BatchFailure(message)))
 }

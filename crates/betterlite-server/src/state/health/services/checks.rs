@@ -58,13 +58,14 @@ pub(super) struct Checks {
     aws: Arc<dyn AwsCredentials>,
     sqs_params: IndexMap<String, String>,
     pointfive_params: PointFiveInitParams,
-    pointfive_service: Arc<PointFiveService>,
+    pointfive_service: PointFiveService,
     privacy: PrivacySettings,
     tasks: TaskTracker,
 }
 
 impl Checks {
     pub(super) fn new(config: &Config, shared: &Shared) -> Self {
+        let sections = &config.sections;
         let environment: Arc<dyn EnvironmentLookup + Send + Sync> =
             Arc::new(shared.environment.clone());
         let pointfive_service = PointFiveService::new(
@@ -73,13 +74,12 @@ impl Checks {
             }),
             Arc::new(UrlValidator::new(
                 SystemResolver,
-                &config.sections.user_url_policy.user_url_allowed_hosts,
+                &sections.user_url_policy.user_url_allowed_hosts,
                 &Verification::Enabled,
             )),
             Arc::clone(&environment),
         );
-        let sqs_params = config
-            .sections
+        let sqs_params = sections
             .callback_settings
             .callback_settings
             .get(CallbackName::AwsSqs.as_str())
@@ -89,95 +89,82 @@ impl Checks {
             client: shared.client.clone(),
             aws: Arc::new(shared.aws_credentials.clone()),
             sqs_params,
-            pointfive_params: config
-                .sections
+            pointfive_params: sections
                 .pointfive_params
                 .params
                 .as_deref()
                 .cloned()
                 .unwrap_or_default(),
-            pointfive_service: Arc::new(pointfive_service),
-            privacy: config.sections.logging_privacy,
+            pointfive_service,
+            privacy: sections.logging_privacy,
             tasks: shared.http.tracker.clone(),
         }
     }
 }
 
-#[async_trait]
-impl IntegrationChecks for Checks {
-    async fn datadog(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        let logger = DatadogLogger::new(
-            &DatadogInit::default(),
-            self.environment.as_ref(),
-            DatadogDeps {
-                transport: Arc::new(PooledTransport {
-                    client: self.client.clone(),
-                }),
-                clock: Arc::new(DatadogClock),
-                ids: uuid_id,
-                tasks: None,
-            },
-        )
-        .map_err(service_error)?;
-        Ok(datadog_health::async_health_check(&logger).await)
-    }
+enum DatadogCheck {
+    Logs,
+    Metrics,
+}
 
-    async fn datadog_metrics(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        let logger = DatadogMetricsLogger::new(
-            self.environment.as_ref(),
-            &MetricsInit::default(),
-            MetricsDeps {
-                transport: Arc::new(PooledTransport {
-                    client: self.client.clone(),
-                }),
-                clock: Arc::new(DatadogClock),
-                tasks: None,
-            },
-        )
-        .map_err(service_error)?;
-        Ok(metrics_health::async_health_check(&logger).await)
+impl From<&Checks> for NewRelicDeps {
+    fn from(checks: &Checks) -> Self {
+        Self {
+            agent: None,
+            privacy: Arc::new(checks.privacy),
+            environment: Arc::clone(&checks.environment),
+            clock: system_clock(),
+            ids: Arc::new(SystemUuids),
+            backoff: Arc::new(MetricBackoff::default()),
+            version: Some(PACKAGE_VERSION.to_owned()),
+            failure_counters: Vec::new(),
+        }
     }
+}
 
-    async fn arize(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        let answer = match arize_callback::health_check(self.environment.as_ref()) {
-            ArizeHealth::Healthy { .. } => IntegrationHealthStatus::healthy(),
-            ArizeHealth::Unhealthy { error_message } => {
-                IntegrationHealthStatus::unhealthy(error_message)
+impl Checks {
+    async fn check_datadog(
+        &self,
+        check: DatadogCheck,
+    ) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        let transport = Arc::new(PooledTransport {
+            client: self.client.clone(),
+        });
+        let clock = Arc::new(DatadogClock);
+        let environment = self.environment.as_ref();
+        match check {
+            DatadogCheck::Logs => {
+                let deps = DatadogDeps {
+                    transport,
+                    clock,
+                    ids: uuid_id,
+                    tasks: None,
+                };
+                let logger = DatadogLogger::new(&DatadogInit::default(), environment, deps)
+                    .map_err(service_error)?;
+                Ok(datadog_health::async_health_check(&logger).await)
             }
-        };
-        Ok(answer)
+            DatadogCheck::Metrics => {
+                let deps = MetricsDeps {
+                    transport,
+                    clock,
+                    tasks: None,
+                };
+                let logger = DatadogMetricsLogger::new(environment, &MetricsInit::default(), deps)
+                    .map_err(service_error)?;
+                Ok(metrics_health::async_health_check(&logger).await)
+            }
+        }
     }
 
-    async fn galileo(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        let config = GalileoConfig::from_environment(self.environment.as_ref());
-        galileo::probe(config, self.client.clone(), &self.tasks).await
-    }
-
-    async fn newrelic(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
-        let logger = NewRelicLogger::new(
-            &NewRelicInit::default(),
-            NewRelicDeps {
-                agent: None,
-                privacy: Arc::new(self.privacy),
-                environment: Arc::clone(&self.environment),
-                clock: system_clock(),
-                ids: Arc::new(SystemUuids),
-                backoff: Arc::new(MetricBackoff::default()),
-                version: Some(PACKAGE_VERSION.to_owned()),
-                failure_counters: Vec::new(),
-            },
-        );
-        Ok(newrelic_health::async_health_check(&logger))
-    }
-
-    async fn sqs(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+    fn sqs_logger(&self) -> Result<SqsLogger<PooledDelivery>, ServiceTestError> {
         let settings = SqsSettings::resolve(
             &self.sqs_params,
             SqsOverrides::default(),
             self.environment.as_ref(),
         )
         .map_err(service_error)?;
-        let logger = SqsLogger::new(
+        SqsLogger::new(
             settings,
             SqsDeps {
                 delivery: PooledDelivery {
@@ -189,22 +176,56 @@ impl IntegrationChecks for Checks {
                 tasks: self.tasks.clone(),
             },
         )
-        .map_err(service_error)?;
-        Ok(logger.async_health_check().await)
+        .map_err(service_error)
+    }
+}
+
+#[async_trait]
+impl IntegrationChecks for Checks {
+    async fn datadog(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        self.check_datadog(DatadogCheck::Logs).await
+    }
+
+    async fn datadog_metrics(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        self.check_datadog(DatadogCheck::Metrics).await
+    }
+
+    async fn arize(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        let checked = arize_callback::health_check(self.environment.as_ref());
+        let ArizeHealth::Unhealthy { error_message } = checked else {
+            return Ok(IntegrationHealthStatus::healthy());
+        };
+        Ok(IntegrationHealthStatus::unhealthy(error_message))
+    }
+
+    async fn galileo(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        let config = GalileoConfig::from_environment(self.environment.as_ref());
+        galileo::probe(config, self.client.clone(), &self.tasks).await
+    }
+
+    async fn newrelic(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        let logger = NewRelicLogger::new(&NewRelicInit::default(), NewRelicDeps::from(self));
+        Ok(newrelic_health::async_health_check(&logger))
+    }
+
+    async fn sqs(&self) -> Result<IntegrationHealthStatus, ServiceTestError> {
+        Ok(self.sqs_logger()?.async_health_check().await)
     }
 
     async fn pointfive(&self) -> Result<IntegrationHealthStatus, PointFiveSetupError> {
-        let upload = self
+        match self
             .pointfive_service
             .upload_client(&self.pointfive_params)
             .await
-            .map_err(|error| PointFiveSetupError {
+        {
+            Ok(upload) => match upload.ping().await {
+                Ok(()) => Ok(IntegrationHealthStatus::healthy()),
+                Err(error) => Ok(IntegrationHealthStatus::unhealthy(error.detail)),
+            },
+            Err(error) => Err(PointFiveSetupError {
                 message: error.to_string(),
-            })?;
-        Ok(match upload.ping().await {
-            Ok(()) => IntegrationHealthStatus::healthy(),
-            Err(error) => IntegrationHealthStatus::unhealthy(error.detail),
-        })
+            }),
+        }
     }
 
     async fn langfuse_auth_check(&self) -> Result<Option<String>, ServiceTestError> {

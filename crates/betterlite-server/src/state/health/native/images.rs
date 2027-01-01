@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_edit::{ImageEditCall as Edit, ImageEditFiles};
-use betterlite_core::operation::image_generation::ImageGenerationCall;
+use betterlite_core::operation::image_generation::{ImageGenerationCall, ImageRouteFailure};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -75,20 +75,27 @@ impl Images {
     }
 }
 
+fn image_reply(
+    result: Result<Json, ImageRouteFailure>,
+) -> Result<HealthProbeReply, HealthProbeError> {
+    result
+        .map(|body| json_reply(&body))
+        .map_err(|error| status_failure(error.status, DispatchError::from(error)))
+}
+
 #[async_trait]
 impl ImageGenerationProbeCall for Images {
     async fn generate(&self, mut call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        let deployment = self.deployment(&call.parameters, call.api_key.as_ref())?;
-        let prompt = call.parameters.shift_remove("prompt");
-        let Some(Json::Text(prompt)) = prompt else {
+        let Some(Json::Text(prompt)) = call.parameters.shift_remove("prompt") else {
             return Err(unclassified(field_error("prompt", "text")));
         };
-        let result = self
-            .calls
-            .generate(deployment, &prompt, &call.parameters)
-            .await
-            .map_err(|error| status_failure(error.status, DispatchError::from(error)))?;
-        Ok(json_reply(&result.body))
+        let deployment = self.deployment(&call.parameters, call.api_key.as_ref())?;
+        image_reply(
+            self.calls
+                .generate(deployment, &prompt, &call.parameters)
+                .await
+                .map(|response| response.body),
+        )
     }
 }
 
@@ -104,11 +111,10 @@ impl ImageEditProbeCall for Images {
             image: Some(&uploads),
             mask: None,
         };
-        let result = self
+        let response = self
             .calls
             .edit(deployment, Some(call.prompt), files, &call.parameters)
-            .await
-            .map_err(|error| status_failure(error.status, DispatchError::from(error)))?;
-        Ok(json_reply(&result.body))
+            .await;
+        image_reply(response.map(|result| result.body))
     }
 }

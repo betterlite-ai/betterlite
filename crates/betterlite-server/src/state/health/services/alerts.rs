@@ -47,12 +47,20 @@ impl AlertActions for Alerts {
         let call = CallInfo {
             spend: Decimal::ONE,
             max_budget: Some(Decimal::ZERO),
+            soft_budget: None,
             token: Some(alert.token.expose_secret().to_owned()),
+            customer_id: None,
             user_id: alert.user_id.clone(),
-            key_alias: alert.key_alias.clone(),
             team_id: alert.team_id.clone(),
+            team_alias: None,
+            organization_id: None,
+            user_email: None,
+            key_alias: alert.key_alias.clone(),
+            projected_exceeded_date: None,
+            projected_spend: None,
             event_group: EntityType::Key,
-            ..CallInfo::default()
+            alert_emails: None,
+            max_budget_alert_emails: None,
         };
         budgets
             .budget_alerts(BudgetAlertKind::UserBudget, &call)

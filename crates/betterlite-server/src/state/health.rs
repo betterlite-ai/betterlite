@@ -41,17 +41,18 @@ impl HealthSlot {
         }
     }
 
-    pub(crate) fn mount(&self, server: &Arc<ServerState>) -> Router {
+    pub(crate) fn routes(&self, server: &Arc<ServerState>) -> [Router; 5] {
         let entry = native::entry(server);
         let connection = connection::router(server, entry.as_ref().ok());
         let provider: Arc<dyn ProviderHealth> = Arc::new(native::Provider(entry));
         let status = health_status(server, provider, Arc::clone(&self.results));
-        self.shared_status
-            .clone()
-            .merge(health_status_routes::health_status_routes(status))
-            .merge(connection)
-            .merge(services::router(server))
-            .merge(readiness::routes(server))
+        [
+            self.shared_status.clone(),
+            health_status_routes::health_status_routes(status),
+            connection,
+            services::router(server),
+            readiness::routes(server),
+        ]
     }
 
     pub(crate) fn start(&self, config: &Config) {

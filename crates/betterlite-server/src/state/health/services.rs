@@ -68,19 +68,15 @@ impl MockRequests for Result<CompletionPorts, ServiceTestError> {
     async fn send_mock_request(&self, request: &MockRequest) -> Result<(), ServiceTestError> {
         let ports = self.as_ref().map_err(Clone::clone)?;
         let text = |value: &str| Json::Text(value.to_owned());
-        let messages = request
-            .messages
-            .iter()
-            .map(|message| {
-                Json::Object(RequestMap::from([
-                    (String::from("role"), text(message.role)),
-                    (String::from("content"), text(message.content)),
-                ]))
-            })
-            .collect();
+        let messages = request.messages.map(|message| {
+            Json::Object(RequestMap::from([
+                (String::from("role"), text(message.role)),
+                (String::from("content"), text(message.content)),
+            ]))
+        });
         let mut arguments = RequestMap::from([
             (String::from("model"), text(request.model)),
-            (String::from("messages"), Json::List(messages)),
+            (String::from("messages"), Json::List(Vec::from(messages))),
             (String::from("user"), text(request.user)),
             (String::from("mock_response"), text(request.mock_response)),
         ]);
