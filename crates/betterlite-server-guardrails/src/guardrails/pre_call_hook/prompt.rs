@@ -20,10 +20,13 @@ use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use self::apply::apply_compiled;
 use self::convert::{as_json, wire};
 use self::prepare::{PreparedPrompt, prepare_request, text_of};
-use super::PreCallHook;
+use super::walk::PreCallWalk;
 use super::walk::ports::PreCallMode;
+use super::{PreCallHook, record_evaluations};
 use crate::guardrails::callback_caps::errors::{PreCallHookError, ProxyHookError};
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use betterlite_core::routes::CallType;
+use std::sync::Arc;
 
 pub(super) const PROMPT_ID: &str = "prompt_id";
 const PROMPT_ENVIRONMENT: &str = "prompt_environment";
@@ -77,8 +80,38 @@ pub struct PromptCompile<'request> {
     pub request_kwargs: &'request mut JsonObject,
 }
 
+impl PreCallWalk<'_> {
+    // The proxy classifies prompt failures after the walk, so retain their typed source.
+    pub async fn run_logged(
+        &self,
+        callbacks: &[Arc<dyn ProxyCallback>],
+        mut data: JsonMap,
+        logging: &mut LoggingState,
+    ) -> Result<Option<JsonMap>, PreCallHookError> {
+        if !matches!(self.mode, PreCallMode::GuardrailsOnly) {
+            self.hook
+                .alerts
+                .start_hanging_request_check(Some(data.clone()));
+        }
+        let prepared = self
+            .hook
+            .prepare_prompt(&mut data, logging, self.call_type, self.mode)
+            .await;
+        if let Err(error) = prepared {
+            record_evaluations(&data);
+            return Err(error);
+        }
+        let outcome = self.walk(callbacks, &mut data, None).await;
+        record_evaluations(&data);
+        self.hook
+            .finish(outcome, data, self.user_api_key_dict)
+            .await
+            .map_err(PreCallHookError::from)
+    }
+}
+
 impl PreCallHook {
-    pub async fn prepare_prompt(
+    async fn prepare_prompt(
         &self,
         data: &mut JsonMap,
         logging: &mut LoggingState,

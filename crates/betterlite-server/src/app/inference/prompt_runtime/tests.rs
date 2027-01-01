@@ -910,3 +910,5 @@ async fn registered_file_uses_the_configured_directory() {
 mod errors;
 mod order;
 mod registrations;
+
+mod monitoring;

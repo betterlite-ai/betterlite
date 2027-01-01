@@ -1,5 +1,6 @@
 use crate::guardrails::callback_caps::errors::PreCallHookError;
 use crate::guardrails::pre_call_hook::PreCallHook;
+use crate::guardrails::pre_call_hook::walk::PreCallWalk;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call_step::step::HookLog;
 use crate::proxy_logging::ports::PreCall;
@@ -32,21 +33,30 @@ impl Drop for PreCallLog {
 
 pub(crate) async fn run(
     hook: &PreCallHook,
-    mut call: PreCall<'_>,
+    call: PreCall<'_>,
     mode: PreCallMode,
 ) -> Result<Option<JsonMap>, PreCallHookError> {
     let mut log = PreCallLog::take();
-    if let (Some(data), Some(logging)) = (&mut call.data, log.state.as_mut()) {
-        hook.prepare_prompt(data, logging, call.call_type, mode)
-            .await?;
-    }
+    let data = match (call.data, log.state.as_mut()) {
+        (Some(input), Some(logging)) => {
+            let walk = PreCallWalk {
+                hook,
+                user_api_key_dict: Some(call.key),
+                call_type: call.call_type,
+                mode,
+                endpoint_type: call.endpoint_type,
+            };
+            return walk.run_logged(call.callbacks, input, logging).await;
+        }
+        (input, _) => input,
+    };
     let request = PreCallRequest {
         call_type: call.call_type,
         mode,
         endpoint_type: call.endpoint_type,
         logging: None,
     };
-    hook.run(Some(call.key), call.data, call.callbacks, request)
+    hook.run(Some(call.key), data, call.callbacks, request)
         .await
         .map_err(PreCallHookError::from)
 }
