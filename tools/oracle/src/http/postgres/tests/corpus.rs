@@ -59,10 +59,8 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         | "genai-generate-content-body-model.yaml"
         | "genai-generate-content-provider-error.yaml"
         | "genai-stream-generate-content.yaml"
-        | "genai-count-tokens.yaml"
-        | "genai-count-tokens-unauthenticated.yaml" => {
-            replay_genai_seed(result, Counted::Original).await;
-        }
+        | "genai-count-tokens-unauthenticated.yaml"
+        | "genai-count-tokens.yaml" => replay_genai_seed(result, Counted::Original).await,
         "genai-count-tokens-total.yaml" => replay_genai_seed(result, Counted::Total(41)).await,
         "genai-count-tokens-no-reply.yaml" => replay_genai_seed(result, Counted::None).await,
         "coordination-redis-settings-save.yaml" => assert_redis_seed(result),
@@ -70,6 +68,9 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
         "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
+        _ if name.starts_with("mcp-gateway-parity-") || name.starts_with("mcp-llm-tools-") => {
+            assert!(result.is_ok(), "{name} should decode");
+        }
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }

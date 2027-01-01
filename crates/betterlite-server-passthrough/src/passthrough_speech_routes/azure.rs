@@ -4,7 +4,6 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use betterlite_core::api::managed_resource_store::is_proxy_admin;
 use betterlite_http::passthrough::{join_base_and_endpoint_path, normalize_path};
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use percent_encoding::percent_decode_str;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
@@ -13,7 +12,7 @@ use crate::passthrough_common_routes::helpers::detail_response;
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
-use super::ports::SpeechForward;
+use super::ports::{SpeechForward, SpeechSecretError};
 use super::{SpeechCaller, SpeechRouteDeps, secret_failure};
 
 // LiteLLM keeps these in constants.py, which no task owns
@@ -94,11 +93,7 @@ pub async fn azure_speech_proxy_route(
         let detail = batch_detail(request.method().as_str(), &path);
         return detail_response(StatusCode::FORBIDDEN, &detail);
     }
-    let key = match deps
-        .credentials
-        .get_credentials(AZURE_SPEECH_PROVIDER, None)
-        .await
-    {
+    let key = match deps.secrets.provider_key(AZURE_SPEECH_PROVIDER).await {
         Ok(Some(key)) => key,
         Ok(None) => return detail_response(StatusCode::BAD_REQUEST, MISSING_KEY),
         Err(error) => return secret_failure(&error),
@@ -124,10 +119,9 @@ struct AzureCall<'call> {
 // both settings are read before the family is known, as LiteLLM's call arguments are
 async fn azure_settings(
     deps: &SpeechRouteDeps,
-) -> Result<(Option<String>, Option<String>), SecretLookupError> {
-    let secrets = &deps.credentials.secrets;
-    let api_base = secrets.secret_str("AZURE_SPEECH_API_BASE").await?;
-    let region = secrets.secret_str("AZURE_SPEECH_REGION").await?;
+) -> Result<(Option<String>, Option<String>), SpeechSecretError> {
+    let api_base = deps.secrets.secret_str("AZURE_SPEECH_API_BASE").await?;
+    let region = deps.secrets.secret_str("AZURE_SPEECH_REGION").await?;
     Ok((
         api_base.map(|secret| secret.expose_secret().to_owned()),
         region.map(|secret| secret.expose_secret().to_owned()),

@@ -1,0 +1,21 @@
+name: speech-routes-transcribe-sdk-empty-operation
+# The Transcribe prefix with nothing after its dot names no operation and answers 400.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /transcribe
+  headers:
+    content-type: application/json
+    x-amz-target: Transcribe.
+    authorization: Bearer oracle-master
+  body:
+    MaxResults: 5
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -3,10 +3,12 @@ mod account;
 mod bindings;
 mod contract;
 mod failure_logging;
+mod live_target;
 mod reasoning;
 mod text_headers;
 
 use super::*;
+use crate::compatible_providers::tests::live_credentials::catalog;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -18,7 +20,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
@@ -37,12 +39,6 @@ fn listed(model: &str) -> Deployment {
             .collect(),
     )
     .unwrap()
-}
-fn catalog() -> CatalogCapabilities {
-    CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    }
 }
 #[rstest]
 #[case::mistral("mistral")]
@@ -267,7 +263,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
         fallback.endpoint.as_str(),
         format!("{base}/chat/completions")
     );
-    assert_eq!(fallback.api_key.unwrap().expose_secret(), "secret");
+    assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
     let explicit = target::resolve(&custom, slug).unwrap();
