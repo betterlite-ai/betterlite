@@ -2,15 +2,22 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::api::responses_routes::handler::request_tool_calls;
+use crate::api::vector_management_read::caller::CallerView;
+use crate::auth::auth_identity::AuthContext;
+use crate::state::ServerState;
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
-use axum::response::Response;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_core::api::responses_tool_results::{
+    records::ResultMessage, tool_output::tool_call_output_messages,
+};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
 use crate::app::inference::router_completion::tests::install_router;
@@ -25,9 +32,10 @@ const CHAT_PLAIN: &str = r#"{"id":"chat_ok","object":"chat.completion","created"
 
 const FAILURE: &str = r#"{"error":{"message":"boom","type":"server_error"}}"#;
 
-const FIRST_TURN: &str = r#"{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}"#;
+const CREATE: &str = r#"{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}"#;
 
-const SECOND_TURN: &str = r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}],"use_chat_completions_api":true}"#;
+const ALICE: &str = r#"{"api_key":"sk-first-key","user_id":"user-a"}"#;
+const BOB: &str = r#"{"api_key":"sk-second-key","user_id":"user-b"}"#;
 
 fn config_for(upstream: SocketAddr) -> Config {
     let yaml = format!(
@@ -40,87 +48,52 @@ fn config_for(upstream: SocketAddr) -> Config {
     .unwrap()
 }
 
-// the ids of the assistant tool calls in the chat request the upstream saw
-fn assistant_call_ids(body: &str) -> Vec<String> {
-    let sent: Json = serde_json::from_str(body).unwrap();
-    let Json::Object(fields) = sent else {
-        panic!("the upstream chat request is an object");
-    };
-    let Some(Json::List(messages)) = fields.get("messages") else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    for message in messages {
-        let Json::Object(message) = message else {
-            continue;
-        };
-        if !matches!(message.get("role"), Some(Json::Text(role)) if role == "assistant") {
-            continue;
-        }
-        let Some(Json::List(calls)) = message.get("tool_calls") else {
-            continue;
-        };
-        for call in calls {
-            if let Json::Object(call) = call
-                && let Some(Json::Text(id)) = call.get("id")
-            {
-                ids.push(id.clone());
-            }
-        }
-    }
-    ids
+// Interactions wraps content in user messages. Replay a Responses tool result against
+// the same caller view the real chat adapter wrote when it handled the create.
+struct RecordingAdapter {
+    caller: AuthContext,
+    recovered: Vec<String>,
 }
 
-async fn post(app: &Router, body: &str, second_caller: bool) -> Response {
-    let mut request = Request::post("/v1/responses")
-        .header("content-type", "application/json")
-        .header("x-litellm-call-id", "tool-call-scopes");
-    if second_caller {
-        let caller = caller_through_key_stage(r#"{"api_key":"sk-second-key","user_id":"user-b"}"#);
-        request = request.extension(caller);
-    } else {
-        request = request.header("authorization", "Bearer sk-test-master");
+impl RecordingAdapter {
+    fn new(fields: &str) -> Self {
+        Self {
+            caller: caller_through_key_stage(fields),
+            recovered: Vec::new(),
+        }
     }
-    app.clone()
-        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
-        .await
-        .unwrap()
+
+    fn replay(&mut self, state: &ServerState) {
+        let view = CallerView::from_principal(&self.caller.principal).unwrap();
+        let cache = request_tool_calls(state, Some(&view.key));
+        let result = IndexMap::from([
+            ("call_id".to_owned(), Json::Text("call_1".to_owned())),
+            ("output".to_owned(), Json::Text("x".to_owned())),
+        ]);
+        let messages = tool_call_output_messages(&result, &cache).unwrap();
+        if let Some(ResultMessage::CachedCall(assistant)) = messages.first() {
+            self.recovered
+                .push(assistant.tool_calls[0].function.name.clone());
+        }
+    }
+
+    async fn create(&self, app: &Router) -> HeaderMap {
+        let request = Request::post("/v1beta/interactions")
+            .header("content-type", "application/json")
+            .extension(self.caller.clone())
+            .body(Body::from(CREATE))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-litellm-model-name"], "openai/gpt-4o");
+        response.into_parts().0.headers
+    }
 }
 
 #[tokio::test]
-async fn a_routed_chat_adapter_recovers_its_own_callers_tool_calls_through_a_retry_and_no_one_elses()
- {
+async fn interaction_bridge_recovers_the_callers_tool_call_after_a_retry() {
     let upstream = serve_each(vec![
-        reply("200 OK", &JSON_TYPE, CHAT_TOOL),
         reply("500 Internal Server Error", &JSON_TYPE, FAILURE),
-        reply("200 OK", &JSON_TYPE, CHAT_PLAIN),
-        reply("200 OK", &JSON_TYPE, CHAT_PLAIN),
-    ])
-    .unwrap();
-    let state = state_for(&config_for(upstream.address));
-    assert!(install_router(&state, false));
-    let app = router(Arc::clone(&state), Router::new(), Router::new());
-
-    let first = post(&app, FIRST_TURN, false).await;
-    assert_eq!(first.status(), StatusCode::OK);
-    to_bytes(first.into_body(), usize::MAX).await.unwrap();
-    let recovered = post(&app, SECOND_TURN, false).await;
-    assert_eq!(recovered.status(), StatusCode::OK);
-    assert_eq!(recovered.headers()["x-litellm-attempted-retries"], "1");
-    let isolated = post(&app, SECOND_TURN, true).await;
-    assert_eq!(isolated.status(), StatusCode::OK);
-
-    let sent = upstream.finish().unwrap();
-    assert_eq!(sent.len(), 4);
-    assert!(assistant_call_ids(&sent[0].body).is_empty());
-    assert_eq!(assistant_call_ids(&sent[1].body), ["call_1"]);
-    assert_eq!(assistant_call_ids(&sent[2].body), ["call_1"]);
-    assert!(assistant_call_ids(&sent[3].body).is_empty());
-}
-
-#[tokio::test]
-async fn a_routed_chat_adapter_keeps_the_call_a_second_caller_stored_from_the_first() {
-    let upstream = serve_each(vec![
         reply("200 OK", &JSON_TYPE, CHAT_TOOL),
         reply("200 OK", &JSON_TYPE, CHAT_PLAIN),
     ])
@@ -128,13 +101,44 @@ async fn a_routed_chat_adapter_keeps_the_call_a_second_caller_stored_from_the_fi
     let state = state_for(&config_for(upstream.address));
     assert!(install_router(&state, false));
     let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let mut alice = RecordingAdapter::new(ALICE);
+    let mut bob = RecordingAdapter::new(BOB);
 
-    let stored = post(&app, FIRST_TURN, true).await;
-    assert_eq!(stored.status(), StatusCode::OK);
-    to_bytes(stored.into_body(), usize::MAX).await.unwrap();
-    let master = post(&app, SECOND_TURN, false).await;
-    assert_eq!(master.status(), StatusCode::OK);
-
+    let headers = alice.create(&app).await;
+    assert_eq!(headers["x-litellm-attempted-retries"], "1");
+    alice.replay(&state);
+    bob.create(&app).await;
+    bob.replay(&state);
+    assert_eq!(alice.recovered, ["lookup"]);
+    assert!(bob.recovered.is_empty());
     let sent = upstream.finish().unwrap();
-    assert!(assistant_call_ids(&sent[1].body).is_empty());
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent.iter()
+            .all(|call| call.line == "POST /v1/chat/completions HTTP/1.1")
+    );
+}
+
+#[tokio::test]
+async fn interaction_bridge_isolates_the_same_tool_id_for_two_callers() {
+    let other_tool = CHAT_TOOL.replace("lookup", "search");
+    let upstream = serve_each(vec![
+        reply("200 OK", &JSON_TYPE, CHAT_TOOL),
+        reply("200 OK", &JSON_TYPE, &other_tool),
+    ])
+    .unwrap();
+    let state = state_for(&config_for(upstream.address));
+    assert!(install_router(&state, false));
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let mut alice = RecordingAdapter::new(ALICE);
+    let mut bob = RecordingAdapter::new(BOB);
+    bob.create(&app).await;
+    alice.replay(&state);
+    assert!(alice.recovered.is_empty());
+    alice.create(&app).await;
+    bob.replay(&state);
+    alice.replay(&state);
+    assert_eq!(bob.recovered, ["lookup"]);
+    assert_eq!(alice.recovered, ["search"]);
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }
