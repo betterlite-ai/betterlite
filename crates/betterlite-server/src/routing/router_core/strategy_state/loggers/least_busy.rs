@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -18,15 +18,24 @@ use betterlite_router::router_observations::logged::{model_info_id, request_fact
 use betterlite_router::routing_value_store::RouteKey;
 use indexmap::IndexMap;
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::{LEAST_BUSY_NAME, model_group};
 use crate::state::ServerState;
 
-// Only the last unfinished write of each counter needs an entry. Each successor waits for its predecessor.
-pub type PendingWrites = Mutex<BTreeMap<RouteKey, Arc<Notify>>>;
+pub(super) const MAX_PENDING: usize = 64;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct Update {
+    key: RouteKey,
+    delta: i64,
+    queued: Instant,
+    done: oneshot::Sender<()>,
+}
+
+pub type PendingWrites = Mutex<Option<mpsc::Sender<Update>>>;
 
 // LeastBusyLoggingHandler keeps no guard: pre-call adds one under the attempt's key, and success or failure takes it back
 pub struct LeastBusyLogger {
@@ -48,53 +57,91 @@ impl LeastBusyLogger {
         }))
     }
 
-    // Reserve the Redis write before returning from pre-call. A fast outcome cannot overtake it.
-    fn increment(&self, facts: &AttemptFacts<'_>, delta: i64) -> Option<JoinHandle<()>> {
+    fn pre_call(&self, params: &IndexMap<String, Json>, call_type: Option<&str>) {
+        let routed = request_facts(params);
+        let _write = self.increment(
+            &AttemptFacts {
+                model_group: routed.model_group,
+                deployment_id: routed.deployment_id,
+                call_type,
+            },
+            1,
+        );
+    }
+
+    // Both hooks enqueue before returning so even a fast release follows its increment.
+    fn increment(&self, facts: &AttemptFacts<'_>, delta: i64) -> Option<oneshot::Receiver<()>> {
         let key = counter_key(facts)?;
         if let Some(warning) = self.service.add_local(&key, delta) {
             unwritten(&warning);
             return None;
         }
         self.service.shared.as_ref()?;
-        let runtime = Handle::try_current()
-            .inspect_err(
-                |error| tracing::warn!(%error, "no runtime to update the shared in-flight count"),
-            )
-            .ok()?;
-        let writes = Arc::clone(&self.writes);
-        let finished = Arc::new(Notify::new());
-        let previous = writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), Arc::clone(&finished));
-        let service = Arc::clone(&self.service);
-        let shared = async move {
-            if let Some(wait) = previous {
-                wait.notified().await;
-            }
-            if let Some(warning) = service.add_shared(&key, delta).await {
-                unwritten(&warning);
-            }
-            let mut pending = writes.lock().unwrap_or_else(PoisonError::into_inner);
-            if pending
-                .get(&key)
-                .is_some_and(|last| Arc::ptr_eq(last, &finished))
-            {
-                pending.remove(&key);
-            }
-            drop(pending);
-            finished.notify_one();
+        let mut queue = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.as_ref().is_none_or(mpsc::Sender::is_closed) {
+            let runtime = Handle::try_current()
+                .inspect_err(
+                    |error| tracing::warn!(%error, "no runtime for shared in-flight counts"),
+                )
+                .ok()?;
+            let (sender, receiver) = mpsc::channel(MAX_PENDING);
+            let worker = drain(
+                Arc::clone(&self.writes),
+                Arc::clone(&self.service),
+                receiver,
+            );
+            let _task = self.tracker.spawn_on(worker, &runtime);
+            *queue = Some(sender);
+        }
+        let (done, finished) = oneshot::channel();
+        let update = Update {
+            key,
+            delta,
+            queued: Instant::now(),
+            done,
         };
-        Some(self.tracker.spawn_on(shared, &runtime))
+        let sent = queue.as_ref()?.try_send(update);
+        drop(queue);
+        sent.inspect_err(
+            |error| tracing::warn!(%error, delta, "in-flight update counted locally only"),
+        )
+        .ok()?;
+        Some(finished)
     }
 
-    // Keep the write on the tracker even if an asynchronous callback is cancelled while waiting.
+    // Cancellation drops only the receipt. The tracked worker still applies the release.
     async fn release(&self, event: &LoggerEvent) {
         if let Some(write) = self.increment(&logged_facts(event), -1)
-            && let Err(error) = write.await
+            && !matches!(timeout(WRITE_TIMEOUT, write).await, Ok(Ok(())))
         {
-            tracing::warn!(%error, "the shared in-flight update did not finish");
+            tracing::warn!("the shared in-flight update was cancelled or timed out");
         }
+    }
+}
+
+async fn drain(
+    writes: Arc<PendingWrites>,
+    service: Arc<LeastBusy>,
+    mut updates: mpsc::Receiver<Update>,
+) {
+    loop {
+        // Retire while excluding senders so no write lands between the empty check and shutdown.
+        let update = {
+            let mut queue = writes.lock().unwrap_or_else(PoisonError::into_inner);
+            let Ok(next) = updates.try_recv() else {
+                *queue = None;
+                return;
+            };
+            next
+        };
+        let remaining = WRITE_TIMEOUT.saturating_sub(update.queued.elapsed());
+        let add = service.add_shared(&update.key, update.delta);
+        match timeout(remaining, add).await {
+            Ok(Some(warning)) => unwritten(&warning),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "shared in-flight write timed out"),
+        }
+        let _delivered = update.done.send(());
     }
 }
 
@@ -132,20 +179,12 @@ impl ApiCallLogger for LeastBusyLogger {
         let Some(Json::Object(params)) = details.get("litellm_params") else {
             return Ok(());
         };
-        let routed = request_facts(params);
         let call_type = if let Some(Json::Text(name)) = details.get("call_type") {
             Some(name.as_str())
         } else {
             None
         };
-        let _write = self.increment(
-            &AttemptFacts {
-                model_group: routed.model_group,
-                deployment_id: routed.deployment_id,
-                call_type,
-            },
-            1,
-        );
+        self.pre_call(params, call_type);
         Ok(())
     }
 
@@ -211,30 +250,8 @@ impl InputHooks {
             .any(|identity| {
                 identity.class_name == LEAST_BUSY_NAME && identity.attributes.is_empty()
             });
-        if !listed {
-            return;
-        }
-        // Only pass the routed identity fields to this hook. The request also carries credentials and messages.
-        let mut params = IndexMap::new();
-        for (bucket, key) in [("metadata", "model_group"), ("model_info", "id")] {
-            if let Some(Json::Object(fields)) = request.get(bucket)
-                && let Some(Json::Text(value)) = fields.get(key)
-            {
-                let field = IndexMap::from([(key.to_owned(), Json::Text(value.clone()))]);
-                params.insert(bucket.to_owned(), Json::Object(field));
-            }
-        }
-        let details = Json::Object(IndexMap::from([(
-            "litellm_params".to_owned(),
-            Json::Object(params),
-        )]));
-        let event = PreCallEvent {
-            model: "",
-            messages: &Json::Null,
-            details: &details,
-        };
-        if let Err(error) = logger.log_pre_api_call(&event) {
-            tracing::warn!(%error, "the least-busy pre-call hook failed");
+        if listed {
+            logger.pre_call(request, None);
         }
     }
 }
