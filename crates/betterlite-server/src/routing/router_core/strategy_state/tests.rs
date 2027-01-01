@@ -21,6 +21,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::StrategyState;
+use super::loggers::SelectorLoggers;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::routing::router_core::startup::startup_services;
 
@@ -207,8 +208,10 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
     let cache = Arc::clone(&server.shared.cache);
     let routing = server.token_limits.as_ref();
     let services = startup_services(&server, &server.config, routing, &cache).unwrap();
-    // no strategy kind is least-busy, so the router counts no in-flight calls
-    assert!(services.least_busy().is_none());
+    // A later switch needs this store even though the current logger counts no in-flight calls.
+    let counted = server.routing.services().least_busy().unwrap();
+    assert!(Arc::ptr_eq(&services.least_busy().unwrap(), &counted));
+    assert!(SelectorLoggers::of_server(&server).least_busy.is_none());
     let windows = services.usage().unwrap();
     let mut counts = Counts::new();
     counts.insert("dep-a".to_owned(), 3);

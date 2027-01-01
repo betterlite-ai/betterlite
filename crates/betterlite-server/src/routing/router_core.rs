@@ -71,7 +71,7 @@ pub struct RouterServices {
     credentials: Option<Arc<CredentialRegistry>>,
     // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
     strategies: Option<Arc<StrategyState>>,
-    // the server's one in-flight store, read only when a strategy kind is least-busy
+    // A completion assembled before a switch to least-busy must read the same store as the new logger.
     in_flight: Option<Arc<LeastBusy>>,
 }
 
@@ -169,7 +169,7 @@ impl RouterServices {
         state: Arc<StrategyState>,
         in_flight: Option<Arc<LeastBusy>>,
     ) -> Self {
-        self.in_flight = in_flight.filter(|_store| state.least_busy);
+        self.in_flight = in_flight;
         self.strategies = Some(state);
         self
     }
