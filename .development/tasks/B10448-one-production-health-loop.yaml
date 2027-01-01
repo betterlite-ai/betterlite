@@ -70,6 +70,7 @@ description: >-
   stores/tests/deadlines.rs.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/health.rs"
     - crates/betterlite-server/src/app/health.rs
     - crates/betterlite-server/src/app/health/**
     - crates/betterlite-server/src/health_shared.rs
