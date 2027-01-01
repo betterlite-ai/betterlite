@@ -10,13 +10,16 @@ use betterlite_router::strategy_registration::complexity::gateway::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
+use betterlite_router::two_solver_classifier::config::Config;
 use betterlite_router::two_solver_classifier::error::TwoSolverError;
 use betterlite_router::two_solver_classifier::service::TwoSolverService;
 use betterlite_router::two_solver_classifier::settings::SolverSettings;
+use betterlite_router::two_solver_classifier::validation::{RouterInputs, validate_router};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
 use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret, SecretString};
+use tokio::task::unconstrained;
 
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::jev_log::ProxyJevObserver;
@@ -46,15 +49,10 @@ impl GatewayClassifiers for ServerClassifiers {
                 message: STATE_GONE.to_owned(),
             });
         };
-        let section = inputs
-            .declared
-            .two_solver
-            .as_ref()
-            .ok_or(TwoSolverError::ConfigRequired)?;
         let privacy = &state.config.sections.logging_privacy;
         let settings = SolverSettings::resolve(
             &inputs.llm,
-            &router_config(section)?,
+            &solver_config(&inputs)?,
             privacy.turn_off_message_logging,
         )?;
         let completion = Arc::new(RouterClassifier {
@@ -95,6 +93,33 @@ impl GatewayClassifiers for ServerClassifiers {
         };
         Ok(JevClassifierService::new(settings, deps))
     }
+}
+
+// ComplexityRouterConfig._validate_llm_v2 over the router's resolved tiers, prompts and fallback
+fn solver_config(inputs: &GatewayInputs<'_>) -> Result<Config, RegistrationError> {
+    let declared = inputs.declared;
+    let section = declared
+        .two_solver
+        .as_ref()
+        .ok_or(TwoSolverError::ConfigRequired)?;
+    // the nested LLMV2Config validates its profiles before the router config validator runs
+    let config = router_config(section)?;
+    let llm = declared.classifier.classifier_llm_config.as_ref();
+    validate_router(
+        Some(&config),
+        &RouterInputs {
+            classifier_type: ClassifierKind::LlmV2,
+            classifier_fallback: ClassifierFallback::from(declared.classifier.classifier_fallback),
+            adaptive: declared.adaptive.adaptive,
+            classification_prompt: inputs.llm.classification_prompt,
+            classification_examples: inputs.llm.classification_examples,
+            classifier_prompt_override: llm.is_some_and(|judge| {
+                judge.system_prompt.is_some() || judge.classification_rubric.is_some()
+            }),
+            tiers: &inputs.resolved.tiers,
+        },
+    )?;
+    Ok(config)
 }
 
 // ComplexityRouter.__init__ builds the client only for a jev router with its config, and a Settings error fails it
@@ -141,12 +166,13 @@ fn typesafe_secrets(
     Ok(secrets)
 }
 
-// registration is sync, so a secret manager that has to wait for its answer is refused instead of blocked on
+// registration is sync, so a lookup that has to wait is refused, and unconstrained keeps a spent task budget out of it
 fn typesafe_secret(
     state: &ServerState,
     name: &str,
 ) -> Result<Option<SecretString>, RegistrationError> {
-    let message = match state.shared.live_secrets.secret_str(name).now_or_never() {
+    let lookup = unconstrained(state.shared.live_secrets.secret_str(name));
+    let message = match lookup.now_or_never() {
         Some(Ok(secret)) => return Ok(secret),
         Some(Err(error)) => format!("{name} could not be read: {error}"),
         None => format!("{name} could not be read without waiting on the secret manager"),

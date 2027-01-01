@@ -3,11 +3,12 @@ use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use rstest::rstest;
 
-use super::classifier_registration::registered;
+use super::classifier_registration::{classified_router, installed, registered};
 use crate::app::inference::evals::tests::capture;
+use crate::routing::strategy_registration::start;
+use crate::server::ServerError;
 
-const LLM_V2: &str =
-    "        llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, max_quality_gap: 0.1}\n";
+const LLM_V2: &str = "        llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: 0.1}\n";
 const INSIDE_THE_GAP: &str = r#"{"crux":"the crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient fails","p_solve":0.9},"capable":{"likely_failure":"capable fails","p_solve":0.95}}}"#;
 const OUTSIDE_THE_GAP: &str = r#"{"crux":"the crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient fails","p_solve":0.5},"capable":{"likely_failure":"capable fails","p_solve":0.95}}}"#;
 
@@ -55,4 +56,33 @@ async fn llm_v2_classifies_through_the_gateway_router(
     );
     assert_eq!(outcome.tier.name(), tier);
     assert_eq!(outcome.cause, cause);
+}
+
+// ComplexityRouterConfig.model_validate raises in __init__, after LLMV2Config checked its own profiles
+#[rstest]
+#[case::fallback_override(
+    "        classifier_fallback: default_model\n",
+    LLM_V2,
+    "llm_v2 always fails closed to capable_tier; classifier_fallback cannot override it"
+)]
+#[case::profile_missing(
+    "",
+    "        llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, max_quality_gap: 0.1}\n",
+    "efficient_profile requires text or a known efficient_profile_preset"
+)]
+#[tokio::test]
+async fn llm_v2_config_checks_fail_the_registration(
+    #[case] options: &str,
+    #[case] solver: &str,
+    #[case] message: &str,
+) {
+    let router = classified_router(
+        "llm_v2",
+        "classifier_llm_config: {model: judge, timeout_ms: 10000}",
+    );
+    let (state, _provider) = installed("{}", &|_address| format!("{router}{options}{solver}"));
+    let ServerError::StrategyRegistration(source) = start(&state).await.unwrap_err() else {
+        panic!("expected the registration error");
+    };
+    assert_eq!(source.to_string(), message);
 }

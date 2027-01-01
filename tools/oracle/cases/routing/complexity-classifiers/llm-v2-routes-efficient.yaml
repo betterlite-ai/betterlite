@@ -12,7 +12,7 @@ config: |
           tiers: {SIMPLE: fast, MEDIUM: strong}
           classifier_type: llm_v2
           classifier_llm_config: {model: judge, timeout_ms: 10000}
-          llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, max_quality_gap: 0.1}
+          llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: 0.1}
     - model_name: fast
       model_info: {id: fast-id}
       litellm_params: {model: openai/gpt-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key, timeout: 30}

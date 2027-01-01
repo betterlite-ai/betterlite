@@ -24,33 +24,44 @@ const TYPESAFE_DEPLOYMENT: &str = "  - model_name: typesafe-jev
 #[case::deployment(
     "jev_classifier_config: {deployment_name: typesafe-jev}\n",
     TYPESAFE_DEPLOYMENT,
-    false,
+    &[],
     "deployment-key"
 )]
 #[case::direct(
     "jev_classifier_config: {api_key: direct-key, api_base: 'http://ADDRESS'}\n",
     "",
-    false,
+    &[],
     "direct-key"
 )]
-#[case::secrets("jev_classifier_config: {}\n", "", true, "secret-key")]
+#[case::secrets(
+    "jev_classifier_config: {}\n",
+    "",
+    &[("TYPESAFE_API_KEY", "secret-key"), ("TYPESAFE_API_BASE", "http://ADDRESS")],
+    "secret-key"
+)]
+#[case::base_secret(
+    "jev_classifier_config: {api_key: direct-key}\n",
+    "",
+    &[("TYPESAFE_API_BASE", "http://ADDRESS")],
+    "direct-key"
+)]
 #[tokio::test]
 async fn jev_classifies_through_its_client(
     #[case] settings: &str,
     #[case] deployments: &str,
-    #[case] secrets: bool,
+    #[case] secrets: &[(&str, &str)],
     #[case] bearer: &str,
 ) {
     let (state, provider) = installed(SYSTEMONE, &|address| {
         let router = classified_router("jev", settings);
         format!("{router}{deployments}").replace("ADDRESS", &address.to_string())
     });
-    if secrets {
-        let base = format!("http://{}", provider.address);
-        let mut environment = state.shared.live_secrets.environment.lock().await;
-        environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
-        environment.insert("TYPESAFE_API_BASE".to_owned(), base);
+    let address = provider.address.to_string();
+    let mut environment = state.shared.live_secrets.environment.lock().await;
+    for (name, value) in secrets {
+        environment.insert((*name).to_owned(), value.replace("ADDRESS", &address));
     }
+    drop(environment);
     let log = startup_log(&state).await;
     assert!(!log.contains("JEV response logging is off"), "{log}");
     let live = state.shared.strategies.get().unwrap();
@@ -101,5 +112,22 @@ async fn jev_without_a_key_fails_its_registration() {
     assert_eq!(
         source.to_string(),
         "jev_classifier_config.api_key or TYPESAFE_API_KEY is required for classifier_type 'jev'"
+    );
+}
+
+// registration cannot wait on a lookup, so a held environment answers the refusal instead of a stall
+#[tokio::test]
+async fn jev_secret_read_that_must_wait_fails_the_registration() {
+    let router = classified_router("jev", "jev_classifier_config: {}\n");
+    let (state, _provider) = installed(SYSTEMONE, &|_address| router.clone());
+    let held = state.shared.live_secrets.environment.lock().await;
+    let result = start(&state).await;
+    drop(held);
+    let ServerError::StrategyRegistration(source) = result.unwrap_err() else {
+        panic!("expected the registration error");
+    };
+    assert_eq!(
+        source.to_string(),
+        "classifier_type jev cannot be built: TYPESAFE_API_KEY could not be read without waiting on the secret manager"
     );
 }
