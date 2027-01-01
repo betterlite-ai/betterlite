@@ -1,0 +1,165 @@
+# With general_settings.litellm_key_header_name set, the Agents page sends "Bearer <session key>" under that header on
+# the add form's POST, the table and detail reads, AgentInfo's PATCH and key list, the key step's POST /key/generate and
+# the table's bodyless DELETE. The key check reads only the configured header, so AgentInfo's save and the delete sent
+# with Authorization alone are refused and the agent keeps its first card. The stored api_key never comes back.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4546-L4572
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6140
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1532-L1538
+name: ui-agents-custom-key-header-form
+config: |
+  model_list: [{model_name: gpt-4o-mini, litellm_params: {model: openai/gpt-4o-mini}}]
+  general_settings: {master_key: oracle-master, litellm_key_header_name: X-Oracle-Key}
+env: {ORACLE_CASE_GROUP: ui-agents-custom-key-header-form}
+upstream: []
+database: {}
+steps:
+  # the add form's LangGraph body with its credential fields and one model grant
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &page {x-oracle-key: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: release_graph
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: release_graph
+          description: Drafts release notes from the LangGraph deployment
+          url: "http://127.0.0.1:9"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills:
+            - {id: chat, name: Chat, description: General chat capability, tags: [chat, conversation]}
+        litellm_params:
+          custom_llm_provider: langgraph
+          api_base: "http://127.0.0.1:9"
+          api_key: lg-release-secret
+          model: langgraph/release
+        object_permission: {models: [gpt-4o-mini]}
+    captures: [{name: agent-id, source: {body: {pointer: /agent_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /object_permission/object_permission_id, why: &perm each peer generates its own permission row id}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  # the table's raw array and the row's detail record
+  - request: {method: GET, path: /v1/agents, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/object_permission/object_permission_id, why: *perm}
+        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/provider/url, why: *base}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+  - request: &detail {method: GET, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: null}
+    compare: *record
+  # the key step's create new sends agent_id, the default alias and no models, with no user_id
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *page
+      body: {agent_id: "{{capture:agent-id:raw}}", key_alias: release_graph-key, models: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: &minted derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: *minted}
+        - {pointer: /token, why: *minted}
+        - {pointer: /token_id, why: *minted}
+        - {pointer: /agent_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  # AgentInfo's key list for this agent holds the new key by hash, never its secret
+  - request: {method: GET, path: "/key/list?agent_id={{capture:agent-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/token, why: *minted}
+        - {pointer: /keys/0/key_name, why: *minted}
+        - {pointer: /keys/0/agent_id, why: *id}
+        - {pointer: /keys/0/created_at, why: *clock}
+        - {pointer: /keys/0/updated_at, why: *clock}
+  # AgentInfo's save under the stock header alone is refused, and so is the delete
+  - request:
+      method: PATCH
+      path: "/v1/agents/{{capture:agent-id:query}}"
+      headers: &stock {authorization: Bearer oracle-master, content-type: application/json}
+      body: &edit
+        agent_name: release_graph
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: release_graph
+          description: Drafts release notes and changelogs
+          url: "http://127.0.0.1:9"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: true}
+          skills:
+            - {id: chat, name: Chat, description: General chat capability, tags: [chat, conversation]}
+        litellm_params:
+          custom_llm_provider: langgraph
+          api_base: "http://127.0.0.1:9"
+          api_key: REDACTED_BY_LITELM
+          model: langgraph/release
+        object_permission: {models: [gpt-4o-mini], mcp_servers: [], mcp_access_groups: [], mcp_toolsets: [], mcp_tool_permissions: {}}
+        access_group_ids: []
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request: {method: DELETE, path: "/v1/agents/{{capture:agent-id:query}}", headers: *stock, body: null}
+    compare: *refused
+  # the same save under the configured header goes through, with the stored secret kept and still masked
+  - request: {method: PATCH, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: *edit}
+    compare: &keyed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: *id}
+        - {pointer: /object_permission/object_permission_id, why: *perm}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /keys/0/token, why: *minted}
+        - {pointer: /keys/0/key_name, why: *minted}
+  - request: *detail
+    compare: *keyed
+  # the table's bodyless delete under the configured header, then an empty table
+  - request: {method: DELETE, path: "/v1/agents/{{capture:agent-id:query}}", headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the uuid each peer generated}]
+  - request: {method: GET, path: /v1/agents, headers: *page, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
