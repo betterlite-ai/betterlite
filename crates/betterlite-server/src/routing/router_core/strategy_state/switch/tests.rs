@@ -3,23 +3,26 @@
 use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_router::cost_routing::keys::minute_label;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_router::usage_routing::window::window_keys;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::Selection;
 use futures_util::future::{Either, select};
@@ -32,7 +35,9 @@ use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::strategy_seeded_picks::{
     answer, two_deployments,
 };
-use crate::app::inference::router_completion::tests::{chat_request, install_router};
+use crate::app::inference::router_completion::tests::{
+    chat_request, install_router, routing_adapter,
+};
 use crate::app::tests::started_state;
 use crate::routing::router_core::strategy_state::StrategyState;
 use crate::routing::router_core::strategy_state::loggers::tests::logged;
@@ -186,16 +191,20 @@ async fn switch_loggers_join_a_running_shuffle_router_and_leave_again(
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
-fn log_latency(state: &ServerState, group: &str, seconds: i64) {
-    let logger = state
+fn success_logger(state: &ServerState, name: &str) -> Arc<dyn CallbackLogger> {
+    state
         .shared
         .callbacks
         .read()
         .unwrap()
         .loggers(CallbackPhase::Success)
         .into_iter()
-        .find(|logger| logger.callback_name() == LATENCY_NAME)
-        .unwrap();
+        .find(|logger| logger.callback_name() == name)
+        .unwrap()
+}
+
+fn log_latency(state: &ServerState, group: &str, seconds: i64) {
+    let logger = success_logger(state, LATENCY_NAME);
     let mut event = logged("acompletion", "dep-a", seconds);
     let metadata = Arc::make_mut(&mut Arc::make_mut(&mut event).litellm_metadata);
     metadata.insert("model_group".to_owned(), Json::Text(group.to_owned()));
@@ -335,6 +344,7 @@ async fn switch_loggers_usage_rebuild_applies_the_new_window_ttl() {
 #[tokio::test]
 async fn switch_loggers_v2_reserves_rpm_only_while_registered(#[case] initial: &str) {
     let (state, completion) = server(&strategy_config(initial, "")).await;
+    let reader = routing_adapter(&state);
     let routing = &completion.parts.routing;
     let request = chat_request();
     let selection = Selection("chat", &request["messages"], None, &request, None, None);
@@ -345,6 +355,8 @@ async fn switch_loggers_v2_reserves_rpm_only_while_registered(#[case] initial: &
         .litellm_params
         .insert("rpm".to_owned(), Json::Number(Number::from(1_i64)));
     let active = strategies(&state).active_v2().unwrap();
+    let service = reader.config.services.usage_v2().unwrap();
+    assert!(Arc::ptr_eq(&active.accounting.counters, &service.counters));
     assert_eq!(active.accounting.ttl, Duration::from_secs(31));
     routing.check(&deployment, &request).await.unwrap();
     let refused = routing.check_sync(&deployment, &request).await.unwrap_err();
@@ -354,5 +366,54 @@ async fn switch_loggers_v2_reserves_rpm_only_while_registered(#[case] initial: &
     assert!(strategies(&state).active_v2().is_none());
     routing.check_sync(&deployment, &request).await.unwrap();
     routing.check(&deployment, &request).await.unwrap();
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn switch_loggers_usage_writes_the_existing_adapters_windows() {
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    let reader = routing_adapter(&state);
+    assert!(reader.config.services.usage().is_none());
+    publish(&state, "usage-based-routing", JsonValue::Null);
+    pick(&completion).await;
+    let windows = reader.config.services.usage().unwrap();
+    let clock = &strategies(&state).clock;
+    let before = clock();
+    success_logger(&state, USAGE_NAME)
+        .async_log_success_event(logged("acompletion", "dep-a", 1))
+        .await
+        .unwrap();
+    let tokens = [before, clock()].into_iter().find_map(|time| {
+        let (key, _) = window_keys("chat", time);
+        windows.read(&key).unwrap()?.get("dep-a").copied()
+    });
+    assert_eq!(tokens, Some(5));
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn switch_loggers_cost_writes_the_existing_adapters_map() {
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    let reader = routing_adapter(&state);
+    assert!(reader.config.services.cost().is_none());
+    publish(&state, "cost-based-routing", JsonValue::Null);
+    pick(&completion).await;
+    let cost = reader.config.services.cost().unwrap();
+    let clock = &strategies(&state).clock;
+    let before = clock();
+    success_logger(&state, COST_NAME)
+        .async_log_success_event(logged("acompletion", "dep-a", 1))
+        .await
+        .unwrap();
+    let entry = [before, clock()]
+        .into_iter()
+        .find_map(|time| {
+            let minute = minute_label(SystemTime::from(time));
+            cost.entries("chat", &minute).into_iter().next()
+        })
+        .unwrap();
+    assert_eq!(entry.deployment_id, "dep-a");
+    assert_eq!(entry.usage.tokens, 5);
+    assert_eq!(entry.usage.requests, 1);
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
