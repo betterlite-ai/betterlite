@@ -230,7 +230,7 @@ fn policies<'seams>(
     settings.auto_summary = parts.settings.behavior.reasoning_auto_summary;
     let summary = AutoSummary {
         global: parts.settings.behavior.reasoning_auto_summary,
-        environment: parts
+        environment: host
             .cache
             .environment
             .get("LITELLM_REASONING_AUTO_SUMMARY")

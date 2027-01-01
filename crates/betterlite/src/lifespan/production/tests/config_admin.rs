@@ -52,6 +52,7 @@ use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::started::Started;
 use crate::lifespan::startup;
+use betterlite_server::server::listener::ListenerOptions;
 
 const CONFIG: &str = "
 general_settings:
@@ -109,6 +110,7 @@ impl Gateway {
         let startup::Startup { chat, started } =
             Box::pin(startup::start(&mut launch)).await.unwrap();
         let app = ServeApp {
+            listener: ListenerOptions::default(),
             config: launch.config.clone(),
             chat,
             startup: started.outputs(),

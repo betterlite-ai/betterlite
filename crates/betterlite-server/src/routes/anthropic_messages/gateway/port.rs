@@ -101,7 +101,7 @@ impl NativeRequest {
         let catalogs = CatalogSources {
             patterns: &host.anthropic.patterns,
             runtime: &host.anthropic.source,
-            packaged: &host.anthropic.source,
+            packaged: &host.anthropic.packaged,
         };
         let metadata = GatewayMetadata {
             cost: &host.anthropic.map,
@@ -115,7 +115,7 @@ impl NativeRequest {
             selector: &parts.selector,
             provider: &host.anthropic,
             bridge: &bridge,
-            cache: &parts.cache,
+            cache: &**host,
             mcp,
             catalogs: &catalogs,
         };

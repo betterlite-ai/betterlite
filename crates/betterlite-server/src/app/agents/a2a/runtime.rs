@@ -43,7 +43,7 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::state::ServerState;
 
 const BEARER_TOKEN_NAME: &str = "AWS_BEARER_TOKEN_BEDROCK";
-// get_async_httpx_client's timeout when litellm_settings.request_timeout is unset
+// get_async_httpx_client's timeout when neither the configuration nor REQUEST_TIMEOUT sets it
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 // LiteLLM's watsonx _token_cache is an unbounded module dict; this bounds it to one entry per configured agent and then some
 const TOKEN_CACHE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023_usize);
@@ -218,17 +218,20 @@ pub(crate) fn a2a_runtime(state: &Arc<ServerState>) -> Result<A2aRuntime, A2aSta
 }
 
 // AgentCore signs with the agent's api_key, else AWS_BEARER_TOKEN_BEDROCK, else the AWS chain
-fn agentcore(state: &ServerState) -> A2aAgentCore {
+pub(in crate::app::agents) fn agentcore(state: &ServerState) -> A2aAgentCore {
     let shared = &state.shared;
     let configured_bearer = shared
         .environment
         .get(BEARER_TOKEN_NAME)
         .filter(|token| !token.is_empty())
         .map(|token| SecretString::from(token.clone()));
+    let global = &state.config.sections.routing_timeouts.global;
+    let environment = global.explicitly_set.then_some(global.seconds);
     let timeout = state
         .config
         .litellm_settings
         .request_timeout
+        .or(environment)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .unwrap_or(DEFAULT_TIMEOUT);
     A2aAgentCore {

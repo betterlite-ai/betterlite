@@ -11,7 +11,6 @@ use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
 use betterlite_server_management::model_allowlist_rename::postgres::PostgresAllowlists;
-use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_create::checks::NoPatchRouter;
 use betterlite_server_management::model_patch::error::PatchFailure;
 use betterlite_server_management::model_patch::request::PatchRequest;
@@ -28,6 +27,7 @@ use super::audit::SinkAudit;
 use super::policy::RoutePolicy;
 use super::stores::{CostServiceCatalog, NoRenameCache, PostgresCredentials, PostgresRename};
 use crate::config_fields::records::GENERAL_SETTINGS;
+use crate::routes::model_create::reload::SyncReload;
 use crate::routes::model_create::{UnwiredModelCache, codec};
 
 // The stores and policies one PATCH reads; every borrow outlives the request's own locals.
@@ -101,7 +101,8 @@ impl<'db> Ports<'db> {
             .get_param(GENERAL_SETTINGS)
             .await
             .map(|row| row.map(|param| param.param_value));
-        let mut reload = PodReload::new(&self.repository);
+        let (mut reload, before) =
+            SyncReload::prepare(&state.server.shared, Some(&self.repository));
         let write_access = self.write_access(state);
         let policy = self.policy(state);
         let sources = self.sources(state);
@@ -123,7 +124,7 @@ impl<'db> Ports<'db> {
             member_router: None::<&NoPatchRouter>,
             rename: &self.rename,
             audit: &self.audit,
-            catalog: None,
+            catalog: before.as_ref(),
             environment: state.environment.as_deref(),
             now: Utc::now(),
         };
