@@ -16,11 +16,8 @@ pub(super) fn router(
     shared: &Shared,
 ) -> Result<axum::Router, SharedHealthSettingsError> {
     let ttl = SharedHealthSettings::resolve(&shared.environment)?;
-    let checks = if config
-        .sections
-        .health_check_settings
-        .use_shared_health_check
-    {
+    let settings = &config.sections.health_check_settings;
+    let checks = if settings.use_shared_health_check {
         SharedHealthSwitch::Enabled
     } else {
         SharedHealthSwitch::Disabled
@@ -30,10 +27,11 @@ pub(super) fn router(
         .usage
         .as_ref()
         .map(|redis| -> Arc<dyn SharedHealthStatusSource> {
+            let cache = Arc::new(RedisHealthCache {
+                cache: Arc::clone(redis),
+            });
             Arc::new(SharedHealthCheckManager::new(
-                Some(Arc::new(RedisHealthCache {
-                    cache: Arc::clone(redis),
-                })),
+                Some(cache),
                 ttl,
                 Arc::new(SystemClock),
                 shared.http.tracker.clone(),

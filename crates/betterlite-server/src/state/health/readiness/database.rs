@@ -69,8 +69,7 @@ impl DatabaseProbe for Database {
     async fn live_worker_count(&self) -> Option<u32> {
         timeout(Duration::from_secs(10), async {
             let client = self.store.as_ref()?.session().await.ok()?;
-            let database = PostgresDatabase { client };
-            count_live_proxy_workers(WriterPinnedClient::Writer(&database))
+            count_live_proxy_workers(WriterPinnedClient::Writer(&PostgresDatabase { client }))
                 .await
                 .and_then(|count| u32::try_from(count).ok())
         })

@@ -29,7 +29,7 @@ pub(super) fn router(
                 team_access: Arc::new(TeamAccess::from(users)),
             })
         });
-    let state = TestConnectionState {
+    connection_test::router(TestConnectionState {
         router: Some(Arc::new(live)),
         probe: Arc::new(Connection {
             provider,
@@ -39,8 +39,7 @@ pub(super) fn router(
         policy: sections.health_probe_policy.clone(),
         allow_client_side_credentials: safety.allow_client_side_credentials,
         authorizer,
-    };
-    connection_test::router(state)
+    })
 }
 
 struct Connection {
