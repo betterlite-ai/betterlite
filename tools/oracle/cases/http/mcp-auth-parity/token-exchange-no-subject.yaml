@@ -1,4 +1,4 @@
-# B4664: a token exchange server reached with no subject token answers the RFC 9728 invalid_token challenge before any exchange
+# B4667 answers the RFC 9728 invalid_token challenge before any exchange when the subject token is missing.
 name: mcp-auth-parity-token-exchange-no-subject
 config: |-
   model_list: []

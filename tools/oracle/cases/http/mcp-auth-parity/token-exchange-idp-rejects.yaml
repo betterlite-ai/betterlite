@@ -1,5 +1,5 @@
-# B4664: the identity provider rejecting the subject token with invalid_grant turns into the invalid_token challenge,
-# and the recorded exchange request shows the form and client authentication the gateway sent
+# B4665 and B4667 map the identity provider's invalid_grant to the invalid_token challenge.
+# Compare every exchange field even though the two gateways serialize the fields in different orders.
 name: mcp-auth-parity-token-exchange-idp-rejects
 config: |-
   model_list: []

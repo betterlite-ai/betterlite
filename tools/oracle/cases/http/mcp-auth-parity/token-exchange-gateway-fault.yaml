@@ -1,4 +1,4 @@
-# B4664: invalid_client from the identity provider is a gateway fault, so the client gets the mapped error status and no challenge
+# B4665 treats invalid_client as a gateway fault, so B4667 maps the error without issuing a challenge.
 name: mcp-auth-parity-token-exchange-gateway-fault
 config: |-
   model_list: []

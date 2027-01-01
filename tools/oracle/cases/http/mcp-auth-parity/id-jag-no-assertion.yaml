@@ -1,4 +1,4 @@
-# B4665: an ID-JAG server with no database has no stored SSO assertion to exchange, so the pre-flight answers raise_public's status
+# B4667 maps the failed ID-JAG preflight when the gateway has no stored SSO assertion to exchange.
 name: mcp-auth-parity-id-jag-no-assertion
 config: |-
   model_list: []

@@ -1,4 +1,4 @@
-# B4664: an interaction_required rejection that carries claims becomes the insufficient_claims challenge with the claims base64-encoded
+# B4665 and B4667 turn interaction_required with claims into the insufficient_claims challenge with base64-encoded claims.
 name: mcp-auth-parity-token-exchange-step-up
 config: |-
   model_list: []
