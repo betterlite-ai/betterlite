@@ -2,8 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use mail_parser::MessageParser;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -99,11 +98,11 @@ async fn converse(stream: TcpStream, transcript: &Mutex<Vec<String>>) {
 
 pub(super) struct Delivered {
     pub(super) subject: String,
-    pub(super) content_type: String,
+    pub(super) html_part: bool,
     pub(super) html: String,
 }
 
-// the DATA section: dot-stuffing undone, headers to the first blank line, then the body decoded by its Content-Transfer-Encoding
+// the DATA section with its dot-stuffing undone, read by mail-parser, which unfolds the headers and undoes the body's transfer encoding
 pub(super) fn delivered(transcript: &[String]) -> Delivered {
     let data: Vec<&str> = transcript
         .iter()
@@ -116,64 +115,11 @@ pub(super) fn delivered(transcript: &[String]) -> Delivered {
                 .unwrap_or(line.as_str())
         })
         .collect();
-    let blank = data.iter().position(|line| line.is_empty()).unwrap();
-    let (head, body) = data.split_at(blank);
-    let mut headers: Vec<String> = Vec::new();
-    for line in head {
-        match headers.last_mut() {
-            Some(last) if line.starts_with([' ', '\t']) => last.push_str(line),
-            Some(_) | None => headers.push((*line).to_owned()),
-        }
-    }
-    let lines = body.get(1_usize..).unwrap_or_default();
-    let decoded = match header(&headers, "Content-Transfer-Encoding") {
-        "base64" => STANDARD.decode(lines.concat()).unwrap(),
-        "quoted-printable" => quoted_printable(lines),
-        _ => lines.join("\n").into_bytes(),
-    };
+    let raw = data.join("\r\n");
+    let message = MessageParser::default().parse(&raw).unwrap();
     Delivered {
-        subject: header(&headers, "Subject").to_owned(),
-        content_type: header(&headers, "Content-Type").to_owned(),
-        html: String::from_utf8(decoded).unwrap(),
+        subject: message.subject().unwrap().to_owned(),
+        html_part: message.is_content_type("text", "html"),
+        html: message.body_html(0_usize).unwrap().into_owned(),
     }
-}
-
-fn header<'line>(headers: &'line [String], name: &str) -> &'line str {
-    headers
-        .iter()
-        .find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then_some(value.trim())
-        })
-        .unwrap_or_default()
-}
-
-// a lone trailing = is a soft break, and =XX is one escaped byte
-fn quoted_printable(lines: &[&str]) -> Vec<u8> {
-    let mut joined = String::new();
-    for line in lines {
-        match line.strip_suffix('=') {
-            Some(folded) => joined.push_str(folded),
-            None => {
-                joined.push_str(line);
-                joined.push('\n');
-            }
-        }
-    }
-    let mut parts = joined.split('=');
-    let mut decoded = parts.next().unwrap_or_default().as_bytes().to_vec();
-    for part in parts {
-        let (hex, rest) = part.split_at_checked(2_usize).unwrap_or(("", part));
-        match u8::from_str_radix(hex, 16_u32) {
-            Ok(byte) => {
-                decoded.push(byte);
-                decoded.extend_from_slice(rest.as_bytes());
-            }
-            Err(_invalid) => {
-                decoded.push(b'=');
-                decoded.extend_from_slice(part.as_bytes());
-            }
-        }
-    }
-    decoded
 }

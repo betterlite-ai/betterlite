@@ -3,10 +3,9 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use futures_util::future::join;
 use indexmap::IndexMap;
-use tokio::time::sleep;
 
-use super::served::{ANSWER, CHAT_PATH, FLUSH_ROUNDS, HELLO, chat_config, send, served};
-use super::support::{Webhook, polled, route_alerts};
+use super::served::{ANSWER, CHAT_PATH, HELLO, Pace, Served, chat_config, send, served};
+use super::support::{Captured, Webhook, flush, polled, reload_threshold, route_alerts};
 use crate::proxy_logging::state::ProxyLoggingUpdate;
 use crate::proxy_logging::state::values::update_values;
 use crate::routes::tests::{empty_config, state_for};
@@ -36,15 +35,7 @@ async fn a_reload_keeps_the_queued_report_and_drops_the_type_it_turned_off() {
         kwargs: &empty,
     };
     runtime.send_alert(report).await.unwrap();
-    let reload = ProxyLoggingUpdate {
-        alerting: None,
-        alerting_threshold: None,
-        alert_types: Some(vec![AlertType::LlmExceptions]),
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: None,
-        redis_cache: None,
-    };
+    let reload = reloaded(Some(vec![AlertType::LlmExceptions]), None);
     update_values(logging, reload).unwrap();
     report.message = "a report sent after the reload";
     runtime.send_alert(report).await.unwrap();
@@ -59,7 +50,25 @@ async fn a_reload_keeps_the_queued_report_and_drops_the_type_it_turned_off() {
     );
 }
 
-// the pre-call hook records the held chat request on the runtime's clock, and the check sends it once the reloaded threshold is past
+// while the provider holds the call: the hook's record task ends, the clock passes the reloaded threshold, and one check of a fresh snapshot sends the alert
+async fn hanging_alert(served: &Served, provider: &Webhook, alerts: &Webhook, idle: usize) -> bool {
+    assert!(provider.arrived(1_usize).await);
+    let tasks = &served.logging_tasks;
+    let recorded = polled(move || async move { (tasks.len() <= idle).then_some(()) }).await;
+    assert!(
+        recorded.is_some(),
+        "the hanging request record never finished"
+    );
+    served.set_clock(ONE_SECOND_LATER, Pace::Held);
+    let logging = &served.state.shared.proxy_logging;
+    reload_threshold(logging, 0.25_f64);
+    let check = logging.slack_alerting().snapshot().hanging_check;
+    check.send_hanging_alerts().await;
+    flush(logging).await;
+    alerts.arrived(1_usize).await && alerts.count() == 1_usize
+}
+
+// the pre-call hook records the held chat request on the runtime's clock in a task on ProxyLogging's tracker
 #[tokio::test]
 async fn a_held_chat_request_alerts_as_hanging_with_the_reloaded_threshold() {
     let (provider, release) = Webhook::holding(ANSWER).await;
@@ -69,36 +78,19 @@ async fn a_held_chat_request_alerts_as_hanging_with_the_reloaded_threshold() {
     let url = format!("{}/hanging", alerts.base);
     let hanging = [AlertType::LlmRequestsHanging];
     route_alerts(logging, hanging.to_vec(), &hanging, &url);
-    let check = logging.slack_alerting().snapshot().hanging_check;
+    let idle = served.logging_tasks.len();
     let held = async {
-        assert!(provider.arrived(1_usize).await);
-        served.set_clock(ONE_SECOND_LATER);
-        let reload = ProxyLoggingUpdate {
-            alerting: None,
-            alerting_threshold: Some(0.25_f64),
-            alert_types: None,
-            alerting_args: None,
-            alert_to_webhook_url: None,
-            alert_type_config: None,
-            redis_cache: None,
-        };
-        update_values(logging, reload).unwrap();
-        // the hook records the request in a task of its own, so the check runs until the alert reaches the webhook
-        let (checking, webhook) = (&check, &alerts);
-        let sent = move || async move {
-            checking.send_hanging_alerts().await;
-            (webhook.count() >= 1_usize).then_some(())
-        };
-        let alerted = polled(sent).await;
-        release.notify_one();
+        let alerted = hanging_alert(&served, &provider, &alerts, idle).await;
+        let _was_open = release.send_replace(true);
         alerted
     };
     let (answer, alerted) = join(send(&served, Method::POST, CHAT_PATH, HELLO), held).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
-    assert!(alerted.is_some(), "the held request never alerted");
+    assert!(alerted, "the held request did not send exactly one alert");
     // an alerted request is marked, so a later check sends nothing more
+    let check = logging.slack_alerting().snapshot().hanging_check;
     check.send_hanging_alerts().await;
-    sleep(FLUSH_ROUNDS).await;
+    flush(logging).await;
     let posts = alerts.finish(1_usize).await;
     assert_eq!(posts.len(), 1_usize, "{posts:?}");
     assert_eq!(posts[0].path, "/hanging");
@@ -116,21 +108,8 @@ async fn a_reload_keeps_the_open_digest_and_flushes_it_on_the_new_interval() {
     let url = format!("{}/digest", webhook.base);
     let daily = [AlertType::DailyReports];
     route_alerts(logging, daily.to_vec(), &daily, &url);
-    let day_long = ProxyLoggingUpdate {
-        alerting: None,
-        alerting_threshold: None,
-        alert_types: None,
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: Some(
-            serde_json::from_str(
-                r#"{"daily_reports": {"digest": true, "digest_interval": 86400}}"#,
-            )
-            .unwrap(),
-        ),
-        redis_cache: None,
-    };
-    update_values(logging, day_long).unwrap();
+    let day_long = r#"{"daily_reports": {"digest": true, "digest_interval": 86400}}"#;
+    update_values(logging, reloaded(None, Some(day_long))).unwrap();
     let runtime = logging.slack_alerting();
     let empty = IndexMap::new();
     let report = Alert {
@@ -148,22 +127,15 @@ async fn a_reload_keeps_the_open_digest_and_flushes_it_on_the_new_interval() {
     let delivery = runtime.snapshot().delivery;
     delivery.flush_digest_buckets();
     assert!(delivery.queue.pending().is_empty());
-    let immediate = ProxyLoggingUpdate {
-        alerting: None,
-        alerting_threshold: None,
-        alert_types: None,
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: Some(
-            serde_json::from_str(r#"{"daily_reports": {"digest": true, "digest_interval": 0}}"#)
-                .unwrap(),
-        ),
-        redis_cache: None,
-    };
-    update_values(logging, immediate).unwrap();
+    let immediate = r#"{"daily_reports": {"digest": true, "digest_interval": 0}}"#;
+    update_values(logging, reloaded(None, Some(immediate))).unwrap();
     delivery.flush_digest_buckets();
     let _report = delivery.async_send_batch().await;
-    let posts = webhook.finish(1_usize).await;
+    assert_two_report_digest(&webhook.finish(1_usize).await);
+}
+
+// the one digest post that counts both reports the open window held
+fn assert_two_report_digest(posts: &[Captured]) {
     assert_eq!(posts.len(), 1_usize, "{posts:?}");
     assert_eq!(posts[0].path, "/digest");
     let text = &posts[0].text;
@@ -175,4 +147,20 @@ async fn a_reload_keeps_the_open_digest_and_flushes_it_on_the_new_interval() {
         text.ends_with("\nCount: `2`\n\nMessage: Daily Reports test alert"),
         "{text}"
     );
+}
+
+// a config reload that changes general_settings.alert_types or alert_type_config, given as JSON
+fn reloaded(
+    alert_types: Option<Vec<AlertType>>,
+    alert_type_config: Option<&str>,
+) -> ProxyLoggingUpdate {
+    ProxyLoggingUpdate {
+        alerting: None,
+        alerting_threshold: None,
+        alert_types,
+        alerting_args: None,
+        alert_to_webhook_url: None,
+        alert_type_config: alert_type_config.map(|config| serde_json::from_str(config).unwrap()),
+        redis_cache: None,
+    }
 }

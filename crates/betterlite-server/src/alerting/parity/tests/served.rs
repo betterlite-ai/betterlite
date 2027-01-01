@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::ops::Add as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -13,9 +14,10 @@ use betterlite_config::types::Config;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::batch::logger::FLUSH_INTERVAL_VARIABLE;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_openai::chat::execution::ChatExecutor;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -26,6 +28,7 @@ use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingParts, ProxyLoggingU
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
+use crate::server::steps::stop_logging;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -44,12 +47,38 @@ const MAX_ANSWER: usize = 1_048_576_usize;
 // two and a half rounds of the one second periodic flush
 pub(super) const FLUSH_ROUNDS: Duration = Duration::from_millis(2_500_u64);
 
+// how the runtime's time.time() moves after a test sets it
+pub(super) enum Pace {
+    Held,
+    // with Tokio's clock, so a paused test moves the epoch with every timer it advances
+    Elapsing,
+}
+
+// every alert timestamp, digest window and hanging request age reads this clock
+pub(super) struct EpochClock {
+    base: AtomicU64,
+    origin: Mutex<Instant>,
+    elapsing: AtomicBool,
+}
+
+impl EpochClock {
+    pub(super) fn read(&self) -> f64 {
+        let base = f64::from_bits(self.base.load(Ordering::SeqCst));
+        if !self.elapsing.load(Ordering::SeqCst) {
+            return base;
+        }
+        let origin = *self.origin.lock().unwrap_or_else(PoisonError::into_inner);
+        base.add(origin.elapsed().as_secs_f64())
+    }
+}
+
 pub(super) struct Served {
     pub(super) router: Router,
     pub(super) state: Arc<ServerState>,
-    epoch: Arc<AtomicU64>,
+    pub(super) clock: Arc<EpochClock>,
+    // ProxyLogging's tracker: the periodic flush and the hanging request records run on it
+    pub(super) logging_tasks: TaskTracker,
     server_tasks: TaskTracker,
-    logging_tasks: TaskTracker,
 }
 
 pub(super) struct Answer {
@@ -58,51 +87,63 @@ pub(super) struct Answer {
 }
 
 impl Served {
-    // every alert timestamp, digest window and hanging request age reads this clock
-    pub(super) fn set_clock(&self, seconds: f64) {
-        self.epoch.store(seconds.to_bits(), Ordering::SeqCst);
+    pub(super) fn set_clock(&self, seconds: f64, pace: Pace) {
+        let clock = &self.clock;
+        *clock.origin.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        clock.base.store(seconds.to_bits(), Ordering::SeqCst);
+        let elapsing = matches!(pace, Pace::Elapsing);
+        clock.elapsing.store(elapsing, Ordering::SeqCst);
     }
 
-    // the runtime's flush loop checks its tracker after each flush interval; the server tracker holds the app's jobs, which only the lifespan stops
+    // the lifespan's order: the app's jobs drain with the state alive, then the logging pipeline stops and the runtime's loops end
     pub(super) async fn shutdown(self) {
         let Self {
-            server_tasks,
+            state,
             logging_tasks,
+            server_tasks,
             ..
         } = self;
         server_tasks.close();
+        timeout(SHUTDOWN_WAIT, server_tasks.wait()).await.unwrap();
+        timeout(SHUTDOWN_WAIT, stop_logging(&state))
+            .await
+            .unwrap()
+            .unwrap();
         logging_tasks.close();
         timeout(SHUTDOWN_WAIT, logging_tasks.wait()).await.unwrap();
+        drop(state);
     }
 }
 
-// application() and app::start over one Shared, with the ProxyLogging the lifespan builds over the process environment
-pub(super) async fn served(yaml: &str, environment: &[(&str, &str)]) -> Served {
+// the process environment, with a one second periodic flush so a test sees it run and the shutdown waits at most that long for the loop
+fn variables(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
     let mut variables: BTreeMap<String, String> = environment
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    // a one second periodic flush, so a test sees it run and the shutdown waits at most that long for the loop
     variables
         .entry(FLUSH_INTERVAL_VARIABLE.to_owned())
         .or_insert_with(|| "1".to_owned());
-    let config = ConfigLoader {
-        lookup: variables.clone(),
-    }
-    .load(yaml)
-    .unwrap();
-    let chat = chat_executor(&config, &variables, StdRng::seed_from_u64(1_u64)).unwrap();
+    variables
+}
+
+// the Shared the lifespan builds, with ProxyLogging over the process environment, the test's clock and its own tracker
+fn shared_values(
+    config: &Config,
+    chat: &ChatExecutor,
+    variables: BTreeMap<String, String>,
+    clock: &Arc<EpochClock>,
+    tasks: &TaskTracker,
+) -> Shared {
     let client = chat.client.clone();
     let model_cost = Arc::clone(&chat.model_cost);
     let mut values = shared(Arc::clone(&model_cost), client.clone(), variables.clone()).unwrap();
-    let epoch = Arc::new(AtomicU64::new(START.to_bits()));
-    let reading = Arc::clone(&epoch);
-    let logging_tasks = TaskTracker::new();
+    let reading = Arc::clone(clock);
     let parts = ProxyLoggingParts::new(
         Arc::new(variables),
         client,
-        Arc::new(move || f64::from_bits(reading.load(Ordering::SeqCst))),
-        logging_tasks.clone(),
+        Arc::new(move || reading.read()),
+        tasks.clone(),
         model_cost,
     );
     let logging = ProxyLogging::new(Arc::clone(&values.auth_cache), false, parts).unwrap();
@@ -110,6 +151,25 @@ pub(super) async fn served(yaml: &str, environment: &[(&str, &str)]) -> Served {
     // LITELLM_MAX_CALLBACKS sizes every list, as LiteLLM's logging_callback_manager reads it
     let capacity = config.sections.callback_settings.max_callbacks;
     values.callbacks = Arc::new(RwLock::new(CallbackRegistry::new(capacity)));
+    values
+}
+
+// application() and app::start over one Shared, after the lifespan's load_config
+pub(super) async fn served(yaml: &str, environment: &[(&str, &str)]) -> Served {
+    let variables = variables(environment);
+    let config = ConfigLoader {
+        lookup: variables.clone(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &variables, StdRng::seed_from_u64(1_u64)).unwrap();
+    let clock = Arc::new(EpochClock {
+        base: AtomicU64::new(START.to_bits()),
+        origin: Mutex::new(Instant::now()),
+        elapsing: AtomicBool::new(false),
+    });
+    let logging_tasks = TaskTracker::new();
+    let values = shared_values(&config, &chat, variables, &clock, &logging_tasks);
     load_config(&config, &values);
     let server_tasks = TaskTracker::new();
     let (router, state) = application(&config, chat, Arc::new(values), &server_tasks)
@@ -119,21 +179,21 @@ pub(super) async fn served(yaml: &str, environment: &[(&str, &str)]) -> Served {
     Served {
         router,
         state,
-        epoch,
-        server_tasks,
+        clock,
         logging_tasks,
+        server_tasks,
     }
 }
 
-// the lifespan's load_config before application(): general_settings.alerting reaches update_values, then the Router is installed
+// _load_alerting_settings before application(): general_settings' alerting, threshold and types reach update_values, then the Router is installed
 fn load_config(config: &Config, values: &Shared) {
-    let alerting = &config.sections.alert_settings.alerting;
-    if !alerting.is_empty() {
-        let names = serde_json::to_string(alerting).unwrap();
+    let alerts = &config.sections.alert_settings;
+    if !alerts.alerting.is_empty() {
+        let names = serde_json::to_string(&alerts.alerting).unwrap();
         let update = ProxyLoggingUpdate {
             alerting: Some(serde_json::from_str::<Vec<AlertDestination>>(&names).unwrap()),
-            alerting_threshold: None,
-            alert_types: None,
+            alerting_threshold: Some(alerts.alerting_threshold_seconds),
+            alert_types: Some(alerts.alert_types.clone()),
             alerting_args: None,
             alert_to_webhook_url: None,
             alert_type_config: None,

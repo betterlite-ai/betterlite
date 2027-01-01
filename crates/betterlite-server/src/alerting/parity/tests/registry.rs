@@ -1,11 +1,11 @@
+use axum::http::{Method, StatusCode};
 use betterlite_config::sections::alert_settings::types::AlertType;
-use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
+use betterlite_logging::registry::phases::CallbackPhase;
 use rstest::rstest;
-use tracing::Level;
-use tracing::subscriber::set_default;
+use tokio::time::sleep;
 
-use super::served::served;
-use super::support::Logs;
+use super::served::{ANSWER, CHAT_PATH, FLUSH_ROUNDS, HELLO, chat_config, send, served};
+use super::support::Webhook;
 use crate::alerting::bindings::callback::{LATENCY_CALLBACK_NAME, METRICS_CALLBACK_NAME};
 use crate::alerting::bindings::install;
 use crate::alerting::bindings::tests::support::configure;
@@ -14,7 +14,9 @@ use crate::app::tests::started_state;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
-const SLACK_ONLY: &str = "general_settings:\n  master_key: sk-parity-master\n  alerting: [slack]\n";
+// only slow responses alert, and every served call is slower than a zero second threshold
+const SLOW_AT_ZERO: &str =
+    "  alerting: [slack]\n  alert_types: [llm_too_slow]\n  alerting_threshold: 0\n";
 
 // how many times one dispatch of this phase over the live registry reaches each alert logger, as (metrics, latency)
 fn reached(state: &ServerState, phase: CallbackPhase) -> (usize, usize) {
@@ -69,42 +71,29 @@ async fn a_reload_that_turns_slack_on_adds_the_alert_loggers_to_the_live_registr
     assert_eq!(reached(&state, CallbackPhase::Success), (1_usize, 1_usize));
 }
 
-// load_config's update_values adds the alert callbacks before the Router and the proxy hooks, so two slots per list still hold them
+// load_config's update_values adds the latency callback before the Router and the proxy hooks reach the success list, so one slot still alerts on a served call
 #[tokio::test]
-async fn the_alert_callbacks_keep_their_load_config_slots_in_full_lists() {
-    let logs = Logs::default();
-    let served = {
-        let _guard = set_default(logs.subscriber(Level::WARN));
-        served(SLACK_ONLY, &[("LITELLM_MAX_CALLBACKS", "2")]).await
-    };
-    // callbacks::start finds the pair fill_registry stored, so it never registers them again into the full list
-    let skipped: Vec<String> = logs
-        .text()
-        .lines()
-        .filter(|line| line.contains("callback skipped"))
-        .map(str::to_owned)
-        .collect();
-    let alert_skipped = skipped.iter().any(|line| {
-        [METRICS_CALLBACK_NAME, LATENCY_CALLBACK_NAME]
-            .iter()
-            .any(|name| line.contains(&format!("callback={name}")))
-    });
-    assert!(!alert_skipped, "{skipped:?}");
-    let registry = served.state.shared.callbacks.read().unwrap();
-    let callbacks: Vec<&str> = registry
-        .list_identities(CallbackList::Callbacks)
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
-    assert_eq!(callbacks.len(), 2_usize, "{callbacks:?}");
-    assert!(callbacks.contains(&METRICS_CALLBACK_NAME), "{callbacks:?}");
-    let success: Vec<&str> = registry
-        .list_identities(CallbackList::Success)
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
-    assert!(success.contains(&LATENCY_CALLBACK_NAME), "{success:?}");
-    drop(registry);
+async fn one_callback_slot_still_sends_the_slow_response_alert() {
+    let provider = Webhook::answering(StatusCode::OK, ANSWER).await;
+    let alerts = Webhook::start().await;
+    let yaml = chat_config(&provider).replace("  alerting: [slack]\n", SLOW_AT_ZERO);
+    let url = format!("{}/slow", alerts.base);
+    let environment = [
+        ("LITELLM_MAX_CALLBACKS", "1"),
+        ("SLACK_WEBHOOK_URL", url.as_str()),
+    ];
+    let served = served(&yaml, &environment).await;
+    let answer = send(&served, Method::POST, CHAT_PATH, HELLO).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert!(alerts.arrived(1_usize).await);
+    sleep(FLUSH_ROUNDS).await;
+    let posts = alerts.finish(1_usize).await;
+    assert_eq!(posts.len(), 1_usize, "{posts:?}");
+    assert_eq!(posts[0].path, "/slow");
+    let text = &posts[0].text;
+    assert!(text.starts_with("Alert type: `llm_too_slow`"), "{text}");
+    assert!(text.contains("> Alerting threshold: 0.0s`"), "{text}");
+    let _provider = provider.finish(1_usize).await;
     served.shutdown().await;
 }
 

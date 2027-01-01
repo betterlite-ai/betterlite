@@ -112,24 +112,9 @@ pub fn admit_alert_loggers(logging: &ProxyLogging) -> Vec<(Arc<dyn CallbackLogge
     let Some(handles) = stored else {
         return Vec::new();
     };
-    let settings = logging.core.slack_alerting.snapshot().settings;
-    let reaches_slack = settings.alerting.as_ref().is_some_and(|destinations| {
-        destinations.iter().any(|destination| {
-            matches!(
-                destination,
-                AlertDestination::Slack | AlertDestination::MsTeams
-            )
-        })
-    });
-    if !reaches_slack {
+    let Some(digest) = admission(logging) else {
         return Vec::new();
-    }
-    let digest = settings.alert_types.iter().any(|alert_type| {
-        matches!(
-            alert_type,
-            AlertType::DailyReports | AlertType::OutageAlerts | AlertType::RegionOutageAlerts
-        )
-    });
+    };
     let mut registered = logging
         .alert_loggers
         .write()
@@ -149,6 +134,26 @@ pub fn admit_alert_loggers(logging: &ProxyLogging) -> Vec<(Arc<dyn CallbackLogge
         .into_iter()
         .filter_map(|(logger, list)| logger.map(|admitted_logger| (admitted_logger, list)))
         .collect()
+}
+
+// None while neither Slack nor Teams alerting is on, else whether a digest type also brings SlackAlerting into litellm.callbacks
+fn admission(logging: &ProxyLogging) -> Option<bool> {
+    let settings = logging.core.slack_alerting.snapshot().settings;
+    let reaches_slack = settings.alerting.as_ref().is_some_and(|destinations| {
+        destinations.iter().any(|destination| {
+            matches!(
+                destination,
+                AlertDestination::Slack | AlertDestination::MsTeams
+            )
+        })
+    });
+    let digest = settings.alert_types.iter().any(|alert_type| {
+        matches!(
+            alert_type,
+            AlertType::DailyReports | AlertType::OutageAlerts | AlertType::RegionOutageAlerts
+        )
+    });
+    reaches_slack.then_some(digest)
 }
 
 // update_values adds SlackAlerting to litellm.callbacks and the latency method to success_callback; a repeat finds it already there

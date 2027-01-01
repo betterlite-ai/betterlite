@@ -14,7 +14,7 @@ use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tracing::{Level, Subscriber};
@@ -24,6 +24,8 @@ use crate::proxy_logging::state::values::update_values;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
 
 const FIXTURE_WAIT: Duration = Duration::from_secs(5_u64);
+// a held provider reply outlasts every wait a test makes for it, and answers 504 if nobody releases it
+const HOLD_WAIT: Duration = Duration::from_secs(15_u64);
 const MAX_WEBHOOK_BODY: usize = 1_048_576_usize;
 
 #[derive(Debug)]
@@ -48,8 +50,16 @@ struct Script {
     seen: Seen,
     status: StatusCode,
     reply: &'static str,
-    // a provider call that stays open until the test releases it
-    gate: Option<Arc<Notify>>,
+    // a provider call that stays open until the test or finish opens the gate
+    gate: Option<watch::Receiver<bool>>,
+}
+
+// false when nobody opened the gate within HOLD_WAIT
+async fn released(gate: &watch::Receiver<bool>) -> bool {
+    let mut opened = gate.clone();
+    timeout(HOLD_WAIT, opened.wait_for(|open| *open))
+        .await
+        .is_ok_and(|waited| waited.is_ok())
 }
 
 // a local HTTP peer: it keeps every request and answers with its script
@@ -78,8 +88,10 @@ async fn record(State(script): State<Script>, request: Request) -> Response {
             text,
             body: bytes.to_vec(),
         });
-    if let Some(gate) = &script.gate {
-        gate.notified().await;
+    if let Some(gate) = &script.gate
+        && !released(gate).await
+    {
+        return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     (
         script.status,
@@ -94,6 +106,7 @@ pub(super) struct Webhook {
     seen: Seen,
     stop: oneshot::Sender<()>,
     tasks: TaskTracker,
+    gate: Option<Arc<watch::Sender<bool>>>,
 }
 
 impl Webhook {
@@ -105,14 +118,18 @@ impl Webhook {
         Self::scripted(status, reply, None).await
     }
 
-    // the reply waits for one notify_one on the returned gate
-    pub(super) async fn holding(reply: &'static str) -> (Self, Arc<Notify>) {
-        let gate = Arc::new(Notify::new());
+    // every reply waits until the returned gate is set to true
+    pub(super) async fn holding(reply: &'static str) -> (Self, Arc<watch::Sender<bool>>) {
+        let gate = Arc::new(watch::Sender::new(false));
         let held = Self::scripted(StatusCode::OK, reply, Some(Arc::clone(&gate))).await;
         (held, gate)
     }
 
-    async fn scripted(status: StatusCode, reply: &'static str, gate: Option<Arc<Notify>>) -> Self {
+    async fn scripted(
+        status: StatusCode,
+        reply: &'static str,
+        gate: Option<Arc<watch::Sender<bool>>>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Seen::default();
@@ -120,7 +137,7 @@ impl Webhook {
             seen: seen.clone(),
             status,
             reply,
-            gate,
+            gate: gate.as_ref().map(|sender| sender.subscribe()),
         });
         let (stop, stopped) = oneshot::channel::<()>();
         let tasks = TaskTracker::new();
@@ -136,13 +153,13 @@ impl Webhook {
             seen,
             stop,
             tasks,
+            gate,
         }
     }
 
     // the runtime's own flush timer may hold a batch in flight, so the capture waits for the expected count
     pub(super) async fn arrived(&self, expected: usize) -> bool {
-        let webhook = self;
-        polled(move || async move { (webhook.count() >= expected).then_some(()) })
+        polled(move || async move { (self.count() >= expected).then_some(()) })
             .await
             .is_some()
     }
@@ -158,8 +175,16 @@ impl Webhook {
     pub(super) async fn finish(self, expected: usize) -> Vec<Captured> {
         let arrived = self.arrived(expected).await;
         let Self {
-            seen, stop, tasks, ..
+            seen,
+            stop,
+            tasks,
+            gate,
+            ..
         } = self;
+        // a request still held would keep the graceful stop waiting
+        if let Some(held) = gate {
+            let _was_open = held.send_replace(true);
+        }
         stop.send(()).unwrap();
         assert!(tasks.close());
         timeout(FIXTURE_WAIT, tasks.wait()).await.unwrap();
@@ -229,6 +254,26 @@ where
     })
     .await
     .ok()
+}
+
+// one round of the periodic flush: whatever the runtime's queue holds now is posted before this returns
+pub(super) async fn flush(logging: &ProxyLogging) {
+    let delivery = logging.slack_alerting().snapshot().delivery;
+    let _report = delivery.async_send_batch().await;
+}
+
+// a config reload that changes general_settings.alerting_threshold alone
+pub(super) fn reload_threshold(logging: &ProxyLogging, seconds: f64) {
+    let reload = ProxyLoggingUpdate {
+        alerting: None,
+        alerting_threshold: Some(seconds),
+        alert_types: None,
+        alerting_args: None,
+        alert_to_webhook_url: None,
+        alert_type_config: None,
+        redis_cache: None,
+    };
+    update_values(logging, reload).unwrap();
 }
 
 // Slack on, the given types active and the routed types sent to one fixture URL, as a config reload sets them
