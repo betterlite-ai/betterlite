@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use axum::Extension;
 use axum::body::Body;
 use axum::http::Request;
 use axum::http::header::{HeaderName, HeaderValue};
@@ -22,6 +24,7 @@ use tower::ServiceExt as _;
 
 use super::{
     ANSWER, Fixture, Held, HookBehavior, Mutation, answer, edit_request, executor, header_of, load,
+    mount,
 };
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::record_successes;
@@ -29,6 +32,8 @@ use crate::pre_call::failure::PreCallFailure;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::routes::tests::state_in;
+use crate::state::ServerState;
 
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const CALL_ID: &str = "edit-call";
@@ -86,11 +91,62 @@ router_settings: {{num_retries: 0}}"
     Fixture::new(&config, executor(&config))
 }
 
+// a recording success and failure logger in the server's own logging wiring and registry
+fn record_both(server: &Arc<ServerState>) -> Arc<Served> {
+    let served = Arc::new(Served::default());
+    record_successes(server, &served);
+    let registered = server.shared.callbacks.write().unwrap().register(
+        CallbackIdentity {
+            class_name: "Served".to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(Arc::<Served>::clone(&served)),
+        CallbackList::Failure,
+    );
+    assert_eq!(registered, Registration::Registered);
+    served
+}
+
+fn recording_hooks(server: &ServerState) -> Arc<RecordingProxyHooks> {
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &server.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    hooks
+}
+
+// no model_list, so the edit is litellm.aimage_edit over the key and base in the state's environment
+fn direct_fixture(address: SocketAddr) -> (Fixture, Arc<Served>, Arc<RecordingProxyHooks>) {
+    let mut fixture = edit_fixture(address);
+    let environment = BTreeMap::from([
+        (
+            String::from("OPENAI_API_KEY"),
+            String::from("sk-environment"),
+        ),
+        (
+            String::from("OPENAI_API_BASE"),
+            format!("http://{address}/v1"),
+        ),
+    ]);
+    let server = state_in(&load("router_settings: {num_retries: 0}"), environment);
+    assert!(server.shared.router.get().is_none());
+    fixture.router = mount(Arc::clone(&fixture.state)).layer(Extension(Arc::clone(&server)));
+    let served = record_both(&server);
+    let hooks = recording_hooks(&server);
+    fixture.server = server;
+    (fixture, served, hooks)
+}
+
 fn art_edit() -> Request<Body> {
+    edit_for("art")
+}
+
+fn edit_for(model: &str) -> Request<Body> {
     let mut request = edit_request(
         "/images/edits",
         &[
-            ("model", None, "art"),
+            ("model", None, model),
             ("prompt", None, "paint"),
             ("image", Some("new.png"), "original"),
         ],
@@ -126,22 +182,8 @@ async fn edit_log_a_served_edit_reaches_the_success_logger_once_with_the_pre_cal
 async fn edit_log_a_failed_edit_reaches_the_failure_logger_and_the_failure_hook_once() {
     let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
     let fixture = edit_fixture(upstream.address);
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &fixture.server.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&hooks),
-    );
-    let served = Arc::new(Served::default());
-    record_successes(&fixture.server, &served);
-    let registered = fixture.server.shared.callbacks.write().unwrap().register(
-        CallbackIdentity {
-            class_name: "Served".to_owned(),
-            attributes: IndexMap::new(),
-        },
-        CallbackSink::Logger(Arc::<Served>::clone(&served)),
-        CallbackList::Failure,
-    );
-    assert_eq!(registered, Registration::Registered);
+    let hooks = recording_hooks(&fixture.server);
+    let served = record_both(&fixture.server);
     let answered = answer(fixture.router.clone().oneshot(art_edit()).await.unwrap()).await;
     assert_eq!(answered.status, 500, "{:?}", answered.body);
     drain_tasks(&fixture.server).await;
@@ -166,11 +208,7 @@ async fn edit_log_a_refused_pre_call_runs_the_failure_hook_once_and_logs_nothing
             status: 403,
             detail: JsonValue::String(String::from("forbidden")),
         }));
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &fixture.server.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&hooks),
-    );
+    let hooks = recording_hooks(&fixture.server);
     let served = Arc::new(Served::default());
     record_successes(&fixture.server, &served);
     let answered = answer(fixture.router.clone().oneshot(art_edit()).await.unwrap()).await;
@@ -185,22 +223,8 @@ async fn guarded_fixture() -> (Fixture, Arc<Served>, Arc<RecordingProxyHooks>) {
     let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
     let fixture = edit_fixture(upstream.address);
     guard_post_call(&fixture.server.shared.proxy_logging, true);
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &fixture.server.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&hooks),
-    );
-    let served = Arc::new(Served::default());
-    record_successes(&fixture.server, &served);
-    let registered = fixture.server.shared.callbacks.write().unwrap().register(
-        CallbackIdentity {
-            class_name: "Served".to_owned(),
-            attributes: IndexMap::new(),
-        },
-        CallbackSink::Logger(Arc::<Served>::clone(&served)),
-        CallbackList::Failure,
-    );
-    assert_eq!(registered, Registration::Registered);
+    let hooks = recording_hooks(&fixture.server);
+    let served = record_both(&fixture.server);
     (fixture, served, hooks)
 }
 
@@ -244,4 +268,53 @@ async fn edit_log_a_guarded_edit_the_hook_refuses_logs_no_success_and_reaches_th
     assert!(served.successes.lock().unwrap().is_empty());
     assert_eq!(served.failures.lock().unwrap().len(), 1);
     assert_eq!(hooks.handed_failures().len(), 1);
+}
+
+#[tokio::test]
+async fn edit_log_a_direct_edit_logs_its_success_once_with_the_pre_call_id() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let (fixture, served, _hooks) = direct_fixture(upstream.address);
+    let request = edit_for("openai/gpt-image-1");
+    let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let logged = served.successes.lock().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].call_id.as_deref(), Some(CALL_ID));
+    assert!(served.failures.lock().unwrap().is_empty());
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent[0]
+            .head
+            .to_lowercase()
+            .contains("bearer sk-environment")
+    );
+}
+
+#[tokio::test]
+async fn edit_log_a_failed_direct_edit_logs_one_failure_and_runs_the_failure_hook_once() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let (fixture, served, hooks) = direct_fixture(upstream.address);
+    let request = edit_for("openai/gpt-image-1");
+    let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    assert_eq!(*served.failures.lock().unwrap(), [Some(CALL_ID.to_owned())]);
+    assert_eq!(hooks.handed_failures().len(), 1);
+    assert!(served.successes.lock().unwrap().is_empty());
+}
+
+// get_llm_provider raises inside aimage_edit's @client wrapper, so the unresolved model still logs on the passed object
+#[tokio::test]
+async fn edit_log_a_direct_edit_with_no_provider_logs_one_failure_and_calls_nothing() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let (fixture, served, hooks) = direct_fixture(upstream.address);
+    let request = edit_for("unmapped-edit-model");
+    let answered = answer(fixture.router.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(answered.status, 400, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    assert_eq!(*served.failures.lock().unwrap(), [Some(CALL_ID.to_owned())]);
+    assert_eq!(hooks.handed_failures().len(), 1);
+    // finish's own empty connection is the only one the upstream sees, and it reads no request
+    assert!(upstream.finish().is_err());
 }

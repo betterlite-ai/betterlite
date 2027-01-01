@@ -34,7 +34,7 @@ use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::route_ports::router_metadata;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, record_attempt};
+use crate::app::inference::router_completion::chat_target::ChatTarget;
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
@@ -131,16 +131,23 @@ impl ImageExecutor {
         request: &GenericRequest,
         direct: Option<&ImageProvider>,
     ) -> Result<GenericOutcome, GenericError> {
-        let deployment = self
-            .picker
-            .pick(&request.args)
-            .map_err(|error| GenericError::from(error.class))?;
-        // Routed calls already run inside the router's attempt logging wrapper.
+        // Routed calls already run inside the router's attempt logging wrapper; a direct one is litellm.aimage_edit's own @client step.
         let direct_logging = direct.and(request.logging.as_ref());
-        if let Some(handle) = direct_logging {
-            record_attempt(handle, &request.args)
-                .map_err(|error| GenericError::from(error.class))?;
-        }
+        let call_type = Some(request.call_type.as_str());
+        let stamped = direct_logging
+            .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
+            .transpose()
+            .map_err(|error| GenericError::from(error.class))?;
+        let deployment = match self.picker.pick(&request.args) {
+            Ok(picked) => picked,
+            Err(error) => {
+                if let (Some(handle), Some(started)) = (direct_logging, stamped) {
+                    let failed = self.attempts.failed(handle, &error.class, None, started);
+                    Box::pin(failed).await;
+                }
+                return Err(GenericError::from(error.class));
+            }
+        };
         let files = self.edit_files(request)?;
         let provider = direct.unwrap_or(&self.provider);
         let client = RecordingClient::from(provider.calls.as_ref());
