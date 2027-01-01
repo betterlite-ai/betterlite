@@ -1,0 +1,16 @@
+# An unknown bearer on a public v1 path is not rejected: the list handler still answers the empty published page.
+name: public-hub-composition-v1-invalid-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key, api_base: "{{upstream}}"}
+env: {}
+request: {method: GET, path: /public/v1/model_hub, headers: {authorization: Bearer sk-not-a-key}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

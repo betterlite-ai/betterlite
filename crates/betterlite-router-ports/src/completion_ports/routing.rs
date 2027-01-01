@@ -42,7 +42,7 @@ use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-pub(crate) mod eligibility;
+pub mod eligibility;
 mod pre_call;
 pub(crate) mod route_inputs;
 const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
@@ -113,17 +113,16 @@ impl RoutingAdapter {
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
-        let snapshot = inputs.snapshot.as_ref();
         let aliases = indexes.alias_targets();
         let view = RoutingView {
             tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
                 .then(|| Cell::new(inputs.model.to_owned())),
             router,
-            snapshot,
+            snapshot: &inputs.snapshot,
             indexes,
         };
         let catalog = CatalogResolver {
-            catalog: snapshot,
+            catalog: view.snapshot,
             model_group_alias: &aliases,
             model_alias_map: &BTreeMap::new(),
             view: &view,
@@ -131,7 +130,7 @@ impl RoutingAdapter {
         let settled = inputs.shape.settled.routing;
         let mut dispatch = StrategyDispatch::new(settled.strategy, settled.args)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
+        let (groups, shadowing) = routing_scope(indexes, view.snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,

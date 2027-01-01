@@ -50,6 +50,47 @@ description: >-
   server/chat_setup/vertex_embedding/tests.rs.
 scope:
   paths:
+    - "crates/betterlite-provider/src/bedrock_dispatch.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/platform.rs"
+    - "crates/betterlite-provider/src/bedrock_agent_dispatch/tests/limits.rs"
+    - "crates/betterlite-provider/src/bedrock_agent_dispatch.rs"
+    - "crates/betterlite-provider/src/xai_mistral/body.rs"
+    - "crates/betterlite-models/src/source.rs"
+    - "crates/betterlite-provider/src/self_hosted_dispatch/gateway.rs"
+    - "crates/betterlite-server/src/state/shared.rs"
+    - "crates/betterlite-server/src/server/shared_state.rs"
+    - "crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/host.rs"
+    - "crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/send.rs"
+    - "crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/tests.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/converse.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/mapping.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/request.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/tests/bindings.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/tests/families.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/tests/requests.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/transform.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/wire.rs"
+    - "crates/betterlite-provider/src/compatible_providers/chat.rs"
+    - "crates/betterlite-provider/src/compatible_providers_m_z/chat/params.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_call.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/params.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/vertex_dispatch/execution.rs"
+    - "crates/betterlite-provider/src/vertex_dispatch/gemini.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge/wiring.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/policies.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/port/prepare.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/port/vertex/request.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/port/vertex.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs"
+    - "crates/betterlite-python/src/messages/session.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/parts.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/call.rs"
+    - "crates/betterlite-provider/src/anthropic_dispatch/gateway/handler.rs"
     - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
     - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/tests.rs
     - crates/betterlite-provider/src/anthropic_dispatch/gateway/context.rs
@@ -129,11 +170,12 @@ out_of_scope:
   - "The store, CatalogDerived and the per-call readers: B10410. The cost lookup: B10411. Route, auth, budget and completion state: B10412."
   - "The token counter: runtime_counter (betterlite-tokenizer count/runtime.rs L24) hands one Arc<ModelCatalog> to Selector, Counter and ModelCapabilities, whose constructors have about 55 callers across 20 crates; LiteLLM's selection reads the append-only anthropic_models and cohere_models sets (utils.py _select_tokenizer_helper), so only a model a reload adds is affected. Unowned (planner notes)."
   - "Private bundled copies in other server crates, unowned (planner notes): betterlite-core api/subscription_dispatch/model_info.rs CopilotModelInfo (built at subscription_dispatch.rs L83), betterlite-server-management model_info_v1/providers.rs CatalogProviders (parsed per listing, pipeline/listing.rs L104), betterlite-server-ops fallback_management.rs (L109), policy_catalog_routes/sdk.rs (L79) and prometheus_hooks/provider.rs (L24), and betterlite-server-passthrough pass_through_logging/vertex_predict_logging.rs (L85)."
+  - "One stripped record copy per alias in the expanded cost map stays: sharing a record needs Arc<RawValue> in betterlite-models ModelCostMap and its ten MetadataEnvironment constructors, a betterlite-models change outside this task (architect, 12-31)."
 pitfalls:
   - "B10375 adds the BetaConfigLoader as AnthropicRuntime::new's fourth argument; keep it and change only the catalog argument."
   - "The Anthropic runtime, the Messages host and the cache must share one CatalogDerived<RawCatalog>, or each swap builds the same RawCatalog three times."
   - "HandlerCall derives Clone and a hand-written Debug; an Arc<CatalogSnapshot> field clones cheaply, but leave it out of the Debug output, which already hides the token."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1600
   max_new_expects: 0

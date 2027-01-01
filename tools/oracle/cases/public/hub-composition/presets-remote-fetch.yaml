@@ -1,0 +1,26 @@
+# autorouter_presets_url points at the mock, and its valid catalog with all four tiers is what the route answers.
+name: public-hub-composition-presets-remote-fetch
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    autorouter_presets_url: "{{upstream}}/presets.json"
+env: {ORACLE_CASE_GROUP: public-hub-composition-presets-remote-fetch}
+request: {method: GET, path: /public/autorouter_presets, headers: {}, body: null}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      custom:
+        label: Custom
+        description: Served by the remote preset catalog.
+        badge: gold
+        complexity_router_config:
+          tiers: {SIMPLE: [small], MEDIUM: [medium], COMPLEX: [large], REASONING: [thinker]}
+          classifier_type: heuristic
+          classifier_context_window_size: 0
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
