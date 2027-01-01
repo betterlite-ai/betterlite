@@ -62,6 +62,11 @@ scope:
     - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
     - crates/betterlite-server/src/api/responses_routes/tests.rs
     - crates/betterlite-server/src/api/responses_routes/tests/live_keys.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/attempt.rs
+    - crates/betterlite-core/src/api/responses_create/call.rs
+    - crates/betterlite-openai/src/response_compatible.rs
     - tools/oracle/cases/secret-managers/responses/**
   lint_tables: false
 references:
