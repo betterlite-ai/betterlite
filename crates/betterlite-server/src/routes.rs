@@ -85,7 +85,7 @@ mod organization_read;
 mod organization_update;
 pub(crate) mod prompt_tools;
 mod prompts;
-mod realtime;
+pub(crate) mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
 pub(crate) mod rerank;
