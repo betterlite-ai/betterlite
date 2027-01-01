@@ -52,7 +52,7 @@ impl Audio {
         let model = text_field(&data, "model")
             .ok_or_else(|| missing("model"))?
             .to_owned();
-        if data.contains_key(SPECIFIC_DEPLOYMENT) {
+        if data.shift_remove(SPECIFIC_DEPLOYMENT) == Some(Json::Bool(true)) {
             data.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
         }
         let input = text_field(&data, "input").map(str::to_owned);

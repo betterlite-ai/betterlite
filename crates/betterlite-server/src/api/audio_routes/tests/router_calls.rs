@@ -45,7 +45,7 @@ const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
 const RETRIES: &str = "x-litellm-attempted-retries";
 const COST: &str = "x-litellm-response-cost";
 
-fn app(base: &str, settings: &str) -> (Arc<ServerState>, Router) {
+pub(super) fn app(base: &str, settings: &str) -> (Arc<ServerState>, Router) {
     let source = format!(
         "general_settings: {{master_key: sk-test}}
 router_settings: {{retry_after: 0, {settings}}}

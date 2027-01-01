@@ -14,7 +14,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::router_calls::price;
+use super::router_calls::{app, price};
 use super::support::{authenticated_request, body_bytes, config_with};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
@@ -274,5 +274,20 @@ async fn router_vertex_gemini_bridge() {
     let wav = body_bytes(response).await;
     assert!(wav.starts_with(b"RIFF"));
     assert_eq!(&wav[44..], &[0_u8, 1, 2]);
+    assert_eq!(upstream.finish().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn router_ignores_false_specific_deployment() {
+    let served = reply("200 OK", &[("content-type", "audio/mpeg")], "ID3");
+    let upstream = serve_each(vec![served]).unwrap();
+    let (_state, routes) = app(&format!("http://{}/v1", upstream.address), "num_retries: 0");
+    let mut request = authenticated_request(PATH, AUTH);
+    *request.body_mut() = Body::from(
+        r#"{"model":"tts","input":"hello","voice":"alloy","specific_deployment":false}"#,
+    );
+    let response = routes.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "spoken");
     assert_eq!(upstream.finish().unwrap().len(), 1);
 }
