@@ -1,25 +1,27 @@
+mod assembly;
+pub(crate) mod auth;
+mod boundary;
+#[cfg(any(test, feature = "testing"))]
+#[path = "telemetry/fixtures/receiver.rs"]
+pub mod fixtures;
+pub(crate) mod published;
+pub mod receiver;
+mod rejection;
+pub(crate) mod request;
+mod signals;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_core::api::messages_chat_output::records::ResponseRecord;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
-use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
-    SseAssembler, assemble_anthropic_sse_stream,
-};
-use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
-use betterlite_guardrails::guardrail_message_scope::StreamItem;
-use betterlite_guardrails::tool_permission_responses::stream_assembly::assemble_anthropic_chat;
-use betterlite_guardrails::tool_permission_responses::stream_services::StreamServices;
 use betterlite_http::otlp_client::{OtlpClient, OtlpClientError};
 use betterlite_http::tls::{TlsError, websocket_client_config};
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
@@ -29,14 +31,20 @@ use betterlite_logging::clickhouse::clickhouse_logging::settings::{
 use betterlite_logging::otel::config::{
     OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
 };
-use betterlite_logging::otel::content_projections::StreamOutputAssembler;
 use betterlite_logging::otel::legacy_exporters::{
     error::LegacyExporterError, tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS,
 };
-use betterlite_logging::otel::legacy_lifecycle::lifecycle::{self, LegacyLifecycle};
+use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
+    LegacyLifecycle, LegacyLifecycleOptions,
+};
+use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
-use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_logging::otel::plumbing::exporters::HttpClients;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
+use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::otel::service::management::{
     ManagementPayload, async_management_failure_hook, async_management_success_hook,
 };
@@ -49,17 +57,13 @@ use betterlite_logging::otel_provider_assembly::legacy_otel_init::{
 use betterlite_logging::otel_provider_assembly::opentelemetry_legacy_provider::GlobalProviders;
 use betterlite_logging::otel_provider_assembly::proxy_registry::ProxyRegistry;
 use betterlite_logging::registry::catalog::otel::attributes;
+use betterlite_logging::registry::catalog::{CatalogError, CatalogInputs, otel::otlp_http_clients};
 use betterlite_server_ops::trace_lifecycle::spend_logger::ClickHouseSpendLoggers;
-use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
-use betterlite_streaming::streamed_response_assembly::records::Chunk;
-use betterlite_streaming::streamed_response_assembly::response::Response;
-use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
-use betterlite_tokenizer::count::request::Message;
-use futures_util::FutureExt as _;
+use chrono::{Local, Utc};
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use thiserror::Error;
 
+use self::auth::RequestState;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::server::logging_start::live_privacy;
 use crate::state::shared::Shared;
@@ -79,6 +83,12 @@ pub fn spend_loggers(
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
+    #[error(transparent)]
+    Runtime(#[from] ProxyRuntimeError),
+    #[error(transparent)]
+    Metrics(#[from] LegacyMetricsError),
+    #[error(transparent)]
+    Clients(#[from] CatalogError),
     #[error("the management span normalizer could not be built: {0}")]
     Normalizer(#[source] NormalizeError),
     #[error("the legacy otel providers could not be built: {0}")]
@@ -93,31 +103,46 @@ pub enum TelemetryError {
 
 // B3858's legacy management hooks behind B865's transport port
 pub struct ManagementTelemetry {
-    lifecycle: Arc<LegacyLifecycle>,
+    pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
+    _providers: GlobalProviders,
+}
+
+fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
+    explicit
+        .cloned()
+        .or_else(|| RequestState::current()?.legacy.get().cloned())
 }
 
 #[async_trait]
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
-    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        async_management_success_hook(&self.lifecycle, payload, parent_otel_span);
+        if let Some(parent) = management_parent(parent_otel_span) {
+            async_management_success_hook(&self.lifecycle, payload, Some(&parent));
+        }
         Ok(())
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        async_management_failure_hook(&self.lifecycle, payload, parent_otel_span, &self.error_info);
+        let Some(live) = management_parent(parent_otel_span) else {
+            return Ok(());
+        };
+        let Self {
+            lifecycle,
+            error_info,
+            ..
+        } = self;
+        async_management_failure_hook(lifecycle, payload, Some(&live), error_info);
         Ok(())
     }
 }
@@ -130,18 +155,6 @@ pub fn otel_v2_enabled(environment: &BTreeMap<String, String>) -> bool {
         tracing::warn!(%error, "LITELLM_OTEL_V2 is not a boolean; treating OTEL V2 as off");
         false
     })
-}
-
-pub(crate) fn management(
-    config: &Config,
-    shared: &Shared,
-    enabled: bool,
-) -> Option<Arc<ManagementTelemetry>> {
-    management_transport(config, &shared.environment, &shared.client.policy, enabled)
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "the management span transport is unavailable");
-            None
-        })
 }
 
 // LiteLLM emits management spans only when its legacy otel logger exists, and never under V2
@@ -159,10 +172,11 @@ pub fn management_transport(
         redactor: None,
         log_client_error_tracebacks: false,
     };
-    let lifecycle = build_lifecycle(config, environment, policy)?;
+    let (lifecycle, providers) = build_lifecycle(config, environment, policy)?;
     Ok(Some(Arc::new(ManagementTelemetry {
         lifecycle: Arc::new(lifecycle),
         error_info,
+        _providers: providers,
     })))
 }
 
@@ -180,7 +194,7 @@ fn build_lifecycle(
     config: &Config,
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
-) -> Result<LegacyLifecycle, TelemetryError> {
+) -> Result<(LegacyLifecycle, GlobalProviders), TelemetryError> {
     let mut otel_config = OpenTelemetryConfig::from_env(environment);
     otel_config.normalize(environment);
     otel_config.attributes = attributes::value(config.sections.otel_settings.attributes.as_ref());
@@ -201,8 +215,8 @@ fn build_lifecycle(
         max_dynamic_tracer_providers: MAX_DYNAMIC_TRACER_PROVIDERS,
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
-    let options = lifecycle::LegacyLifecycleOptions::default();
-    Ok(LegacyLifecycle::from_otel(otel, options))
+    let lifecycle = signals::lifecycle(otel, config, environment)?;
+    Ok((lifecycle, globals))
 }
 
 fn http_clients(
@@ -241,60 +255,30 @@ pub(crate) struct LangfuseStreamAssembler<I> {
     pub(crate) ids: I,
 }
 
-impl<I: IdSource> StreamOutputAssembler for LangfuseStreamAssembler<I> {
-    fn assemble_sse(&self, frames: &[Vec<u8>]) -> Option<OtelModelValue> {
-        let items: Vec<_> = frames.iter().cloned().map(StreamItem::Bytes).collect();
-        let output = AnthropicOutput((self.now)(), &self.ids, Mutex::new(None));
-        assemble_anthropic_sse_stream(&items, &output, false).now_or_never()??;
-        output.2.into_inner().ok()?
+pub(crate) fn build(
+    inputs: &CatalogInputs,
+    enabled: bool,
+    exporters: Option<Arc<ExporterFactories>>,
+) -> Result<Option<Arc<LoggerRuntime>>, TelemetryError> {
+    if !enabled {
+        return Ok(None);
     }
-
-    fn assemble_chat(
-        &self,
-        chunks: &[OtelModelValue],
-        messages: Option<&[OtelModelValue]>,
-    ) -> Option<OtelModelValue> {
-        let records: Vec<Chunk> = transcode(chunks).ok()?;
-        let turns: Option<Vec<Message>> = transcode(&messages).ok()?;
-        let counter = CollectedCounter::bundled()?;
-        let request = Request {
-            chunks: Some(&records),
-            messages: turns.as_deref(),
-            count_prompt_tokens: None,
-            logging: None,
-            costs: &NoCosts,
-            counter: &counter,
-            metadata: None,
-            now: (self.now)(),
-        };
-        let hooks = silent_hooks().ok()?;
-        let response = stream_chunk_builder(&request, &hooks)
-            .now_or_never()?
-            .ok()??;
-        match response {
-            Response::Chat(chat) => transcode(&chat).ok(),
-            Response::Text(_) => None,
-        }
+    let settings = &inputs.config.sections.otel_settings;
+    let mut runtime = build_proxy_runtime(ProxyRuntimeInputs {
+        config: &inputs.config,
+        environment: Arc::clone(&inputs.env),
+        http_clients: otlp_http_clients(inputs)?,
+        callback_settings: Arc::new(attributes::AttributeSettings::from_settings(settings)),
+        configured_exclusions: settings.configured_excluded_services.clone(),
+        assembler: Arc::new(LangfuseStreamAssembler {
+            now: || Utc::now().timestamp(),
+            ids: UuidV4,
+        }),
+        utc_offset: *Local::now().offset(),
+        sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
+    })?;
+    if let (Some(factories), Some(active)) = (exporters, Arc::get_mut(&mut runtime)) {
+        active.factories = factories;
     }
-}
-
-// ResponseRecord is a read-only projection, so keep the full chat output for the observation.
-struct AnthropicOutput<'ids>(i64, &'ids dyn IdSource, Mutex<Option<OtelModelValue>>);
-
-impl SseAssembler for AnthropicOutput<'_> {
-    async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
-        let events = parsed_sse_events(sse_stream);
-        let counter = CollectedCounter::bundled()?;
-        let services = StreamServices {
-            costs: &NoCosts,
-            counter: &counter,
-            redactor: silent_hooks().ok()?.redactor,
-            ids: self.1,
-            now: self.0,
-        };
-        let chat = assemble_anthropic_chat(&events, &services).await?;
-        let record = transcode(&chat).ok()?;
-        *self.2.lock().ok()? = Some(transcode(&chat).ok()?);
-        Some(record)
-    }
+    Ok(Some(runtime))
 }

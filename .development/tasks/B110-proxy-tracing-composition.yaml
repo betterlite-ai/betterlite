@@ -190,6 +190,15 @@ description: >-
   server composition task. This module introduces no decoder or config key.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/audio_routes/production/vertex.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/speech.rs"
+    - "crates/betterlite-server/src/routes/realtime/production.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes/flow.rs"
+    - "crates/betterlite-server/src/auth/auth_errors.rs"
+    - "crates/betterlite-logging/src/otel/proxy_runtime/slot.rs"
+    - "crates/betterlite-logging/src/logging_failure/handlers.rs"
+    - "crates/betterlite-logging/src/logging_failure/blocking_executor/tests.rs"
+    - "crates/betterlite-logging/src/logging_failure/tests/dispatch.rs"
     - crates/betterlite-server/src/app/callbacks/telemetry.rs
     - crates/betterlite-server/src/app/callbacks/telemetry/**
     - crates/betterlite-server/Cargo.toml

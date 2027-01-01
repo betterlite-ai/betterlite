@@ -58,4 +58,4 @@ impl From<TenantDestinationError> for DestinationSeedError {
     }
 }
 
-mod tests;
+pub(crate) mod tests;
