@@ -1,9 +1,11 @@
 use std::iter::once;
 use std::time::Instant;
 
+use axum::body::Bytes;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_intake::handoff::TRUSTED_CALLBACK_VARS_FIELD;
 use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCallInput, TextCompletionFailure,
@@ -18,36 +20,35 @@ use betterlite_openai::completion_chat_bridge::overrides;
 use betterlite_openai::completion_chat_bridge::reasoning::Capabilities;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::ChatOperation;
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Adapter as _;
 use betterlite_provider::provider::Provider;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use indexmap::IndexMap;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::router_calls::text_executors::failed;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
-use crate::routes::chat::provider_fields::provider_body;
 use crate::server::chat_setup::provider_call::{chat_error, posted_error};
 
 use self::header_order::encode_fields;
 use super::bridge::{MISMATCHED, chat_bridge};
-use super::cached::cached_call;
-use super::error::{chat_call_failure, chat_reply, internal_failure, render, request_failure};
+use super::error::{chat_call_failure, chat_reply, internal_failure};
 use super::failed::pre_call_failed;
 use super::options::{call_input, openai_operation, parse_input};
-use super::{CompletionCalls, CompletionEndpoint, CompletionState, read_through};
-
-const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
-    provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
+use super::{CompletionCalls, CompletionEndpoint, CompletionState, routed};
 
 pub(super) struct StepRequest<'req> {
-    pub(super) body: &'req [u8],
+    pub(super) body: &'req Bytes,
     pub(super) parts: &'req Parts,
     pub(super) path_model: Option<String>,
     pub(super) data: JsonMap,
@@ -75,7 +76,7 @@ pub(super) async fn stepped_completion(
     };
     let outcome = state.step.pre_call(input).await;
     match outcome {
-        Ok(output) => Box::pin(routed_completion(state, request, hooks, output, caller)).await,
+        Ok(output) => Box::pin(routed_completion(state, request, hooks, output)).await,
         Err(error) => {
             let path = request.parts.uri.path();
             Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
@@ -83,63 +84,84 @@ pub(super) async fn stepped_completion(
     }
 }
 
-// the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
+struct TextInput {
+    body: Bytes,
+    controls: JsonMap,
+}
+
+// The shared executor filters these text controls out of the provider body.
+fn text_controls(data: &JsonMap) -> JsonMap {
+    const TEXT_CONTROLS: [&str; 3] = ["max_retries", "metadata", "litellm_metadata"];
+    let callbacks = data
+        .get(TRUSTED_CALLBACK_VARS_FIELD)
+        .and_then(JsonValue::as_object);
+    TEXT_CONTROLS
+        .into_iter()
+        .filter(|key| callbacks.is_none_or(|vars| !vars.contains_key(*key)))
+        .filter_map(|key| data.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect()
+}
+
 async fn routed_completion(
     state: &CompletionState,
     request: StepRequest<'_>,
     hooks: RouteHooks,
     output: PreCallOutput,
-    caller: &IntakeCaller,
 ) -> Response {
     let include = state.include_call_id;
     let (call_id, hooked) = hooks.attach(output);
-    let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let deployment = match read_through::route(&state.state, model, caller).await {
-        Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, Some(&call_id), include),
-    };
-    // the callbacks keep the request data, and the cache and the provider read it with the defaults merged
-    let kwargs = with_text_defaults(hooked.data.clone(), &deployment);
-    let mut fields = text_fields(&request.data, &kwargs);
-    // The request overrides the deployment default, but the global flag always enables dropping.
-    let call_drop = match fields.get("drop_params") {
-        None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
-        Some(JsonValue::Bool(flag)) => *flag,
-        Some(_other) => {
-            let error = exception(String::from("drop_params must be a boolean"), 400);
-            return exception_response(&error, Some(&call_id), include);
-        }
-    };
-    let drop_params = deployment.global_drop_params || call_drop;
-    // Intake controls travel with the request but are outside the text endpoint's parameter list.
-    let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
-    let encoded = match encode_fields(request.body, fields) {
-        Ok(encoded) => encoded,
+    let streamed = matches!(hooked.data.get("stream"), Some(JsonValue::Bool(true)));
+    let exit = match SuccessExit::for_step(&state.state, Some(&hooked.logging), streamed).await {
+        Ok(exit) => exit,
         Err(error) => return internal_failure(&error.to_string(), &call_id, include),
     };
-    let mut parsed = match parse_input(&encoded, drop_params) {
-        Ok(parsed) => parsed,
-        Err(error) => return request_failure(&error, &encoded, &call_id, include),
-    };
-    parsed.passthrough.extend(intake.into_iter().flatten());
+    let context = Context::current_with_value(TextInput {
+        body: request.body.clone(),
+        controls: text_controls(&hooked.data),
+    });
     let call = RouteCall {
         id: &call_id,
         started: request.started,
         include_call_id: include,
         stepped: Some(hooked),
-        exit: None,
+        exit,
     };
-    Box::pin(cached_call(state, parsed, &deployment, call, &kwargs)).await
+    let future = routed::completion(state, request, call, streamed);
+    Box::pin(future.with_context(context)).await
 }
 
-fn text_fields(client: &JsonMap, kwargs: &JsonMap) -> JsonMap {
-    let controls = CUSTOM_PROMPT_PARAMS
-        .into_iter()
-        .chain(TEXT_CONTROLS.split_whitespace());
-    provider_body(client, kwargs, controls)
+pub(super) fn prompt(
+    data: JsonMap,
+    deployment: &ChatDeployment,
+) -> Result<CompletionRequest, GenericError> {
+    let mut fields = with_text_defaults(data, deployment);
+    // The request overrides the deployment default, but the global flag always enables dropping.
+    let call_drop = match fields.get("drop_params") {
+        None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
+        Some(JsonValue::Bool(flag)) => *flag,
+        Some(_other) => return Err(failed(400, "drop_params must be a boolean")),
+    };
+    let drop_params = deployment.global_drop_params || call_drop;
+    // Intake controls travel with the request but are outside the text endpoint's parameter list.
+    let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
+    let context = Context::current();
+    let encoded = match context.get::<TextInput>() {
+        Some(input) => {
+            for (key, value) in &input.controls {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            encode_fields(&input.body, fields)
+        }
+        None => serde_json::to_vec(&fields),
+    }
+    .map_err(|error| failed(500, &error.to_string()))?;
+    let mut parsed =
+        parse_input(&encoded, drop_params).map_err(|error| failed(400, &error.to_string()))?;
+    parsed.passthrough.extend(intake.into_iter().flatten());
+    Ok(parsed)
 }
 
-fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
+pub(super) fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
     let mut kwargs: IndexMap<_, _> = data.into_iter().collect();
     let provider = Provider::slug(deployment);
     deployment.request_params.text.fill(&mut kwargs, provider);
@@ -175,6 +197,16 @@ pub(super) fn fill(
     }
 }
 
+fn needs_bridge(calls: &CompletionCalls, call: &TextCompletionCallInput<'_>, stream: bool) -> bool {
+    let slug = Provider::slug(&call.deployment);
+    let live = calls.execution.model_cost.load();
+    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
+    let openai = slug == "openai"
+        && openai_text::uses_model_policy(call.request, &call.deployment.litellm_model, &sets);
+    let mocks = &calls.state.executor.mock.responses;
+    (!openai && slug != "azure") || (!stream && mocks.contains_key(&call.deployment.model_id))
+}
+
 pub(super) async fn chat(
     calls: &CompletionCalls,
     mut call: TextCompletionCallInput<'_>,
@@ -186,12 +218,7 @@ pub(super) async fn chat(
     let executor = &calls.state.executor;
     let id = &call.deployment.model_id;
     let stream = matches!(mode, ChatCallMode::Streamed);
-    let slug = Provider::slug(&call.deployment);
-    let live = calls.execution.model_cost.load();
-    let sets = calls.execution.catalog.get(&live, CompletionCatalog::grown);
-    let openai = slug == "openai"
-        && openai_text::uses_model_policy(call.request, &call.deployment.litellm_model, &sets);
-    if (!openai && slug != "azure") || (!stream && executor.mock.responses.contains_key(id)) {
+    if needs_bridge(calls, &call, stream) {
         return Box::pin(chat_bridge(calls, &call, mode)).await;
     }
     let azure = &calls.state.azure_runtime.composition;
@@ -228,10 +255,9 @@ async fn prepare(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, TextCompletionFailure> {
     let failure = |error| chat_call_failure(chat_error(error), calls, &call.deployment);
-    let input = call_input(calls, call)?;
     let mut chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
-        request: merged_request(&call.deployment, &input),
+        request: merged_request(&call.deployment, &call_input(calls, call)?),
         control: ControlOptions::default(),
     });
     if let Provider::Azure(adapter) = provider {
@@ -244,11 +270,9 @@ async fn prepare(
     let invalid = |error: serde_json::Error| TextCompletionFailure::internal(&error.to_string());
     let paths = overrides::drop_paths(call.request, &call.deployment).map_err(invalid)?;
     let extra = overrides::take_openai(&mut chat.request.passthrough, &paths);
-    let operation = openai_operation(calls, call, mode, chat, &paths)
+    let mut prepared = openai_operation(calls, call, mode, chat, &paths)
         .await
-        .map_err(failure)?;
-    let mut prepared = provider
-        .prepare(&operation, deployment, &calls.state.executor.catalog)
+        .and_then(|request| provider.prepare(&request, deployment, &calls.state.executor.catalog))
         .map_err(failure)?;
     let (PreparedRequest::Chat(sent) | PreparedRequest::Stream(sent)) = &mut prepared else {
         return Err(TextCompletionFailure::internal(MISMATCHED));
@@ -259,8 +283,8 @@ async fn prepare(
         TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
     })?;
     let body = &mut sent.http.body;
-    let kept_body = kept.remove("extra_body");
-    overrides::apply_openai(body, call.request.logprobs, kept_body).map_err(invalid)?;
+    overrides::apply_openai(body, call.request.logprobs, kept.remove("extra_body"))
+        .map_err(invalid)?;
     Ok(prepared)
 }
 

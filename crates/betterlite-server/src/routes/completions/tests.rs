@@ -27,6 +27,7 @@ use super::bridge::{ChatChunks, ChunkUsage};
 use super::routes;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions::streaming::pump::FrameSource as _;
+use crate::routes::embeddings::tests::router_logging_calls::ensure_router;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
@@ -39,6 +40,7 @@ mod hosted;
 mod model_cost;
 mod reasoned;
 mod regional;
+mod router_logging_calls;
 mod self_hosted;
 mod success_log;
 mod text_defaults;
@@ -373,11 +375,10 @@ async fn alias(path: &str, model: &str) {
     assert_eq!(answered.body.model.as_deref(), Some(model));
 }
 
-// matchit 0.8 refuses a catch-all with a literal suffix, so the alias paths take one model segment
 #[tokio::test]
-async fn a_slash_model_answers_not_found_on_the_alias_paths() {
+async fn the_text_handler_leaves_chat_aliases_to_chat() {
     let answered = call(
-        "/engines/openai/text-model/completions",
+        "/engines/text-model/chat/completions",
         r#"{"model":"text-model","prompt":"hello"}"#,
         200,
         ANSWER,
@@ -718,6 +719,7 @@ async fn auth_required() {
         "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
     let state = state_for(&config(&source));
+    ensure_router(&state);
     let application = || router(Arc::clone(&state), Router::new(), Router::new());
     let body = r#"{"model":"text-model","prompt":"hi"}"#;
     let unauthorized = application()

@@ -33,6 +33,7 @@ pub(crate) fn audio_routing(
         target: RouterTarget::Audio(Audio { single, caller }),
         completion: None,
         agents: None,
+        single: None,
     }))
 }
 
