@@ -8,12 +8,13 @@ mod tests;
 pub mod text;
 pub mod wire;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::source::derived::CatalogDerived;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
+use betterlite_models::entry::ModelFields;
+use betterlite_models::price_fields::PriceFields;
+use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::source::CatalogStore;
 
 use crate::engine::limits::CountingService;
 use crate::engine::selection::Selector;
@@ -26,64 +27,63 @@ use request::{SelectedTokenizer, TokenRequest};
 use settings::Settings;
 use text::{Counted, Texter};
 
-#[derive(Clone, Copy)]
-struct Accounting {
-    encoding: Encoding,
-    params: MessageParams,
-}
-
-impl Accounting {
-    fn for_model(model: &str, catalog: &ModelCatalog) -> Self {
-        Self {
-            encoding: openai_tokenizer_encoding_name(model, catalog),
-            params: message_params(model, catalog),
-        }
-    }
-}
-
-// Only OpenAI membership affects these rules. Retain the derived values without retaining old catalogs.
+// The accounting helpers read the provider through catalog metadata. A removed chat model
+// still belongs to the OpenAI set, so give those helpers just its retained membership.
 fn chat_accounting(
-    snapshot: &CatalogSnapshot,
-    previous: Option<&BTreeMap<String, Accounting>>,
-) -> BTreeMap<String, Accounting> {
-    let catalog = &snapshot.catalog;
-    let mut known = previous.cloned().unwrap_or_default();
-    for model in catalog.lookup.keys() {
-        if catalog
+    model: &str,
+    catalog: &ModelCatalog,
+    publishers: &ProviderModelSets,
+) -> (Encoding, MessageParams) {
+    let chat = publishers.sets.get(&ProviderModelSet::OpenAiChatCompletion);
+    let retained;
+    let lookup = if chat.is_some_and(|names| names.contains(model))
+        && catalog
             .metadata(model)
-            .is_some_and(|entry| entry.provider == "openai")
-        {
-            known
-                .entry(model.clone())
-                .or_insert_with(|| Accounting::for_model(model, catalog));
-        }
-    }
-    known
+            .is_none_or(|entry| entry.provider != "openai")
+    {
+        retained = retained_chat(model);
+        &retained
+    } else {
+        catalog
+    };
+    (
+        openai_tokenizer_encoding_name(model, lookup),
+        message_params(model, lookup),
+    )
+}
+
+fn retained_chat(model: &str) -> ModelCatalog {
+    let mut catalog = ModelCatalog::default();
+    let mut entry = CatalogEntry {
+        name: model.to_owned(),
+        fields: ModelFields::default(),
+        prices: PriceFields::default(),
+    };
+    "openai".clone_into(&mut entry.fields.metadata.litellm_provider);
+    catalog.lookup.insert(model.to_owned(), Arc::from(model));
+    catalog.entries.insert(model.to_owned(), entry);
+    catalog
 }
 
 pub struct Counter {
     selector: Arc<Selector>,
     service: Arc<CountingService>,
     model_cost: Arc<CatalogStore>,
-    accounting: CatalogDerived<BTreeMap<String, Accounting>>,
     settings: Settings,
 }
 
 impl Counter {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         selector: Arc<Selector>,
         service: Arc<CountingService>,
         model_cost: Arc<CatalogStore>,
         settings: Settings,
     ) -> Self {
-        let accounting = CatalogDerived::default();
-        drop(accounting.get(&model_cost.load(), chat_accounting));
         Self {
             selector,
             service,
             model_cost,
-            accounting,
             settings,
         }
     }
@@ -101,12 +101,8 @@ impl Counter {
         &self,
         request: &TokenRequest<'_>,
     ) -> Result<(usize, Counted), CountError> {
-        let snapshot = self.model_cost.load();
-        let known = self.accounting.get(&snapshot, chat_accounting);
-        let rules = known
-            .get(request.model)
-            .copied()
-            .unwrap_or_else(|| Accounting::for_model(request.model, &snapshot.catalog));
+        let (snapshot, publishers) = self.model_cost.load_with_publishers();
+        let (encoding, params) = chat_accounting(request.model, &snapshot.catalog, &publishers);
         match (request.text, request.messages) {
             (Some(_), Some(_)) => Err(CountError::TextAndMessages),
             (None, None) => Err(CountError::MissingInput),
@@ -116,14 +112,14 @@ impl Counter {
                 {
                     return Err(CountError::ToolsWithText);
                 }
-                let counted = self.counted(request, &snapshot, rules.encoding).await?;
+                let counted = self.counted(request, &publishers, encoding).await?;
                 let total = self.texter(&counted).count(&text.joined()).await?;
                 Ok((total, counted))
             }
             (None, Some(messages)) => {
-                let counted = self.counted(request, &snapshot, rules.encoding).await?;
+                let counted = self.counted(request, &publishers, encoding).await?;
                 let texter = self.texter(&counted);
-                let mut total = messages::count_messages(&texter, rules.params, messages).await?;
+                let mut total = messages::count_messages(&texter, params, messages).await?;
                 if request.count_response_tokens == Some(false) {
                     let includes_system = messages.iter().any(|message| message.role == "system");
                     let extra = messages::count_extra(
@@ -152,13 +148,13 @@ impl Counter {
     async fn counted(
         &self,
         request: &TokenRequest<'_>,
-        snapshot: &Arc<CatalogSnapshot>,
+        publishers: &ProviderModelSets,
         encoding: Encoding,
     ) -> Result<Counted, CountError> {
         let selected = if let Some(tokenizer) = request.custom_tokenizer {
             tokenizer.clone()
         } else {
-            let (engine, kind) = self.selector.select_from(request.model, snapshot).await?;
+            let (engine, kind) = self.selector.select_from(request.model, publishers).await?;
             SelectedTokenizer::from_selection(engine, kind)
         };
         match selected {

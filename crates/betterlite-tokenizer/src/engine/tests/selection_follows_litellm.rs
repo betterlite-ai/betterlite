@@ -252,6 +252,20 @@ async fn cohere_follows_a_swapped_cost_map() {
 }
 
 #[tokio::test]
+async fn selector_created_after_removal_follows_a_swapped_cost_map() {
+    let server = Server::start(tokenizer_reply).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings(&server.endpoint, directory.path());
+    let store = Arc::new(CatalogStore::from(snapshot()));
+    store.store(Arc::default());
+    let selector = store_selector(&settings, store, false);
+    let anthropic = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(anthropic.0.encode("hello world").unwrap(), [9381, 2253]);
+    let alias = selector.select("command-r-alias", None).await.unwrap();
+    assert_eq!(alias.0.encode("hello world").unwrap(), [1, 2]);
+}
+
+#[tokio::test]
 async fn cohere_precedes_anthropic_when_a_reload_lists_both() {
     let server = Server::start(tokenizer_reply).await;
     let directory = tempfile::tempdir().unwrap();

@@ -6,12 +6,12 @@ use crate::engine::hub::{HubDownloader, HubError};
 use crate::engine::huggingface::HuggingFaceEngine;
 use crate::engine::limits::{BuildJob, CountingService};
 use crate::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_models::source::derived::CatalogDerived;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::source::CatalogStore;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -50,53 +50,33 @@ pub enum Kind {
 }
 type CustomKey = (String, String, Option<String>);
 
-#[derive(Clone, Default)]
-struct TokenizerModels {
-    cohere: BTreeSet<String>,
-    anthropic: BTreeSet<String>,
-}
-
-impl TokenizerModels {
-    fn grown(snapshot: &CatalogSnapshot, previous: Option<&Self>) -> Self {
-        let mut models = previous.cloned().unwrap_or_default();
-        // The adopted map contains aliases as well as canonical model names.
-        for name in snapshot.catalog.lookup.keys() {
-            let Some(entry) = snapshot.catalog.metadata(name) else {
-                continue;
-            };
-            let names = match entry.provider {
-                "cohere" => &mut models.cohere,
-                "anthropic" => &mut models.anthropic,
-                _ => continue,
-            };
-            names.insert(name.clone());
-        }
-        models
+fn automatic_kind(model: &str, publishers: &ProviderModelSets) -> Option<Kind> {
+    let listed = |set| {
+        publishers
+            .sets
+            .get(&set)
+            .is_some_and(|names| names.contains(model))
+    };
+    if listed(ProviderModelSet::Cohere) && model.contains("command-r") {
+        return Some(Kind::Cohere);
     }
-
-    fn kind(&self, model: &str) -> Option<Kind> {
-        if self.cohere.contains(model) && model.contains("command-r") {
-            return Some(Kind::Cohere);
-        }
-        if self.anthropic.contains(model) && !model.contains("claude-3") {
-            return Some(Kind::Anthropic);
-        }
-        let lowered = model.to_lowercase();
-        if lowered.contains("llama-2") || lowered.contains("replicate") {
-            return Some(Kind::Llama2);
-        }
-        if lowered.contains("llama-3") {
-            return Some(Kind::Llama3);
-        }
-        None
+    if listed(ProviderModelSet::Anthropic) && !model.contains("claude-3") {
+        return Some(Kind::Anthropic);
     }
+    let lowered = model.to_lowercase();
+    if lowered.contains("llama-2") || lowered.contains("replicate") {
+        return Some(Kind::Llama2);
+    }
+    if lowered.contains("llama-3") {
+        return Some(Kind::Llama3);
+    }
+    None
 }
 
 pub struct Selector {
     fetcher: Arc<TiktokenFetcher>,
     hub: Arc<HubDownloader>,
     model_cost: Arc<CatalogStore>,
-    models: CatalogDerived<TokenizerModels>,
     counter: Arc<CountingService>,
     disable_hf_tokenizer_download: bool,
     kinds: Mutex<BTreeMap<Kind, Engine>>,
@@ -113,13 +93,10 @@ impl Selector {
         disable_hf_tokenizer_download: bool,
     ) -> Self {
         let capacity = NonZeroUsize::new(CUSTOM_CACHE).unwrap_or(NonZeroUsize::MIN);
-        let models = CatalogDerived::default();
-        drop(models.get(&model_cost.load(), TokenizerModels::grown));
         Self {
             fetcher,
             hub,
             model_cost,
-            models,
             counter,
             disable_hf_tokenizer_download,
             kinds: Mutex::new(BTreeMap::new()),
@@ -135,18 +112,16 @@ impl Selector {
         if let Some(tokenizer) = custom {
             return self.select_custom(tokenizer).await;
         }
-        self.select_from(model, &self.model_cost.load()).await
+        let (_, publishers) = self.model_cost.load_with_publishers();
+        self.select_from(model, &publishers).await
     }
     pub(crate) async fn select_from(
         &self,
         model: &str,
-        snapshot: &Arc<CatalogSnapshot>,
+        publishers: &ProviderModelSets,
     ) -> Result<(Engine, TokenizerType), SelectionError> {
         if !self.disable_hf_tokenizer_download
-            && let Some(kind) = self
-                .models
-                .get(snapshot, TokenizerModels::grown)
-                .kind(model)
+            && let Some(kind) = automatic_kind(model, publishers)
         {
             match self.load_kind(kind).await {
                 Ok(engine) => return Ok((engine, TokenizerType::HuggingFace)),
