@@ -36,7 +36,8 @@ use crate::app::start;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
-use crate::state::{ServerState, callback_loggers};
+use crate::server::steps::stop_logging;
+use crate::state::ServerState;
 
 pub(super) const MASTER_KEY: &str = "sk-gateway-parity-master-key";
 pub(super) const PROTOCOL: &str = "2025-06-18";
@@ -237,7 +238,7 @@ impl Booted {
         keys.close();
         timeout(PATIENCE, keys.wait()).await.unwrap();
         self.state.shared.http.drain(PATIENCE).await.unwrap();
-        timeout(PATIENCE, callback_loggers::Slot::stop(&self.state))
+        timeout(PATIENCE, stop_logging(&self.state))
             .await
             .unwrap()
             .unwrap();

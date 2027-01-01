@@ -11,7 +11,7 @@ use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::server::listener::{ListenerOptions, Listening};
-use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
+use crate::state::{ServerState, auth_key_lookup::Slot, shared::Shared};
 use crate::{middleware::request_stack, shutdown::build_shutdown_signal};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
@@ -127,7 +127,7 @@ async fn launch(
     } else {
         tracing::debug!("[LoggingWorker] atexit: No queue initialized");
     }
-    logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
+    steps::stop_logging(&state).await?;
     served
 }
 

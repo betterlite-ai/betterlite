@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::support::boot;
 use crate::app::callbacks::telemetry::LangfuseStreamAssembler;
 use crate::routes::tests::state_in;
-use crate::state::callback_loggers;
+use crate::server::steps::stop_logging;
 
 const OTEL: &str = "litellm_settings:\n  callbacks: [otel]\n";
 const CHAT: &str = r#"[{"id":"demo","model":"gpt-4o","object":"chat.completion.chunk","created":1700000000,"choices":[{"index":0,"delta":{"role":"assistant","content":"or"}}]},{"choices":[{"index":0,"delta":{"content":"chid"},"finish_reason":"stop"}]}]"#;
@@ -87,12 +87,14 @@ async fn resolving_a_callback_does_not_select_the_provider() {
     let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
     let callback = slot.resolve("otel", &BTreeMap::new()).unwrap().unwrap();
     assert!(runtime.published.lock().unwrap().is_none());
-    slot.select_provider().unwrap();
+    slot.select_provider();
     assert!(runtime.published.lock().unwrap().is_some());
+    assert!(runtime.fan_out.lock().unwrap().fan_out.is_some());
     assert!(Arc::ptr_eq(&slot.existing("otel").unwrap(), &callback));
     state.shared.shutdown.start_shutdown();
-    callback_loggers::Slot::stop(&state).await.unwrap();
+    stop_logging(&state).await.unwrap();
     assert!(runtime.published.lock().unwrap().is_none());
+    assert!(runtime.fan_out.lock().unwrap().fan_out.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -102,21 +104,23 @@ async fn configured_otel_runtime() {
         ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
     ]);
     let booted = boot("", lookup, OTEL).await;
+    assert!(booted.state.auth_admission.destinations.is_some());
     let slot = &booted.state.callback_loggers;
     let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
     let callback = slot.existing("otel").unwrap();
     let again = slot.resolve("otel", &BTreeMap::new()).unwrap().unwrap();
     assert!(Arc::ptr_eq(&callback, &again));
-    let loggers = runtime.loggers.lock().unwrap();
-    let [only] = loggers.as_slice() else {
-        panic!("one configured callback must build one logger")
-    };
-    assert!(Arc::ptr_eq(&only.callback, &callback));
-    assert!(matches!(
-        only.hooks.as_ref(),
-        Some(CallbackHooks::Generic(_))
-    ));
-    drop(loggers);
+    {
+        let loggers = runtime.loggers.lock().unwrap();
+        let [only] = loggers.as_slice() else {
+            panic!("one configured callback must build one logger")
+        };
+        assert!(Arc::ptr_eq(&only.callback, &callback));
+        assert!(matches!(
+            only.hooks.as_ref(),
+            Some(CallbackHooks::Generic(_))
+        ));
+    }
     let provider = runtime.published.lock().unwrap().clone().unwrap();
     let tracer = provider.tracer("test");
     assert!(tracer.start("before shutdown").is_recording());
@@ -154,6 +158,7 @@ async fn disabled_v2_keeps_legacy() {
     let lookup = BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]);
     let booted = boot("", lookup, OTEL).await;
     let slot = &booted.state.callback_loggers;
+    assert!(booted.state.auth_admission.destinations.is_none());
     assert!(slot.runtime.as_ref().unwrap().is_none());
     assert!(slot.existing("otel").is_some());
     assert!(slot.management.is_some());

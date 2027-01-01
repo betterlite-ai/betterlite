@@ -14,6 +14,8 @@ use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
 use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
 use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, request_slot_scope};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
+use betterlite_server_management::team_callbacks::cipher::CallbackVarsCipher as _;
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use futures_util::FutureExt as _;
 use opentelemetry::Context;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
@@ -76,6 +78,9 @@ async fn record(
     let destination = headers
         .get("arize-space-id")
         .map_or("operator", |value| value.to_str().unwrap());
+    if destination != "operator" {
+        assert_eq!(headers["api_key"], "test-key");
+    }
     let batch = exported
         .resource_spans
         .into_iter()
@@ -96,7 +101,11 @@ async fn configure_key(booted: &Booted, tenant: Option<&str>) {
     let logging = tenant.map_or_else(String::new, |name| {
         format!(r#"{{"callback_name":"arize","callback_vars":{{"arize_space_id":"{name}","arize_api_key":"test-key"}}}}"#)
     });
-    let row = format!(r#"{{"api_key":"{VIRTUAL_KEY}","metadata":{{"logging":[{logging}]}}}}"#);
+    let cipher = stored_cipher(booted.state.config.general_settings.cipher.clone());
+    let plain = serde_json::from_str(&format!(r#"{{"logging":[{logging}]}}"#)).unwrap();
+    let metadata = serde_json::to_string(&cipher.encrypt(&plain).unwrap()).unwrap();
+    assert!(!metadata.contains("test-key"));
+    let row = format!(r#"{{"api_key":"{VIRTUAL_KEY}","metadata":{metadata}}}"#);
     let mut auth =
         UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&row).unwrap())).unwrap();
     let keys = Slot::composed(&booted.state.auth_key_lookup).unwrap();
