@@ -6,11 +6,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_auth::auth_end_users::object::EndUserRequest;
 use betterlite_auth::auth_key_lookup::jwt::{JwtError, get_jwt_key_mapping_object};
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
 use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
+use betterlite_auth::identity_grants::records::{IdentityLoadError, UserQuery};
 use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
 use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_config::loader::ConfigLoader;
@@ -137,11 +139,17 @@ enum Lookup {
     Project,
     Team,
     Membership,
-    JwtMembership,
+    Jwt(JwtLookup),
     JwtMapping,
     ProxyBudget,
     PermissionReader,
     PermissionWriter,
+}
+
+enum JwtLookup {
+    Membership,
+    User,
+    EndUser,
 }
 
 async fn stall_permission(ports: &CentralPorts, writer: bool) {
@@ -175,6 +183,47 @@ async fn stall_membership(memberships: &dyn MembershipSource) {
     ));
 }
 
+async fn stall_jwt_lookup(state: &Arc<ServerState>, lookup: JwtLookup) {
+    let built = jwt_services(state).unwrap();
+    match lookup {
+        JwtLookup::Membership => stall_membership(built.memberships.as_ref()).await,
+        JwtLookup::User => {
+            let query = UserQuery {
+                user_id: Some("stalled-user".to_owned()),
+                user_email: None,
+                sso_user_id: None,
+                upsert: false,
+            };
+            let result = built.services.identity.read_identity(&query, None).await;
+            assert!(matches!(result, Err(IdentityLoadError::User(_))));
+        }
+        JwtLookup::EndUser => {
+            let request = EndUserRequest {
+                end_user_id: Some("stalled-end-user"),
+                token_end_user_max_budget: Some(Decimal::ONE),
+                key_end_user_budget_id: None,
+            };
+            let result = built.services.end_users.get_end_user_object(&request).await;
+            assert!(result.unwrap().is_none());
+        }
+    }
+}
+
+async fn stall_jwt_mapping(state: &ServerState) {
+    let services = state
+        .jwt_key_resolution
+        .services
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    let mappings = services.source.as_deref().unwrap();
+    let result = get_jwt_key_mapping_object("sub", "stalled-user", None, mappings).await;
+    assert!(
+        matches!(result, Err(JwtError::Read(source)) if matches!(source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_))))
+    );
+}
+
 async fn stall_lookup(state: &Arc<ServerState>, ports: &CentralPorts, lookup: Lookup) {
     match lookup {
         Lookup::PermissionReader => stall_permission(ports, false).await,
@@ -182,24 +231,8 @@ async fn stall_lookup(state: &Arc<ServerState>, ports: &CentralPorts, lookup: Lo
         Lookup::Membership => {
             stall_membership(ports.member_checks.memberships.as_deref().unwrap()).await;
         }
-        Lookup::JwtMembership => {
-            let built = jwt_services(state).unwrap();
-            stall_membership(built.memberships.as_ref()).await;
-        }
-        Lookup::JwtMapping => {
-            let services = state
-                .jwt_key_resolution
-                .services
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap();
-            let mappings = services.source.as_deref().unwrap();
-            let result = get_jwt_key_mapping_object("sub", "stalled-user", None, mappings).await;
-            assert!(
-                matches!(result, Err(JwtError::Read(source)) if matches!(source.as_ref(), AuthReadError::Lookup(DbLookupError::Deadline(_))))
-            );
-        }
+        Lookup::Jwt(source) => stall_jwt_lookup(state, source).await,
+        Lookup::JwtMapping => stall_jwt_mapping(state).await,
         Lookup::Team => {
             let result = ports.fetches.team("stalled-team").await;
             assert!(matches!(result, Err(TeamSlotFailure::Lookup(_))));
@@ -225,13 +258,10 @@ async fn stall_lookup(state: &Arc<ServerState>, ports: &CentralPorts, lookup: Lo
             // The end-user lookup catches the read error and treats the row as absent.
             assert!(ports.fetches.end_user(request).await.unwrap().is_none());
         }
-        Lookup::Project => {
-            let result = ports.fetches.project("stalled-project").await;
-            assert!(matches!(
-                result,
-                Err(SlotFailure::Swallowed(_) | SlotFailure::Http(_))
-            ));
-        }
+        Lookup::Project => assert!(matches!(
+            ports.fetches.project("stalled-project").await,
+            Err(SlotFailure::Swallowed(_) | SlotFailure::Http(_))
+        )),
     }
 }
 
@@ -240,7 +270,17 @@ async fn stall_lookup(state: &Arc<ServerState>, ports: &CentralPorts, lookup: Lo
 #[case::end_user(Lookup::EndUser, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::project(Lookup::Project, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::jwt_mapping(Lookup::JwtMapping, false, StatusCode::SERVICE_UNAVAILABLE)]
-#[case::jwt_membership(Lookup::JwtMembership, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::jwt_membership(
+    Lookup::Jwt(JwtLookup::Membership),
+    false,
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::jwt_user(Lookup::Jwt(JwtLookup::User), false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::jwt_end_user(
+    Lookup::Jwt(JwtLookup::EndUser),
+    false,
+    StatusCode::SERVICE_UNAVAILABLE
+)]
 #[case::membership(Lookup::Membership, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::membership_allowed(Lookup::Membership, true, StatusCode::OK)]
 #[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]

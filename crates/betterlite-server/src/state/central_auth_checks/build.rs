@@ -1,10 +1,8 @@
 mod memberships;
 pub(crate) mod stores;
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
@@ -45,7 +43,7 @@ use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::budget_admission_handoff::counters::ReservationCounters;
 use crate::state::end_user_identity::{
-    ResolverSettings, production_cache, production_end_users, user_lookup, wall_clock,
+    ResolverSettings, production_cache, user_lookup, wall_clock,
 };
 
 // litellm/constants.py: DEFAULT_IN_MEMORY_TTL = int(os.getenv("DEFAULT_IN_MEMORY_TTL", 5))
@@ -104,20 +102,53 @@ pub(super) fn build(
         tasks,
         team_lookup: team_lookup(state, store, &cache, settings, tasks)?,
         org: org_lookup(state, None, &cache, settings.deadline_seconds, tasks),
-        rows: store.map(|stores| production_end_users(stores, settings.deadline_seconds, tasks)),
-        users: user_lookup(None, &cache, settings, tasks)?,
+        rows: store.map(|stores| serving_end_users(state, stores, tasks)),
+        users: serving_users(state, store, &cache, tasks)?,
         deadline_seconds: settings.deadline_seconds,
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
         cache,
     };
     if let Some(stores) = store {
         let org = serving_store!(DatabaseOrgStore, state, stores, settings, tasks);
-        let users = serving_store!(DatabaseUserStore, state, stores, settings, tasks);
         Arc::get_mut(&mut parts.org)?.store = Some(org);
-        Arc::get_mut(&mut parts.users)?.store = Some(users);
-        Arc::get_mut(parts.rows.as_mut()?)?.tracker = Arc::clone(&state.lookup_stalls);
     }
     Some(central_ports(&parts))
+}
+
+pub(crate) fn serving_users(
+    state: &ServerState,
+    store: Option<&RoutedStores>,
+    cache: &Arc<GatewayCache>,
+    tasks: &TaskTracker,
+) -> Option<Arc<UserLookup>> {
+    let settings = &state.end_user_identity.validation.settings;
+    let mut users = user_lookup(None, cache, settings, tasks)?;
+    if let Some(stores) = store {
+        Arc::get_mut(&mut users)?.store = Some(serving_store!(
+            DatabaseUserStore,
+            state,
+            stores,
+            settings,
+            tasks
+        ));
+    }
+    Some(users)
+}
+
+pub(crate) fn serving_end_users(
+    state: &ServerState,
+    stores: &RoutedStores,
+    tasks: &TaskTracker,
+) -> Arc<DatabaseEndUsers> {
+    let settings = &state.end_user_identity.validation.settings;
+    Arc::new(DatabaseEndUsers {
+        writer: Arc::clone(&stores.writer),
+        reader: Arc::clone(&stores.reader),
+        availability: Arc::clone(&stores.availability),
+        default_deadline_seconds: settings.deadline_seconds,
+        tracker: Arc::clone(&state.lookup_stalls),
+        tasks: tasks.clone(),
+    })
 }
 
 fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
