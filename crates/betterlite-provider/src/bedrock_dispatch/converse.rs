@@ -185,7 +185,6 @@ fn call_input<'request>(input:&'request Inputs<'_>, aws:&'request AwsSettings, s
     let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut optional_params=call.optional.clone();
-    // _get_aws_region_name reads the attempt's own region before any environment fallback
     if let Some(region)=&aws.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
     Ok(ConverseCall {
         model: &call.model, messages,

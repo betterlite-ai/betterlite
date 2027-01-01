@@ -6,7 +6,7 @@ use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Resolved};
 use betterlite_bedrock::aws_endpoints::live_reads::{
-    AttemptKeys, AwsEnvironment, AwsRead, AwsReadError, read_environment,
+    AwsEnvironment, AwsRead, AwsReadError, read_environment,
 };
 use betterlite_bedrock::aws_endpoints::region::{LlmRegion, llm_region_name};
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
@@ -35,14 +35,17 @@ pub(super) async fn stage(
     };
     let mut environment = read_in_order(&plan, &deployment.model).await?;
     // get_runtime_endpoint reads the secret first, then takes the deployment's own endpoint over it; the Mantle URL takes it after api_base
+    let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     match plan.trusted {
-        Some(endpoint) if plan.mantle_route => environment.mantle_api_base = Some(endpoint),
+        Some(endpoint) if mantle_route => environment.mantle_api_base = Some(endpoint),
         Some(endpoint) => environment.runtime_endpoint = Some(endpoint),
         None => {}
     }
     let seeded = deployment.aws_environment.take();
-    let pinned = seeded.and_then(|attempt| attempt.attempt_keys);
-    environment.attempt_keys = Some(resolved_keys(pinned, plan.settings));
+    environment.attempt_keys = seeded.and_then(|attempt| attempt.attempt_keys);
+    if let Some(keys) = environment.attempt_keys.as_mut() {
+        keys.resolved = Some(plan.settings);
+    }
     deployment.aws_environment = Some(environment);
     Ok(())
 }
@@ -74,27 +77,11 @@ async fn read_in_order(plan: &StagePlan, model: &str) -> Result<AwsEnvironment, 
     Ok(later)
 }
 
-// a call the router pinned nothing on signs with the startup keys, which runtime.rs reads from the attempt's keys once they exist
-fn resolved_keys(pinned: Option<AttemptKeys>, settings: AwsSettings) -> AttemptKeys {
-    let mut keys = pinned.unwrap_or_else(|| {
-        let mut startup = AttemptKeys::default();
-        startup.access_key_id.clone_from(&settings.access_key_id);
-        startup
-            .secret_access_key
-            .clone_from(&settings.secret_access_key);
-        startup.session_token.clone_from(&settings.session_token);
-        startup
-    });
-    keys.resolved = Some(settings);
-    keys
-}
-
 // the reads are chosen and the secrets cloned before the await, since bedrock() borrows the whole deployment
 struct StagePlan {
     secrets: LiveSecrets,
     reads: Vec<AwsRead>,
     trusted: Option<String>,
-    mantle_route: bool,
     settings: AwsSettings,
     model_id: Option<String>,
     session_region: Option<String>,
@@ -108,7 +95,6 @@ fn stage_plan(
     let (shared, runtime, index) = deployment.bedrock().ok()?;
     let settings = attempt_settings(runtime, index, deployment)?.into_owned();
     let (prefixed, model_id) = converse_facts(provider, request, deployment)?;
-    let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     let staged = deployment.aws_environment.as_ref();
     let keys = staged.and_then(|read| read.attempt_keys.as_ref());
     let dropped = keys.is_some_and(|attempt| attempt.dropped.iter().any(|name| name == ENDPOINT));
@@ -126,7 +112,6 @@ fn stage_plan(
         secrets: shared.secrets.clone(),
         reads,
         trusted,
-        mantle_route,
         settings,
         model_id,
         session_region: runtime.endpoints.session_region.clone(),

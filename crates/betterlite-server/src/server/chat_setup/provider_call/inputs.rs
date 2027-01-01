@@ -38,7 +38,6 @@ impl Runtimes<'_> {
         inputs
     }
 
-    // the credentials stage keeps the attempt's AWS parameters and fills every live read around them
     #[must_use]
     pub(crate) fn attempt_inputs(
         self,
@@ -65,7 +64,6 @@ impl Runtimes<'_> {
     }
 }
 
-// A router attempt's provider call carries the attempt's AWS parameters on its deployment, and a mock answers as before.
 pub(crate) async fn answer_attempt(
     executor: &ChatExecutor,
     request: &ChatRequest,

@@ -52,7 +52,7 @@ pub(crate) struct Runtimes<'runtime> {
 // what one router attempt pins on its chat calls
 #[derive(Default)]
 pub(crate) struct CallAttempt {
-    // the selected row's Bedrock runtime key and its merged AWS parameters, which reach the signer on the call's deployment and never in the request
+    // the selected row's Bedrock runtime key and its AWS keys, which reach the signer on the call's deployment and never in the request
     pub(crate) bedrock: Option<(String, AttemptKeys)>,
     // a test's record of each merged request, since Bedrock preparation can strip a leaked credential before the upstream body shows it
     pub(crate) handoff: Option<Arc<Mutex<Vec<ChatRequest>>>>,

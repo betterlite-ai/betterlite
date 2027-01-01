@@ -169,8 +169,6 @@ pub(super) fn converse_facts(
         .iter()
         .find_map(|wrapper| plan.model.strip_prefix(wrapper));
     let (region, _) = split_region_prefix(wrapped.unwrap_or(&plan.model));
-    Some((
-        route == BedrockRoute::Converse && model_id.is_none() && region.is_some(),
-        model_id,
-    ))
+    let prefixed = route == BedrockRoute::Converse && model_id.is_none() && region.is_some();
+    Some((prefixed, model_id))
 }

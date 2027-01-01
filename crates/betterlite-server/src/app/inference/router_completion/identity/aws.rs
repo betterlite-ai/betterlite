@@ -22,7 +22,6 @@ pub(in crate::app::inference::router_completion) enum AwsParameterError {
     SessionTags(#[source] serde_json::Error),
 }
 
-// the merged request of one attempt and the drop list it applies
 struct Merged<'request> {
     request: &'request JsonObject,
     dropped: Vec<String>,
