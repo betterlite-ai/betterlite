@@ -145,31 +145,13 @@ pub(super) async fn failed(
     render(&image, &incoming.call_id, state.include_call_id)
 }
 
-// the generation handler re-raises a hook's error as a ProxyException with the error's own status, else 500
-pub(super) fn hook_failure(error: &ProxyHookError) -> ImageRouteFailure {
-    match error {
-        ProxyHookError::Proxy(exception) => proxy_failure(exception),
-        ProxyHookError::Http { status, detail } => http_failure(*status, detail),
-        ProxyHookError::GuardrailRaised {
-            message, status, ..
-        }
-        | ProxyHookError::Provider { status, message } => {
-            provider_failure(*status, message.clone())
-        }
-        ProxyHookError::RejectedRequest { message, .. } => provider_failure(400, message.clone()),
-        other @ (ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::Other(_)) => provider_failure(500, other.to_string()),
-    }
-}
-
 fn http_failure(status: u16, message: &str) -> ImageRouteFailure {
     let bounded_status = bounded(status);
     let error_type = openai_error_type_for(bounded_status);
     ImageRouteFailure::plain(bounded_status, Some(error_type), message)
 }
 
-fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
+pub(super) fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
     let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
     let carried = exception.error_type.as_str();
     let error_type = if carried.is_empty() || carried == "None" {

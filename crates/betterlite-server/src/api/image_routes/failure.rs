@@ -14,6 +14,7 @@ use crate::api::llm_api_exception::{
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::router_calls::router_calls;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 use crate::state::ServerState;
 
 // the generation handler's except clause: the failure hook sees the raised error, then the route raises its own
@@ -42,7 +43,8 @@ pub(super) async fn hook_failed(
         .hooks
         .failure(&answer.data, &incoming.auth, &error)
         .await;
-    let failure = error::hook_failure(&error);
+    // the generation handler re-raises a hook's error as the ProxyException a handler raises
+    let failure = error::proxy_failure(&hook_exception(error, RaisedAt::Handler));
     error::render(&failure, &incoming.call_id, state.include_call_id)
 }
 
