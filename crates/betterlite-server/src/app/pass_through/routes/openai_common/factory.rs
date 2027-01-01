@@ -38,7 +38,6 @@ use crate::virtual_key_auth::authorize;
 // the api base can carry a credential, so neither the log nor the answer repeats it
 const REDACTED_BASE: &str = "(redacted)";
 
-// create_pass_through_route over the server's one route factory; a raised ProxyException becomes its JSON answer
 pub struct FactoryRoutes {
     pub routes: Arc<dyn PassThroughRoutes>,
 }
@@ -170,7 +169,6 @@ pub(super) fn keyed_copy(
     keyed
 }
 
-// B3618's provider_target_url and request_is_streaming behind B3619's seams
 pub struct RouteHelpers;
 
 impl ProviderTargetUrl for RouteHelpers {

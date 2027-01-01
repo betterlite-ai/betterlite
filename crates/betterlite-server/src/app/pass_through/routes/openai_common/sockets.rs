@@ -146,7 +146,6 @@ pub fn socket_router(deps: Arc<SocketRoutes>) -> Router {
     router.with_state(deps)
 }
 
-// the tail after the route's prefix, decoded the way FastAPI's {endpoint:path} gives it
 pub(super) fn decoded_endpoint(request: &Request, prefixes: &[&str]) -> String {
     let path = request.uri().path();
     let tail = prefixes
@@ -215,7 +214,6 @@ async fn openai_socket(
     Box::pin(openai_websocket_route(socket, served, endpoint, websocket)).await
 }
 
-// the key auth stage already checked the key against the model the listen query asks for
 async fn deepgram_listen(State(deps): State<Arc<SocketRoutes>>, request: Request) -> Response {
     let sockets = Arc::clone(&deps.openai.sockets);
     let route: SocketRoute = Box::new(move |socket, served| {
@@ -233,7 +231,6 @@ async fn deepgram_listen(State(deps): State<Arc<SocketRoutes>>, request: Request
     serve_keyed(sockets.as_ref(), request, route).await
 }
 
-// deepgram_listen_user_api_key_auth's answer, which the socket port hands over as the served key
 pub struct ServedKey(pub Option<UserAPIKeyAuth>);
 
 #[async_trait]

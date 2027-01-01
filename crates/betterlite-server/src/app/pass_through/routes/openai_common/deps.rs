@@ -66,7 +66,6 @@ pub fn caller_headers(config: &Config) -> CallerHeaderSettings {
     }
 }
 
-// SocketPorts serves the upgrade, so the relay finds the session it registered
 #[must_use]
 pub fn openai_deps(ps: &PassThroughState, common: &CommonRoutesDeps) -> OpenAiRouterDeps {
     OpenAiRouterDeps {
@@ -97,7 +96,6 @@ pub fn nvidia_deps(ps: &PassThroughState) -> NvidiaRouteDeps {
     }
 }
 
-// the /openai_passthrough upgrade reaches the same WebSocket ports as B3628's /openai GET
 #[must_use]
 pub fn socket_routes(ps: &PassThroughState, common: Arc<CommonRoutesDeps>) -> SocketRoutes {
     SocketRoutes {

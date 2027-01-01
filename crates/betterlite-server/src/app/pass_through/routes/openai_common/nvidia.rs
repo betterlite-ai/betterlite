@@ -114,7 +114,6 @@ impl RequestBodyPort for NimBody {
     }
 }
 
-// open_sse_before_first_byte around _relay_router_model, which the router hop answers
 pub struct NimRelay {
     pub hop: Option<Arc<RouterHop>>,
 }
@@ -164,7 +163,6 @@ async fn relayed_reply(hop: &RouterHop, call: NvidiaRelayCall) -> ProducedRespon
     late_reply(answer, call.streaming)
 }
 
-// a late answer replays a StreamingResponse's body, and any other answer is framed whole
 #[must_use]
 pub fn late_reply(answer: Response, streaming: bool) -> ProducedResponse {
     if streaming && answer.status().is_success() {

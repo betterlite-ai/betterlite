@@ -61,7 +61,7 @@ pub(crate) async fn secret_route(
         caller: &caller,
         auth: &auth,
     };
-    let result = attempt(call, &mut request, &mut data).await;
+    let result = attempt(call, &mut request, &mut data).boxed().await;
     finish(result, call, &data).boxed().await
 }
 
@@ -108,9 +108,11 @@ async fn attempt(
             else {
                 return Err(super::errors::shape_error());
             };
-            let prepared = prepare(call, rule.as_deref(), &record).await?;
+            let prepared = prepare(call, rule.as_deref(), &record).boxed().await?;
             *data = client_secret::data(&record, &prepared);
-            exchange(call, data, prepared.model, prepared.session_type).await
+            exchange(call, data, prepared.model, prepared.session_type)
+                .boxed()
+                .await
         }
         Route::Transcription => {
             let RealtimeContract::TranscriptionRequest(record) =
@@ -134,7 +136,9 @@ async fn attempt(
                 .await
                 .map_err(Raised::Proxy)?;
             *data = transcription::data(&body, &model);
-            exchange(call, data, model, RealtimeSessionType::Transcription).await
+            exchange(call, data, model, RealtimeSessionType::Transcription)
+                .boxed()
+                .await
         }
     }
 }
