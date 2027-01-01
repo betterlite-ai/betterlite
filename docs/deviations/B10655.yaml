@@ -12,4 +12,7 @@ deviations:
   - what: 'A model_list row spreads its remaining litellm_params, such as chunk_size or input_type, under an embedding call, except the model, names holding key, secret, token, password, credential or cost, and names starting with aws_, vertex_, watsonx_, azure_ or oci_.'
     why: 'router.py spreads every row argument into the call, and get_optional_params_embeddings keeps what filter_out_litellm_params leaves as provider kwargs. Credentials and prices such as aws_secret_access_key or input_cost_per_token would then reach a provider body that has no use for them. Those arguments reach each provider through its own credential settings instead.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5976-L5984
+  - what: Studio, Vertex and regional embedding calls mask every supplied header value in Debug output while forwarding the selected headers to the provider.
+    why: The merged maps may include credentials such as x-api-key or a private token under an arbitrary name. Diagnostics must never expose those values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6362-L6367
 kept_bugs: []

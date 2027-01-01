@@ -44,6 +44,7 @@ use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gateway::Regional;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::studio_dispatch::Gemini;
 use crate::xai_mistral::XaiMistral;
 
 const STREAM_GIVEN: &str = r#"{"model":"g","messages":[],"stream":true}"#;
@@ -958,4 +959,22 @@ fn parallel_prepares_do_not_share_state() {
 #[case::parallel_prepares(parallel_prepares_do_not_share_state)]
 fn provider_framework_tests_behavior(#[case] check: fn()) {
     check();
+}
+
+#[rstest]
+#[case::studio(Provider::Gemini(Gemini), "text-embedding-004")]
+#[case::regional(Provider::Regional(Regional::Dashscope), "text-embedding-v4")]
+fn prepared_embeddings_hide_all_header_values(#[case] provider: Provider, #[case] model: &str) {
+    let mut entry = regional_deployment(None);
+    model.clone_into(&mut entry.model);
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: model.to_owned(),
+        request: EmbeddingRequest::parse(br#"{"input":"hi","extra_headers":{"x-api-key":"sensitive-key","x-trace":"sensitive-trace"}}"#).unwrap(),
+    }));
+    let prepared = provider.prepare(&operation, &entry, &catalog()).unwrap();
+    let printed = format!("{prepared:?}");
+    assert!(printed.contains("x-api-key"));
+    assert!(printed.contains("x-trace"));
+    assert!(!printed.contains("sensitive-key"));
+    assert!(!printed.contains("sensitive-trace"));
 }

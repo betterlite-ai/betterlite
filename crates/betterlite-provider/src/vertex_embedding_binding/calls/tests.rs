@@ -20,7 +20,7 @@ use betterlite_core::operation::embedding::{
     EmbeddingResult,
 };
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_core::vertex_embedding_dispatch::pin;
+use betterlite_core::vertex_embedding_dispatch::{Defaults, pin};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -48,7 +48,7 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
 
-use super::VertexEmbeddingCalls;
+use super::{VertexEmbeddingCalls, prepare};
 
 const TOKEN: &str = "ya29.vertex-test-token";
 const MODEL_ID: &str = "deployment-1";
@@ -569,4 +569,35 @@ async fn a_wrong_typed_routing_option_is_an_internal_failure() {
         panic!("a numeric project is not a routing option");
     };
     assert_eq!(message, "the vertex_project option must be a string");
+}
+
+#[tokio::test]
+async fn vertex_header_values_reach_the_wire_but_neither_debug_view() {
+    let wire = Wire::answering(200, EMBED_CONTENT_ANSWER);
+    let caller = calls(&wire, PINNED);
+    let model = "vertex_ai/gemini-embedding-2";
+    let body = r#"{"input":"hello","headers":{"x-api-key":"private-key"},"extra_headers":{"x-trace":"private-trace"}}"#;
+    let parsed = EmbeddingRequest::parse(body.as_bytes()).unwrap();
+    let input = caller
+        .input(&EmbeddingCallInput {
+            deployment: deployment(model),
+            request: &parsed,
+        })
+        .unwrap();
+    let before = format!("{input:?}");
+    let defaults = Defaults {
+        vertex: &caller.vertex,
+        embedding: &caller.embedding,
+    };
+    let prepared = prepare(input, defaults, &caller.catalog).unwrap();
+    let after = format!("{prepared:?}");
+    assert!(before.contains("x-api-key"));
+    assert!(after.contains("x-trace"));
+    assert!(!before.contains("private-"));
+    assert!(!after.contains("private-"));
+    embed(&caller, model, body).await.unwrap();
+    let sent = wire.only_request();
+    assert_eq!(sent.headers["x-api-key"], "private-key");
+    assert_eq!(sent.headers["x-trace"], "private-trace");
+    assert!(!body_text(&sent).contains("private-"));
 }
