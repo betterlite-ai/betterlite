@@ -23,7 +23,9 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{accept_async, accept_hdr_async};
 
-use super::super::{PATH, Socket, SocketError, live::gateway};
+use super::super::{
+    PATH, Socket, SocketError, attempt::ResponsesAttempt, attempt::plan::prepare, live::gateway,
+};
 use super::FLAT;
 use super::network::{Client, connect, receive, refused, server};
 use super::wiring::Records;
@@ -348,10 +350,11 @@ async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
         ..
     } = open(&mut tasks, OPENAI, 0).await;
     let calls = state.shared.router_calls.get().unwrap();
-    let log = {
+    let attempt = {
         let sessions = calls.websockets.responses.files.lock().unwrap();
-        Arc::clone(&sessions.values().next().unwrap().call.state)
+        Arc::clone(sessions.values().next().unwrap())
     };
+    assert_pre_call(&attempt);
     let mut backend = accept_async(stream).await.unwrap();
     let _frame = receive(&mut backend).await;
     backend.send(Message::text(COMPLETED)).await.unwrap();
@@ -363,7 +366,8 @@ async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
     client.close(None).await.unwrap();
     completed(&state, "openai/gpt-4o", 1).await;
     tasks.shutdown().await;
-    let logged = log.lock().unwrap();
+    assert!(attempt.call.logging.slot.lock().unwrap().is_none());
+    let logged = attempt.call.state.lock().unwrap();
     assert_logged(&logged.model_call_details, event, fail);
 }
 
@@ -514,4 +518,48 @@ fn install_quota(state: &ServerState) {
     };
     let set = LimiterHookSet::assemble(&factory, fake.hook, Arc::new(RequestStashes::default()));
     state.shared.proxy_logging.install_limiter(set).unwrap();
+}
+
+fn assert_pre_call(attempt: &ResponsesAttempt) {
+    let before = attempt
+        .call
+        .logging
+        .read(&mut |state| state.model_call_details.get("additional_args").cloned());
+    let Some(Some(Json::Object(args))) = before else {
+        panic!("missing native pre-call")
+    };
+    assert_eq!(
+        args.get("complete_input_dict"),
+        Some(&Json::Object(JsonObject::from([(
+            "mode".to_owned(),
+            Json::Text("responses_websocket".to_owned()),
+        )])))
+    );
+}
+
+#[tokio::test]
+async fn walk_routed_input_once() {
+    let state = server("https://provider.test");
+    let row = state.executor.deployments.first().unwrap();
+    let args: JsonObject = serde_json::from_str(
+        r#"{
+        "input":"routed", "previous_response_id":"private",
+        "first_message":"{\"type\":\"response.create\",\"response\":{\"input\":\"original\"}}",
+        "metadata":{"proxy":"private"}, "websocket":"handoff",
+        "instructions":"default"
+    }"#,
+    )
+    .unwrap();
+    let plan = prepare(&state, row, &args, "openai", "gpt-4o".to_owned()).unwrap();
+    let actual: Json = serde_json::from_str(&plan.first).unwrap();
+    let expected: Json =
+        serde_json::from_str(r#"{"type":"response.create","response":{"input":"routed"}}"#)
+            .unwrap();
+    assert_eq!(actual, expected);
+    let defaults = plan.defaults.unwrap();
+    assert_eq!(
+        defaults.fill_missing,
+        BTreeMap::from([("instructions".to_owned(), Json::Text("default".to_owned()))])
+    );
+    assert!(defaults.overrides.is_empty());
 }

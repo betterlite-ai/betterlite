@@ -20,6 +20,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
+use betterlite_router::fallback_attempts::targets::apply_target;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_status, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
@@ -181,7 +182,9 @@ async fn vertex_fallback_overrides_startup_row() {
     row.vertex_project = Some("old".to_owned());
     row.vertex_location = Some("us-east1".to_owned());
     row.vertex_credentials = Some(SecretString::from("cached"));
-    let args = serde_json::from_str(r#"{"model":"vertex_ai/gemini","vertex_project":"fallback","vertex_location":"us-west1","vertex_credentials":"fresh","api_key":"override"}"#).unwrap();
+    let target = serde_json::from_str(r#"{"model":"backup","vertex_project":"fallback","vertex_location":"us-west1","vertex_credentials":"fresh","api_key":"override"}"#).unwrap();
+    let mut args = RequestMap::from([("model".to_owned(), Json::Text("primary".to_owned()))]);
+    apply_target(&mut args, &target).unwrap();
     let params = parameters(&args, &row).unwrap();
     assert_eq!(params.vertex_project.as_deref(), Some("fallback"));
     assert_eq!(params.vertex_location.as_deref(), Some("us-west1"));
