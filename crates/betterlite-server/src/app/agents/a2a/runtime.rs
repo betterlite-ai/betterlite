@@ -21,18 +21,18 @@ use crate::state::ServerState;
 
 // What asend_message and asend_message_streaming read from the process, built once at mount and shared by both ports
 pub struct A2aRuntime {
-    pub http: ProxiedClient,
-    pub environment: BTreeMap<String, String>,
-    pub tls: TlsPolicy,
-    pub counter: Arc<Counter>,
-    pub redactor: Arc<Redactor>,
-    pub providers: A2aProviders,
-    pub(super) source: Sources,
+    pub(crate) http: ProxiedClient,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) tls: TlsPolicy,
+    pub(crate) counter: Arc<Counter>,
+    pub(crate) redactor: Arc<Redactor>,
+    pub(crate) providers: A2aProviders,
+    pub(crate) source: Sources,
     pub(crate) success: SuccessExit,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Sources {
+pub(crate) struct Sources {
     pub(super) uuid: fn() -> Uuid,
     pub(super) wall: fn() -> DateTime<Utc>,
     pub(super) monotonic: fn() -> Instant,
