@@ -57,7 +57,8 @@ struct Executor {
 // the calls are built once: the executors, the direct branch and the polls map of background interactions all hold this instance
 pub(crate) fn interaction_executors(
     state: &Arc<ServerState>,
-) -> Result<(Arc<InteractionCalls<InteractionRelease>>, CallExecutors), RouterCallsError> {
+    executors: &mut CallExecutors,
+) -> Result<Arc<InteractionCalls<InteractionRelease>>, RouterCallsError> {
     let built =
         InteractionCalls::new(state, interaction_release(&state.shared)).map_err(|error| {
             match error {
@@ -70,21 +71,18 @@ pub(crate) fn interaction_executors(
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
     });
-    let listed = CALLS
-        .into_iter()
-        .map(|(name, operation)| {
-            let executor: Arc<dyn GenericCallExecutor> = Arc::new(Executor {
-                operation,
-                name,
-                calls: Arc::clone(&calls),
-                state: Arc::clone(state),
-                metadata: Arc::clone(&metadata),
-                runtime: Arc::clone(&runtime),
-            });
-            (name.to_owned(), executor)
-        })
-        .collect();
-    Ok((calls, listed))
+    executors.extend(CALLS.into_iter().map(|(name, operation)| {
+        let executor: Arc<dyn GenericCallExecutor> = Arc::new(Executor {
+            operation,
+            name,
+            calls: Arc::clone(&calls),
+            state: Arc::clone(state),
+            metadata: Arc::clone(&metadata),
+            runtime: Arc::clone(&runtime),
+        });
+        (name.to_owned(), executor)
+    }));
+    Ok(calls)
 }
 
 fn text(args: &RequestMap, key: &str) -> Option<String> {

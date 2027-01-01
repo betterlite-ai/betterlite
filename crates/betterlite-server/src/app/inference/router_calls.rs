@@ -93,7 +93,6 @@ pub struct RouterCalls {
     pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
-    // the interaction SDK calls its executors and the interaction routes' direct branch share, with their background polls
     pub(crate) interactions: SharedCalls,
     pub(crate) images: Arc<ImageExecutor>,
     pub(crate) generic: Arc<RouterGeneric>,
@@ -141,8 +140,7 @@ pub(crate) fn calls_over(
     executors.extend(vector_store_executors(state)?);
     executors.extend(vector_file_executors(state)?);
     executors.extend(responses_read_executors(state, seam)?);
-    let (interactions, calls) = interaction_executors(state)?;
-    executors.extend(calls);
+    let interactions = interaction_executors(state, &mut executors)?;
     assemble(state, seam, assembled, executors, (sdk_call, interactions))
 }
 
@@ -154,10 +152,6 @@ fn assemble(
     (genai, interactions): (Arc<GoogleSdkCall>, SharedCalls),
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
     unwrapped.extend(video_executors(video_client(state)?.entries()));
@@ -172,13 +166,8 @@ fn assemble(
     unwrapped.extend(image_calls);
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
+    let generic = bind_generic(&assembled, &mut ports, listed.clone())?;
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let generic = Arc::new(
-        RouterGeneric::new(ports.generic.clone(), listed.clone())
-            .map_err(RouterCallsError::Executors)?,
-    );
-    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
@@ -201,6 +190,23 @@ fn assemble(
         semantic,
         embedding,
     })
+}
+
+fn bind_generic(
+    assembled: &AssembledCompletion,
+    ports: &mut CallPorts,
+    listed: CallExecutors,
+) -> Result<Arc<RouterGeneric>, RouterCallsError> {
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    assembled.summary.bind_generic(&generic);
+    Ok(generic)
 }
 
 // the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows

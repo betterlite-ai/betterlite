@@ -14,6 +14,7 @@ use betterlite_sdk::router_call_contract::{
 };
 
 use super::interaction_executors;
+use crate::app::inference::router_calls::CallExecutors;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -35,6 +36,12 @@ fn state(base: &Serving) -> Arc<ServerState> {
     state_for(&ConfigLoader { lookup }.load("").unwrap())
 }
 
+fn registered(base: &Serving) -> CallExecutors {
+    let mut executors = Vec::new();
+    interaction_executors(&state(base), &mut executors).unwrap();
+    executors
+}
+
 fn request(call_type: &str, args: &str) -> GenericRequest {
     GenericRequest {
         call_type: call_type.to_owned(),
@@ -47,7 +54,7 @@ fn request(call_type: &str, args: &str) -> GenericRequest {
 #[tokio::test]
 async fn the_four_interaction_call_types_are_registered() {
     let mock = upstream("200 OK", RESULT);
-    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
+    let executors = registered(&mock);
     let names: Vec<&str> = executors.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -63,7 +70,7 @@ async fn the_four_interaction_call_types_are_registered() {
 #[tokio::test]
 async fn a_get_call_answers_its_body_with_the_hidden_params_lifted() {
     let mock = upstream("200 OK", RESULT);
-    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
+    let executors = registered(&mock);
     let (_, executor) = &executors[1];
     let args =
         r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","litellm_call_id":"get-id"}"#;
@@ -92,7 +99,7 @@ async fn a_provider_failure_keeps_its_status() {
         "404 Not Found",
         r#"{"error":{"message":"gone","status":"NOT_FOUND"}}"#,
     );
-    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
+    let executors = registered(&mock);
     let (_, executor) = &executors[2];
     let args = r#"{"interaction_id":"job-1","custom_llm_provider":"gemini"}"#;
     let Err(error) = executor.call(request("adelete_interaction", args)).await else {
@@ -105,7 +112,7 @@ async fn a_provider_failure_keeps_its_status() {
 #[tokio::test]
 async fn an_invalid_argument_is_a_400_before_any_request() {
     let mock = upstream("200 OK", RESULT);
-    let (_, executors) = interaction_executors(&state(&mock)).unwrap();
+    let executors = registered(&mock);
     let (_, executor) = &executors[1];
     let args = r#"{"interaction_id":"job-1","custom_llm_provider":"gemini","timeout":-1}"#;
     let Err(error) = executor.call(request("aget_interaction", args)).await else {
