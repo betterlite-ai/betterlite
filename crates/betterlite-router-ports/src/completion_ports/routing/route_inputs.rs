@@ -2,6 +2,7 @@ use super::RoutingAdapter;
 use super::eligibility::SyncRouteServices;
 use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers::{self, RoutingView};
+use crate::completion_ports::strategy_switch::Settled;
 use crate::proxy_router::router::ProxyRouter;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -32,6 +33,7 @@ pub(super) struct RouteShape<'route> {
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
     pub(super) kind: RouteKind,
     pub(super) synchronous: bool,
+    pub(super) settled: Settled,
 }
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
@@ -69,8 +71,8 @@ pub(super) async fn prepared_route<'route>(
     shape: RouteShape<'route>,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
-    let indexes = router.indexes_snapshot();
-    let facts = adapter.route_facts(&snapshot, selection).await;
+    let indexes = Arc::clone(&shape.settled.indexes);
+    let facts = route_facts(adapter, &snapshot, selection).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
@@ -104,6 +106,18 @@ pub(super) async fn prepared_route<'route>(
     };
     let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes, selection.3)?;
     Ok((inputs, dispatch, resolved))
+}
+async fn route_facts(
+    adapter: &RoutingAdapter,
+    snapshot: &DeploymentCatalog,
+    selection: &Selection<'_>,
+) -> RequestFacts {
+    let mut facts = routing_helpers::facts_for(selection, selection.3);
+    if adapter.config.enable_pre_call_checks && !facts.compaction_pending {
+        facts.input_token_count =
+            routing_helpers::pre_call_tokens(&adapter.config, snapshot, selection, &facts).await;
+    }
+    facts
 }
 pub(super) fn resolved_tags(
     adapter: &RoutingAdapter,

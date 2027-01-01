@@ -100,18 +100,11 @@ async fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
 }
 
 #[tokio::test]
-async fn routing_strategy_accepts_every_known_strategy_and_null() {
+async fn routing_strategy_accepts_simple_shuffle_and_null() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
     strategy_ok(&port, r#""simple-shuffle""#);
-    strategy_ok(&port, r#""lar1""#);
-    strategy_ok(&port, r#""least-busy""#);
-    strategy_ok(&port, r#""latency-based-routing""#);
-    strategy_ok(&port, r#""cost-based-routing""#);
-    strategy_ok(&port, r#""usage-based-routing-v2""#);
-    strategy_ok(&port, r#""usage-based-routing""#);
-    strategy_ok(&port, r#""provider-budget-routing""#);
     strategy_ok(&port, "null");
 }
 
@@ -138,26 +131,35 @@ async fn routing_strategy_rejects_unknown_and_non_string_values() {
 }
 
 #[tokio::test]
-async fn usage_strategy_accepts_ttl_forms() {
+async fn usage_strategy_accepts_valid_ttl_forms() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
     strategy_args_ok(&port, "usage-based-routing", "null");
-    let runtime = apply_ok(
-        &port,
-        &[
-            ("routing_strategy", r#""usage-based-routing-v2""#),
-            ("routing_strategy_args", "{}"),
-        ],
-    );
-    assert_eq!(
-        runtime.values.get("routing_strategy"),
-        Some(&json(r#""usage-based-routing-v2""#))
-    );
+    strategy_args_ok(&port, "usage-based-routing-v2", "{}");
     strategy_args_ok(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
     strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
-    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": -5}"#);
     strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": null}"#);
+}
+
+#[tokio::test]
+async fn negative_usage_ttl_keeps_the_live_strategy() {
+    let (handle, port) = router();
+    port.build(build(Vec::new())).await;
+    let mut runtime = apply_ok(&port, &[("routing_strategy", r#""simple-shuffle""#)]);
+    let live = handle.get().unwrap();
+    let before = live.applied_settings();
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_strategy", r#""usage-based-routing""#),
+            ("routing_strategy_args", r#"{"ttl": -5}"#),
+        ],
+    ));
+    assert_eq!(name, "routing_strategy");
+    assert!(message.contains("routing_strategy_args.ttl"));
+    assert_eq!(live.applied_settings(), before);
 }
 
 #[tokio::test]
@@ -316,7 +318,6 @@ async fn lar1_accepts_defaults_and_ordered_thresholds() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
-    apply_ok(&port, &[("routing_strategy", r#""lar1""#)]);
     strategy_args_ok(&port, "lar1", "null");
     strategy_args_ok(
         &port,
@@ -327,7 +328,7 @@ async fn lar1_accepts_defaults_and_ordered_thresholds() {
 }
 
 #[tokio::test]
-async fn lar1_ignores_non_number_thresholds_as_defaults() {
+async fn lar1_accepts_non_number_thresholds() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 

@@ -41,7 +41,7 @@ pub(super) struct ResponseTokens {
 impl ResponseTokens {
     pub(super) fn build(state: &SessionState) -> Result<Self, CountError> {
         let client = Arc::new(state.client.clone());
-        let counter = runtime_counter(&runtime_config(), &client, &state.catalog)?;
+        let counter = runtime_counter(&runtime_config(), &client, &state.executor.model_cost)?;
         Ok(Self {
             counter,
             tools: Arc::clone(&state.tool_calls),

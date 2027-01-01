@@ -1,3 +1,4 @@
+use betterlite_openai::text_completion_execution::http::headers::Headers as Protected;
 use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -89,6 +90,7 @@ pub struct VertexPartnerInput {
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
     pub api_base: Option<String>,
+    pub text_headers: Protected,
     pub extra_headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
 }
@@ -114,6 +116,7 @@ pub struct HandlerCall {
     pub optional_params: Object,
     pub url: String,
     pub access_token: SecretString,
+    pub text_headers: Protected,
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
 }
@@ -142,7 +145,6 @@ pub struct EndpointCall {
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
     pub access_token: AccessToken,
-    pub headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
 }
 
@@ -226,6 +228,7 @@ fn partner(
         optional_params: input.optional_params,
         url,
         access_token: access_token.token,
+        text_headers: input.text_headers,
         headers,
         timeout: input.timeout,
     });
@@ -250,7 +253,6 @@ fn endpoint(input: VertexPartnerInput, access_token: AccessToken) -> EndpointCal
         vertex_project: input.vertex_project,
         vertex_location: input.vertex_location,
         access_token,
-        headers: input.extra_headers,
         timeout: input.timeout,
     }
 }

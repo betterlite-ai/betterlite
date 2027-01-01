@@ -98,7 +98,7 @@ description: >-
   read logs once; an upstream 404 logs one failure and runs the failure hook once; a polling id logs nothing.
   app::inference::router_calls tests named `attempt_executor_read_`: a wrapped read executor with a handle writes no
   top-level model_info and logs a failure once. betterlite-sdk router_generic and router_single_calls tests named
-  `walk_handle_`: the fallbacks port gets a FallbackRun whose logging is the call's handle. betterlite-router-ports
+  `walk_handle_`: the fallbacks port's attempt exposes the call's handle (GenericAttempt::logging, default None, overridden by PlainAttempt and WrappedAttempt). betterlite-router-ports
   call_ports tests named `generic_cooldown_`, over a real service and a two-group catalog: the GenericFallbacks walk
   cools a target whose provider failure carries its deployment id when the state logged an async failure, and does
   nothing without a handle, without a service or without the flag. app::inference::router_calls tests named
@@ -138,6 +138,8 @@ scope:
   - crates/betterlite-core/src/api/responses_lifecycle_write/tests/**
   - crates/betterlite-sdk/src/router_generic.rs
   - crates/betterlite-sdk/src/router_generic/tests.rs
+  - crates/betterlite-sdk/src/router_generic/ports.rs
+  - crates/betterlite-sdk/src/router_generic/calls.rs
   - crates/betterlite-sdk/src/router_generic/tests/**
   - crates/betterlite-sdk/src/router_single_calls/attempts.rs
   - crates/betterlite-sdk/src/router_single_calls/tests.rs

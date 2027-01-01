@@ -7,15 +7,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::provider::Attempt;
+use super::success::Logging;
+use super::transport::RecordingClient;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Request};
 use axum::response::Response;
+use axum::{Extension, Router};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -25,15 +31,21 @@ use betterlite_core::api::request_form::values::{FormParts, PartValue};
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::operation::image_generation::{
+    ImageGenerationCall as GenerationPort, ImageGenerationResult,
+};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -59,6 +71,7 @@ mod aliases;
 mod auth;
 mod edit;
 mod model;
+mod router_calls;
 mod wiring;
 
 const ANSWER: &str = r#"{"created":1,"data":[{"b64_json":"YQ=="}]}"#;
@@ -94,7 +107,8 @@ fn config_source(base: &str) -> String {
         base,
         &["image-model", "dall-e-2", "openai/dall-e-2", "gpt-image-1"],
     );
-    source.push_str("general_settings:\n  master_key: sk-test\n");
+    source
+        .push_str("general_settings:\n  master_key: sk-test\nrouter_settings:\n  num_retries: 0\n");
     source
 }
 
@@ -151,6 +165,7 @@ enum Mutation {
     Keep,
     ReplaceContent(String),
     SetMessages(JsonValue),
+    GuardrailCharge,
     Fail(PreCallFailure),
 }
 
@@ -234,6 +249,13 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
         Mutation::SetMessages(value) => {
             data.insert(String::from("messages"), value.clone());
         }
+        Mutation::GuardrailCharge => {
+            let metadata = r#"{"standard_logging_guardrail_information":[{"guardrail_cost":0.5}]}"#;
+            data.insert(
+                "litellm_metadata".to_owned(),
+                serde_json::from_str(metadata).unwrap(),
+            );
+        }
         Mutation::Keep | Mutation::Fail(_) => {}
     }
 }
@@ -268,6 +290,7 @@ enum HookBehavior {
 }
 
 struct RecordingHooks {
+    logging: Mutex<Option<Logging>>,
     events: Events,
     behavior: Mutex<HookBehavior>,
 }
@@ -284,7 +307,13 @@ impl ImageHooks for RecordingHooks {
         lock(&self.events).push(String::from("success_status"));
     }
 
-    async fn post_success(&self, _data: &JsonMap, body: Json) -> Result<Json, ImageRouteFailure> {
+    async fn post_success(
+        &self,
+        _data: &JsonMap,
+        body: Json,
+        logging: Option<&Logging>,
+    ) -> Result<Json, ImageRouteFailure> {
+        *lock(&self.logging) = logging.map(Arc::clone);
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();
         match behavior {
@@ -307,6 +336,9 @@ impl ImageHooks for RecordingHooks {
     async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {
         lock(&self.events).push(String::from("response_headers"));
         let mut headers = HeaderMap::new();
+        if !matches!(*lock(&self.behavior), HookBehavior::Mutate) {
+            return headers;
+        }
         headers.insert(
             HeaderName::from_static("x-litellm-model-id"),
             HeaderValue::from_static("callback"),
@@ -320,11 +352,22 @@ impl ImageHooks for RecordingHooks {
 }
 
 struct Fixture {
+    server: Arc<ServerState>,
     router: Router,
     state: Arc<ImageState>,
     generation: Arc<RecordingPreCall>,
     edit: Arc<RecordingPreCall>,
     hooks: Arc<RecordingHooks>,
+}
+
+fn installed(config: &Config) -> Arc<ServerState> {
+    let server = state_for(config);
+    server
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .unwrap();
+    server
 }
 
 impl Fixture {
@@ -333,14 +376,12 @@ impl Fixture {
         let generation = Arc::new(recorder(config, ModelDefaults::default(), &events));
         let edit = Arc::new(recorder(config, model_defaults(config), &events));
         let hooks = Arc::new(RecordingHooks {
+            logging: Mutex::default(),
             events: Arc::clone(&events),
             behavior: Mutex::new(HookBehavior::Keep),
         });
-        let pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>> =
-            Arc::<RecordingPreCall>::clone(&generation);
-        let pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::<RecordingPreCall>::clone(&edit);
-        let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let deployments = executor.deployments.clone();
+        let sections = &config.sections;
         let state = Arc::new(ImageState {
             calls: Arc::new(ImageCalls {
                 executor,
@@ -351,19 +392,18 @@ impl Fixture {
                 Arc::new(NoRules),
                 Arc::new(TracingCallLog),
             )),
-            pre_call_generation,
-            pre_call_edit,
+            pre_call_generation: Arc::<RecordingPreCall>::clone(&generation),
+            pre_call_edit: Arc::<RecordingPreCall>::clone(&edit),
             model_defaults: model_defaults(config),
-            hooks: state_hooks,
-            include_call_id: config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
-            detailed_timing: config.sections.detailed_timing,
+            hooks: Arc::<RecordingHooks>::clone(&hooks),
+            include_call_id: sections.error_body_call_id.include_call_id_in_error_body,
+            detailed_timing: sections.detailed_timing,
             limits: ApiLimits::default(),
         });
+        let server = installed(config);
         Self {
-            router: mount(Arc::clone(&state)),
+            router: mount(Arc::clone(&state)).layer(Extension(Arc::clone(&server))),
+            server,
             state,
             generation,
             edit,
@@ -567,6 +607,31 @@ fn assert_envelope(answered: &Answer, expected: (u16, &str)) {
     assert_eq!(error_field(answered, "type"), expected.1);
     assert_eq!(error_field(answered, "param"), JsonValue::Null);
     assert_eq!(error_field(answered, "code"), expected.0.to_string());
+}
+
+#[rstest]
+#[case::default("", "configured")]
+#[case::override_header(r#","headers":{"x-tenant":"caller"}"#, "caller")]
+#[case::extra(r#","extra_headers":{"x-tenant":"extra"}"#, "extra")]
+#[tokio::test]
+async fn router_generation_headers(#[case] options: &str, #[case] expected: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut source = plain_source(&base);
+    source.push_str(
+        "router_settings:\n  default_litellm_params: {headers: {x-tenant: configured}}\n",
+    );
+    let config = load(&source);
+    let fixture = Fixture::new(&config, executor(&config));
+    let payload = format!(r#"{{"model":"image-model","prompt":"paint"{options}}}"#);
+    let request = generation_request("/images/generations", &payload);
+    let (sent, result) = exchange(&fixture, &listener, request, (200, ANSWER)).await;
+    assert_eq!(result.status, 200, "{:?}", result.body);
+    let captured = sent.unwrap();
+    assert_eq!(head_value(&captured.head, "x-tenant"), expected);
+    let body = json_of(&captured);
+    assert!(body.get("headers").is_none());
+    assert!(body.get("extra_headers").is_none());
 }
 
 async fn ignored_messages(fixture: &Fixture, listener: &TcpListener, replacement: JsonValue) {
@@ -801,4 +866,28 @@ fn replays_corpus() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/image_routes");
     let replayed = replay_corpus(&directory);
     assert!(replayed >= 4, "replayed {replayed} seeds");
+}
+
+// Standalone adapter tests start with ImageCalls. The gateway supplies a fresh attempt itself.
+impl ImageCalls {
+    fn attempt(&self) -> Attempt<&Self> {
+        Attempt {
+            calls: self,
+            client: RecordingClient::from(self),
+        }
+    }
+}
+
+#[async_trait]
+impl GenerationPort for ImageCalls {
+    async fn generate(
+        &self,
+        deployment: ChatDeployment,
+        prompt: &str,
+        optional_params: &ImageParams,
+    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        self.attempt()
+            .generate(deployment, prompt, optional_params)
+            .await
+    }
 }

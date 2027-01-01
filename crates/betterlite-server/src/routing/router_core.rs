@@ -14,7 +14,7 @@ use betterlite_router::router_core::pipeline::{self, Resolved};
 use betterlite_router::router_core::route::{
     ClientAccess, RouteContext, RoutePolicy, RouteRequest,
 };
-use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::services::{RouteServices, StrategySwitch};
 use betterlite_router::router_observations::counter::CounterSink;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -72,10 +72,12 @@ pub struct RouterServices {
     credentials: Option<Arc<CredentialRegistry>>,
     // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
     strategies: Option<Arc<StrategyState>>,
-    // the server's one in-flight store, read only when a strategy kind is least-busy
+    // A completion assembled before a switch to least-busy must read the same store as the new logger.
     in_flight: Option<Arc<LeastBusy>>,
     // Router.async_pre_routing_hook, which the async selection runs before it resolves the group
     pre_routing: Option<Arc<dyn PreRoutingHook>>,
+    // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
+    switch: Option<StrategySwitch>,
 }
 
 impl RouterServices {
@@ -101,6 +103,7 @@ impl RouterServices {
             strategies: None,
             in_flight: None,
             pre_routing: None,
+            switch: None,
         })
     }
 
@@ -173,7 +176,11 @@ impl RouterServices {
         state: Arc<StrategyState>,
         in_flight: Option<Arc<LeastBusy>>,
     ) -> Self {
-        self.in_flight = in_flight.filter(|_store| state.least_busy);
+        self.in_flight = in_flight;
+        self.switch = Some(StrategySwitch {
+            kept: Arc::clone(&state.kept),
+            changes: Arc::<StrategyState>::clone(&state),
+        });
         self.strategies = Some(state);
         self
     }

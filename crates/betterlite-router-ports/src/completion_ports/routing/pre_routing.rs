@@ -26,13 +26,15 @@ use betterlite_sdk::router_completion::ports::CallCompaction;
 use betterlite_sdk::router_completion::types::{
     Deployment, Picked, RetryFailure, RouterError, Selection,
 };
+use std::sync::Arc;
 
 use super::RoutingAdapter;
-use super::route_inputs::{request_kwargs, typed_messages};
+use super::route_inputs::{RouteShape, request_kwargs, typed_messages};
 use crate::completion_ports::affinity_parts::AffinityParts;
 use crate::completion_ports::error_classes::selection_error;
 use crate::completion_ports::reasoning::DynSupport;
 use crate::completion_ports::stamps::hook_stamps;
+use crate::completion_ports::strategy_switch::{Settled, settle};
 use crate::proxy_router::router::ProxyRouter;
 
 // B10553's arming table, which arms a call by its requested group when no pre-routing hook arms it
@@ -73,6 +75,7 @@ struct AdapterRoute<'call> {
     adapter: &'call RoutingAdapter,
     router: &'call ProxyRouter,
     selection: &'call Selection<'call>,
+    settled: Settled,
 }
 
 #[async_trait]
@@ -88,8 +91,9 @@ impl SelectionRoute for AdapterRoute<'_> {
         responses_call: bool,
     ) -> Result<bool, RouterError> {
         let snapshot = self.router.catalog_snapshot();
-        let indexes = self.router.indexes_snapshot();
-        let queries = self.router.catalog_queries(&snapshot, &indexes);
+        let queries = self
+            .router
+            .catalog_queries(&snapshot, &self.settled.indexes);
         let support = DynSupport(self.adapter.config.params.as_ref());
         let target = TierTarget {
             lookup: &queries.lookup,
@@ -119,11 +123,17 @@ impl SelectionRoute for AdapterRoute<'_> {
         );
         let services = self.adapter.config.services.as_ref();
         let parts = AffinityParts::lend(services, request, &messages);
-        let affinity = parts.as_ref().map(|held| &held.lent);
-        let deployment = self
-            .adapter
-            .pick(self.router, &selection, affinity, RouteKind::Selection)
-            .await?;
+        let shape = RouteShape {
+            specific_deployment: selection.2.is_some(),
+            affinity: parts.as_ref().map(|held| &held.lent),
+            kind: RouteKind::Selection,
+            synchronous: false,
+            settled: Settled {
+                routing: self.settled.routing,
+                indexes: Arc::clone(&self.settled.indexes),
+            },
+        };
+        let deployment = self.adapter.pick(self.router, &selection, shape).await?;
         let edits = parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?;
         Ok((deployment, edits))
     }
@@ -135,7 +145,8 @@ pub(super) async fn selected(
     selection: &Selection<'_>,
 ) -> Result<Picked, RetryFailure> {
     let router = adapter.source.current().map_err(RouterError::from)?;
-    let kind = match adapter.config.strategy {
+    let settled = settle(&adapter.config, &router)?;
+    let kind = match settled.routing.strategy {
         RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
             RouteKind::Blocking
         }
@@ -145,18 +156,30 @@ pub(super) async fn selected(
         | RoutingStrategy::UsageBasedRoutingV2
         | RoutingStrategy::CostBasedRouting
         | RoutingStrategy::LatencyBasedRouting
-        | RoutingStrategy::LeastBusy => return hooked(adapter, &router, selection).await,
+        | RoutingStrategy::LeastBusy => {
+            let route = AdapterRoute {
+                adapter,
+                router: &router,
+                selection,
+                settled,
+            };
+            return hooked(route).await;
+        }
     };
-    Ok(adapter.unhooked(&router, selection, kind).await?)
+    let shape = RouteShape {
+        specific_deployment: selection.2.is_some(),
+        affinity: None,
+        kind,
+        synchronous: true,
+        settled,
+    };
+    Ok(adapter.unhooked(&router, selection, shape).await?)
 }
 
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-async fn hooked(
-    adapter: &RoutingAdapter,
-    router: &ProxyRouter,
-    selection: &Selection<'_>,
-) -> Result<Picked, RetryFailure> {
-    let hook = adapter.config.services.pre_routing();
+async fn hooked(route: AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
+    let selection = route.selection;
+    let hook = route.adapter.config.services.pre_routing();
     if hook.is_none() {
         table_arm(selection).await?;
     }
@@ -182,11 +205,6 @@ async fn hooked(
             caller: selection.4,
             compaction: selection.5,
         },
-    };
-    let route = AdapterRoute {
-        adapter,
-        router,
-        selection,
     };
     let mut written = selection.3.clone();
     let routed = select(hooked, call, &mut written, &route).await;

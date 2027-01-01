@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -12,6 +12,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use super::{ANSWER, CHAT_ANSWER, CHAT_STREAM, STREAM};
@@ -511,13 +512,146 @@ async fn text_validates_before_send(#[case] config: &str, #[case] body: &str) {
 #[test]
 fn bridge_keeps_intake_fields() {
     let request: CompletionRequest = serde_json::from_str(
-        r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes"},"private":"ignored"}"#,
+        r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes","Cookie":"credential-sentinel"},"private":"ignored"}"#,
     )
     .unwrap();
-    let chat = chat_input(&request).unwrap();
+    let chat = chat_input(&request, "openai", None).unwrap();
     assert_eq!(chat.passthrough["ttl"], "45");
     assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
     assert_eq!(chat.passthrough["api_version"], "v1");
-    assert_eq!(chat.passthrough["extra_headers"]["x-client"], "yes");
+    let protected = chat.text_headers.as_deref().unwrap();
+    assert_eq!(protected.merged.len(), 2);
+    assert_eq!(protected.merged["x-client"].0.expose_secret(), "yes");
+    assert_eq!(
+        protected.merged["Cookie"].0.expose_secret(),
+        "credential-sentinel"
+    );
+    assert!(!chat.passthrough.contains_key("extra_headers"));
+    assert!(!chat.passthrough.contains_key("headers"));
+    let encoded = serde_json::to_string(&chat).unwrap().to_ascii_lowercase();
+    assert!(!encoded.contains("headers"));
+    assert!(!encoded.contains("x-client"));
+    assert!(!encoded.contains("cookie"));
+    assert!(!encoded.contains("credential-sentinel"));
     assert!(!chat.passthrough.contains_key("private"));
+}
+
+#[rstest]
+#[case::global(
+    false,
+    "application/json",
+    CHAT_ANSWER,
+    "general_settings: {forward_client_headers_to_llm_api: true}\n"
+)]
+#[case::group(
+    true,
+    "text/event-stream",
+    CHAT_STREAM,
+    "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [routed]\n"
+)]
+#[tokio::test]
+async fn private_text_headers(
+    #[case] stream: bool,
+    #[case] mime: &str,
+    #[case] reply_body: &str,
+    #[case] config: &str,
+) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", mime)], reply_body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, config).await;
+    let input = r#"{"model":"routed","prompt":"hi","stream":STREAM,"session_id":"session-123","provider_affinity_header":"x-session","extra_headers":{"x-scope":"extra","X-Scope":"second","x-extra":"winner","Cookie":"credential-sentinel"},"provider_specific_header":[{"custom_llm_provider":"mistral, openai","extra_headers":{"x-scope":"first"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"last"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"wrong"}}]}"#.replace("STREAM", &stream.to_string());
+    let mut request = posted("/v1/completions", &input);
+    let forwarded = [
+        "x-trace",
+        "x-stainless-lang",
+        "anthropic-beta",
+        "x-scope",
+        "x-extra",
+    ]
+    .map(|name| {
+        (
+            HeaderName::from_static(name),
+            HeaderValue::from_static("forwarded"),
+        )
+    });
+    request.headers_mut().extend(forwarded);
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = upstream.finish().unwrap();
+    check_private_request(&sent.head, &sent.body);
+}
+
+fn check_private_request(raw: &str, body: &str) {
+    let head = raw.to_ascii_lowercase();
+    assert!(head.contains("x-trace: forwarded"));
+    assert!(head.contains("anthropic-beta: forwarded"));
+    assert!(head.contains("x-extra: winner"));
+    assert!(head.contains("x-session: session-123"));
+    assert!(head.contains("cookie: credential-sentinel"));
+    assert!(!head.contains("x-stainless-lang: forwarded"));
+    let scopes: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("x-scope: "))
+        .collect();
+    assert_eq!(scopes, ["last", "second"]);
+    let json = body.to_ascii_lowercase();
+    assert!(!json.contains("cookie"));
+    assert!(!json.contains("credential-sentinel"));
+    assert!(!json.contains("extra_headers"));
+    assert!(!json.contains("provider_specific_header"));
+}
+
+#[rstest]
+#[case::configured("x-session", "configured")]
+#[case::generated("x-other", "generated")]
+#[tokio::test]
+async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] expected: &str) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        CHAT_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let config = "litellm_settings:\n  api_version: '2024-06-01'\n  headers: {X-Session: configured, x-tenant: global}\n";
+    let (app, _state, _test) = hooked_app("azure/chat-up", upstream.address, config).await;
+    let input = format!(
+        r#"{{"model":"routed","prompt":"hi","session_id":"generated","provider_affinity_header":"{affinity}"}}"#
+    );
+    let response = app
+        .oneshot(posted("/v1/completions", &input))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let head = upstream.finish().unwrap().head.to_ascii_lowercase();
+    assert!(head.contains("x-tenant: global"));
+    assert!(head.contains("x-session: configured"));
+    let values: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter_map(|(name, value)| (name == affinity).then_some(value))
+        .collect();
+    assert_eq!(values, [expected]);
+}
+
+#[tokio::test]
+async fn invalid_azure_text_header_name_is_a_client_error() {
+    let (app, _state, _test) = hooked_app(
+        "azure/chat-up",
+        "127.0.0.1:1".parse().unwrap(),
+        "litellm_settings:\n  api_version: '2024-06-01'\n",
+    )
+    .await;
+    let body = r#"{"model":"routed","prompt":"hi","extra_headers":{"bad name":"blocked"}}"#;
+    let response = app.oneshot(posted("/v1/completions", body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    assert!(!str::from_utf8(&bytes).unwrap().contains("blocked"));
 }

@@ -1,11 +1,14 @@
 #![cfg(test)]
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use super::reasoning::{Capabilities, KeyCache, Reasoning};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use secrecy::SecretString;
 use serde_json::{Number, Value};
-use std::sync::Arc;
 
 use super::answer::{
     chat_completion_body, text_answer_body, text_completion_body, text_completion_response,
@@ -68,99 +71,146 @@ fn fixture(text: &str) -> Value {
     serde_json::from_str(text).expect("json fixture")
 }
 
+fn bundled_text_models() -> BTreeSet<String> {
+    let store = CatalogStore::bundled();
+    store
+        .model_sets(&store.load())
+        .openai_text_completion
+        .clone()
+}
+
+const TEXT_MAP: &str =
+    r#"{"my-instruct": {"litellm_provider": "text-completion-openai", "mode": "completion"}}"#;
+
 #[test]
-fn an_ordinary_chat_model_stays_on_the_chat_endpoint() {
+fn completion_chat_bridge_follows_a_swapped_cost_map() {
+    let store = CatalogStore::default();
+    let instruct = unsupported("my-instruct");
+    let before = store.model_sets(&store.load());
     assert_eq!(
-        chat_endpoint(&deployment("openai/gpt-4o")),
+        chat_endpoint(&instruct, &before.openai_text_completion),
         ChatEndpoint::Chat
     );
-    assert_eq!(text_endpoint_model(&deployment("openai/gpt-4o")), None);
+    let parsed = ModelCatalog::parse(TEXT_MAP.as_bytes(), UnknownFields::Reject).expect("text map");
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(parsed))));
+    let listed = store.model_sets(&store.load());
+    assert_eq!(
+        chat_endpoint(&instruct, &listed.openai_text_completion),
+        ChatEndpoint::Text { convert: true }
+    );
+    assert_eq!(
+        text_endpoint_model(&instruct, &listed.openai_text_completion),
+        Some(String::from("my-instruct"))
+    );
+    // add_known_models only adds, so a map that drops the model keeps it on the text endpoint
+    store.store(Arc::default());
+    let dropped = store.model_sets(&store.load());
+    assert_eq!(
+        chat_endpoint(&instruct, &dropped.openai_text_completion),
+        ChatEndpoint::Text { convert: true }
+    );
+}
+
+#[test]
+fn an_ordinary_chat_model_stays_on_the_chat_endpoint() {
+    let texts = bundled_text_models();
+    assert_eq!(
+        chat_endpoint(&deployment("openai/gpt-4o"), &texts),
+        ChatEndpoint::Chat
+    );
+    assert_eq!(
+        text_endpoint_model(&deployment("openai/gpt-4o"), &texts),
+        None
+    );
 }
 
 #[test]
 fn a_text_completion_prefix_selects_the_converting_text_endpoint() {
+    let texts = bundled_text_models();
     let prefixed = unsupported("text-completion-openai/oracle-text");
     assert_eq!(
-        chat_endpoint(&prefixed),
+        chat_endpoint(&prefixed, &texts),
         ChatEndpoint::Text { convert: true }
     );
     assert_eq!(
-        text_endpoint_model(&prefixed),
+        text_endpoint_model(&prefixed, &texts),
         Some(String::from("oracle-text"))
     );
     let codestral = unsupported("text-completion-codestral/oracle-text");
     assert_eq!(
-        chat_endpoint(&codestral),
+        chat_endpoint(&codestral, &texts),
         ChatEndpoint::Text { convert: true }
     );
     assert_eq!(
-        text_endpoint_model(&codestral),
+        text_endpoint_model(&codestral, &texts),
         Some(String::from("oracle-text"))
     );
     let inception = unsupported("text-completion-inception/oracle-text");
     assert_eq!(
-        chat_endpoint(&inception),
+        chat_endpoint(&inception, &texts),
         ChatEndpoint::Text { convert: true }
     );
     assert_eq!(
-        text_endpoint_model(&inception),
+        text_endpoint_model(&inception, &texts),
         Some(String::from("oracle-text"))
     );
 }
 
 #[test]
 fn a_bare_text_completion_model_selects_the_converting_text_endpoint() {
+    let texts = bundled_text_models();
     let instruct = unsupported("gpt-3.5-turbo-instruct");
     assert_eq!(
-        chat_endpoint(&instruct),
+        chat_endpoint(&instruct, &texts),
         ChatEndpoint::Text { convert: true }
     );
     assert_eq!(
-        text_endpoint_model(&instruct),
+        text_endpoint_model(&instruct, &texts),
         Some(String::from("gpt-3.5-turbo-instruct"))
     );
     // babbage-002 is in the set, so an untagged deployment converts like text-completion-openai does
     let babbage = unsupported("babbage-002");
     assert_eq!(
-        chat_endpoint(&babbage),
+        chat_endpoint(&babbage, &texts),
         ChatEndpoint::Text { convert: true }
     );
     // an untagged fine-tuned model is in the set too, so completion()'s own provider converts its answer
     let bare_ft = unsupported("ft:babbage-002");
     assert_eq!(
-        chat_endpoint(&bare_ft),
+        chat_endpoint(&bare_ft, &texts),
         ChatEndpoint::Text { convert: true }
     );
     // a model outside the set stays on the chat endpoint
     assert_eq!(
-        chat_endpoint(&unsupported("some-unknown-model")),
+        chat_endpoint(&unsupported("some-unknown-model"), &texts),
         ChatEndpoint::Chat
     );
 }
 
 #[test]
 fn the_fine_tuned_models_select_the_raw_text_endpoint() {
+    let texts = bundled_text_models();
     let babbage = deployment("openai/ft:babbage-002");
     assert_eq!(
-        chat_endpoint(&babbage),
+        chat_endpoint(&babbage, &texts),
         ChatEndpoint::Text { convert: false }
     );
     assert_eq!(
-        text_endpoint_model(&babbage),
+        text_endpoint_model(&babbage, &texts),
         Some(String::from("ft:babbage-002"))
     );
     let davinci = deployment("openai/ft:davinci-002");
     assert_eq!(
-        chat_endpoint(&davinci),
+        chat_endpoint(&davinci, &texts),
         ChatEndpoint::Text { convert: false }
     );
     assert_eq!(
-        text_endpoint_model(&davinci),
+        text_endpoint_model(&davinci, &texts),
         Some(String::from("ft:davinci-002"))
     );
     let unresolved = unsupported("openai/ft:babbage-002");
     assert_eq!(
-        text_endpoint_model(&unresolved),
+        text_endpoint_model(&unresolved, &texts),
         Some(String::from("ft:babbage-002"))
     );
 }

@@ -70,6 +70,7 @@ impl ChatSuggestModel {
             params: SdkSuggestModel::new(
                 state.shared.http.clone(),
                 state.shared.environment.clone(),
+                &state.shared.model_cost,
             ),
             call,
         }
