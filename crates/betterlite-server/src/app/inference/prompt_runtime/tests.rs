@@ -485,3 +485,188 @@ async fn agent_compilation_returns_the_logging_handle() {
         Json::Text("litellm_agent".to_owned())
     );
 }
+
+#[tokio::test]
+async fn responses_keep_client_sources_and_logging() {
+    use betterlite_core::api::responses_parameters::prompt_merge::{
+        input_to_chat_messages, merge_prompt_management_input,
+    };
+    use betterlite_core::api::responses_provider_selection::prompting::MergeRequest;
+    let directory = tempfile::tempdir().unwrap();
+    let state = configured(&format!(
+        "litellm_settings:\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    ));
+    add_callback(&state, "dotprompt");
+    fs::write(
+        directory.path().join("greeting.prompt"),
+        "---\nmodel: gpt-4\n---\nSystem: Greet {{name}}",
+    )
+    .unwrap();
+    let mut log = logging_state();
+    let input = serde_json::from_str(
+        r#"[{"type":"item_reference","id":"msg_42"},{"role":"user","content":"Hi"}]"#,
+    )
+    .unwrap();
+    let client = input_to_chat_messages(Some(&input)).unwrap();
+    let fields =
+        serde_json::from_str(r#"{"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#)
+            .unwrap();
+    let request = MergeRequest {
+        model: "gpt-4o",
+        messages: &client,
+        non_default_params: &fields,
+        prompt_id: Some("greeting"),
+        prompt_variables: fields.get("prompt_variables"),
+        prompt_label: None,
+        prompt_version: None,
+        request_kwargs: &fields,
+    };
+    let runtime = PromptRuntime::for_server(&state);
+    use super::responses::Responses;
+    use betterlite_core::api::responses_create_call::deps::AsyncPromptPort;
+    use betterlite_core::api::responses_provider_selection::prompting::{
+        HookRequest, PromptManager,
+    };
+    use betterlite_logging::logging_pre_post::context::LogContext;
+    use betterlite_logging::logging_pre_post::env::{
+        DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+    };
+    use betterlite_logging::logging_privacy::request::Decision;
+    use chrono::Utc;
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &runtime.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    };
+    let mut context = LogContext {
+        state: &mut log,
+        env: &env,
+    };
+    let responses = Responses::for_call(&state, &mut context);
+    let gate = HookRequest {
+        prompt_id: request.prompt_id,
+        non_default_params: &fields,
+    };
+    assert!(AsyncPromptPort::runs_prompt_hooks(&responses, &gate));
+    assert!(!PromptManager::runs_prompt_hooks(&responses, &gate));
+    let prompt = responses.async_merge_prompt(&request).await.unwrap();
+    assert!(PromptManager::runs_prompt_hooks(&responses, &gate));
+    assert_eq!(
+        responses
+            .get_chat_completion_prompt(&request)
+            .unwrap()
+            .messages,
+        prompt.messages
+    );
+    assert_eq!(prompt.model, "gpt-4");
+    assert_eq!(prompt.messages[1].source, Some(0));
+    let merged = merge_prompt_management_input(&input, &prompt.messages).unwrap();
+    assert_eq!(merged.input,serde_json::from_str(r#"[{"role":"system","content":"Greet Lin"},{"type":"item_reference","id":"msg_42"},{"role":"user","content":"Hi"}]"#).unwrap());
+    assert_eq!(log.messages.unwrap().len(), 2);
+}
+
+#[rstest]
+#[case::ordinary(true)]
+#[case::blocking(false)]
+#[tokio::test]
+async fn sdk_port_borrows_the_active_log(#[case] asynchronous: bool) {
+    use super::sdk::prompt_context;
+    use crate::app::inference::own_call_logging::OwnCallLogging;
+    use betterlite_sdk::completion_request::ports::{PromptManagement as _, PromptRequest};
+    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
+    use opentelemetry::context::FutureExt as _;
+    use std::time::Instant;
+    let state = configured(NO_PROMPTS);
+    let handle = OwnCallLogging::handle(logging_state());
+    let runtime = Runtime {
+        start: Instant::now(),
+    };
+    let request = PromptRequest {
+        model: "litellm_agent/target".to_owned(),
+        messages: serde_json::from_str(r#"[{"role":"user","content":"Hi"}]"#).unwrap(),
+        non_default_params: JsonObject::new(),
+        prompt_id: Some("builder".to_owned()),
+        prompt_variables: None,
+        prompt_label: None,
+        prompt_version: None,
+    };
+    let context = prompt_context(&Arc::downgrade(&state), Some(&handle));
+    let answer = async {
+        assert!(runtime.should_run(
+            request.prompt_id.as_deref(),
+            &request.non_default_params,
+            Some(&[])
+        ));
+        if asynchronous {
+            runtime.async_completion_prompt(request).await
+        } else {
+            runtime.get_chat_completion_prompt(request).await
+        }
+    }
+    .with_context(context)
+    .await
+    .unwrap();
+    assert_eq!(answer.model, "target");
+    assert_eq!(answer.messages[0].role, "user");
+    assert_eq!(
+        handle.state.lock().unwrap().model_call_details["prompt_integration"],
+        Json::Text("litellm_agent".to_owned())
+    );
+    assert!(!runtime.should_run(Some("builder"), &JsonObject::new(), None));
+}
+
+#[tokio::test]
+async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let state = configured(NO_PROMPTS);
+    let runtime = PromptRuntime::for_server(&state);
+    let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
+    register(&state, &prompt).await;
+    let serve = async {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut bytes = [0_u8; 4096];
+        let count = connection.read(&mut bytes).await.unwrap();
+        let request = std::str::from_utf8(&bytes[..count]).unwrap().to_lowercase();
+        assert!(request.starts_with("get /beta/litellm_prompt_management?"));
+        assert!(request.contains("authorization: bearer repository"));
+        assert!(request.contains("team=docs"));
+        let registry = state.shared.prompts.try_write().unwrap();
+        assert_eq!(registry.in_memory_prompts.len(), 1);
+        drop(registry);
+        let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        connection.write_all(reply.as_bytes()).await.unwrap();
+    };
+    let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Ada"}}"#).unwrap();
+    let mut log = logging_state();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    let fetch = process_prompt_template(&mut data, &mut log, call_type, runtime.as_ref());
+    let ((), result) = timeout(Duration::from_secs(5_u64), join(serve, fetch))
+        .await
+        .unwrap();
+    result.unwrap();
+    assert!(
+        serde_json::to_string(&data["messages"])
+            .unwrap()
+            .contains("Hello Ada")
+    );
+    drop(listener);
+    let cached = render(runtime, &mut log, &prompt, "Lin").await.unwrap();
+    assert!(cached.contains("Hello Lin"));
+}

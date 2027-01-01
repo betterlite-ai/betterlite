@@ -23,6 +23,8 @@ pub enum PromptRuntimeError {
     Generic(#[from] GenericPromptInitializerError),
     #[error("the prompt's params could not be fingerprinted: {0}")]
     Fingerprint(#[from] serde_json::Error),
+    #[error("prompt_variables must be an object")]
+    Variables,
     #[error("invalid prompt arguments")]
     Arguments(#[from] ResponseRewriteError),
     #[error("could not initialize prompt logging")]

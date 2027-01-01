@@ -12,8 +12,10 @@ use super::{Leg, LoggedTarget, sdk};
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
+use crate::app::inference::prompt_runtime::sdk::prompt_context;
 use crate::app::inference::router_completion::deadlines::record_deadline;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
+use opentelemetry::context::FutureExt as _;
 
 impl LoggedTarget {
     pub(super) async fn attempt(
@@ -28,11 +30,19 @@ impl LoggedTarget {
         } else {
             None
         };
-        let Some(handle) = logging.or(own.as_ref().map(|opened| &opened.handle)) else {
+        let selected = logging.or(own.as_ref().map(|opened| &opened.handle));
+        let context = prompt_context(&self.server, selected);
+        let Some(handle) = selected else {
             if routed {
-                return Box::pin(self.dispatch(request, None, attempt)).await;
+                return Box::pin(self.dispatch(request, None, attempt))
+                    .with_context(context)
+                    .await;
             }
-            return self.picker.invoke(request, None, attempt).await;
+            return self
+                .picker
+                .invoke(request, None, attempt)
+                .with_context(context)
+                .await;
         };
         let runtime = Arc::clone(&self.failure.runtime);
         let clock: Arc<dyn FailureClock> = runtime;
@@ -40,9 +50,12 @@ impl LoggedTarget {
             return self
                 .picker
                 .invoke(request, Some((handle, clock)), attempt)
+                .with_context(context)
                 .await;
         }
-        let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock)).await;
+        let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock))
+            .with_context(context)
+            .await;
         if let (Some(opened), Ok(reply)) = (&own, &outcome) {
             opened.served(reply);
         }

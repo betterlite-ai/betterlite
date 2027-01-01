@@ -1,4 +1,6 @@
+use opentelemetry::Context;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::SdkSuggestModel;
@@ -210,8 +212,6 @@ impl ModelFacts for SdkSuggestModel {
         serde_json::from_value(serde_json::to_value(info).ok()?).ok()
     }
 }
-
-// Direct calls have no managed prompts, custom prices or callback hooks.
 pub struct Runtime {
     pub start: Instant,
 }
@@ -266,16 +266,22 @@ impl PricingRegistration for Runtime {
         Ok(())
     }
 }
+type PromptPort = Arc<dyn PromptManagement + Send>;
 #[async_trait]
 impl PromptManagement for Runtime {
     fn seed_cache_control(&self, _request: &CacheSeedRequest<'_>, _params: &mut JsonObject) {}
-    fn should_run(&self, _id: Option<&str>, _params: &JsonObject, _tools: Option<&[Json]>) -> bool {
-        false
+    fn should_run(&self, id: Option<&str>, params: &JsonObject, tools: Option<&[Json]>) -> bool {
+        Context::current()
+            .get::<PromptPort>()
+            .is_some_and(|port| port.should_run(id, params, tools))
     }
     async fn get_chat_completion_prompt(
         &self,
         request: PromptRequest,
     ) -> Result<PromptOutcome, PromptManagementError> {
+        if let Some(port) = Context::current().get::<PromptPort>() {
+            return port.get_chat_completion_prompt(request).await;
+        }
         Ok(PromptOutcome {
             model: request.model,
             messages: request.messages,
@@ -286,6 +292,9 @@ impl PromptManagement for Runtime {
         &self,
         request: PromptRequest,
     ) -> Result<PromptOutcome, PromptManagementError> {
+        if let Some(port) = Context::current().get::<PromptPort>() {
+            return port.async_completion_prompt(request).await;
+        }
         self.get_chat_completion_prompt(request).await
     }
 }
