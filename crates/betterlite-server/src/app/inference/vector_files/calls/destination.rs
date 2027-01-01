@@ -58,6 +58,11 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
         .transpose()?
         .unwrap_or_default();
     let base = text(&store, "api_base");
+    // the flag's value, when the request's api_base is the one the pre-call step copied from it
+    let flagged = context
+        .get::<TrustedApiBase>()
+        .map(|flag| flag.0.as_str())
+        .filter(|flag| text(args, "api_base") == Some(*flag));
     let invalid = || bad_request("invalid resolved vector file credentials".to_owned());
     if let Some(token) = text(args, SELECTION) {
         let mut hint = resolution
@@ -73,6 +78,10 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
             hint.concrete_model = None;
         }
         hint.base = base.map(str::to_owned).or(hint.base);
+        // the CLI override applies after the credentials resolve
+        if let Some(flag) = flagged {
+            hint.base = Some(flag.to_owned());
+        }
         let key = text(&store, "api_key").map(SecretString::from);
         if text(args, "model") != target.or(hint.concrete_model.as_deref())
             || text(args, "api_base") != hint.base.as_deref()
@@ -83,10 +92,8 @@ pub(crate) fn resolve(op: FileRoute, args: &RequestMap) -> Result<Option<ModelHi
         hint.key = key.or(hint.key);
         return Ok(Some(hint));
     }
-    let trusted = context.get::<TrustedApiBase>();
-    let flagged = trusted.is_some_and(|flag| text(args, "api_base") == Some(flag.0.as_str()));
     if args.contains_key("api_base")
-        && !flagged
+        && flagged.is_none()
         && (base.is_none() || base != text(args, "api_base"))
     {
         return Err(bad_request("the request cannot set api_base".to_owned()));

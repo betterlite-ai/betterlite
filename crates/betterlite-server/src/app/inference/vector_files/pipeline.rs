@@ -10,7 +10,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
@@ -32,7 +31,7 @@ use crate::api::vector_file_routes::processing::{
     ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use crate::app::inference::json_tail::{LoggedTail, PipelineError, TailCall, finish_json};
-use crate::app::inference::pre_call::{step_over, step_settings};
+use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::calls_routing;
 use crate::failure_hook::ports::RequestStatus;
@@ -77,16 +76,7 @@ impl VectorFileProcessor {
         let shared = &state.shared;
         Self {
             state: Arc::clone(state),
-            // the key's and team's router settings are read only when llm_router is set
-            pre_call: step_over(
-                state,
-                step_settings(
-                    &state.config,
-                    ModelDefaults::from(&sections.moderation_model),
-                    shared.cli.clone(),
-                ),
-                true,
-            ),
+            pre_call: pre_call_step(state),
             router_calls: Arc::new(calls.clone()),
             read_through: state.model_read_through.read_through.clone(),
             mock: sections.mock_testing_params,

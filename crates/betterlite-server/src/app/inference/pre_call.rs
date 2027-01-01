@@ -30,6 +30,7 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::ports::{
     PreCallPorts, RequestPreparer, RouterSettingsSource, VectorStoreAccess,
 };
+use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
@@ -46,8 +47,6 @@ struct ProductionStep {
     vector_stores: Arc<dyn VectorStoreAccess<StepKey>>,
     settings: PreCallSettings,
     loggers: Arc<dyn LoggerResolver>,
-    // the key and team router settings are read only while a router is installed, as with LiteLLM's llm_router
-    installed_router_only: bool,
 }
 
 // reads no router settings, for a request that reaches the step while no router is installed
@@ -70,7 +69,6 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
             ModelDefaults::from(&state.config.sections.moderation_model),
             state.shared.cli.clone(),
         ),
-        false,
     )
 }
 
@@ -79,7 +77,6 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
 pub fn step_over(
     state: &Arc<ServerState>,
     settings: PreCallSettings,
-    installed_router_only: bool,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(&state.shared.model_cost))),
@@ -95,7 +92,6 @@ pub fn step_over(
         settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
-        installed_router_only,
     })
 }
 
@@ -130,7 +126,7 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
             .unwrap_or_default();
         let router = self.router.current().await;
         let step = PreCallStep {
-            ports: self.ports(&key, &tasks, router),
+            ports: self.ports(&key, &tasks, router, input.route_type),
             settings: self.settings.clone(),
             loggers: Arc::clone(&self.loggers),
             redactor: Arc::clone(&self.state.redactor),
@@ -155,6 +151,7 @@ impl ProductionStep {
         key: &StepKey,
         tasks: &TaskTracker,
         router: Option<Arc<ProxyRouter>>,
+        route_type: RouteType,
     ) -> PreCallPorts<StepKey> {
         let request = RequestGuardrails {
             active: Vec::new(),
@@ -164,8 +161,18 @@ impl ProductionStep {
             },
         };
         let hooks = pre_call_hook_ports::<StepKey>(&self.state, tasks, request);
+        // the file routes' LiteLLM handler reads the key's and team's router settings only when llm_router is set
+        let file_route = matches!(
+            route_type,
+            RouteType::VectorStoreFileCreate
+                | RouteType::VectorStoreFileList
+                | RouteType::VectorStoreFileRetrieve
+                | RouteType::VectorStoreFileContent
+                | RouteType::VectorStoreFileUpdate
+                | RouteType::VectorStoreFileDelete
+        );
         let router_settings: Arc<dyn RouterSettingsSource<StepKey>> =
-            if self.installed_router_only && self.state.shared.router_views.current().is_none() {
+            if file_route && self.state.shared.router_views.current().is_none() {
                 Arc::new(NoRouterSettings)
             } else {
                 Arc::new(HierarchicalSettings {

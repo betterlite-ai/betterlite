@@ -12,6 +12,7 @@ use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
@@ -19,9 +20,13 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Sent;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_sdk::call_setup::RequestMap;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use opentelemetry::Context;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -41,6 +46,9 @@ use crate::api::vector_file_routes::tests::support::{
 use crate::app::inference::pre_call::{step_over, step_settings};
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::vector_files::calls::FileRoute;
+use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
+use crate::app::inference::vector_files::calls::destination::{TrustedApiBase, resolve};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::CallFailure;
@@ -154,19 +162,7 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         built.user_model = Some(model.to_owned());
     }
     if let Some(base) = setup.cli_base {
-        let cli = SharedCli {
-            user_model: None,
-            cli_overrides: CliOverrides {
-                temperature: None,
-                request_timeout: None,
-                max_tokens: None,
-                api_base: Some(base.to_owned()),
-                headers: None,
-            },
-        };
-        let defaults = ModelDefaults::from(&state.config.sections.moderation_model);
-        built.cli_base = Some(base.to_owned());
-        built.pre_call = step_over(&state, step_settings(&state.config, defaults, cli), true);
+        flag_api_base(&state, &mut built, base);
     }
     let processor = Arc::new(built);
     let (files, mutations) = route_states(Arc::<VectorFileProcessor>::clone(&processor));
@@ -179,6 +175,23 @@ fn set_up(deployed: SocketAddr, direct: SocketAddr, setup: &Setup<'_>) -> Harnes
         refreshed,
         caller: setup.key.to_owned(),
     }
+}
+
+// B10486's stand-in for the --api_base flag: the pre-call step copies it into the data and the processor trusts it
+fn flag_api_base(state: &Arc<ServerState>, built: &mut VectorFileProcessor, base: &str) {
+    let cli = SharedCli {
+        user_model: None,
+        cli_overrides: CliOverrides {
+            temperature: None,
+            request_timeout: None,
+            max_tokens: None,
+            api_base: Some(base.to_owned()),
+            headers: None,
+        },
+    };
+    let defaults = ModelDefaults::from(&state.config.sections.moderation_model);
+    built.cli_base = Some(base.to_owned());
+    built.pre_call = step_over(state, step_settings(&state.config, defaults, cli));
 }
 
 // B8399's recording hooks and status writer, installed on the state's ProxyLogging
@@ -525,9 +538,18 @@ async fn a_stream_outcome_fails_with_a_500() {
         hidden: JsonMap::new(),
     };
     let mut held = JsonMap::new();
+    let logged = logging_state(
+        &harness.processor.state.redactor,
+        "avector_store_file_retrieve",
+        "",
+        CALL_ID,
+        &RequestMap::new(),
+    )
+    .map(Mutex::new)
+    .unwrap();
     let replied = harness
         .processor
-        .replied(&call, &mut held, CALL_ID, outcome)
+        .replied(&call, &mut held, &logged, outcome)
         .await;
     let Err(LlmApiFailure::Other(plain)) = replied else {
         panic!("a stream outcome is not a vector store file answer");
@@ -825,13 +847,13 @@ async fn a_routed_create_names_the_deployment_model_in_its_headers() {
     assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
-// _get_hierarchical_router_settings and the per-request model_group_alias run only with llm_router set, so without one the requested model stays
+// the key may call only the alias, so an alias rewrite and its authorization would answer 403 where the missing router answers 400
 #[tokio::test]
 async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
     let deployed = upstream("200 OK", OK);
     let direct = upstream("200 OK", OK);
     let setup = Setup {
-        key: r#"{"router_settings":{"model_group_alias":{"vs-alias":"vs-group"}}}"#,
+        key: r#"{"models":["vs-alias"],"router_settings":{"model_group_alias":{"vs-alias":"vs-group"}}}"#,
         general: "",
         routed: false,
         read_through: false,
@@ -839,10 +861,30 @@ async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
         cli_base: None,
     };
     let harness = set_up(deployed.address, direct.address, &setup);
-    let caller = context(&harness.caller);
+    let payload = r#"{"file_id":"file_7","model":"vs-alias"}"#;
+    let answered = send(&harness, "POST", CREATE_PATH, payload).await;
+    assert_eq!(
+        answered.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        answered.body
+    );
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+// route_request sends a request that carries its own router_settings_override to the SDK function when there is no router
+#[tokio::test]
+async fn a_request_router_override_without_a_router_reaches_the_sdk() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let harness = configured(deployed.address, direct.address, false);
+    let caller = context("{}");
     let key = caller.principal.source_key.0.as_ref().unwrap();
     let (parts, ()) = Request::post(CREATE_PATH).body(()).unwrap().into_parts();
-    let mut data = object(r#"{"vector_store_id":"vs_a","file_id":"file_7","model":"vs-alias"}"#);
+    let mut data = object(
+        r#"{"vector_store_id":"vs_a","file_id":"file_7","router_settings_override":{"num_retries":1}}"#,
+    );
     let processor_settings = settings();
     let call = VectorFileCall {
         data: &mut data,
@@ -852,15 +894,38 @@ async fn a_key_model_group_alias_without_a_router_leaves_the_model() {
         model: None,
         settings: &processor_settings,
     };
-    let Err(_failure) = harness.processor.process(call).await else {
-        panic!("no router and no CLI model leave the call without a model");
-    };
-    let left = serde_json::to_value(&data).unwrap();
-    assert_eq!(
-        left.get("model").and_then(JsonValue::as_str),
-        Some("vs-alias")
+    let reply = harness.processor.process(call).await.unwrap();
+    assert_eq!(reply.body, json(OK));
+    assert_sent(
+        &direct.finish().unwrap(),
+        "POST /vector_stores/vs_a/files",
+        "sk-direct",
     );
-    assert!(left.get("router_settings_override").is_none());
-    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
+}
+
+// the --api_base override applies after the model hint's credentials resolve, so a deployment with another base still passes the check
+#[tokio::test]
+async fn a_cli_api_base_wins_over_the_hint_deployment_base() {
+    let deployed = upstream("200 OK", OK);
+    let direct = upstream("200 OK", OK);
+    let source = config_source(deployed.address, direct.address, "");
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let catalog = FileCatalog::from_state(&state).unwrap();
+    let flagged = "http://127.0.0.1:1";
+    let checked = with_resolution(&state, "vs_a", async {
+        let mut args = catalog
+            .credentials_with_provider("vs-group", None)
+            .unwrap()
+            .unwrap();
+        args.insert("vector_store_id".to_owned(), Json::Text("vs_a".to_owned()));
+        args.insert("api_base".to_owned(), Json::Text(flagged.to_owned()));
+        let guard = Context::current_with_value(TrustedApiBase(flagged.to_owned())).attach();
+        let checked = resolve(FileRoute::List, &args);
+        drop(guard);
+        checked
+    })
+    .await;
+    assert!(checked.unwrap().is_some());
 }
