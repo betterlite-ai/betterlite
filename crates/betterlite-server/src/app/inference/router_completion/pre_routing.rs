@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_models::decisions::Json;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
 use betterlite_router::automatic_router_pipeline::{HookCall, unrouted};
@@ -96,8 +97,10 @@ impl PreRoutingHook for ProxyPreRouting {
     }
 }
 
-fn surface_for(call: &HookCall<'_>) -> Surface {
-    if call.input.is_some() && call.messages.is_none() {
+// The semantic classifier can resolve input from kwargs even when no explicit input names a Responses ceiling.
+pub(super) fn surface_for(call: &HookCall<'_>) -> Surface {
+    let input = call.input.or_else(|| call.request_kwargs.get("input"));
+    if call.messages.is_none() && input.is_some_and(|value| !matches!(value, Json::Null)) {
         Surface::Responses
     } else {
         Surface::Chat

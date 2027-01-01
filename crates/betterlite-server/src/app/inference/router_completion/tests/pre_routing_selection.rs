@@ -14,10 +14,14 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityProbe, GroupEligibility,
 };
 use betterlite_router::cooldown_policy::failed_call::requested_model_group;
+use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::pre_routing_registry::Request;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -38,7 +42,7 @@ use super::{
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::chat_target::tests::delivery;
-use crate::app::inference::router_completion::pre_routing::DecisionObserver;
+use crate::app::inference::router_completion::pre_routing::{DecisionObserver, surface_for};
 use crate::app::inference::router_routing::failure::router_failure;
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::messages_call::MessagesCallError;
@@ -225,12 +229,38 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     );
 }
 
+#[rstest]
+#[case::moderation(r#"{"input":"is this allowed?"}"#, Surface::Responses)]
+#[case::no_input("{}", Surface::Chat)]
+#[case::null_input(r#"{"input":null}"#, Surface::Chat)]
+fn pre_routing_classifier_resolves_moderation_text_from_kwargs(
+    #[case] args: &str,
+    #[case] expected: Surface,
+) {
+    let request = Request {
+        authority: Authority::default(),
+        tags: Vec::new(),
+        filter: false,
+        compaction: false,
+    };
+    let mut kwargs = json_request(args);
+    let call = HookCall {
+        model: "smart",
+        messages: None,
+        input: None,
+        specific_deployment: false,
+        request_kwargs: &mut kwargs,
+        request: &request,
+    };
+    assert_eq!(surface_for(&call), expected);
+}
+
 #[tokio::test]
 async fn pre_routing_responses_resumes_the_opened_tiers_stream() {
     let cut = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"discarded\"}}\n\ndata: [DONE]\n\n";
     let backup = concat!(
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4.1\",\"output\":[]}}\n\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4.1\",\"output\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n",
+        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4.1\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4.1\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n",
         "data: [DONE]\n\n"
     );
     let headers = [("content-type", "text/event-stream")];
