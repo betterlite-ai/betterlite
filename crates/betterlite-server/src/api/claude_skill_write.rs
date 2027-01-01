@@ -1,19 +1,20 @@
 pub mod error;
 mod form;
-mod logging;
 pub mod search;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Uri, header};
+use axum::http::{Extensions, HeaderMap, Uri, header};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{delete, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::{ConfigError, EnvironmentLookup};
 use betterlite_config::sections::anthropic_credentials::Settings as AnthropicSettings;
 use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
@@ -29,12 +30,12 @@ use betterlite_server_base::json_body::decode_body;
 use form_urlencoded::parse;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use self::error::WriteError;
-use self::logging::CallLogging;
-use crate::app::inference::skill_calls::{SkillArgs, SkillCalls};
+use crate::app::inference::skill_calls::pipeline::{SkillCall, SkillOperation, SkillProcessor};
+use crate::app::inference::skill_calls::{Blobs, SkillArgs};
 use crate::auth::auth_identity::AuthContext;
-use crate::mcp::outbound_credentials::SystemWallClock;
 use crate::state::ServerState;
 
 struct SkillEnvironment<'state>(&'state ServerState);
@@ -53,8 +54,7 @@ impl EnvironmentLookup for SkillEnvironment<'_> {
 }
 
 struct Writes {
-    calls: SkillCalls,
-    logging: CallLogging,
+    processor: SkillProcessor,
     limits: ApiLimits,
     api_base: Result<String, Arc<ConfigError>>,
 }
@@ -64,18 +64,14 @@ struct SkillPath {
     skill_id: String,
 }
 
-type Answer = Result<Json<ClaudeSkillWriteResult>, WriteError>;
+type Answer = Result<Response, WriteError>;
 
 pub(crate) fn mount(state: &Arc<ServerState>, limits: ApiLimits) -> Router {
     let writes = Writes {
-        calls: SkillCalls::new(state),
+        processor: SkillProcessor::new(state),
         api_base: AnthropicSettings::resolve_environment(&SkillEnvironment(state))
             .map(|settings| settings.api_base)
             .map_err(Arc::new),
-        logging: CallLogging {
-            clock: SystemWallClock,
-            executor: Arc::clone(&state.executor),
-        },
         limits,
     };
     Router::new()
@@ -177,12 +173,44 @@ async fn create(State(writes): State<Arc<Writes>>, request: Request) -> Answer {
         .unwrap_or_default();
     let (mut input, blobs) = form::decode(&bytes, content_type, &writes.limits)?;
     resolve(&mut input, &parts.uri, &parts.headers);
-    let mut log = writes.logging.begin("acreate_skill", &input.routing)?;
     let base = writes.api_base.as_deref().map_err(Arc::clone)?;
-    let args = arguments(input, &caller, base, writes.limits)?;
-    let answer = writes.calls.create(args, &mut log, blobs).await?;
-    let skill = serde_json::from_value(serde_json::to_value(answer)?)?;
-    Ok(Json(ClaudeSkillWriteResult::Created(skill)))
+    let data = arguments(input, &caller, base, writes.limits)?;
+    let kind = (SkillOperation::Create, blobs);
+    submit(&writes, &parts, data, kind, ClaudeSkillWriteResult::Created).await
+}
+
+// base_process_llm_request over the prepared data, answered with the tail's headers
+async fn submit<Body>(
+    writes: &Writes,
+    parts: &Parts,
+    data: SkillArgs,
+    kind: (SkillOperation, Blobs),
+    wrap: fn(Body) -> ClaudeSkillWriteResult,
+) -> Answer
+where
+    Body: DeserializeOwned,
+{
+    let key = request_key(&parts.extensions)?;
+    let (operation, blobs) = kind;
+    let call = SkillCall {
+        operation,
+        key: &key,
+        request: parts,
+        data,
+        blobs,
+    };
+    Ok(match writes.processor.run(call).await {
+        Ok(answer) => (answer.headers, Json(wrap(answer.body))).into_response(),
+        Err(response) => response,
+    })
+}
+
+// The key the shared pipeline carries; with authentication disabled a request has only its principal, so an empty key stands in
+pub(crate) fn request_key(extensions: &Extensions) -> Result<UserAPIKeyAuth, WriteError> {
+    if let Some(key) = extensions.get::<UserAPIKeyAuth>() {
+        return Ok(key.clone());
+    }
+    Ok(UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))?)
 }
 
 async fn remove(
@@ -193,11 +221,9 @@ async fn remove(
     let (parts, bytes, caller) = read(request, writes.limits).await?;
     let mut input = decode_claude_skill_write(&bytes, &writes.limits)?;
     resolve(&mut input, &parts.uri, &parts.headers);
-    let mut log = writes.logging.begin("adelete_skill", &input.routing)?;
     let base = writes.api_base.as_deref().map_err(Arc::clone)?;
-    let mut args = arguments(input, &caller, base, writes.limits)?;
-    args.insert("skill_id".to_owned(), Field::Text(path.skill_id));
-    let answer = writes.calls.delete(args, &mut log).await?;
-    let deleted = serde_json::from_value(serde_json::to_value(answer)?)?;
-    Ok(Json(ClaudeSkillWriteResult::Deleted(deleted)))
+    let mut data = arguments(input, &caller, base, writes.limits)?;
+    data.insert("skill_id".to_owned(), Field::Text(path.skill_id));
+    let kind = (SkillOperation::Delete, Blobs::new());
+    submit(&writes, &parts, data, kind, ClaudeSkillWriteResult::Deleted).await
 }
