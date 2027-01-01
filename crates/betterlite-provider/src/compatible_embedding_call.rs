@@ -177,10 +177,10 @@ pub(crate) fn shared_plan(
 
 // The plan's data is logged before and after the POST. Only the wire serializer sees the caller's header values.
 #[derive(Serialize)]
-struct WireBody<'a> {
+struct WireBody<'plan> {
     #[serde(flatten)]
-    data: &'a IndexMap<String, Json>,
-    extra_headers: &'a Json,
+    data: &'plan IndexMap<String, Json>,
+    extra_headers: &'plan Json,
 }
 
 pub async fn send_shared(
