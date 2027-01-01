@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::error::Elapsed;
+use tokio::time::{Instant, timeout_at};
 
 use super::error::SecretLookupError;
-use super::{SecretLookup, SecretValue};
+use super::{Environment, ManagerSource, ReadMode, SecretLookup, SecretValue};
 use error::SecretTextError;
 
 pub mod error;
@@ -20,12 +23,51 @@ pub struct LiveSecrets {
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
 }
 
+impl SecretLookup {
+    async fn live_str(
+        &self,
+        environment: &Environment,
+        name: &str,
+        mode: ReadMode,
+    ) -> Result<Option<SecretString>, SecretLookupError> {
+        let value = self
+            .resolve_with_mode(ManagerSource::Live, environment, name, mode)
+            .await?;
+        Ok(value
+            .and_then(SecretValue::into_text)
+            .filter(|text| !text.expose_secret().is_empty()))
+    }
+}
+
 impl LiveSecrets {
     // get_secret_str, with an empty text read as unset
     pub async fn secret_str(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
         let environment = self.environment.lock().await.clone();
-        let secret = self.lookup.get_secret_str(&environment, name, None).await?;
-        Ok(secret.filter(|text| !text.expose_secret().is_empty()))
+        self.lookup
+            .live_str(&environment, name, ReadMode::Standard)
+            .await
+    }
+
+    pub async fn secret_str_until(
+        &self,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<Result<Option<SecretString>, SecretLookupError>, Elapsed> {
+        let lookup = async {
+            let environment = self.environment.lock().await.clone();
+            // timeout_at polls its future first, even if the lock became available after expiry.
+            if Instant::now() < deadline {
+                let result = self
+                    .lookup
+                    .live_str(&environment, name, ReadMode::Bounded)
+                    .await;
+                if Instant::now() < deadline {
+                    return result;
+                }
+            }
+            pending().await
+        };
+        timeout_at(deadline, lookup).await
     }
 
     // get_secret_bool: a boolean as given, a text through text_to_bool

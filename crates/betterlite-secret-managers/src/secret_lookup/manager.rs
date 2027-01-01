@@ -6,9 +6,8 @@ use secrecy::SecretString;
 use super::SecretValue;
 use super::values::literal_value;
 use crate::secret_contracts::stored_keys::StoredKeyWriter;
-use crate::secret_read_dispatch::SecretManagerClient;
-use crate::secret_read_dispatch::get_secret_from_manager;
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
+use crate::secret_read_dispatch::{self, ReadMode, ReadOptions, SecretManagerClient};
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
 pub type SharedManager = Arc<RwLock<Option<Arc<ManagerState>>>>;
@@ -27,6 +26,7 @@ pub(super) async fn read(
     manager: &ManagerState,
     environment: &BTreeMap<String, String>,
     secret_name: &str,
+    mode: ReadMode,
 ) -> Option<SecretValue> {
     let key_manager = match &manager.hosted_keys {
         Some(keys) if !keys.iter().any(|key| key.as_str() == secret_name) => {
@@ -34,11 +34,14 @@ pub(super) async fn read(
         }
         _ => manager.system.unwrap_or(KeyManagementSystem::Local),
     };
-    let read = get_secret_from_manager(
+    let read = secret_read_dispatch::read(
         &manager.client,
         Some(key_manager),
         secret_name,
-        manager.settings.as_ref(),
+        ReadOptions {
+            settings: manager.settings.as_ref(),
+            mode,
+        },
         environment,
     )
     .await;
