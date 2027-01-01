@@ -25,13 +25,9 @@ struct Merged<'request> {
 }
 
 impl Merged<'_> {
-    fn kept(&self, field: &'static str) -> Option<&Json> {
-        let listed = self.dropped.iter().any(|name| name == field);
-        self.request.get(field).filter(|_| !listed)
-    }
-
     fn text(&self, field: &'static str) -> Result<Option<String>, AwsParameterError> {
-        match self.kept(field) {
+        let listed = self.dropped.iter().any(|name| name == field);
+        match self.request.get(field).filter(|_| !listed) {
             None | Some(Json::Null) => Ok(None),
             Some(Json::Text(value)) => Ok(Some(value.clone())),
             Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
@@ -48,7 +44,8 @@ impl Merged<'_> {
             field: SESSION_TAGS,
             expected: "session tags",
         };
-        let Some(value) = self.kept(SESSION_TAGS) else {
+        let listed = self.dropped.iter().any(|name| name == SESSION_TAGS);
+        let Some(value) = self.request.get(SESSION_TAGS).filter(|_| !listed) else {
             return Ok(None);
         };
         let written = serde_json::to_string(value).map_err(invalid)?;
