@@ -1,24 +1,20 @@
-# The Alerting Types tab renders its webhook table and Save button even while Slack is off. Then the callbacks
-# read has no slack entry, alerts[0] is the email entry, and the page's activeAlerts stays undefined, so the save
-# body holds only general_settings.alert_to_webhook_url: JSON drops the undefined alert_types. The config update
-# turns Slack on by itself: it stores alerting = ["slack"] when no list is stored, and appends "slack" to a stored
-# list that lacks it, here the ["email"] the email form wrote. Each save is followed by the page's callbacks read.
 name: ui-logging-settings-slack-save-enables-alerting
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
-env: {ORACLE_CASE_GROUP: ui-logging-settings-slack-save-enables-alerting}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-slack-save-enables-alerting, EMAIL_LOGO_URL: "{{upstream}}"}
 upstream: []
 database:
   seed:
     users: [{user_id: slack-admin, user_email: admin@example.com}]
     keys: [{token: sk-slack-admin, user_id: slack-admin, role: proxy_admin}]
 steps:
-  # the page's mount read: nothing is stored, so the first alerts entry is email and no destination is active
+  # the page's mount read; it also captures the local upstream that the webhook URLs point at
   - request: &callbacks
       method: GET
       path: /get/config/callbacks
       headers: &admin {authorization: Bearer sk-slack-admin, content-type: application/json}
       body: null
+    captures: [{name: upstream, source: {body: {pointer: /alerts/0/variables/EMAIL_LOGO_URL}}}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -35,7 +31,7 @@ steps:
           rust: email
           why: the slack entry is only listed while slack is a destination
           link: *read
-  # Slack save from that page: one webhook typed, the other inputs blank, and no alert_types key
+  # Slack save: alert_types is absent because activeAlerts is only set from a slack entry, and JSON drops undefined
   - request:
       method: POST
       path: /config/update
@@ -46,7 +42,7 @@ steps:
             llm_exceptions: ""
             llm_too_slow: ""
             llm_requests_hanging: ""
-            budget_alerts: "https://hooks.slack.example.test/services/budget"
+            budget_alerts: "{{capture:upstream:raw}}/services/budget"
             user_spend_thresholds: ""
             user_spend_anomalies: ""
             db_exceptions: ""
@@ -65,7 +61,7 @@ steps:
           rust: Config updated successfully
           why: the save merges the webhook map into the stored general_settings row
           link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
-  # the refetch: the webhook map alone made slack the stored destination list
+  # acceptance readback: the webhook map alone made slack the stored destination list
   - request: *callbacks
     compare:
       headers: [content-type]
@@ -92,6 +88,7 @@ steps:
         general_settings: {alerting: [email]}
         environment_variables: {SMTP_HOST: smtp.example.test, SMTP_SENDER_EMAIL: alerts@example.test}
     compare: *saved
+  # acceptance readback after the email save
   - request: *callbacks
     compare:
       headers: [content-type]
@@ -104,7 +101,7 @@ steps:
           rust: [email]
           why: the email form overwrote the stored list
           link: &email "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/email_settings.tsx#L45-L80"
-  # a second Slack save from the reloaded page: alerts[0] is email again, so again no alert_types is sent
+  # a second Slack save from a reloaded page: alerts[0] is email again, so alert_types is absent again
   - request:
       method: POST
       path: /config/update
@@ -119,12 +116,12 @@ steps:
             user_spend_thresholds: ""
             user_spend_anomalies: ""
             db_exceptions: ""
-            daily_reports: "https://hooks.slack.example.test/services/reports"
+            daily_reports: "{{capture:upstream:raw}}/services/reports"
             outage_alerts: ""
             region_outage_alerts: ""
             model_deprecation_warnings: ""
     compare: *saved
-  # slack joins email instead of replacing it
+  # acceptance readback: slack joins email instead of replacing it
   - request: *callbacks
     compare:
       headers: [content-type]
