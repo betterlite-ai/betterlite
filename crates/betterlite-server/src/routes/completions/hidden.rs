@@ -69,16 +69,16 @@ impl CompletionLogger for DumpLog<'_> {
 pub(super) fn text_hidden(
     logging: &Mutex<LoggingState>,
     exit: &SuccessExit,
+    mut hidden: JsonObject,
 ) -> Result<JsonObject, serde_json::Error> {
     let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut hidden = JsonObject::new();
     let redact = redact_messages(&state, exit);
     let Some(original) = state.model_call_details.get_mut("original_response") else {
         return Ok(hidden);
     };
     if redact {
         *original = redact_response(mem::replace(original, Json::Null));
-    } else {
+    } else if !hidden.contains_key("cache_hit") {
         let dump = Json::Text(serde_json::to_string(original)?);
         hidden.insert("original_response".to_owned(), dump);
     }

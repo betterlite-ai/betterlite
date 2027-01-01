@@ -1,0 +1,21 @@
+task: B10431
+deviations:
+  - what: A synchronous cost callback writes the local counters immediately. If a counter needs a remote flush, the rest of the write may finish after the hook returns.
+    why: The server tracks pending work so that a synchronous callback can return without blocking the runtime on Redis. The proxy uses the async hook, which awaits the full write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_cost.py#L22
+  - what: Least-busy updates the local count immediately and queues the shared Redis write for pre-call and synchronous outcomes. Other workers can briefly see the previous value. Async outcomes wait for the queued release. A full queue or a five-second timeout logs a warning and can leave the shared count stale until expiry.
+    why: The pre-call hook is synchronous and the shared store is async. One tracked worker drains up to 64 queued updates in order, bounding memory and shutdown time when Redis stalls.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L183
+  - what: LowestTPMLoggingHandler's synchronous success hook, and an async delivery that carries no call details, read usage from the logged payload's response and fall back to the payload's total_tokens when standard_logging_payload_excluded_fields removed the response, where LiteLLM reads response_obj itself.
+    why: Only the async delivery with call details gets the reply; the proxy's own calls log through it, so they count exactly what LiteLLM counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm.py#L50
+  - what: LowestLatencyLoggingHandler's failure hook tells a timeout from the logged payload's error_information.error_class, where LiteLLM checks isinstance(kwargs["exception"], litellm.Timeout), so a proxy whose standard_logging_payload_excluded_fields drops error_information adds no timeout penalty.
+    why: The logger event betterlite-logging hands a callback carries the redacted payload and no exception object; carrying the exception class on the event is a change to betterlite-logging, outside this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_latency.py#L192
+  - what: "The Python package's Router still refuses every routing_strategy but simple-shuffle with a ValueError that reads \"Invalid routing_strategy: '<name>'. Valid options: simple-shuffle, the one strategy the Python router serves\", where LiteLLM's Router accepts every strategy; the proxy now boots with all of them."
+    why: "The Python router builds no selector services, so a stateful strategy there would pick by shuffle while claiming the strategy; the refusal moved from the deleted shared accept rule into the Python settings parser."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446
+  - what: Startup refuses a usage-based-routing group whose routing_strategy_args.ttl is negative, naming router_settings.routing_groups.<index>.routing_strategy_args.ttl, where LiteLLM's RoutingArgs takes any int and stores the window keys with an expiry already in the past.
+    why: A negative ttl expires every count as it is written, so the selector never sees usage; no working setup can rely on it, and a startup error names the key to fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm.py#L17
+kept_bugs: []

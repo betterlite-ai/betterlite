@@ -96,7 +96,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
-    mount(request, |incoming| admit_route(incoming, next, &route)).await
+    mount(request, |incoming| inference::serve(incoming, next, &route)).await
 }
 
 async fn admit_route(request: Request, next: Next, route: &str) -> Response {
@@ -220,13 +220,13 @@ async fn dispatch_admitted(
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
-        _ => next.run(admitted).await,
+        _ => inference::dispatch(admitted, next, route).await,
     }
 }
 
 async fn cursor_auth(request: Request, next: Next) -> Response {
     match before_auth(request).await {
-        Ok(resolved) => next.run(resolved).await,
+        Ok(resolved) => inference::dispatch(resolved, next, CHAT_PATH).await,
         Err(response) => *response,
     }
 }

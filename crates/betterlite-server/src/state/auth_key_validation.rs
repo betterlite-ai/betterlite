@@ -11,7 +11,6 @@ use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultT
 use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
-use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
@@ -110,16 +109,12 @@ fn build_user_lookup(
     // get_user_object reads litellm.default_internal_user_params per create, which a stored row sets
     let defaults: Arc<dyn UserDefaultsSource> =
         Arc::<CreationDefaults>::clone(&state.creation_defaults);
-    let tracker = Arc::new(DbLookupStallTracker {
-        clock: DatabaseClock,
-        last_hit: Mutex::new(None),
-    });
     let database = Arc::new(DatabaseUserStore {
         reader: stores.reader.as_ref().clone(),
         writer: stores.writer.as_ref().clone(),
         availability: Arc::clone(&stores.availability),
         default_deadline_seconds: deadline,
-        tracker,
+        tracker: Arc::clone(&state.lookup_stalls),
         tasks: tasks.map_or_else(TaskTracker::new, TaskTracker::clone),
     });
     Some(Arc::new(UserLookup {

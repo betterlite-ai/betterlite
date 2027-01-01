@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, net::SocketAddr, ptr, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::proxy_router::tests::router_over;
 use axum::http::{HeaderMap, StatusCode};
@@ -10,18 +10,19 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::future::join;
-use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::Number;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -30,7 +31,6 @@ use tokio_rustls::TlsAcceptor;
 
 use super::{ErrorEnvelope, MockEmbeddingReply, embedding_routes, exchange, post};
 use crate::routes::tests::executor_and_shared;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -87,6 +87,7 @@ fn endpoint(address: SocketAddr, model: &str, params: &str) -> Router {
 }
 
 pub(super) fn routes(state: Arc<ServerState>) -> Router {
+    super::router_logging_calls::ensure_router(&state);
     let chat = Arc::clone(&state.executor);
     embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state))
 }
@@ -215,18 +216,17 @@ pub(super) fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
     ServerState::new(&config, Arc::new(chat), Arc::new(shared))
 }
 fn select_row(state: &ServerState, index: usize) -> String {
-    let executor = &state.executor;
-    let row = &executor.deployments[index];
-    // Replay the seeded draw that selects this row without changing its credentials or weight.
-    let seed = (0_u64..100)
-        .find(|candidate| {
-            *executor.random.lock().unwrap() = StdRng::seed_from_u64(*candidate);
-            ptr::addr_eq(pick_deployment(executor, "emb").unwrap(), row)
-        })
-        .unwrap();
-    *executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
-    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    catalog.models[index].id().unwrap().to_owned()
+    // The router owns the draw. Give the intended row first priority even for duplicate IDs.
+    let live = state.shared.router.get().unwrap();
+    let mut snapshot = (*live.catalog_snapshot()).clone();
+    for (slot, row) in snapshot.models.iter_mut().enumerate() {
+        let priority = if slot == index { 1_u32 } else { 2_u32 };
+        row.litellm_params
+            .insert("order".to_owned(), Json::Number(Number::from(priority)));
+    }
+    let id = snapshot.models[index].id().unwrap().to_owned();
+    *live.catalog.write().unwrap() = Arc::new(snapshot);
+    id
 }
 
 async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {

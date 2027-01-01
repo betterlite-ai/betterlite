@@ -20,11 +20,10 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
-use crate::routes::chat::call_hooks::tests::{
-    assert_generated_id, exchanged, hooked_app, json, posted,
-};
+use crate::routes::chat::call_hooks::tests::{assert_generated_id, exchanged, json, posted};
 use crate::routes::completions::error::{internal_failure, pre_call_failure};
 use crate::routes::completions::options::chat_input;
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 
@@ -36,7 +35,7 @@ fn hook_headers() -> BTreeMap<String, String> {
 async fn completion_answer_is_the_post_call_body_with_the_hook_headers() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     test.hooks
         .set_success(Ok(json!({"id": "hooked", "object": "text_completion"})));
     test.hooks.set_headers(hook_headers());
@@ -64,7 +63,7 @@ async fn completion_answer_is_the_post_call_body_with_the_hook_headers() {
 async fn completion_stream_sends_the_hook_headers_before_the_body() {
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], STREAM);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     test.hooks.set_headers(hook_headers());
     let body = r#"{"model":"routed","prompt":"hi","stream":true}"#;
     let exchange = exchanged(app, posted("/v1/completions", body), upstream).await;
@@ -90,7 +89,7 @@ async fn completion_stream_sends_the_hook_headers_before_the_body() {
 async fn a_completion_step_failure_keeps_its_status() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     let request = posted("/v1/completions", r#"{"model":7,"prompt":"hi"}"#);
     let exchange = exchanged(app, request, upstream).await;
     assert_eq!(
@@ -112,7 +111,7 @@ async fn a_completion_step_failure_keeps_its_status() {
 async fn a_completion_during_call_refusal_answers_the_except_clause() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     test.hooks.set_during(Err(ProxyHookError::Http {
         status: 403,
         detail: String::from("moderation refused"),
@@ -175,7 +174,7 @@ async fn a_guardrail_block_answers_as_a_completion(
         reply("200 OK", &[("content-type", "application/json")], ANSWER)
     };
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     test.hooks.set_during(Err(block));
     let body = format!(r#"{{"model":"routed","prompt":"hi","stream":{stream}}}"#);
     let exchange = exchanged(app, posted("/v1/completions", &body), upstream).await;
@@ -200,7 +199,7 @@ async fn a_guardrail_block_answers_as_a_completion(
 async fn a_post_call_block_answers_as_a_completion() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     test.hooks.set_success(Err(modified()));
     let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
     let exchange = exchanged(app, request, upstream).await;
@@ -358,7 +357,7 @@ async fn text_routes_on_the_step_model(#[case] path: &str, #[case] model: &str) 
   model_alias_map:
     asked: routed
 ";
-    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, extra).await;
+    let (app, _state, _test) = routed_app(TEXT_MODEL, upstream.address, extra).await;
     let body = format!(r#"{{"model":"{model}","prompt":"hi"}}"#);
     let exchange = exchanged(app, posted(path, &body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
@@ -372,7 +371,7 @@ async fn text_routes_on_the_step_model(#[case] path: &str, #[case] model: &str) 
 async fn text_accepts_intake_options() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, _test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     let mut request = posted(
         "/v1/completions?api-version=2024-10-21",
         r#"{"model":"routed","prompt":"hi","drop_params":true,"reasoning_effort":"low","extra_headers":{"x-demo":"kept"}}"#,
@@ -404,7 +403,7 @@ const DEPLOYMENT_DROP: &str = "      drop_params: true\n";
 async fn text_uses_configured_drop(#[case] config: &str, #[case] flag: &str) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, config).await;
+    let (app, _state, _test) = routed_app(TEXT_MODEL, upstream.address, config).await;
     let body = format!(r#"{{"model":"routed","prompt":"hi","reasoning_effort":"low"{flag}}}"#);
     let exchange = exchanged(app, posted("/v1/completions", &body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
@@ -425,7 +424,7 @@ async fn azure_text_uses_query_version(
 ) {
     let answer = reply("200 OK", &[("content-type", content_type)], body);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(
+    let (app, _state, _test) = routed_app(
         "azure/chat-up",
         upstream.address,
         "litellm_settings:\n  api_version: '2024-06-01'\n",
@@ -464,7 +463,7 @@ async fn bridge_honors_drop_params(#[case] drop_params: bool, #[case] expected: 
         CHAT_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, "").await;
+    let (app, _state, _test) = routed_app("openai/gpt-4", upstream.address, "").await;
     let body = format!(
         r#"{{"model":"routed","prompt":"hi","drop_params":{drop_params},"response_format":{{"type":"json_object"}}}}"#
     );
@@ -498,7 +497,7 @@ async fn bridge_honors_drop_params(#[case] drop_params: bool, #[case] expected: 
 async fn text_validates_before_send(#[case] config: &str, #[case] body: &str) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, config).await;
+    let (app, _state, _test) = routed_app(TEXT_MODEL, upstream.address, config).await;
     let exchange = exchanged(app, posted("/v1/completions", body), upstream).await;
     assert_eq!(
         exchange.status,
@@ -561,7 +560,7 @@ async fn private_text_headers(
         Duration::ZERO,
     )
     .unwrap();
-    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, config).await;
+    let (app, _state, _test) = routed_app("openai/gpt-4", upstream.address, config).await;
     let input = r#"{"model":"routed","prompt":"hi","stream":STREAM,"session_id":"session-123","provider_affinity_header":"x-session","extra_headers":{"x-scope":"extra","X-Scope":"second","x-extra":"winner","Cookie":"credential-sentinel"},"provider_specific_header":[{"custom_llm_provider":"mistral, openai","extra_headers":{"x-scope":"first"}},{"custom_llm_provider":"openai","extra_headers":{"x-scope":"last"}},{"custom_llm_provider":"mistral","extra_headers":{"x-scope":"wrong"}}]}"#.replace("STREAM", &stream.to_string());
     let mut request = posted("/v1/completions", &input);
     let forwarded = [
@@ -618,7 +617,7 @@ async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] 
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let config = "litellm_settings:\n  api_version: '2024-06-01'\n  headers: {X-Session: configured, x-tenant: global}\n";
-    let (app, _state, _test) = hooked_app("azure/chat-up", upstream.address, config).await;
+    let (app, _state, _test) = routed_app("azure/chat-up", upstream.address, config).await;
     let input = format!(
         r#"{{"model":"routed","prompt":"hi","session_id":"generated","provider_affinity_header":"{affinity}"}}"#
     );
@@ -642,7 +641,7 @@ async fn azure_affinity_uses_configured_headers(#[case] affinity: &str, #[case] 
 
 #[tokio::test]
 async fn invalid_azure_text_header_name_is_a_client_error() {
-    let (app, _state, _test) = hooked_app(
+    let (app, _state, _test) = routed_app(
         "azure/chat-up",
         "127.0.0.1:1".parse().unwrap(),
         "litellm_settings:\n  api_version: '2024-06-01'\n",

@@ -9,10 +9,7 @@ use super::index::RouteIndex;
 use super::select::BuiltEntry;
 use super::service::{EMBEDDING_TIMEOUT, RouteEmbedder};
 use super::text::clamp;
-use crate::semantic_math::validate_documents;
-
-// the encoder probes the embedding width with this text before it embeds any utterance
-pub(super) const DIMENSION_PROBE_TEXT: &str = "test";
+use crate::semantic_math::{DIMENSION_PROBE_TEXT, validate_documents};
 
 pub(super) enum BuildState<E>
 where
