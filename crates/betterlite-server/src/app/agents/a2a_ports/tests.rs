@@ -19,6 +19,7 @@ use betterlite_a2a::watsonx_run::run_api::{RunBody, RunContent, RunMessage};
 use betterlite_a2a::watsonx_run::transport::{
     RunFailure, RunLimits, RunRequest, RunTransport, StreamBody,
 };
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::types::ProxyTrust;
@@ -43,6 +44,7 @@ use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::{A2aCompletionError, A2aPortError};
 use super::transports::A2aHttp;
+use crate::app::agents::a2a::state::a2a_providers;
 use crate::app::inference::completion_target::Client;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -672,6 +674,29 @@ async fn completion_reports_a_provider_server_error_as_a_failure() {
         .unwrap_err();
     assert!(matches!(error, A2aCompletionError::Failed(_)));
     upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::environment_only(&[("REQUEST_TIMEOUT", "2")], "", Duration::from_secs(2))]
+#[case::yaml_over_environment(
+    &[("REQUEST_TIMEOUT", "2")],
+    "litellm_settings:\n  request_timeout: 5\n",
+    Duration::from_secs(5)
+)]
+#[case::unset(&[], "", Duration::from_secs(600))]
+#[tokio::test]
+async fn agentcore_deadline_follows_the_request_timeout(
+    #[case] environment: &[(&str, &str)],
+    #[case] yaml: &str,
+    #[case] expected: Duration,
+) {
+    let lookup: BTreeMap<String, String> = environment
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let config = ConfigLoader { lookup }.load(yaml).unwrap();
+    let providers = a2a_providers(&state_for(&config)).unwrap();
+    assert_eq!(providers.agentcore.timeout, expected);
 }
 
 fn agentcore(timeout: Duration) -> A2aAgentCore {
