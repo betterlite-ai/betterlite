@@ -618,6 +618,8 @@ async fn cost_success_counts_the_minute(
 #[case::usage_v2("usage-based-routing-v2", Some(USAGE_V2_NAME), false)]
 #[case::cost("cost-based-routing", Some(COST_NAME), false)]
 #[case::simple_shuffle("simple-shuffle", None, false)]
+#[case::lar1("lar1", None, false)]
+#[case::provider_budget("provider-budget-routing", None, false)]
 #[tokio::test]
 async fn startup_registers_the_configured_selector_before_the_budget_limiter(
     #[case] strategy: &str,

@@ -6,6 +6,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
 
 const DEPLOYMENT: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: key\n";
@@ -19,11 +20,14 @@ const DEPLOYMENT: &str = "model_list:\n  - model_name: chat\n    model_info:\n  
 #[case::latency_based("latency-based-routing")]
 #[case::cost_based("cost-based-routing")]
 #[case::lar1("lar1")]
+#[case::provider_budget("provider-budget-routing")]
 #[tokio::test]
 async fn strategy_boots_the_chat_router(#[case] strategy: &str) {
     let source = format!("{DEPLOYMENT}router_settings:\n  routing_strategy: {strategy}\n");
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
+    let configured = strategy_from_config(state.config.router_settings.routing_strategy);
+    assert_eq!(configured.wire_name(), strategy);
 }
 
 // Router.__init__ builds a usage group's LowestTPMLoggingHandler, whose RoutingArgs refuse a ttl that isn't seconds
