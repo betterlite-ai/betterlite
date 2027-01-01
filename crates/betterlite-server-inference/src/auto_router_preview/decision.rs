@@ -1,5 +1,7 @@
-use super::{Json, JsonObject, Request};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use super::{Json, JsonObject, PreviewError, Request, transcode};
+use betterlite_auth::{
+    central_auth_checks::error::CentralChecksError, resolved_key::auth::UserAPIKeyAuth,
+};
 use betterlite_config::loader::ConfigError;
 use tokio::task::JoinError;
 // ast-grep-ignore: no-long-names - B1105 publishes the snapshot helper under this name
@@ -9,9 +11,12 @@ use betterlite_core::api::{
     request_principal_metadata::{
         PrincipalFacts, error::RequestPrincipalMetadataError, principal::add_principal_metadata,
     },
-    response_id_traversal::response_id::{ResponseRewriteError, transcode},
+    response_id_traversal::response_id::ResponseRewriteError,
 };
-use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::{
+    error::{ErrorClass, class_message},
+    proxy_error_types::common::CommonProxyErrors,
+};
 use betterlite_router::{
     cache_cost_routing::PreRoutingResponse, strategy_registration::error::RegistrationError,
 };
@@ -28,6 +33,18 @@ pub struct Response {
 #[derive(Debug, thiserror::Error)]
 pub enum DecisionError {
     #[error(transparent)]
+    Invalid(#[from] PreviewError),
+    #[error(transparent)]
+    Central(#[from] CentralChecksError),
+    #[error("String should have at least 1 character")]
+    EmptyId,
+    #[error("Saved auto router belongs to a different team")]
+    Foreign,
+    #[error("Saved deployment is not a complexity auto router")]
+    WrongKind,
+    #[error("{}", CommonProxyErrors::NoLlmRouter.as_str())]
+    Missing,
+    #[error(transparent)]
     Metadata(#[from] RequestPrincipalMetadataError),
     #[error("Could not read the preview caller")]
     Actor(#[source] ResponseRewriteError),
@@ -37,8 +54,6 @@ pub enum DecisionError {
     Routing(Box<ErrorClass>),
     #[error("Could not route this prompt: {0}")]
     Messages(#[source] ResponseRewriteError),
-    #[error("Could not route this prompt: invalid router settings")]
-    Setup,
     #[error("Could not route this prompt: invalid router settings")]
     Config(#[source] Box<ConfigError>),
     #[error("Router preview worker failed")]
@@ -51,36 +66,26 @@ pub enum DecisionError {
     Listing(#[from] Box<DependencyError>),
 }
 
-impl Request {
-    pub fn prepare(&mut self) {
-        self.body
-            .insert("metadata".to_owned(), Json::Object(JsonObject::new()));
-        let snapshot = JsonObject::from_iter([("body".to_owned(), Json::Null)]);
-        self.body
-            .insert("proxy_server_request".to_owned(), Json::Object(snapshot));
-    }
-
-    pub async fn preview<Route, Run, Visible>(
-        &self,
-        actor: &UserAPIKeyAuth,
-        route: Route,
-        visible: Visible,
-    ) -> Result<Response, DecisionError>
-    where
-        Route: FnOnce(JsonObject) -> Run,
-        Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
-        Visible: Future<Output = Result<Vec<String>, DependencyError>>,
-    {
-        let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
-        let mut kwargs = self.body.clone();
-        let _stripped = add_principal_metadata(&mut kwargs, MetadataField::Metadata, &principal)?;
-        refresh_body(&mut kwargs, None, false);
-        let response = route(kwargs).await?.ok_or(DecisionError::NoDecision)?;
-        let decision = response.routing_decision.ok_or(DecisionError::NoDecision)?;
-        Ok(Response {
-            routed_model_configured: visible.await.map_err(Box::new)?.contains(&response.model),
-            routed_model: response.model,
-            routing_decision: decision,
-        })
-    }
+pub async fn preview<Route, Run, Visible>(
+    request: &Request,
+    actor: &UserAPIKeyAuth,
+    route: Route,
+    visible: Visible,
+) -> Result<Response, DecisionError>
+where
+    Route: FnOnce(JsonObject) -> Run,
+    Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
+    Visible: Future<Output = Result<Vec<String>, DependencyError>>,
+{
+    let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
+    let mut kwargs = request.body.clone();
+    let _stripped = add_principal_metadata(&mut kwargs, MetadataField::Metadata, &principal)?;
+    refresh_body(&mut kwargs, None, false);
+    let response = route(kwargs).await?.ok_or(DecisionError::NoDecision)?;
+    let decision = response.routing_decision.ok_or(DecisionError::NoDecision)?;
+    Ok(Response {
+        routed_model_configured: visible.await.map_err(Box::new)?.contains(&response.model),
+        routed_model: response.model,
+        routing_decision: decision,
+    })
 }

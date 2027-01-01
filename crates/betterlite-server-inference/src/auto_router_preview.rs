@@ -1,143 +1,233 @@
 pub mod decision;
 pub mod saved;
 
+use betterlite_config::sections::{
+    Section, capability_forecast, classifier_context, jev_classifier,
+    llm_classifier::{ClassifierType, Raw},
+    tier_definitions::{TierModelEntry, TierParam},
+    two_solver_classifier,
+};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_server_base::json_body::BodyError;
-use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
+use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
+use indexmap::IndexMap;
 use serde::Deserialize;
-use std::fmt;
+use std::{collections::BTreeMap, slice};
 
 use crate::router_preview_validation::{self, error::PreviewError};
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum System {
-    Text(String),
-    Blocks(Vec<JsonObject>),
+use decision::DecisionError as Error;
+
+type Settings = IndexMap<String, TierParam>;
+
+fn default_router_name() -> String {
+    "auto_router_routing_test".to_owned()
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    prompt: Option<String>,
-    messages: Option<Vec<JsonObject>>,
-    system: Option<System>,
-    tools: Option<Vec<JsonObject>>,
-    complexity_router_config: JsonObject,
-    router_name: Option<String>,
-    default_model: Option<String>,
-    saved_model_id: Option<String>,
-    team_id: Option<String>,
-}
-
+#[derive(Debug, Deserialize)]
 pub struct Request {
+    #[serde(flatten)]
     pub body: JsonObject,
-    pub config: JsonObject,
+    #[serde(skip)]
+    pub projection: Vec<JsonObject>,
+    #[serde(rename = "complexity_router_config")]
+    pub config: Settings,
+    #[serde(default = "default_router_name")]
     pub router_name: String,
     pub default_model: Option<String>,
     pub saved_model_id: Option<String>,
     pub team_id: Option<String>,
 }
 
-impl fmt::Debug for Request {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.debug_struct("Request").finish_non_exhaustive()
-    }
-}
-
-impl Request {
-    #[must_use]
-    pub fn parameters(&self) -> JsonObject {
-        JsonObject::from_iter([
-            (
-                "model".to_owned(),
-                Json::Text("auto_router/complexity_router".to_owned()),
-            ),
-            (CONFIG_FIELD.to_owned(), Json::Object(self.config.clone())),
-        ])
-    }
-}
-
-fn turn(prompt: Option<String>, messages: Option<Vec<JsonObject>>) -> Result<Vec<Json>, BodyError> {
-    let invalid = |reason: &str| BodyError::value_error(&["body"], reason.to_owned());
-    let rows = match (prompt, messages) {
-        (Some(ask), _) if ask.trim().is_empty() => return Err(invalid("prompt must not be blank")),
-        (_, Some(rows)) if rows.is_empty() => return Err(invalid("messages must not be empty")),
-        (Some(ask), None) => vec![JsonObject::from_iter([
-            ("role".to_owned(), Json::Text("user".to_owned())),
-            ("content".to_owned(), Json::Text(ask)),
-        ])],
-        (None, Some(rows)) => rows,
-        (None, None) | (Some(_), Some(_)) => {
-            return Err(invalid("provide exactly one of prompt or messages"));
+fn wire(body: &mut JsonObject) -> Result<Vec<JsonObject>, BodyError> {
+    let fail = |reason: &str| BodyError::value_error(&["body"], reason.to_owned());
+    body.retain(|name, value| {
+        matches!(name.as_str(), "prompt" | "messages" | "system" | "tools")
+            && !matches!(value, Json::Null)
+    });
+    if let Some(prompt) = body.shift_remove("prompt") {
+        if text(Some(&prompt)).is_none_or(|ask| ask.trim().is_empty()) {
+            return Err(fail("prompt must not be blank"));
         }
+        if body.contains_key("messages") {
+            return Err(fail("provide exactly one of prompt or messages"));
+        }
+        let row = JsonObject::from_iter([
+            ("role".to_owned(), Json::Text("user".to_owned())),
+            ("content".to_owned(), prompt),
+        ]);
+        body.insert("messages".to_owned(), Json::List(vec![Json::Object(row)]));
+    }
+    for (field, value) in &*body {
+        match (field.as_str(), value) {
+            ("system", Json::Text(_)) | ("messages", Json::List(_)) => {}
+            ("system" | "tools", Json::List(items))
+                if items.iter().all(|item| matches!(item, Json::Object(_))) => {}
+            _ => return Err(fail(field)),
+        }
+    }
+    let Some(Json::List(rows)) = body.get("messages") else {
+        return Err(fail("provide exactly one of prompt or messages"));
     };
+    if rows.is_empty() {
+        return Err(fail("messages must not be empty"));
+    }
+    project(rows)
+}
+
+// The raw mappings remain in the wire body. Only the scoring projection needs chat roles and typed blocks.
+fn project(rows: &[Json]) -> Result<Vec<JsonObject>, BodyError> {
+    let mut result = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let issue = |reason: &str| {
             BodyError::value_error(&["body", "messages"], format!("messages[{index}] {reason}"))
         };
-        if text(row.get("role")).is_none_or(|role| role.trim().is_empty()) {
-            return Err(issue("needs a non-empty string role"));
+        let fields = object(Some(row)).ok_or_else(|| issue("must be a mapping"))?;
+        let role = text(fields.get("role"))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| issue("needs a non-empty string role"))?;
+        let mut content = fields.get("content").cloned().unwrap_or(Json::Null);
+        match &mut content {
+            Json::Null | Json::Text(_) => {}
+            Json::List(parts) => {
+                parts.retain(|p| object(Some(p)).and_then(|b| text(b.get("type"))).is_some())
+            }
+            Json::Bool(_) | Json::Number(_) | Json::Object(_) => {
+                return Err(issue("content must be a string, a list of blocks, or null"));
+            }
         }
-        if !matches!(
-            row.get("content"),
-            None | Some(Json::Text(_) | Json::List(_) | Json::Null)
+        if matches!(
+            role,
+            "user" | "system" | "developer" | "assistant" | "function" | "tool"
         ) {
-            return Err(issue("content must be a string, a list of blocks, or null"));
+            result.push(JsonObject::from_iter([
+                ("role".to_owned(), Json::Text(role.to_owned())),
+                ("content".to_owned(), content),
+            ]));
         }
     }
-    Ok(rows.into_iter().map(Json::Object).collect())
+    Ok(result)
 }
 
-pub fn route_probe(bytes: &[u8]) -> Result<Request, PreviewError> {
-    let input: Input = router_preview_validation::parse(bytes)?;
-    if input.saved_model_id.as_deref() == Some("") {
-        return Err(PreviewError::Body(BodyError::value_error(
-            &["body", "saved_model_id"],
-            "Expected a nonempty id".to_owned(),
-        )));
+pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
+    let mut request: Request = router_preview_validation::parse(bytes)?;
+    if request.saved_model_id.as_deref() == Some("") {
+        return Err(Error::EmptyId);
     }
-    let messages = turn(input.prompt, input.messages)?;
-    let mut body = JsonObject::from_iter([("messages".to_owned(), Json::List(messages))]);
-    if let Some(system) = input.system {
-        let value = match system {
-            System::Text(value) => Json::Text(value),
-            System::Blocks(rows) => Json::List(rows.into_iter().map(Json::Object).collect()),
+    request.projection = wire(&mut request.body).map_err(PreviewError::Body)?;
+    request.check()?;
+    Ok(request)
+}
+
+fn invalid(message: &str) -> PreviewError {
+    PreviewError::Body(BodyError::value_error(
+        &["body", CONFIG_FIELD],
+        message.to_owned(),
+    ))
+}
+
+fn section<S: Section>(bytes: &[u8]) -> Result<S::Settings, PreviewError> {
+    let bad = || invalid("Invalid classifier settings");
+    let raw: S = serde_json::from_slice(bytes).map_err(|_error| bad())?;
+    raw.convert(&BTreeMap::new()).map_err(|_error| bad())
+}
+
+impl Request {
+    #[must_use]
+    pub fn fields(&self) -> JsonObject {
+        self.config
+            .clone()
+            .into_iter()
+            .map(|(name, param)| (name, Json::from(param)))
+            .collect()
+    }
+    #[must_use]
+    pub fn parameters(&self) -> JsonObject {
+        let model = Json::Text("auto_router/complexity_router".to_owned());
+        JsonObject::from_iter([
+            ("model".to_owned(), model),
+            (CONFIG_FIELD.to_owned(), Json::Object(self.fields())),
+        ])
+    }
+
+    pub fn prepare(&mut self) {
+        self.body
+            .insert("metadata".to_owned(), Json::Object(JsonObject::new()));
+        let snapshot = JsonObject::from_iter([("body".to_owned(), Json::Null)]);
+        self.body
+            .insert("proxy_server_request".to_owned(), Json::Object(snapshot));
+    }
+
+    fn check(&mut self) -> Result<(), PreviewError> {
+        self.config
+            .retain(|_, value| !matches!(value, TierParam::Value(Json::Null)));
+        for field in ["plugins", "classifier_plugin"] {
+            if self.config.contains_key(field) {
+                return Err(PreviewError::Plugin(field));
+            }
+        }
+        if let Some(error) = router_preview_validation::validate(self.fields()).error {
+            return Err(invalid(&error));
+        }
+        let params = BTreeMap::from([(CONFIG_FIELD, &self.config)]);
+        let row = BTreeMap::from([("litellm_params", params)]);
+        let input = BTreeMap::from([("model_list", [row])]);
+        let encoded = serde_json::to_vec(&input)?;
+        let parsed = section::<Raw>(&encoded)?;
+        section::<classifier_context::Raw>(&encoded)?;
+        section::<jev_classifier::Raw>(&encoded)?;
+        section::<capability_forecast::Raw>(&encoded)?;
+        section::<two_solver_classifier::Raw>(&encoded)?;
+        let Some(settings) = parsed.deployments.into_iter().flatten().next() else {
+            return Err(invalid("Missing classifier settings"));
         };
-        body.insert("system".to_owned(), value);
+        let config = &mut self.config;
+        let kind = settings.classifier_type;
+        if kind == ClassifierType::Custom
+            || (kind == ClassifierType::Capability)
+                != config.contains_key("capability_classifier_config")
+            || (kind == ClassifierType::LlmV2) != config.contains_key("llm_v2_config")
+        {
+            return Err(invalid("Classifier settings do not match classifier_type"));
+        }
+        merge_params(config)
     }
-    if let Some(tools) = input.tools {
-        body.insert(
-            "tools".to_owned(),
-            Json::List(tools.into_iter().map(Json::Object).collect()),
-        );
-    }
-    Ok(Request {
-        body,
-        config: checked(input.complexity_router_config)?,
-        router_name: input
-            .router_name
-            .unwrap_or_else(|| "auto_router_routing_test".to_owned()),
-        default_model: input.default_model,
-        saved_model_id: input.saved_model_id,
-        team_id: input.team_id,
-    })
 }
 
-fn checked(mut config: JsonObject) -> Result<JsonObject, PreviewError> {
-    config.retain(|_, value| !matches!(value, Json::Null));
-    for field in ["plugins", "classifier_plugin"] {
-        if config.contains_key(field) {
-            return Err(PreviewError::Plugin(field));
+fn merge_params(config: &mut Settings) -> Result<(), PreviewError> {
+    let Some(overrides) = config.shift_remove("tier_model_configs") else {
+        return Ok(());
+    };
+    let entries: BTreeMap<String, Vec<TierModelEntry>> =
+        transcode(&overrides).map_err(|_error| invalid("Invalid tier_model_configs"))?;
+    let Some(TierParam::Object(tiers)) = config.get_mut("tiers") else {
+        return Ok(());
+    };
+    for (tier, pool) in tiers {
+        let Some(options) = entries.get(tier) else {
+            continue;
+        };
+        let by_name: BTreeMap<_, _> = options
+            .iter()
+            .map(|row| (row.model_name.as_str(), row))
+            .collect();
+        let models = if let TierParam::List(items) = pool {
+            items.as_mut_slice()
+        } else {
+            slice::from_mut(pool)
+        };
+        for model in models {
+            let item = Json::from(model.clone());
+            let name = object(Some(&item))
+                .and_then(|row| text(row.get("model_name")))
+                .or_else(|| text(Some(&item)));
+            if let Some(entry) = name.and_then(|key| by_name.get(key)) {
+                *model = transcode(entry).map_err(|_error| invalid("Invalid tier parameters"))?;
+            }
         }
     }
-    if let Some(error) = router_preview_validation::validate(config.clone()).error {
-        return Err(PreviewError::Body(BodyError::value_error(
-            &["body", "complexity_router_config"],
-            error,
-        )));
-    }
-    Ok(config)
+    Ok(())
 }
 
 mod tests;

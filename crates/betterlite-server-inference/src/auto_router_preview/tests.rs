@@ -1,17 +1,15 @@
 #![cfg(test)]
 
-use super::{PreviewError, route_probe, router_preview_validation::MAX_BYTES};
+use super::{Error, PreviewError, route_probe, router_preview_validation::MAX_BYTES};
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
+const ASK: &str = r#"{"messages":[{"role":"user","content":" hi "}]}"#;
 #[rstest]
-#[case::prompt(
-    r#""prompt":" hi ""#,
-    r#"{"messages":[{"role":"user","content":" hi "}]}"#
-)]
+#[case::prompt(r#""prompt":" hi ""#, ASK)]
 #[case::turn(
     r#""messages":[{"role":"user","content":" hi "}],"system":null,"tools":null"#,
-    r#"{"messages":[{"role":"user","content":" hi "}]}"#
+    ASK
 )]
 #[case::blocks(r#""messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]"#, r#"{"messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]}"#)]
 #[case::missing_content(
@@ -22,7 +20,7 @@ fn auto_router_preview_behaviors(#[case] fields: &str, #[case] expected: &str) {
     let body = format!(r#"{{"complexity_router_config":{{}},{fields}}}"#);
     let request = route_probe(body.as_bytes()).unwrap();
     assert_eq!(request.router_name, "auto_router_routing_test");
-    let wire = serde_json::from_str::<JsonObject>(expected).unwrap();
+    let wire: JsonObject = serde_json::from_str(expected).unwrap();
     assert_eq!(request.body, wire);
 }
 
@@ -35,18 +33,16 @@ fn auto_router_preview_behaviors(#[case] fields: &str, #[case] expected: &str) {
 #[case::blank_role(r#""messages":[{"role":"user"},{"role":" "}]"#)]
 #[case::role_type(r#""messages":[{"role":1}]"#)]
 #[case::content(r#""messages":[{"role":"user","content":{}}]"#)]
-#[case::empty_id(r#""prompt":"hi","saved_model_id":"""#)]
 #[case::system(r#""prompt":"hi","system":false"#)]
 #[case::tools(r#""prompt":"hi","tools":[123]"#)]
 fn auto_router_preview_boundaries(#[case] fields: &str) {
     let body = format!(r#"{{"complexity_router_config":{{}},{fields}}}"#);
     let error = route_probe(body.as_bytes()).unwrap_err();
-    assert_eq!(error.rejection().status.as_u16(), 422);
-    assert!(matches!(error, PreviewError::Body(_)));
+    assert!(matches!(error, Error::Invalid(PreviewError::Body(_))));
 }
 
 mod limits {
-    use super::{MAX_BYTES, PreviewError, route_probe};
+    use super::{Error, MAX_BYTES, PreviewError, route_probe};
     #[test]
     fn auto_router_preview_boundaries() {
         let mut body = br#"{"prompt":"hi","complexity_router_config":{}}"#.to_vec();
@@ -59,30 +55,31 @@ mod limits {
         assert_eq!(custom.team_id.as_deref(), Some("t"));
         assert!(custom.config.is_empty());
         body.push(b' ');
-        assert!(matches!(route_probe(&body), Err(PreviewError::TooLarge)));
+        let error = route_probe(&body).unwrap_err();
+        assert!(matches!(error, Error::Invalid(PreviewError::TooLarge)));
         let secret = route_probe(br#"{"prompt":"hi","complexity_router_config":{"tiers":{"SIMPLE":{"model_name":"small","litellm_params":{"api_key":"sentinel"}}}}}"#).unwrap();
         assert!(!format!("{secret:?}").contains("sentinel"));
         route_probe(br#"{"prompt":"hi"}"#).unwrap_err();
-        route_probe(
-            br#"{"prompt":"hi","complexity_router_config":{"semantic_keyword_matching":true}}"#,
-        )
-        .unwrap_err();
+        let incomplete =
+            br#"{"prompt":"hi","complexity_router_config":{"semantic_keyword_matching":true}}"#;
+        route_probe(incomplete).unwrap_err();
     }
 }
 mod plugins {
-    use super::{PreviewError, route_probe, rstest};
+    use super::{Error, PreviewError, route_probe, rstest};
     #[rstest]
     #[case::plugins("plugins", "[]")]
     #[case::classifier("classifier_plugin", "{}")]
     fn auto_router_preview_boundaries(#[case] field: &str, #[case] value: &str) {
         let body = format!(r#"{{"prompt":"hi","complexity_router_config":{{"{field}":{value}}}}}"#);
         let error = route_probe(body.as_bytes()).unwrap_err();
-        assert!(matches!(error, PreviewError::Plugin(name) if name == field));
+        assert!(matches!(error, Error::Invalid(PreviewError::Plugin(name)) if name == field));
     }
 }
 
 mod saved {
-    use super::{route_probe, rstest};
+    use super::super::saved::resolve;
+    use super::{Error, route_probe, rstest};
     use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
     use betterlite_router::{
         deployment_identity::spec::DeploymentSpec, model_catalog_lookup::alias::AliasMap,
@@ -129,11 +126,9 @@ mod saved {
         #[case] status: u16,
     ) {
         let key = caller(&serde_json::from_str(actor).unwrap()).unwrap();
+        let allowed = deployment("allowed", ROUTER).unwrap();
         let source = MemberCatalog {
-            catalog: &catalog(vec![
-                saved_router(info, model),
-                deployment("allowed", ROUTER).unwrap(),
-            ]),
+            catalog: &catalog(vec![saved_router(info, model), allowed]),
             model_group_alias: &AliasMap::new(),
             routing_groups: &RoutingGroupIndex::default(),
             inferred_provider: &|_| None,
@@ -146,21 +141,28 @@ mod saved {
         };
         let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{},"router_name":"draft","team_id":"t","default_model":"new"}"#).unwrap();
         request.saved_model_id = id.map(str::to_owned);
-        let result =
-            Box::pin(request.resolve(&key, &source, &model_context(&BTreeMap::new()), &deps)).await;
-        if status != 200 {
-            assert_eq!(result.unwrap_err().rejection().status.as_u16(), status);
+        let aliases = BTreeMap::new();
+        let models = model_context(&aliases);
+        let result = Box::pin(resolve(&mut request, &key, &source, &models, &deps)).await;
+        if let Err(refusal) = result {
+            if let Error::Invalid(error) = refusal {
+                assert_eq!(error.rejection().status.as_u16(), status);
+            } else {
+                assert!(matches!(
+                    (refusal, status),
+                    (Error::Foreign, 403) | (Error::WrongKind, 400)
+                ));
+            }
             return;
         }
-        result.unwrap();
-        if id.is_some() {
-            assert_eq!(request.router_name, "stored");
-            assert_eq!(request.default_model.as_deref(), Some("backup"));
-            assert_eq!(serde_json::to_string(&request.config).unwrap(), CONFIG);
+        assert_eq!(status, 200);
+        let (name, default, config) = if id.is_some() {
+            ("stored", "backup", CONFIG)
         } else {
-            assert_eq!(request.router_name, "draft");
-            assert_eq!(request.default_model.as_deref(), Some("new"));
-            assert!(request.config.is_empty());
-        }
+            ("draft", "new", "{}")
+        };
+        assert_eq!(request.router_name, name);
+        assert_eq!(request.default_model.as_deref(), Some(default));
+        assert_eq!(serde_json::to_string(&request.config).unwrap(), config);
     }
 }
