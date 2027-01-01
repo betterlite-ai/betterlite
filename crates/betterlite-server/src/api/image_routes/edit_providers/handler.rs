@@ -1,14 +1,9 @@
 use std::time::Duration;
 
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
-use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::send::ImageEditSendRequest;
-use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::updates::{self, CallUpdate};
-use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{
     ImageFile, ImageHeaders, ImageParams, ImageResponse,
 };
@@ -19,11 +14,9 @@ use betterlite_provider::api::image_edit_http::service::{
     ImageEditCall as HandlerCall, ImageEditDeps, ImageEditOutcome,
 };
 use betterlite_provider::api::rerank_operations::logging::logging_state;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use super::super::transport::RecordingClient;
-use super::super::{ImageCalls, error};
+use super::super::{ImageCalls, transport::RecordingClient};
 use crate::api::responses_read_routes::processor::ServerProcessor;
 
 // one edit as B2451's handler takes it, owned, so the pending edit borrows only the route
@@ -57,24 +50,6 @@ impl OwnedEdit {
         }
     }
 
-    pub(super) fn handler_call(&self) -> Result<HandlerCall<'_>, ImageEditError> {
-        // every branch but bedrock gets the call's timeout or REQUEST_TIMEOUT from B999, so a missing one is a bug upstream of the send
-        let seconds = self.timeout.ok_or_else(|| {
-            ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
-        })?;
-        let timeout = duration(seconds)?;
-        // the handler's transforms take one image; the configs that send more hold the list themselves
-        Ok(HandlerCall {
-            model: &self.model,
-            prompt: self.prompt.as_deref(),
-            image: self.image.as_ref(),
-            optional_params: &self.optional_params,
-            litellm_params: &self.litellm_params,
-            extra_headers: self.extra_headers.as_ref(),
-            timeout,
-        })
-    }
-
     // Logging's state for the provider call, as image_edit hands its logging object to the handler
     pub(super) fn logging(&self, calls: &ImageCalls) -> Result<LoggingState, ImageEditError> {
         let redactor = &calls.executor.redactor;
@@ -106,30 +81,51 @@ where
     Config: BaseImageEditConfig,
     ImageEditError: From<Config::Error>,
 {
-    let call = edit.handler_call()?;
-    let mut state = edit.logging(calls)?;
-    let outcome = edit_http((calls, client), config, &call, &mut state).await;
-    outcome.map(|answer| answer.response).map_err(raised)
+    send((calls, client), config, edit, raised)
+        .await
+        .map(|outcome| outcome.response)
 }
 
-// OpenRouter also reads the provider headers and preserves typed failures.
-pub(super) async fn edit_http<Config>(
+// OpenRouter also reads the provider headers and preserves its typed transform errors.
+pub(super) async fn send<Config, Raise>(
     (calls, client): (&ImageCalls, &RecordingClient),
     config: &Config,
-    call: &HandlerCall<'_>,
-    state: &mut LoggingState,
-) -> Result<ImageEditOutcome, ImageEditHttpError<Config::Error>>
+    edit: &OwnedEdit,
+    raise: Raise,
+) -> Result<ImageEditOutcome, ImageEditError>
 where
     Config: BaseImageEditConfig,
+    Raise: FnOnce(ImageEditHttpError<Config::Error>) -> ImageEditError,
 {
+    // every branch but bedrock gets the call's timeout or REQUEST_TIMEOUT from B999, so a missing one is a bug upstream of the send
+    let seconds = edit.timeout.ok_or_else(|| {
+        ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
+    })?;
+    let timeout = duration(seconds)?;
+    let mut state = edit.logging(calls)?;
     let env = ServerProcessor::env(&calls.executor.redactor);
-    let mut log = LogContext { state, env: &env };
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
     let deps = ImageEditDeps {
         config,
         source: client,
         supplied: None,
     };
-    async_image_edit_handler(&deps, call, &mut log).await
+    // the handler's transforms take one image; the configs that send more hold the list themselves
+    let call = HandlerCall {
+        model: &edit.model,
+        prompt: edit.prompt.as_deref(),
+        image: edit.image.as_ref(),
+        optional_params: &edit.optional_params,
+        litellm_params: &edit.litellm_params,
+        extra_headers: edit.extra_headers.as_ref(),
+        timeout,
+    };
+    async_image_edit_handler(&deps, &call, &mut log)
+        .await
+        .map_err(raise)
 }
 
 // the provider's answer keeps its status, each config says what its own exceptions raise, and the request build or client failed before any send
@@ -149,49 +145,5 @@ where
         ImageEditHttpError::Client(source) => ImageEditError::Transport {
             message: source.to_string(),
         },
-    }
-}
-
-// Logging.update_from_kwargs on the call's logging object, with the kwargs image_edit received
-pub(super) struct RouteEditLogger {
-    state: LoggingState,
-    kwargs: ImageParams,
-}
-
-impl ImageEditLogger for RouteEditLogger {
-    fn update_from_kwargs(&mut self, record: PreCallRecord) -> Result<(), PrePostError> {
-        let update = CallUpdate {
-            model: Some(record.model),
-            user: record.user,
-            optional_params: record.optional_params,
-            additional_params: IndexMap::from([(
-                String::from("custom_llm_provider"),
-                Json::Text(record.custom_llm_provider),
-            )]),
-        };
-        updates::update_from_kwargs(
-            &mut self.state,
-            &self.kwargs,
-            Some(&record.litellm_params),
-            update,
-        )
-        .map_err(|source| PrePostError::CallbackFailed {
-            message: source.to_string(),
-        })
-    }
-}
-
-impl RouteEditLogger {
-    pub(super) fn prepare(
-        calls: &ImageCalls,
-        model: &str,
-        kwargs: &ImageParams,
-    ) -> Result<Self, ImageRouteFailure> {
-        let state = logging_state(&calls.executor.redactor, "aimage_edit", model, "", kwargs)
-            .map_err(|source| error::provider_failure(500, source.to_string()))?;
-        Ok(Self {
-            state,
-            kwargs: kwargs.clone(),
-        })
     }
 }
