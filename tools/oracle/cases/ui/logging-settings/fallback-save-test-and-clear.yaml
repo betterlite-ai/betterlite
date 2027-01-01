@@ -1,9 +1,3 @@
-# The Fallbacks editor reads router_settings from GET /get/config/callbacks and drops model_group_retry_policy. A save
-# POSTs /config/update with that copy and fallbacks replaced by [{primary: [fallback]}]; clearing the only entry
-# sends fallbacks []. The config pins every router setting the read returns, so the copied body is known, and the
-# save resends the same values, which the config-owned check accepts. The Test button POSTs /chat/completions with
-# the fixed test message and mock_testing_fallbacks true: the primary group fails on purpose and the fallback group
-# answers from the local upstream, whose model the toast shows.
 name: ui-logging-settings-fallback-save-test-and-clear
 config: |
   general_settings: {master_key: oracle-master, store_model_in_db: true}
@@ -12,6 +6,8 @@ config: |
       litellm_params: {model: openai/gpt-primary-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: fallback-model
       litellm_params: {model: openai/gpt-fallback-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: backup-model
+      litellm_params: {model: openai/gpt-backup-upstream, api_base: "{{upstream}}", api_key: oracle-key}
   router_settings: {routing_strategy: simple-shuffle, num_retries: 0, timeout: 30, allowed_fails: 1, cooldown_time: 5}
 env: {ORACLE_CASE_GROUP: ui-logging-settings-fallback-save-test-and-clear}
 database:
@@ -52,7 +48,7 @@ steps:
       path: /config/update
       headers: *admin
       body:
-        router_settings:
+        router_settings: &copied
           routing_strategy_args: {}
           routing_strategy: simple-shuffle
           allowed_fails: 1
@@ -105,28 +101,81 @@ steps:
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
-  # clearing the only entry sends the copied settings with an empty fallback list
+  # the add modal appends a backup-model group to the entry the page holds
   - request:
       method: POST
       path: /config/update
       headers: *admin
       body:
         router_settings:
-          routing_strategy_args: {}
-          routing_strategy: simple-shuffle
-          allowed_fails: 1
-          cooldown_time: 5
-          num_retries: 0
-          timeout: 30
-          retry_after: 0
+          <<: *copied
+          fallbacks: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+          rust: [{primary-model: [fallback-model]}, {backup-model: [fallback-model]}]
+          why: the running router carries both entries in the order the page sent them
+          link: *read
+  # the edit modal gives primary-model a second fallback in place and leaves the backup-model entry as it was
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{primary-model: [fallback-model, backup-model]}, {backup-model: [fallback-model]}]
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks/0/primary-model
+          reference: [fallback-model, backup-model]
+          rust: [fallback-model, backup-model]
+          why: the edited entry keeps its place and takes the new list
+          link: *read
+  # deleting the backup-model row resends the copy without only that entry
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
+          fallbacks: [{primary-model: [fallback-model, backup-model]}]
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model, backup-model]}]
+          rust: [{primary-model: [fallback-model, backup-model]}]
+          why: the shorter list replaces the stored fallbacks
+          link: *update
+  # deleting the last entry sends the copied settings with an empty fallback list
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          <<: *copied
           fallbacks: []
-          context_window_fallbacks: null
-          retry_policy: null
-          model_group_alias: {}
-          enable_weighted_failover: false
-          enable_tag_filtering: false
-          tag_routing_prefix: ""
-          routing_groups: []
     compare: *saved
   - request: *callbacks
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
