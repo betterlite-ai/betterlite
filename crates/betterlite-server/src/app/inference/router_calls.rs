@@ -34,7 +34,6 @@ use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::router_source::{CallSource, draw_random};
-use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use chrono::Utc;
 use std::sync::Arc;
@@ -42,26 +41,23 @@ use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
-use betterlite_sdk::router_batch_calls::RouterBatchCalls;
-use betterlite_sdk::router_call_contract::GenericCallExecutor;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
-use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
+use betterlite_sdk::{router_batch_calls::RouterBatchCalls, router_completion::RouterCompletion};
+use betterlite_sdk::{router_call_contract::GenericCallExecutor, router_generic::RouterGeneric};
+use betterlite_sdk::{router_call_types::RouterCallTypes, router_single_calls::RouterSingleCalls};
 
 use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
-use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
-use self::responses_executors::responses_executors;
 use self::upload_handoff::executors::{Uploads, upload_calls};
-use self::websocket_executors::{WebsocketHandoffs, websocket_executors};
+use self::websocket_executors::{WebsocketHandoffs, session_calls};
 use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
+use self::{image_executors::ImageExecutor, responses_executors::responses_executors};
 use self::{responses_read_executors::responses_read_executors, text_executors::text_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
@@ -84,7 +80,6 @@ use crate::state::ServerState;
 type Executor = Arc<dyn GenericCallExecutor>;
 pub(crate) type CallExecutors = Vec<(String, Executor)>;
 
-// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
     pub(crate) audio: Arc<AudioExecutor>,
@@ -165,8 +160,7 @@ fn assemble(
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
     let attempts = attempt_logging(state, seam)?;
-    let (sessions, websockets) =
-        websocket_executors(state, &attempts, Arc::<ChatTarget>::clone(&picker));
+    let (sessions, websockets) = session_calls(state, &attempts, Arc::<ChatTarget>::clone(&picker));
     let (audio, images, uploads) = upload_calls(state, seam, &attempts, picker, &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(sessions);

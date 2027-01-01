@@ -51,7 +51,7 @@ struct Executor<T> {
     handoff: fn(&WebsocketHandoffs) -> &UploadHandoff<T>,
 }
 
-pub(super) fn websocket_executors(
+pub(super) fn session_calls(
     state: &Arc<ServerState>,
     attempts: &Arc<AttemptLogging>,
     picker: Arc<dyn DeploymentPick>,
