@@ -1,4 +1,5 @@
 use std::{
+    io,
     str::Utf8Error,
     sync::{Arc, Mutex},
 };
@@ -56,6 +57,8 @@ pub enum AwsKmsError {
     KeyPattern(#[from] regex::Error),
     #[error("AWS KMS decrypts need the async path, since its credential chain is async")]
     SyncDecrypt,
+    #[error("AWS KMS client call failed")]
+    Client(#[source] io::Error),
 }
 
 // The dispatch protocol is sync and the chain is async, so a dispatch decrypt answers the async-path error

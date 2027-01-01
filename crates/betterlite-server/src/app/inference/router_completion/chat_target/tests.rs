@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod attempts;
+mod bedrock_streams;
 mod deadlines;
 mod identities;
 mod overrides;
