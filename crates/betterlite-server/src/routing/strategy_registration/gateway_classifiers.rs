@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -195,69 +196,63 @@ impl SecretReader {
         let inline = unconstrained(&mut lookup).now_or_never();
         let answer = match inline {
             Some(found) => found,
-            // registration can hold a current_thread runtime's only thread, and that runtime can't drive the lookup then
-            None if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread => {
-                self.read_on_own_runtime(name, lookup)?
-            }
-            None => self.read_on_runtime(name, lookup)?,
+            None => self.read_elsewhere(name, lookup)?,
         };
         answer.map_err(|source| GatewayError::Secret { name, source })
     }
 
-    fn read_on_runtime(
+    fn read_elsewhere(
         &self,
         name: &'static str,
         lookup: BoxFuture<'static, SecretRead>,
     ) -> Result<SecretRead, GatewayError> {
         let (sender, receiver) = sync_channel(1);
-        // the deadline starts here, not at the task's first poll
-        let bounded = timeout(self.wait, lookup);
-        let reading = self.tasks.spawn_on(
-            async move {
-                if let Ok(found) = bounded.await {
-                    let _answered = sender.send(found);
-                }
-            },
-            &self.runtime,
-        );
-        receiver.recv_timeout(self.wait).map_err(|source| {
-            reading.abort();
-            GatewayError::SecretWait { name, source }
-        })
-    }
-
-    fn read_on_own_runtime(
-        &self,
-        name: &'static str,
-        lookup: BoxFuture<'static, SecretRead>,
-    ) -> Result<SecretRead, GatewayError> {
-        let (sender, receiver) = sync_channel(1);
-        let started = Instant::now();
-        let wait = self.wait;
-        let _reading = self.tasks.spawn_blocking_on(
-            move || {
+        // registration can hold a current_thread runtime's only thread, and that runtime can't drive the lookup then
+        let reading = if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
+            let started = Instant::now();
+            let wait = self.wait;
+            let driven = move || {
                 let left = wait.saturating_sub(started.elapsed());
-                match Builder::new_current_thread().enable_all().build() {
-                    Ok(own) => {
-                        // the deadline's timer has to belong to the runtime that drives it
-                        let _inside = own.enter();
-                        if let Ok(found) = own.block_on(timeout(left, lookup)) {
-                            let _answered = sender.send(Ok(found));
-                        }
-                    }
-                    Err(error) => {
-                        let _answered = sender.send(Err(error));
-                    }
+                if let Some(answer) = drive_on_own_runtime(left, lookup) {
+                    let _answered = sender.send(answer);
                 }
-            },
-            &self.runtime,
-        );
+            };
+            self.tasks.spawn_blocking_on(driven, &self.runtime)
+        } else {
+            // the deadline starts here, not at the task's first poll
+            let bounded = timeout(self.wait, lookup);
+            let driven = async move {
+                if let Ok(found) = bounded.await {
+                    let _answered = sender.send(Ok(found));
+                }
+            };
+            self.tasks.spawn_on(driven, &self.runtime)
+        };
         match receiver.recv_timeout(self.wait) {
             Ok(Ok(found)) => Ok(found),
             Ok(Err(source)) => Err(GatewayError::SecretRuntime { name, source }),
-            Err(source) => Err(GatewayError::SecretWait { name, source }),
+            Err(source) => {
+                reading.abort();
+                Err(GatewayError::SecretWait { name, source })
+            }
         }
     }
+}
+
+// past its deadline the lookup answers nothing, and the caller's wait sees the sender gone
+fn drive_on_own_runtime(
+    left: Duration,
+    lookup: BoxFuture<'static, SecretRead>,
+) -> Option<Result<SecretRead, io::Error>> {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map(|own| {
+            // the deadline's timer has to belong to the runtime that drives it
+            let _inside = own.enter();
+            own.block_on(timeout(left, lookup)).ok()
+        })
+        .transpose()
 }
 
 // get_secret_str over the live environment and the configured secret manager
