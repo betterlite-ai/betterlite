@@ -231,7 +231,6 @@ impl AudioExecutor {
                 }
                 let speech = provider.speech(&deployment, input);
                 let mut served = Box::pin(speech).await.map_err(failed)?;
-                // HttpxBinaryResponseContent holds the whole body, so the call ends once every byte is read
                 let bytes = read_speech(&mut served, self.limit).await?;
                 Ok(Answer::Speech(
                     Box::new(served),

@@ -115,9 +115,8 @@ impl DirectRerank {
             let slug = identity.provider.slug().to_owned();
             let mut state = lent.state.lock().unwrap_or_else(PoisonError::into_inner);
             let text = Json::Text(slug.clone());
-            state
-                .model_call_details
-                .insert(PROVIDER.to_owned(), text.clone());
+            let details = &mut state.model_call_details;
+            details.insert(PROVIDER.to_owned(), text.clone());
             state.litellm_params.insert(PROVIDER.to_owned(), text);
             state.custom_llm_provider = Some(slug);
             drop(state);
