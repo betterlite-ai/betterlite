@@ -190,8 +190,8 @@ struct BodyResponse<'response> {
 }
 
 // the route's model override and id encryption, then the response tail over the body they left
-async fn body_response(input: BodyResponse<'_>) -> Response {
-    let body = match finalized(&input) {
+async fn body_response(input: &BodyResponse<'_>) -> Response {
+    let body = match finalized(input) {
         Ok(body) => body,
         Err(response) => return *response,
     };

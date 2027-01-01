@@ -14,11 +14,11 @@ use crate::custom_headers::input::CustomHeadersInput;
 
 // base_process_llm_request's tail: the custom headers, the guardrail information, then the headers hook over the body the client gets
 pub(super) async fn answer(
-    input: BodyResponse<'_>,
+    input: &BodyResponse<'_>,
     body: &ProviderBody,
 ) -> Result<Response, ResponseRewriteError> {
     let mut sent = provider_json(body)?;
-    let custom = headers_input(&input)?;
+    let custom = headers_input(input)?;
     let mut headers = custom_headers(&custom, input.state.detailed_timing);
     let data = &input.request_data;
     if let JsonValue::Object(fields) = &mut sent {

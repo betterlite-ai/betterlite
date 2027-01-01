@@ -50,7 +50,7 @@ pub(super) async fn finish_provider(
         Ok(outcome) => outcome,
         Err(response) => return *response,
     };
-    Box::pin(body_response(BodyResponse {
+    Box::pin(body_response(&BodyResponse {
         state,
         key: completion.key,
         call_id: &call_id,
