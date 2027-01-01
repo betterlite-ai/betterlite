@@ -71,8 +71,8 @@ fn authorization(head: &str) -> Option<&str> {
         .map(|(_, value)| value)
 }
 
-async fn create(served: &Served) {
-    let response = answer_for(served.app.clone(), "resp-model").await;
+async fn create(routed: &Served) {
+    let response = answer_for(routed.app.clone(), "resp-model").await;
     assert_eq!(response.status(), StatusCode::OK);
 }
 
@@ -80,6 +80,7 @@ async fn create(served: &Served) {
 #[case::manager_only("openai/gpt-4o", KEY, &[])]
 #[case::over_the_startup_map("openai/gpt-4o", KEY, &[(KEY, "startup-key")])]
 #[case::hosted_vllm("hosted_vllm/test-responses", "HOSTED_VLLM_API_KEY", &[])]
+#[case::json_provider("prism/gpt-4o", "PRISM_API_KEY", &[])]
 #[tokio::test]
 async fn live_keys_manager_key_reaches_each_request(
     #[case] model: &str,
@@ -88,17 +89,17 @@ async fn live_keys_manager_key_reaches_each_request(
 ) {
     let upstream = serve_each(vec![reply("200 OK", &JSON_TYPE, RESPONSE); 2]).unwrap();
     let params = format!("model: {model}, api_base: 'http://{}/v1'", upstream.address);
-    let served = served(&params, startup, &[name]);
-    answer(&served.reader, name, "manager-key");
-    create(&served).await;
-    answer(&served.reader, name, "rotated-key");
-    create(&served).await;
+    let routed = served(&params, startup, &[name]);
+    answer(&routed.reader, name, "manager-key");
+    create(&routed).await;
+    answer(&routed.reader, name, "rotated-key");
+    create(&routed).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].line, "POST /v1/responses HTTP/1.1");
     assert_eq!(authorization(&sent[0].head), Some("Bearer manager-key"));
     assert_eq!(authorization(&sent[1].head), Some("Bearer rotated-key"));
-    drain_tasks(&served.state).await;
+    drain_tasks(&routed.state).await;
 }
 
 #[tokio::test]
@@ -108,12 +109,12 @@ async fn live_keys_row_key_reads_no_default_key() {
         "model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: row-key",
         upstream.address
     );
-    let served = served(&params, &[], &[KEY]);
-    answer(&served.reader, KEY, "manager-key");
-    create(&served).await;
+    let routed = served(&params, &[], &[KEY]);
+    answer(&routed.reader, KEY, "manager-key");
+    create(&routed).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(authorization(&sent.head), Some("Bearer row-key"));
-    let reads = served.reader.reads.lock().unwrap().clone();
+    let reads = routed.reader.reads.lock().unwrap().clone();
     assert!(!reads.iter().any(|read| read == KEY), "{reads:?}");
-    drain_tasks(&served.state).await;
+    drain_tasks(&routed.state).await;
 }
