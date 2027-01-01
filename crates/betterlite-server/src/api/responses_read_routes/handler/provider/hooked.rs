@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -31,26 +32,15 @@ pub(super) async fn finish_provider(
 ) -> Response {
     let operation = completion.operation;
     let call_id = output.logging.litellm_call_id.clone();
-    let mut data = match authorize(state, completion.context, output.data, operation) {
-        Ok(routed) => routed,
-        Err(error) => {
-            return denial_response(error.to_string(), error.status_code(), Some(&call_id));
-        }
-    };
-    // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
-    data.entry(String::from("litellm_call_id"))
-        .or_insert_with(|| JsonValue::String(call_id.clone()));
-    let mut read = ReadCall {
-        state,
-        auth: completion.auth,
-        data,
-        logging: Arc::new(Mutex::new(output.logging)),
-    };
-    let outcome = match served(&mut read, operation, &call_id).await {
-        Ok(outcome) => outcome,
+    let mut read = match read_call(state, &completion, output, &call_id) {
+        Ok(read) => read,
         Err(response) => return *response,
     };
-    Box::pin(body_response(&BodyResponse {
+    let (outcome, reply) = match served(&mut read, operation, &call_id).await {
+        Ok(served) => served,
+        Err(response) => return *response,
+    };
+    let response = Box::pin(body_response(&BodyResponse {
         state,
         key: completion.key,
         call_id: &call_id,
@@ -63,83 +53,123 @@ pub(super) async fn finish_provider(
         request_headers: completion.request_headers,
         logging: &read.logging,
     }))
-    .await
+    .await;
+    // the dispatch holds the logging state until every callback returned, so the log goes out once the route is done with it
+    if let Some(answered) = reply {
+        read.exit.log_full_reply(&read.logging, answered);
+    }
+    response
 }
 
-// one read's self.data and logging_obj, as base_process_llm_request holds them
+// one read's self.data and logging_obj, as base_process_llm_request holds them, and the exit its success log goes out on
 struct ReadCall<'call> {
     state: &'call ResponsesReadState,
     auth: &'call UserAPIKeyAuth,
     data: JsonMap,
     logging: Arc<Mutex<LoggingState>>,
+    exit: SuccessExit,
 }
 
-// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook a deferred success log waits on
+// the authorized data with the litellm_call_id add_litellm_data_to_request writes, which the failure answer reads
+fn read_call<'call>(
+    state: &'call ResponsesReadState,
+    completion: &ProviderCompletion<'call>,
+    output: PreCallOutput,
+    call_id: &str,
+) -> Result<ReadCall<'call>, Box<Response>> {
+    let authorized = authorize(state, completion.context, output.data, completion.operation);
+    let mut data = authorized.map_err(|error| {
+        Box::new(denial_response(
+            error.to_string(),
+            error.status_code(),
+            Some(call_id),
+        ))
+    })?;
+    data.entry(String::from("litellm_call_id"))
+        .or_insert_with(|| JsonValue::String(call_id.to_owned()));
+    let exit = SuccessExit::for_server(&state.server)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    Ok(ReadCall {
+        state,
+        auth: completion.auth,
+        data,
+        logging: Arc::new(Mutex::new(output.logging)),
+        exit,
+    })
+}
+
+// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook; the reply is what the success log sends
 async fn served(
     read: &mut ReadCall<'_>,
     operation: ProviderOperation,
     call_id: &str,
-) -> Result<ProviderOutcome, Box<Response>> {
+) -> Result<(ProviderOutcome, Option<FullReply>), Box<Response>> {
     let state = read.state;
     let auth = read.auth;
     // common_processing_pre_call_logic always sets data["model"], so a read the body names no model for routes with None
     read.data
         .entry(String::from("model"))
         .or_insert(JsonValue::Null);
-    let exit = SuccessExit::for_server(&state.server)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
     // a read never streams
-    exit.defer_for_guardrails(&read.logging, false).await;
+    read.exit.defer_for_guardrails(&read.logging, false).await;
+    let kept = OnceLock::new();
     let sent = read.data.clone();
-    let invoked = answered(&exit, state, operation, sent, auth, &read.logging);
+    let call = state.processor.invoke(operation, sent, auth, &read.logging);
+    let invoked = answered(call, &read.exit, &kept);
     let call_type = hook_call_type(operation);
     let logs = &state.hooks.logging;
     let called = during_call(logs, auth, call_type, &mut read.data, invoked).await;
-    let (mut outcome, deferred) = match called {
-        Ok(answer) => answer,
+    let reply = kept.into_inner();
+    let mut outcome = match called {
+        Ok(outcome) => outcome,
         Err(failed) => {
             // the gather settled on one error, so the failure hook runs once for it
             let failure = match failed {
                 CallFailure::Call(failure) => failure,
                 CallFailure::Hook(error) => LlmApiFailure::from(error),
             };
-            let data = read.data.clone();
-            let response = read_failed(state, failure, data, auth, &read.logging).await;
-            return Err(Box::new(response));
+            return Err(refused(read, failure, reply).await);
         }
     };
     state.hooks.succeeded(call_id);
-    let hooked = post_call(read, &outcome.body, &mut outcome.hidden).await;
-    if let (Ok(_), Some(reply)) = (&hooked, deferred) {
-        exit.log_full_reply(&read.logging, reply);
+    match post_call(read, &outcome.body, &mut outcome.hidden).await {
+        Ok(hooked) => outcome.body = hooked,
+        Err(failure) => return Err(refused(read, failure, reply).await),
     }
-    outcome.body = hooked?;
+    Ok((outcome, reply))
+}
+
+// the routed call; wrapper_async keeps the provider's answer for the success log, stamped when it answered
+async fn answered<Call>(
+    call: Call,
+    exit: &SuccessExit,
+    kept: &OnceLock<FullReply>,
+) -> Result<ProviderOutcome, LlmApiFailure>
+where
+    Call: Future<Output = Result<ProviderOutcome, LlmApiFailure>>,
+{
+    let outcome = call.await?;
+    let reply = full_reply(&outcome, exit.handler.clock.now())
+        .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
+    drop(kept.set(reply));
     Ok(outcome)
 }
 
-// the routed call; wrapper_async logs its reply the moment it answers, unless a post_call guardrail deferred the log to after the hook
-async fn answered(
-    exit: &SuccessExit,
-    state: &ResponsesReadState,
-    operation: ProviderOperation,
-    data: JsonMap,
-    auth: &UserAPIKeyAuth,
-    logging: &Arc<Mutex<LoggingState>>,
-) -> Result<(ProviderOutcome, Option<FullReply>), LlmApiFailure> {
-    let outcome = state
-        .processor
-        .invoke(operation, data, auth, logging)
-        .await?;
-    let reply = full_reply(&outcome, exit.handler.clock.now())
-        .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
-    let locked = logging.lock().unwrap_or_else(PoisonError::into_inner);
-    let deferred = locked.deferred.defer_async_logging;
-    drop(locked);
-    if deferred {
-        return Ok((outcome, Some(reply)));
+// the failure answer; an answer the provider gave still logs after it, unless a post_call guardrail deferred the log
+async fn refused(
+    read: &ReadCall<'_>,
+    failure: LlmApiFailure,
+    reply: Option<FullReply>,
+) -> Box<Response> {
+    let held = read.logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let deferred = held.deferred.defer_async_logging;
+    drop(held);
+    let data = read.data.clone();
+    let response = read_failed(read.state, failure, data, read.auth, &read.logging).await;
+    if !deferred && let Some(answered) = reply {
+        read.exit.log_full_reply(&read.logging, answered);
     }
-    exit.log_full_reply(logging, reply);
-    Ok((outcome, None))
+    Box::new(response)
 }
 
 // CallType has alist_input_items alone; LiteLLM hands the other reads' route types to the hook as they are
@@ -152,33 +182,24 @@ fn hook_call_type(operation: ProviderOperation) -> HookCallType {
     }
 }
 
-// post_call_success_hook's answer is the body the route then overrides and encrypts; a hook error answers through the route step
+// post_call_success_hook's answer is the body the route then overrides and encrypts; what it raises answers through the route step
 async fn post_call(
     read: &mut ReadCall<'_>,
     body: &ProviderBody,
     hidden: &mut JsonMap,
-) -> Result<ProviderBody, Box<Response>> {
-    let state = read.state;
-    let sent = provider_json(body).map_err(|error| Box::new(internal(&error.to_string())))?;
+) -> Result<ProviderBody, LlmApiFailure> {
+    let sent = provider_json(body)
+        .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
     let logging = Some(Arc::as_ref(&read.logging));
-    let hooked = state
-        .hooks
-        .post_success(&mut read.data, read.auth, sent, hidden, logging);
-    let answered = match hooked.await {
-        Ok(answered) => answered,
-        Err(error) => {
-            let failure = LlmApiFailure::from(error);
-            let data = read.data.clone();
-            let response = read_failed(state, failure, data, read.auth, &read.logging).await;
-            return Err(Box::new(response));
-        }
-    };
+    let hooks = &read.state.hooks;
+    let hooked = hooks.post_success(&mut read.data, read.auth, sent, hidden, logging);
+    let answered = hooked.await?;
     let reparsed = match body {
         ProviderBody::Response(_) => transcode(&answered).map(ProviderBody::Response),
         ProviderBody::Delete(_) => transcode(&answered).map(ProviderBody::Delete),
         ProviderBody::InputItems(_) => transcode(&answered).map(ProviderBody::InputItems),
     };
-    reparsed.map_err(|error| Box::new(internal(&error.to_string())))
+    reparsed.map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))
 }
 
 pub(super) fn provider_json(body: &ProviderBody) -> Result<JsonValue, ResponseRewriteError> {

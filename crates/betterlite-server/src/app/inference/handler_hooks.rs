@@ -93,10 +93,12 @@ impl HandlerHooks {
         let kept = answered
             .as_object_mut()
             .and_then(|map| map.remove(HIDDEN_PARAMS));
-        if let Some(JsonValue::Object(mut returned)) = kept
-            && let Some(headers) = returned.remove(ADDITIONAL_HEADERS)
-        {
-            hidden.insert(ADDITIONAL_HEADERS.to_owned(), headers);
+        // hidden_params.get("additional_headers", {}): hidden params without the key send no extra headers
+        if let Some(JsonValue::Object(mut returned)) = kept {
+            match returned.remove(ADDITIONAL_HEADERS) {
+                Some(headers) => drop(hidden.insert(ADDITIONAL_HEADERS.to_owned(), headers)),
+                None => drop(hidden.remove(ADDITIONAL_HEADERS)),
+            }
         }
         Ok(answered)
     }
