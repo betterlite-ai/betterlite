@@ -17,7 +17,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use betterlite_sdk::router_generic::ports::{
-    GenericAttempt, GenericFallbacks as _, MessagesAttempt as _,
+    AttemptFailure, GenericAttempt, GenericFallbacks as _, MessagesAttempt as _,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -71,6 +71,11 @@ pub(super) struct MessagesLauncher {
 #[async_trait]
 impl GenericAttempt for MessagesLauncher {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.call_for_retry(request)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
         MessagesAttemptAdapter {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config),

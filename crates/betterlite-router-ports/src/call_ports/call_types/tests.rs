@@ -2,6 +2,7 @@
 
 mod moderation_pins;
 mod responses_resume;
+mod responses_tier;
 mod search_walk;
 mod weighted_passthrough;
 

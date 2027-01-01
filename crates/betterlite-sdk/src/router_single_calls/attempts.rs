@@ -18,13 +18,12 @@ use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::{
-    DeploymentClients, ErrorStamps, FallbackRuns, HookStamps, Routing,
-};
+use crate::router_completion::ports::{DeploymentClients, ErrorStamps, FallbackRuns, Routing};
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, RetryFailure, RouterError,
     Selection,
 };
+use crate::router_generic::ports::AttemptFailure;
 
 // One attempt of Router._<call>: bind, pick with the call's selection, update with the deployment, count, hold the slot or run the pre-call check, then call the executor.
 pub(crate) async fn run_attempt(
@@ -64,21 +63,6 @@ pub(crate) async fn run_attempt(
             error: failed(calls, call, &bound, model, error),
             stamps,
         }),
-    }
-}
-
-// a failed attempt and the pre-routing stamps its request held, which Python's attempt shares with the fallback walk
-pub(crate) struct AttemptFailure {
-    pub(crate) error: GenericError,
-    pub(crate) stamps: HookStamps,
-}
-
-impl From<GenericError> for AttemptFailure {
-    fn from(error: GenericError) -> Self {
-        Self {
-            error,
-            stamps: HookStamps::default(),
-        }
     }
 }
 

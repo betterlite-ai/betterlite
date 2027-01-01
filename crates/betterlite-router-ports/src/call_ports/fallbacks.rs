@@ -1,4 +1,6 @@
-use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_from_generic};
+use super::errors::{
+    fallback_error, finish_run, generic_from_router, retry_skip_id, router_from_generic,
+};
 use crate::completion_ports::fallbacks::{AsyncWalkOptions, FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::routing::generic_failure_router;
 use crate::router_source::RouterSource;
@@ -17,8 +19,8 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, NoDeploymentFacts, RouterError, RouterStream,
-    SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, FallbackRun, NoDeploymentFacts, RetryFailure, RouterError,
+    RouterStream, SyncAnswer, SyncAttempt,
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
@@ -175,15 +177,24 @@ impl BridgeAttempt {
 }
 #[async_trait]
 impl AsyncAttempt for BridgeAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        self.call_for_retry(request)
+            .await
+            .map_err(RouterError::from)
+    }
+    async fn call_for_retry(&self, mut request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
         for key in RETRY_POP_KEYS.split_ascii_whitespace() {
             request.shift_remove(key);
         }
-        let outcome = match self.attempt.call(request).await {
+        let outcome = match self.attempt.call_for_retry(request).await {
             Ok(answer) => answer,
-            Err(error) => {
+            Err(failure) => {
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                return Err(failures.record(error));
+                let error = failures.record(failure.error);
+                return Err(RetryFailure {
+                    pre_routing: failure.stamps,
+                    ..RetryFailure::from(error)
+                });
             }
         };
         match outcome {
@@ -197,21 +208,6 @@ impl AsyncAttempt for BridgeAttempt {
                 self.stash(GenericOutcome::Stream(stream));
                 Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
             }
-        }
-    }
-}
-fn finish_run(
-    answer: AsyncAnswer,
-    stashed: Option<GenericOutcome>,
-    retry_skip: Option<String>,
-) -> Result<GenericOutcome, GenericError> {
-    match answer {
-        AsyncAnswer::Response(body) => stashed.map_or_else(|| Ok(GenericOutcome::Json(*body)), Ok),
-        AsyncAnswer::Stream(marker) => {
-            drop(marker);
-            stashed
-                .ok_or_else(|| RouterError::from("the fallback walk returned no stream"))
-                .map_err(|error| generic_from_router(error, retry_skip))
         }
     }
 }

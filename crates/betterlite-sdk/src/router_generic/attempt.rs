@@ -7,6 +7,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 
 use super::calls::PlainAttempt;
+use super::ports::AttemptFailure;
 use super::session::resolved_session_model;
 use super::support::{
     argument_error, specific_deployment_name, stamp_failure, take_argument, text_argument,
@@ -20,9 +21,9 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::CallCompaction;
+use crate::router_completion::ports::{CallCompaction, ErrorStamps as _};
 use crate::router_completion::types::{
-    AttemptScope, Deployment, DeploymentSlot, RouterError, Selection,
+    AttemptScope, Deployment, DeploymentSlot, RetryFailure, Selection,
 };
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
@@ -40,7 +41,7 @@ struct DeploymentCall<'call> {
 pub(super) async fn generic_attempt(
     plain: &PlainAttempt,
     mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
+) -> Result<GenericOutcome, AttemptFailure> {
     let parts = &plain.parts;
     let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
     let group = text_argument(&request, MODEL)?;
@@ -57,15 +58,17 @@ pub(super) async fn generic_attempt(
         Some(plain.compaction.as_ref()),
     );
     let routing = &parts.completion.parts.routing;
-    let deployment = match routing.select_editing(&selection).await {
+    let deployment = match routing.select_for_retry(&selection).await {
         Ok(picked) => picked.apply(&mut request, &mut messages),
-        Err(error) if passthrough => return passthrough_call(plain, &group, request, &error).await,
-        Err(error) => {
-            return Err(fail_selection(
-                parts,
-                &group,
-                GenericError::from(error.class),
-            ));
+        Err(failure) if passthrough => {
+            return passthrough_call(plain, &group, request, failure).await;
+        }
+        Err(failure) => {
+            let error = fail_selection(parts, &group, GenericError::from(failure.error.class));
+            return Err(AttemptFailure {
+                error,
+                stamps: failure.pre_routing,
+            });
         }
     };
     let call = DeploymentCall {
@@ -85,10 +88,10 @@ async fn passthrough_call(
     plain: &PlainAttempt,
     group: &str,
     mut request: RequestMap,
-    selection_error: &RouterError,
-) -> Result<GenericOutcome, GenericError> {
+    selection_failure: RetryFailure,
+) -> Result<GenericOutcome, AttemptFailure> {
     // A depleted pool has passed the exclusion filter, while earlier selection errors leave its argument intact.
-    if selection_error.no_deployment.is_some() {
+    if selection_failure.error.no_deployment.is_some() {
         request.shift_remove("_excluded_deployment_ids");
     }
     let answer = plain
@@ -102,7 +105,10 @@ async fn passthrough_call(
         .await;
     match answer {
         Ok(outcome) => Ok(outcome),
-        Err(error) => Err(fail_selection(&plain.parts, group, error)),
+        Err(error) => Err(AttemptFailure {
+            error: fail_selection(&plain.parts, group, error),
+            stamps: selection_failure.pre_routing,
+        }),
     }
 }
 
@@ -110,13 +116,29 @@ async fn passthrough_call(
 async fn attempt_selected(
     call: &DeploymentCall<'_>,
     mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
+) -> Result<GenericOutcome, AttemptFailure> {
+    let stamps = call
+        .parts
+        .completion
+        .parts
+        .stamps
+        .pre_routing_stamps(&request);
     let (model_name, outcome) = match run_with_deployment(call, &mut request).await {
         Ok(pair) => pair,
-        Err(error) => return Err(fail_attempt(call, error, &request)),
+        Err(error) => {
+            let failed = fail_attempt(call, error, &request);
+            return Err(AttemptFailure {
+                error: failed,
+                stamps,
+            });
+        }
     };
     if let Some(class) = refusal_error(call, &outcome, &request) {
-        return Err(fail_attempt(call, GenericError::from(class), &request));
+        let failed = fail_attempt(call, GenericError::from(class), &request);
+        return Err(AttemptFailure {
+            error: failed,
+            stamps,
+        });
     }
     call.parts
         .completion

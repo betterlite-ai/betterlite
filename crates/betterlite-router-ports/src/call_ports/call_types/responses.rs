@@ -23,7 +23,7 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor, Responses};
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_completion::types::FallbackRun;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt};
+use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, MessagesAttempt};
 use std::sync::Arc;
 
 const CONTROLS: &str = "_mid_stream_fallback_controls";
@@ -47,13 +47,17 @@ impl Responses for ResponsesAdapter {
 
 #[async_trait]
 impl MessagesAttempt for ResponsesAdapter {
-    async fn attempt(&self, mut request: RequestMap, plain: Arc<dyn GenericAttempt>) -> Answer {
-        let router = self.source.current()?;
+    async fn attempt(
+        &self,
+        mut request: RequestMap,
+        plain: Arc<dyn GenericAttempt>,
+    ) -> Result<GenericOutcome, AttemptFailure> {
+        let router = self.source.current().map_err(GenericError::from)?;
         let controls = request.shift_remove(CONTROLS);
         if !matches!(request.get("stream"), Some(Json::Bool(true))) {
-            return plain.call(request).await;
+            return plain.call_for_retry(request).await;
         }
-        let outcome = plain.call(request.clone()).await?;
+        let outcome = plain.call_for_retry(request.clone()).await?;
         let GenericOutcome::Stream(stream) = outcome else {
             return Ok(outcome);
         };
@@ -150,6 +154,11 @@ pub(super) struct Launcher {
 #[async_trait]
 impl GenericAttempt for Launcher {
     async fn call(&self, request: RequestMap) -> Answer {
+        self.call_for_retry(request)
+            .await
+            .map_err(|failure| failure.error)
+    }
+    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
         self.adapter.attempt(request, Arc::clone(&self.plain)).await
     }
 }

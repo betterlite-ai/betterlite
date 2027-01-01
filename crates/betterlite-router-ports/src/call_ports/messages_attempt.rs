@@ -20,7 +20,7 @@ use betterlite_router::native_stream_fallback::NativeStreamFallback;
 use betterlite_router::native_stream_fallback::ports::{Arguments, WrapperState};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
-use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt};
+use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, MessagesAttempt};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 const CONTROLS_KEY: &str = "_mid_stream_fallback_controls";
@@ -144,14 +144,14 @@ impl MessagesAttempt for MessagesAttemptAdapter {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, GenericError> {
-        let router = self.source.current()?;
+    ) -> Result<GenericOutcome, AttemptFailure> {
+        let router = self.source.current().map_err(GenericError::from)?;
         let stream_requested = is_effective(request.get("stream"));
         let model_group = text_of(&request, "model").unwrap_or_default().to_owned();
         let mut plain_request = request;
         let controls = take_controls(&mut plain_request);
         let hop = build_hop(&plain_request, &controls, &model_group);
-        let outcome = plain.call(plain_request).await?;
+        let outcome = plain.call_for_retry(plain_request).await?;
         let stream = match outcome {
             GenericOutcome::Stream(stream) => stream,
             other @ (GenericOutcome::Json(_)
