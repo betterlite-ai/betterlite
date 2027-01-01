@@ -9,7 +9,7 @@ mod fallback_errors;
 mod runtime_settings;
 pub(crate) mod startup;
 mod strategy_logged_picks;
-mod strategy_seeded_picks;
+pub(crate) mod strategy_seeded_picks;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

@@ -30,7 +30,7 @@ pub(super) const LATENCY_CALLS: usize = 12;
 // one deployment that allows one request a minute under the v2 strategy, with the model rate limit check left off so only v2 refuses
 const V2_LIMITED: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-limited\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      rpm: 1\nrouter_settings:\n  routing_strategy: usage-based-routing-v2\n  num_retries: 0\n";
 
-pub(super) fn answer() -> Vec<u8> {
+pub(crate) fn answer() -> Vec<u8> {
     reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -39,7 +39,7 @@ pub(super) fn answer() -> Vec<u8> {
 }
 
 // dep-first sits first in the pool, which is the deployment a cold least-busy pick answers
-pub(super) fn two_deployments(
+pub(crate) fn two_deployments(
     strategy: &str,
     suffix: &str,
     first: SocketAddr,

@@ -1,22 +1,38 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::slice;
 use std::sync::Arc;
+use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
+use betterlite_http_fixture::server::serve;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::decisions::Json;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::least_busy::identity::request_count_key;
-use betterlite_router::router_core::services::SelectorChanges as _;
-use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
-use betterlite_router::strategy_dispatch::service::StrategyDispatch;
+use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
-use betterlite_router::strategy_dispatch::types::ArgsUpdate;
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::Selection;
+use futures_util::future::{Either, select};
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::time::sleep;
 
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::strategy_seeded_picks::{
+    answer, two_deployments,
+};
+use crate::app::inference::router_completion::tests::{chat_request, install_router};
 use crate::app::tests::started_state;
 use crate::routing::router_core::strategy_state::StrategyState;
-use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::routing::router_core::strategy_state::loggers::tests::logged;
 use crate::routing::router_core::strategy_state::loggers::{
     COST_NAME, LATENCY_NAME, LEAST_BUSY_NAME, USAGE_NAME, USAGE_V2_NAME,
@@ -26,12 +42,46 @@ use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
 // a started server whose default strategy and routing groups built these selectors
-async fn server(strategy: &str, group_strategies: &[&str]) -> Arc<ServerState> {
-    started_state(&strategy_config(strategy, &groups(group_strategies))).await
+async fn server(config: &Config) -> (Arc<ServerState>, RouterCompletion) {
+    let state = started_state(config).await;
+    assert!(install_router(&state, false));
+    let completion = router_completion(&state).unwrap().completion;
+    (state, completion)
 }
 
 fn strategies(state: &ServerState) -> &StrategyState {
     &state.token_limits.as_ref().unwrap().strategies
+}
+
+// Publish the same applied settings as database sync. Only the next selection can notify the registry.
+fn publish(state: &ServerState, strategy: &str, args: JsonValue) {
+    let values = BTreeMap::from([
+        (
+            "routing_strategy".to_owned(),
+            JsonValue::String(strategy.to_owned()),
+        ),
+        ("routing_strategy_args".to_owned(), args),
+    ]);
+    let applied = AppliedSettings::from_values(&values).unwrap();
+    let router = state.shared.router.get().unwrap();
+    *router.applied.write().unwrap() = Arc::new(applied);
+}
+
+async fn pick(completion: &RouterCompletion) -> Json {
+    let request = chat_request();
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let picked = completion.parts.routing.select(&selection).await.unwrap();
+    picked.model_info["id"].clone()
+}
+
+async fn wait_for_count(service: &LeastBusy, key: &RouteKey, expected: i64) {
+    for _poll in 0..500_u16 {
+        if service.local_count_values(slice::from_ref(key)).unwrap() == [Some(expected)] {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the in-flight count did not reach {expected}");
 }
 
 // the selector class names the server's live callbacks and input_callback lists hold, in order, without the proxy's other callbacks
@@ -56,14 +106,14 @@ fn listed(state: &ServerState) -> (Vec<String>, Vec<String>) {
 // routing_strategy_init unregisters the old default selector and registers the new one, least-busy in both lists
 #[tokio::test]
 async fn switch_loggers_swap_least_busy_and_latency() {
-    let state = started_state(&strategy_config("least-busy", "")).await;
+    let (state, completion) = server(&strategy_config("least-busy", "")).await;
     let both = vec![LEAST_BUSY_NAME.to_owned()];
     assert_eq!(listed(&state), (both, vec![LEAST_BUSY_NAME.to_owned()]));
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::LatencyBasedRouting, None).unwrap();
-    strategies(&state).changed(&dispatch.state());
+    publish(&state, "latency-based-routing", JsonValue::Null);
+    pick(&completion).await;
     assert_eq!(listed(&state), (vec![LATENCY_NAME.to_owned()], vec![]));
-    let back = dispatch.init(RoutingStrategy::LeastBusy, None).unwrap();
-    strategies(&state).changed(&back);
+    publish(&state, "least-busy", JsonValue::Null);
+    pick(&completion).await;
     let least_busy = vec![LEAST_BUSY_NAME.to_owned()];
     assert_eq!(listed(&state), (least_busy.clone(), least_busy));
     Slot::wiring(&state).unwrap().pipeline.stop().await;
@@ -72,21 +122,15 @@ async fn switch_loggers_swap_least_busy_and_latency() {
 // _apply_updated_routing_strategy_args retires the selector by identity and appends its rebuild, so it lists after the group's
 #[tokio::test]
 async fn switch_loggers_rebuild_moves_only_the_replaced_selector() {
-    let state = server("latency-based-routing", &["least-busy"]).await;
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::LatencyBasedRouting, None).unwrap();
-    let group = dispatch
-        .build_group_selector(RoutingStrategy::LeastBusy, None)
-        .unwrap()
-        .unwrap();
-    dispatch.register_selector(group).unwrap();
-    strategies(&state).changed(&dispatch.state());
+    let config = strategy_config("latency-based-routing", &groups(&["least-busy"]));
+    let (state, completion) = server(&config).await;
+    pick(&completion).await;
     let least_busy = vec![LEAST_BUSY_NAME.to_owned()];
     let started = vec![LATENCY_NAME.to_owned(), LEAST_BUSY_NAME.to_owned()];
     assert_eq!(listed(&state), (started, least_busy.clone()));
-    let args = SelectorArgs::Latency(LatencyArgs::default());
-    let update = dispatch.apply_updated_args(Some(args));
-    assert!(matches!(update, ArgsUpdate::Rebuilt { .. }), "{update:?}");
-    strategies(&state).changed(&dispatch.state());
+    let args = serde_json::from_str(r#"{"max_latency_list_size":3}"#).unwrap();
+    publish(&state, "latency-based-routing", args);
+    pick(&completion).await;
     let rebuilt = vec![LEAST_BUSY_NAME.to_owned(), LATENCY_NAME.to_owned()];
     assert_eq!(listed(&state), (rebuilt, least_busy));
     Slot::wiring(&state).unwrap().pipeline.stop().await;
@@ -95,24 +139,19 @@ async fn switch_loggers_rebuild_moves_only_the_replaced_selector() {
 // the default latency selector retires while a routing group's latency selector stays, so the latency logger stays listed
 #[tokio::test]
 async fn switch_loggers_keep_a_group_selector_when_the_default_retires() {
-    let state = server("latency-based-routing", &["latency-based-routing"]).await;
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::LatencyBasedRouting, None).unwrap();
-    let group = dispatch
-        .build_group_selector(RoutingStrategy::LatencyBasedRouting, None)
-        .unwrap()
-        .unwrap();
-    dispatch.register_selector(group).unwrap();
-    let other = dispatch
-        .build_group_selector(RoutingStrategy::LeastBusy, None)
-        .unwrap()
-        .unwrap();
-    dispatch.register_selector(other).unwrap();
-    strategies(&state).changed(&dispatch.state());
-    let shuffled = dispatch.init(RoutingStrategy::SimpleShuffle, None).unwrap();
-    assert_eq!(shuffled.callbacks.len(), 2_usize);
-    strategies(&state).changed(&shuffled);
-    let order = vec![LATENCY_NAME.to_owned(), LEAST_BUSY_NAME.to_owned()];
-    assert_eq!(listed(&state), (order, vec![LEAST_BUSY_NAME.to_owned()]));
+    let config = strategy_config("latency-based-routing", &groups(&["latency-based-routing"]));
+    let (state, completion) = server(&config).await;
+    pick(&completion).await;
+    publish(&state, "least-busy", JsonValue::Null);
+    pick(&completion).await;
+    let (callbacks, input) = listed(&state);
+    assert_eq!(input, vec![LEAST_BUSY_NAME.to_owned()]);
+    assert!(callbacks.contains(&LATENCY_NAME.to_owned()));
+    assert!(callbacks.contains(&LEAST_BUSY_NAME.to_owned()));
+    assert_eq!(callbacks.len(), 2);
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
+    assert_eq!(listed(&state), (vec![LATENCY_NAME.to_owned()], vec![]));
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
@@ -127,29 +166,25 @@ async fn switch_loggers_join_a_running_shuffle_router_and_leave_again(
     #[case] kind: RoutingStrategy,
     #[case] name: &str,
 ) {
-    let state = started_state(&strategy_config("simple-shuffle", "")).await;
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let changed = dispatch.init(kind, None).unwrap();
-    strategies(&state).changed(&changed);
-    strategies(&state).changed(&changed);
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    let deployment = pick(&completion).await;
+    assert_eq!(listed(&state), (vec![], vec![]));
+    publish(&state, kind.wire_name(), JsonValue::Null);
+    assert_eq!(pick(&completion).await, deployment);
+    assert_eq!(pick(&completion).await, deployment);
     let inputs = if kind == RoutingStrategy::LeastBusy {
         vec![name.to_owned()]
     } else {
         Vec::new()
     };
     assert_eq!(listed(&state), (vec![name.to_owned()], inputs));
-    let back = dispatch.init(RoutingStrategy::SimpleShuffle, None).unwrap();
-    strategies(&state).changed(&back);
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    assert_eq!(pick(&completion).await, deployment);
     assert_eq!(listed(&state), (vec![], vec![]));
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
-#[tokio::test]
-async fn switch_loggers_latency_keeps_samples_across_retirement() {
-    let state = started_state(&strategy_config("simple-shuffle", "")).await;
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::LatencyBasedRouting, None).unwrap();
-    let services = strategies(&state);
-    services.changed(&dispatch.state());
+fn log_latency(state: &ServerState, seconds: i64) {
     let logger = state
         .shared
         .callbacks
@@ -160,24 +195,51 @@ async fn switch_loggers_latency_keeps_samples_across_retirement() {
         .find(|logger| logger.callback_name() == LATENCY_NAME)
         .unwrap();
     logger
-        .async_log_success_event(logged("acompletion", "dep-a", 2))
-        .await
+        .log_success_event(&logged("acompletion", "dep-a", seconds))
         .unwrap();
-    services.changed(&dispatch.init(RoutingStrategy::SimpleShuffle, None).unwrap());
+}
+
+#[tokio::test]
+async fn switch_loggers_latency_keeps_samples_across_retirement() {
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    publish(&state, "latency-based-routing", JsonValue::Null);
+    pick(&completion).await;
+    log_latency(&state, 2);
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
     assert_eq!(listed(&state), (vec![], vec![]));
-    services.changed(
-        &dispatch
-            .init(RoutingStrategy::LatencyBasedRouting, None)
-            .unwrap(),
-    );
-    let samples = services.latency_service().unwrap().samples("chat").unwrap();
+    publish(&state, "latency-based-routing", JsonValue::Null);
+    pick(&completion).await;
+    let observations = strategies(&state).latency_service().unwrap();
+    let samples = observations.samples("chat").unwrap();
     assert_eq!(samples.deployments["dep-a"].latency, vec![0.5_f64]);
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
 #[tokio::test]
+async fn switch_loggers_latency_rebuild_keeps_samples_and_changes_window_and_ttl() {
+    let (state, completion) = server(&strategy_config("latency-based-routing", "")).await;
+    pick(&completion).await;
+    log_latency(&state, 2);
+    let observations = strategies(&state).latency_service().unwrap();
+    let args = serde_json::from_str(r#"{"max_latency_list_size":2,"ttl":1}"#).unwrap();
+    publish(&state, "latency-based-routing", args);
+    pick(&completion).await;
+    log_latency(&state, 4);
+    let retained = observations.samples("chat").unwrap();
+    assert_eq!(retained.deployments["dep-a"].latency, vec![0.5_f64, 1.0]);
+    log_latency(&state, 8);
+    let rolled = observations.samples("chat").unwrap();
+    assert_eq!(rolled.deployments["dep-a"].latency, vec![1.0_f64, 2.0]);
+    // The sample cache uses the server's wall clock and expires entries strictly after their TTL.
+    sleep(Duration::from_millis(1_050)).await;
+    assert!(observations.samples("chat").unwrap().deployments.is_empty());
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[tokio::test]
 async fn switch_loggers_retire_only_the_router_identity() {
-    let state = started_state(&strategy_config("least-busy", "")).await;
+    let (state, completion) = server(&strategy_config("least-busy", "")).await;
     let other = CallbackIdentity {
         class_name: LEAST_BUSY_NAME.to_owned(),
         attributes: IndexMap::from([("external".to_owned(), Attribute::Flag(true))]),
@@ -187,8 +249,8 @@ async fn switch_loggers_retire_only_the_router_identity() {
         CallbackSink::Tracing,
         CallbackList::Input,
     );
-    let dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    strategies(&state).changed(&dispatch.state());
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
     assert!(
         state
             .shared
@@ -204,49 +266,43 @@ async fn switch_loggers_retire_only_the_router_identity() {
 
 #[tokio::test]
 async fn switch_loggers_least_busy_resumes_from_the_cached_count() {
-    let state = started_state(&strategy_config("simple-shuffle", "")).await;
-    let hooks = InputHooks::of_server(&state);
-    let service = &hooks.least_busy.as_ref().unwrap().service;
-    let keys = [request_count_key("chat", "dep-a").unwrap()];
-    let params =
-        serde_json::from_str(r#"{"model_info":{"id":"dep-a"},"metadata":{"model_group":"chat"}}"#)
-            .unwrap();
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::LeastBusy, None).unwrap();
-    let services = strategies(&state);
-    services.changed(&dispatch.state());
-    hooks.log_pre_api_call(&params);
-    assert_eq!(service.local_count_values(&keys).unwrap(), [Some(1)]);
-    services.changed(&dispatch.init(RoutingStrategy::SimpleShuffle, None).unwrap());
-    hooks.log_pre_api_call(&params);
-    services.changed(&dispatch.init(RoutingStrategy::LeastBusy, None).unwrap());
-    assert_eq!(service.local_count_values(&keys).unwrap(), [Some(1)]);
-    let logger = state
-        .shared
-        .callbacks
-        .read()
-        .unwrap()
-        .loggers(CallbackPhase::Failure)
-        .into_iter()
-        .find(|logger| logger.callback_name() == LEAST_BUSY_NAME)
-        .unwrap();
-    logger
-        .async_log_failure_event(logged("acompletion", "dep-a", 1))
-        .await
-        .unwrap();
-    assert_eq!(service.local_count_values(&keys).unwrap(), [Some(0)]);
+    let upstream = serve(answer(), Duration::from_secs(1)).unwrap();
+    let yaml = two_deployments("simple-shuffle", "live", upstream.address, upstream.address);
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let (state, completion) = server(&loader.load(&yaml).unwrap()).await;
+    let service = state.routing.services().least_busy().unwrap();
+    let key = request_count_key("chat", "dep-first-live").unwrap();
+    publish(&state, "least-busy", JsonValue::Null);
+    let call = Box::pin(completion.acompletion(chat_request(), None, None));
+    let counted = Box::pin(wait_for_count(&service, &key, 1));
+    let Either::Right(((), held)) = select(call, counted).await else {
+        panic!("the provider answered before the registered pre-call hook counted the attempt");
+    };
+    let busy = vec![LEAST_BUSY_NAME.to_owned()];
+    assert_eq!(listed(&state), (busy.clone(), busy.clone()));
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
+    assert_eq!(listed(&state), (vec![], vec![]));
+    publish(&state, "least-busy", JsonValue::Null);
+    let idle = pick(&completion).await;
+    assert_eq!(idle, Json::Text("dep-second-live".to_owned()));
+    assert_eq!(listed(&state), (busy.clone(), busy));
+    held.await.unwrap();
+    upstream.finish().unwrap();
+    wait_for_count(&service, &key, 0).await;
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
 #[tokio::test]
 async fn switch_loggers_usage_rebuild_applies_the_new_window_ttl() {
-    let state = started_state(&strategy_config("usage-based-routing", "")).await;
+    let (state, completion) = server(&strategy_config("usage-based-routing", "")).await;
     let services = strategies(&state);
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::UsageBasedRouting, None).unwrap();
-    services.changed(&dispatch.state());
-    let args = SelectorArgs::Usage(UsageArgs { ttl_seconds: 31 });
-    let update = dispatch.apply_updated_args(Some(args));
-    assert!(matches!(update, ArgsUpdate::Rebuilt { .. }));
-    services.changed(&dispatch.state());
+    pick(&completion).await;
+    let args = serde_json::from_str(r#"{"ttl":31}"#).unwrap();
+    publish(&state, "usage-based-routing", args);
+    pick(&completion).await;
     {
         let live = services.selector_loggers.get().unwrap().lock().unwrap();
         assert_eq!(live.loggers.usage.as_ref().unwrap().ttl_seconds, 31);
