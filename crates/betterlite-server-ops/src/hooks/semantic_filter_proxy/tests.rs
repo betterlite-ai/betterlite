@@ -189,10 +189,10 @@ fn sources(variables: &[(&str, &str)]) -> BlockSources {
 }
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl Captured {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(
             self.0
                 .lock()
@@ -217,7 +217,7 @@ impl io::Write for Captured {
     }
 }
 
-fn capture() -> (Captured, DefaultGuard) {
+pub(super) fn capture() -> (Captured, DefaultGuard) {
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = fmt()
@@ -252,6 +252,27 @@ fn slot_remove_all_empties_and_reports_a_held_hook() {
     assert!(!slot.remove_all());
     assert!(slot.add(hook(fake_index(true), "again")));
     assert_eq!(slot.current().unwrap().settings.embedding_model, "again");
+}
+
+#[test]
+fn slot_remove_holding_removes_only_the_hook_over_that_index() {
+    let slot = SemanticFilterSlot::default();
+    let held: Arc<dyn SemanticToolIndex> = fake_index(true);
+    let other: Arc<dyn SemanticToolIndex> = fake_index(true);
+    assert!(!slot.remove_holding(&held));
+    assert!(slot.add(hook(fake_index(true), "reloaded")));
+    assert!(!slot.remove_holding(&held));
+    assert_eq!(slot.current().unwrap().settings.embedding_model, "reloaded");
+    assert!(slot.remove_all());
+    let waiting = Arc::new(SemanticToolFilterHook {
+        settings: settings("waiting", 10_usize, 0.3_f64),
+        index: Arc::clone(&held),
+        runtime: runtime(false),
+    });
+    assert!(slot.add(waiting));
+    assert!(!slot.remove_holding(&other));
+    assert!(slot.remove_holding(&held));
+    assert!(slot.current().is_none());
 }
 
 #[tokio::test]

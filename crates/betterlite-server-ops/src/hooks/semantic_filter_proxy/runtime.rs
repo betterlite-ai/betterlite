@@ -94,10 +94,7 @@ impl FilterRuntimeCell {
 fn build_failed(build: &WaitingBuild, error: &SemanticFilterError, slot: &SemanticFilterSlot) {
     tracing::error!("Failed to initialize MCP semantic tool filter: {error}");
     let waiting: Arc<dyn SemanticToolIndex> = Arc::<WaitingIndex>::clone(&build.index);
-    let holds_it = slot
-        .current()
-        .is_some_and(|hook| Arc::ptr_eq(&hook.index, &waiting));
-    if holds_it && slot.remove_all() {
+    if slot.remove_holding(&waiting) {
         tracing::warn!("Semantic tool filter hook was configured but failed to initialize");
     }
 }

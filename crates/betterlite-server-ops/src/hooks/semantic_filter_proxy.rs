@@ -13,7 +13,7 @@ use futures_util::future::{BoxFuture, ready};
 
 use self::callback::SemanticFilterCallback;
 use self::runtime::FilterRuntimeCell;
-use crate::hooks::mcp_semantic_filter::SemanticToolFilterHook;
+use crate::hooks::mcp_semantic_filter::{SemanticToolFilterHook, SemanticToolIndex};
 
 // litellm.callbacks holds at most one SemanticToolFilterHook, since every one gets the same _get_custom_logger_key
 #[derive(Default)]
@@ -43,6 +43,16 @@ impl SemanticFilterSlot {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+            .is_some()
+    }
+
+    // one write lock for the check and the removal, so a hook a reload added since stays
+    #[must_use]
+    pub fn remove_holding(&self, index: &Arc<dyn SemanticToolIndex>) -> bool {
+        self.held
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|hook| Arc::ptr_eq(&hook.index, index))
             .is_some()
     }
 

@@ -15,6 +15,10 @@ use crate::hooks::mcp_semantic_filter::{
 };
 use crate::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use crate::hooks::semantic_filter_proxy::startup::start_semantic_filter;
+use crate::hooks::semantic_filter_proxy::tests::capture;
+
+const FAILED_BUILD: &str = "Failed to initialize MCP semantic tool filter: embedding failed";
+const NO_HOOK: &str = "Semantic tool filter hook was configured but failed to initialize";
 
 struct BuiltIndex;
 
@@ -137,9 +141,14 @@ async fn install_removes_the_hook_of_a_failed_build() {
     let slot = SemanticFilterSlot::default();
     started(&slot, "broken").await;
     assert!(slot.current().is_some());
+    let (logs, guard) = capture();
     let runtime: Arc<dyn SemanticFilterRuntime> = Arc::new(ScriptedRuntime::default());
     slot.runtime.install(runtime, &slot).await;
+    drop(guard);
     assert!(slot.current().is_none());
+    let text = logs.text();
+    assert!(text.contains(FAILED_BUILD), "{text}");
+    assert!(text.contains(NO_HOOK), "{text}");
 }
 
 #[tokio::test]
@@ -151,7 +160,12 @@ async fn install_runs_every_build_in_order_and_keeps_a_later_hook() {
     let later = slot.current().unwrap();
     let runtime = Arc::new(ScriptedRuntime::default());
     let installed: Arc<dyn SemanticFilterRuntime> = Arc::<ScriptedRuntime>::clone(&runtime);
+    let (logs, guard) = capture();
     slot.runtime.install(installed, &slot).await;
+    drop(guard);
+    let text = logs.text();
+    assert!(text.contains(FAILED_BUILD), "{text}");
+    assert!(!text.contains(NO_HOOK), "{text}");
     let kept = slot.current().unwrap();
     assert!(Arc::ptr_eq(&kept, &later));
     assert!(kept.index.is_ready().await);
