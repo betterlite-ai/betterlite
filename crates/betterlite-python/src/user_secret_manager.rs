@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
+use std::{panic, thread};
 
+use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_pyhost::call_error::PythonError;
 use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
@@ -12,6 +14,7 @@ use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSet
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use pyo3::types::{PyAnyMethods as _, PyStringMethods as _, PyTypeMethods as _};
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python};
+use pyo3_async_runtimes::tokio::get_runtime;
 use serde::Deserialize;
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as NameError, StrDeserializer};
@@ -80,6 +83,23 @@ pub(crate) fn session_secrets(environment: &BTreeMap<String, String>) -> LiveSec
         lookup: Arc::new(session_lookup()),
         environment: Arc::new(AsyncMutex::new(environment.clone())),
     }
+}
+
+// LiteLLM reads the PTU flag with get_secret_bool, so a router or session built on the Python thread reads it through the user's client too
+pub(crate) fn ptu_cost_flag(lookup: &SecretLookup, environment: &BTreeMap<String, String>) -> bool {
+    // a Python client's read takes the GIL, and the runtime's block_on panics on a runtime thread, so the read settles on a scoped thread
+    Python::attach(|py| {
+        py.detach(|| {
+            thread::scope(|scope| {
+                let read =
+                    scope.spawn(|| get_runtime().block_on(load_ptu_cost_flag(lookup, environment)));
+                match read.join() {
+                    Ok(flag) => flag,
+                    Err(payload) => panic::resume_unwind(payload),
+                }
+            })
+        })
+    })
 }
 
 fn read_state(py: Python<'_>) -> Result<Option<ManagerState>, UserManagerError> {

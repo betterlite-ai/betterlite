@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR as CORE_ENV_VAR;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, text_to_bool};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 
 // The proxy's flag module only re-exports the core name, which betterlite spells as this value alias.
 pub const PTU_COST_ATTRIBUTION_ENV_VAR: &str = CORE_ENV_VAR;
@@ -19,12 +19,4 @@ pub async fn load_ptu_cost_flag(
             .await,
         Ok(Some(true))
     )
-}
-
-#[must_use]
-pub fn environment_ptu_cost_flag(environment: &BTreeMap<String, String>) -> bool {
-    environment
-        .get(PTU_COST_ATTRIBUTION_ENV_VAR)
-        .and_then(|text| text_to_bool(text))
-        .unwrap_or_default()
 }

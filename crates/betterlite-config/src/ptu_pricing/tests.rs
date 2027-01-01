@@ -19,7 +19,7 @@ use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccess
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::{PTU_COST_ATTRIBUTION_ENV_VAR, environment_ptu_cost_flag, load_ptu_cost_flag};
+use super::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
 
 struct NoHttp;
 
@@ -122,7 +122,6 @@ async fn loads_ptu_cost_flag(#[case] value: Option<&str>, #[case] expected: bool
         PTU_COST_ATTRIBUTION_ENV_VAR,
         "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
     );
-    assert_eq!(environment_ptu_cost_flag(&environment(value)), expected);
     assert_eq!(
         load_ptu_cost_flag(&lookup(None), &environment(value)).await,
         expected

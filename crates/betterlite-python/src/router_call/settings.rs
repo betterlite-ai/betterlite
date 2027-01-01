@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::ptu_pricing::environment_ptu_cost_flag;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cooldown_decisions::Raw as CooldownView;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -16,6 +15,7 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
 use crate::cost::settings::SettingsWire;
+use crate::user_secret_manager::{ptu_cost_flag, session_lookup};
 
 use super::convert::{
     BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
@@ -106,7 +106,7 @@ fn router_parts(
         environment: environment.clone(),
         construction: RouterConstruction::from_snapshot(
             environment.clone(),
-            environment_ptu_cost_flag(environment),
+            ptu_cost_flag(&session_lookup(), environment),
         ),
         timezones: TimeZoneDatabase::from_env(),
     }

@@ -5,6 +5,7 @@ use std::error::Error as _;
 use std::ffi::CStr;
 use std::sync::Arc;
 
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretManager as _, CustomSecretOperation, CustomValue,
 };
@@ -23,7 +24,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::clients::PythonClient;
 use super::custom::PythonCustomManager;
 use super::error::UserManagerError;
-use super::{ManagerInputs, manager_state, parse_system, session_lookup, session_secrets};
+use super::{
+    ManagerInputs, manager_state, parse_system, ptu_cost_flag, session_lookup, session_secrets,
+};
 
 const FAKES: &CStr = c"import enum
 import json
@@ -330,6 +333,33 @@ async fn user_manager_literal_true_is_a_bool() {
     });
     assert_eq!(fixture.secrets.secret_bool(NAME).await.unwrap(), Some(true));
     assert_eq!(text(&fixture.secrets, NAME).await, None);
+}
+
+#[rstest]
+#[case::manager_true_env_unset(Answer::Text("True"), None, true)]
+#[case::manager_false_over_env_true(Answer::Text("False"), Some("true"), false)]
+#[case::manager_none_env_true(Answer::Nothing, Some("true"), true)]
+#[case::manager_raises_env_unset(Answer::Raises("gone"), None, false)]
+#[tokio::test]
+async fn user_manager_ptu_flag_reads_the_client_while_the_caller_holds_the_gil(
+    #[case] answer: Answer,
+    #[case] env_value: Option<&str>,
+    #[case] expected: bool,
+) {
+    let fixture = fixture(Manager { answer, ..VAULT });
+    let mut variables = environment();
+    if let Some(value) = env_value {
+        variables.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned());
+    }
+    let flag = Python::attach(|_py| ptu_cost_flag(&fixture.secrets.lookup, &variables));
+    assert_eq!(flag, expected);
+    assert_eq!(
+        calls(&fixture.client),
+        [call(&[
+            Some("sync_read_secret"),
+            Some(PTU_COST_ATTRIBUTION_ENV_VAR)
+        ])]
+    );
 }
 
 #[rstest]

@@ -12,7 +12,6 @@ use betterlite_config::api::realtime_http_calls::{
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::environment_ptu_cost_flag;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -40,6 +39,7 @@ use betterlite_provider::api::realtime_provider_configs::{
 };
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
@@ -56,7 +56,7 @@ use super::session::SessionTransport;
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
-use crate::user_secret_manager::session_secrets;
+use crate::user_secret_manager::{ptu_cost_flag, session_secrets};
 
 // Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
@@ -96,8 +96,9 @@ impl SessionSections {
         }
         .load(document)
         .map_err(SessionError::Config)?;
-        // the provider names read through the secret manager the user set
+        // the provider names and the PTU flag read through the secret manager the user set
         let secrets = session_secrets(environment);
+        let cost = cost_sections(&config, environment, &secrets.lookup);
         Ok(Self {
             http,
             connection,
@@ -117,14 +118,18 @@ impl SessionSections {
             schema: config.sections.vertex_schema_shaping.clone(),
             base64_limit: config.sections.prompt_affinity.maximum_base64_length,
             defer_setup: config.litellm_settings.gemini_live_defer_setup,
-            cost: cost_sections(&config, environment),
+            cost,
             config: Arc::new(config),
         })
     }
 }
 
 // ProxySuccessCost's provider inputs from the session's config, and the PTU flag LiteLLM reads from the environment
-fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> CostSections {
+fn cost_sections(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    lookup: &SecretLookup,
+) -> CostSections {
     let endpoints = &config.sections.bedrock_aws_endpoints;
     let regions = RegionInputs {
         environment_region_name: endpoints.aws_region_name.as_deref(),
@@ -134,7 +139,7 @@ fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> Cos
     let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     CostSections {
         mantle: mantle_globals(&config.sections.bedrock_mantle_inputs, regions),
-        ptu_cost_attribution: environment_ptu_cost_flag(environment),
+        ptu_cost_attribution: ptu_cost_flag(lookup, environment),
         emit: EmitSettings::from_env(print),
     }
 }
