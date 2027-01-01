@@ -2,7 +2,6 @@ pub(crate) mod chunks;
 pub(crate) mod failure;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::str;
 use std::sync::Arc;
 
@@ -209,27 +208,22 @@ impl CompletionExecutor for A2aCompletion {
         Err(A2aCallError::Blocking)
     }
 
-    fn acompletion(
-        &self,
-        call: CompletionCall,
-    ) -> impl Future<Output = Result<CompletionOutput, A2aCallError>> + Send {
-        async move {
-            let model = call.request.model.clone().unwrap_or_default();
-            let name = model.strip_prefix(A2A_PREFIX).unwrap_or(&model);
-            let messages: Vec<Message> =
-                serde_json::from_slice(&serde_json::to_vec(&call.request.messages)?)?;
-            let (sent, streaming) = self.send(&call, name, &messages).await?;
-            let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
-            if streaming && sent.response.status().is_success() {
-                let id = self.ids.next_id();
-                let chunks = agent_chunks(sent.body_stream(), id, name.to_owned(), created);
-                return Ok(CompletionOutput::Stream(chunks));
-            }
-            let response = self.reply(sent, name, &messages, created).await?;
-            if call.request.stream {
-                return Ok(one_chunk(response));
-            }
-            Ok(CompletionOutput::Response(Box::new(response)))
+    async fn acompletion(&self, call: CompletionCall) -> Result<CompletionOutput, A2aCallError> {
+        let model = call.request.model.clone().unwrap_or_default();
+        let name = model.strip_prefix(A2A_PREFIX).unwrap_or(&model);
+        let messages: Vec<Message> =
+            serde_json::from_slice(&serde_json::to_vec(&call.request.messages)?)?;
+        let (sent, streaming) = self.send(&call, name, &messages).await?;
+        let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
+        if streaming && sent.response.status().is_success() {
+            let id = self.ids.next_id();
+            let chunks = agent_chunks(sent.body_stream(), id, name.to_owned(), created);
+            return Ok(CompletionOutput::Stream(chunks));
         }
+        let response = self.reply(sent, name, &messages, created).await?;
+        if call.request.stream {
+            return Ok(one_chunk(response));
+        }
+        Ok(CompletionOutput::Response(Box::new(response)))
     }
 }
