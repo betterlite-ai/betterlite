@@ -19,7 +19,8 @@ from typing_extensions import override
 from probes.llm_classifier import Reply, ScriptedProvider
 from probes.protocol import Clock, Operation, Strict
 
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false, reportUnusedFunction=false
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
+# pyright: reportMissingTypeStubs=false, reportUnusedFunction=false
 
 
 class Turn(Strict):
@@ -123,7 +124,6 @@ async def reload_completed(router: Router, delay_ms: int) -> bool:
         pending = asyncio.create_task(clear_cache())
         await asyncio.sleep(0)
         with patch.object(loop, "time", advanced.monotonic):
-            # Run expired timers and their wakeups before letting the reconcile finish.
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             proxy.release.set()

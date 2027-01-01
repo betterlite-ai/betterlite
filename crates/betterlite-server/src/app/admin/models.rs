@@ -64,11 +64,8 @@ struct LiveAdaptiveRouters {
 #[async_trait]
 impl AdaptiveRouterSnapshots for LiveAdaptiveRouters {
     async fn observed(&self) -> Vec<Vec<(StateSnapshot, RouterLive)>> {
-        let Some(live) = self
-            .strategies
-            .get()
-            .filter(|_| self.router.get().is_some())
-        else {
+        let serving = self.router.get().is_some();
+        let Some(live) = self.strategies.get().filter(|_| serving) else {
             return Vec::new();
         };
         let now = u64::try_from(self.clock.now().timestamp_millis()).unwrap_or_default();
