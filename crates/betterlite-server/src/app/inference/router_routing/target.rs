@@ -35,6 +35,10 @@ impl RouterRouting {
         if !model.starts_with(A2A_PREFIX) {
             return None;
         }
+        // An empty router yields a retryable model miss before any registry lookup.
+        if self.single.is_some() {
+            self.views.handle.get()?;
+        }
         let Some(agents) = &self.agents else {
             return Some(Err(class_failure(&plain_error(&format!(
                 "A2A agent routing has no agent registry on this route, so the model {model} has no agent to answer it"
