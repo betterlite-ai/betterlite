@@ -94,6 +94,9 @@ scope:
   - crates/betterlite-server/src/api/responses_read_routes/**
   - crates/betterlite-server/src/routes/chat/call_hooks.rs
   - crates/betterlite-server/src/routes/chat/call_hooks/**
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-logging/src/logging_success.rs
+  - crates/betterlite-logging/src/logging_success/**
   - tools/oracle/cases/guardrails/unified-lifecycle/responses-read-post-call-block.yaml
   lint_tables: false
 references:
