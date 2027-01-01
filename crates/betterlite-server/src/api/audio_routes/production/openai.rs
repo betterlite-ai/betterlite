@@ -34,7 +34,8 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError};
+use tokio::sync::OnceCell;
 use url::Url;
 use uuid::Uuid;
 
@@ -221,14 +222,14 @@ pub(super) async fn run_transcription(
     executor: &ChatExecutor,
     exchange: &TranscriptionCall<'_>,
     request: &TranscriptionRequest<'_>,
-    headers: &OnceLock<ResponseHeaders>,
+    headers: &OnceCell<ResponseHeaders>,
 ) -> Result<TranscriptionReply, AudioFailure> {
     let mut logger = SilentTranscriptionLogger;
     let (outbound, pending) =
         audio_transcriptions(exchange, request, &mut logger).map_err(transcription_failure)?;
     let sent = TranscriptionTransport::send(&executor.client, outbound).await;
     if let Ok(response) = &sent {
-        headers.get_or_init(|| ResponseHeaders::from(&response.headers));
+        let _previous = headers.set(ResponseHeaders::from(&response.headers));
     }
     finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)
 }
@@ -250,7 +251,7 @@ impl TranscriptionLogger for SilentTranscriptionLogger {
 
 pub(super) struct Observed<'call, T>(
     pub(super) &'call T,
-    pub(super) &'call OnceLock<ResponseHeaders>,
+    pub(super) &'call OnceCell<ResponseHeaders>,
     pub(super) Mutex<Option<ResponseHeaders>>,
 );
 
@@ -258,7 +259,7 @@ impl<T> Drop for Observed<'_, T> {
     fn drop(&mut self) {
         let latest = self.2.get_mut().unwrap_or_else(PoisonError::into_inner);
         if let Some(last) = latest.take() {
-            self.1.get_or_init(|| last);
+            let _previous = self.1.set(last);
         }
     }
 }
@@ -285,9 +286,9 @@ impl<T: ArtifactTransport> ArtifactTransport for Observed<'_, T> {
     async fn fetch(
         &self,
         request: OutboundRequest,
-        limit: usize,
+        max_bytes: usize,
     ) -> Result<UpstreamResponse, TransportError> {
-        let reply = self.0.fetch(request, limit).await?;
+        let reply = self.0.fetch(request, max_bytes).await?;
         let mut latest = self.2.lock().unwrap_or_else(PoisonError::into_inner);
         *latest = Some(ResponseHeaders::from(&reply.headers));
         Ok(reply)

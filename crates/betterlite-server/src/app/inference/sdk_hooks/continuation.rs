@@ -34,13 +34,13 @@ pub(crate) type DirectResult = Result<MessagesOutcome, MessagesCallError>;
 type State = Arc<ServerState>;
 type Reply = Result<Box<RawValue>, GenericError>;
 type LoopResult = Result<Option<MessagesOutcome>, GenericError>;
-enum Follow<'a> {
-    Routed(&'a State, &'a dyn Executor, &'a GenericRequest),
-    Direct(&'a State, &'a Direct<'a>),
+enum Follow<'call> {
+    Routed(&'call State, &'call dyn Executor, &'call GenericRequest),
+    Direct(&'call State, &'call Direct<'call>),
 }
-struct Loop<'a> {
-    port: Follow<'a>,
-    hooks: &'a SdkHooks,
+struct Loop<'call> {
+    port: Follow<'call>,
+    hooks: &'call SdkHooks,
 }
 pub(super) async fn invoke(
     state: &State,
@@ -163,9 +163,9 @@ impl ContinuationExecutor for Loop<'_> {
     }
 }
 type Log = Arc<Mutex<LoggingState>>;
-pub(crate) enum Direct<'a> {
-    Native(&'a dyn MessagesDispatch, Option<&'a Log>),
-    Agent(&'a AgentBridge<'a>),
+pub(crate) enum Direct<'call> {
+    Native(&'call dyn MessagesDispatch, Option<&'call Log>),
+    Agent(&'call AgentBridge<'call>),
 }
 impl Direct<'_> {
     pub(crate) async fn call(&self, state: &State, data: Object) -> DirectResult {

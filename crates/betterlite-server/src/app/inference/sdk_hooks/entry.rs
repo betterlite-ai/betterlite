@@ -6,7 +6,7 @@ use super::{Context, Mutex};
 use crate::app::inference::router_completion::proxy_seam;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::routes::anthropic_messages::dispatch_and_routing;
 use crate::routes::anthropic_messages::gateway::{GatewayMessagesDispatch, GatewayRouterMessages};
 use crate::state::ServerState;
@@ -31,13 +31,14 @@ use betterlite_sdk::router_generic::ports::MessagesLog;
 use chrono::Utc;
 use opentelemetry::context::FutureExt as _;
 use serde_json::Number;
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::OnceCell;
 
 // The gateway renders exceptions at the HTTP boundary. Retain the SDK exception for router fallbacks.
-struct Capture<Hook: ?Sized> {
+struct Capture<Hook>
+where
+    Hook: ?Sized,
+{
     hook: Arc<Hook>,
     entry: Arc<Entry>,
 }
@@ -81,8 +82,8 @@ pub(super) enum EntryResult {
 pub(super) struct Entry {
     original_stream: bool,
     stream: AtomicBool,
-    sent: OnceLock<(RequestMap, bool)>,
-    class: OnceLock<ErrorClass>,
+    sent: OnceCell<(RequestMap, bool)>,
+    class: OnceCell<ErrorClass>,
     native: Option<Arc<dyn MessagesDispatcher>>,
 }
 impl Entry {
@@ -92,13 +93,13 @@ impl Entry {
             original_stream,
             native,
             stream: AtomicBool::new(original_stream),
-            sent: OnceLock::new(),
-            class: OnceLock::new(),
+            sent: OnceCell::new(),
+            class: OnceCell::new(),
         })
     }
     fn record(&self, error: &Error) {
         if let Error::Classified(class) = error {
-            self.class.get_or_init(|| class.as_ref().clone());
+            drop(self.class.set(class.as_ref().clone()));
         }
     }
     pub(super) fn failure(&self, error: &MessagesCallError) -> GenericError {
@@ -167,7 +168,7 @@ impl MessagesInterceptor for Entry {
         let named = arguments(request, if advisor { request.stream } else { stream });
         let mut fields = request.kwargs.clone();
         fields.extend(named.clone());
-        self.sent.get_or_init(|| (fields, advisor));
+        drop(self.sent.set((fields, advisor)));
         if !advisor && let Some(dispatch) = &self.native {
             return send(dispatch.as_ref(), request, named).await;
         }
