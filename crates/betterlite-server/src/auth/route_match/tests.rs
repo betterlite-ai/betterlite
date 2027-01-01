@@ -1,6 +1,9 @@
 #![cfg(test)]
 
-use super::member_fixture::model_state;
+use super::member_fixture::{
+    ANN, MEMBER_CREATE, MEMBER_PATCH, RouterRow, change_before_lock, edit_target, model_state,
+    model_write,
+};
 use super::member_write::Members;
 use super::models::Submission;
 use crate::routes;
@@ -15,11 +18,11 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_capability_slot::member::MemberPolicy as _;
-use betterlite_server_management::model_capability_slot::postgres::Pinned;
 use betterlite_server_management::model_write_fields::teams::{TeamRows as _, WriterTeamRows};
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use opentelemetry::Context;
@@ -711,56 +714,6 @@ fn agent_identity_admission_stops_at_the_two_paths(#[case] route: &str) {
     assert!(!Area::Agents.admits(route, "GET"));
 }
 
-const MEMBER_CREATE: &str = r#"{
-    "model_name":"advisor",
-    "model_info":{"team_id":"research"},
-    "litellm_params":{
-        "model":"auto_router/complexity_router",
-        "complexity_router_default_model":"small",
-        "complexity_router_config":{
-            "tiers":{"SIMPLE":["small"],"MEDIUM":["small"],"COMPLEX":["large"],"REASONING":["large"]},
-            "classifier_type":"heuristic","default_model":"small"
-        }
-    }
-}"#;
-const MEMBER_PATCH: &str = r#"{"litellm_params":{"complexity_router_default_model":"large"}}"#;
-const ANN: &str = r#"{"user_id":"ann","user_role":"internal_user","team_id":"research"}"#;
-
-async fn model_write(
-    app: &Router,
-    path: &str,
-    caller: &str,
-    body: &str,
-    expected: StatusCode,
-) -> Bytes {
-    let builder = if path == "/model/new" {
-        Request::post(path)
-    } else {
-        Request::patch(path)
-    };
-    let request = builder
-        .extension(caller_through_key_stage(caller))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_owned()))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(status, expected, "{bytes:?}");
-    bytes
-}
-
-#[derive(Deserialize)]
-struct RouterRow {
-    model_id: String,
-    model_info: RouterMarker,
-}
-
-#[derive(Deserialize)]
-struct RouterMarker {
-    member_auto_router: bool,
-}
-
 #[tokio::test]
 async fn member_creates_and_edits_only_their_own_router() {
     let database = CatalogDatabase::open(6).await;
@@ -852,8 +805,9 @@ UPDATE "LiteLLM_TeamTable" SET organization_id='parent' WHERE team_id='research'
 async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let database = CatalogDatabase::open(6).await;
     let state = model_state(&database).await;
-    let stores = routed_stores(&state).unwrap();
-    let teams = WriterTeamRows { stores };
+    let teams = WriterTeamRows {
+        stores: routed_stores(&state).unwrap(),
+    };
     let cipher = stored_cipher(state.config.general_settings.cipher.clone());
     let context = caller_through_key_stage(ANN);
     let actor = context.principal.source_key.0.unwrap();
@@ -876,16 +830,14 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     grant.authorize_team(&team).await.unwrap_err();
     team.fields.base.blocked = false;
     team.fields.base.team_member_permissions = None;
-    let mut connection = teams.stores.writer.session().await.unwrap();
-    let transaction = connection.transaction().await.unwrap();
-    let pinned = Pinned {
-        transaction: &transaction,
-    };
-    let checked = grant.authorize_dependencies(&pinned, &team).await;
-    checked.unwrap_err();
-    transaction.rollback().await.unwrap();
-    drop(connection);
-    assert_eq!(members.rejection().unwrap().status, StatusCode::FORBIDDEN);
+    grant.authorize_team(&team).await.unwrap_err();
+    team.fields.base.team_member_permissions = Some(vec!["/auto_router/manage".to_owned()]);
+    team.fields.base.members_with_roles.clear();
+    grant.authorize_team(&team).await.unwrap_err();
+    assert_eq!(
+        members.failure().unwrap().rejection().unwrap().status,
+        StatusCode::FORBIDDEN
+    );
     database.close().await;
 }
 
@@ -893,8 +845,9 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
 async fn member_policy_cannot_reuse_another_callers_key() {
     let database = CatalogDatabase::open(4).await;
     let state = model_state(&database).await;
-    let stores = routed_stores(&state).unwrap();
-    let teams = WriterTeamRows { stores };
+    let teams = WriterTeamRows {
+        stores: routed_stores(&state).unwrap(),
+    };
     let team = teams.find_team("research").await.unwrap().unwrap();
     let cipher = stored_cipher(state.config.general_settings.cipher.clone());
     let context = caller_through_key_stage(ANN);
@@ -909,7 +862,135 @@ async fn member_policy_cannot_reuse_another_callers_key() {
         Members::bind(&state, &teams.stores, &cipher, &caller)
     };
     let outcome = members.approve(&caller, &team, None).await;
-    assert!(matches!(outcome, Err(MemberRouterError::TeamDenied)));
-    assert_eq!(members.rejection().unwrap().status, StatusCode::FORBIDDEN);
+    assert!(
+        matches!(outcome, Err(error) if matches!(error.as_ref(), MemberRouterError::TeamDenied))
+    );
+    assert_eq!(
+        members.failure().unwrap().rejection().unwrap().status,
+        StatusCode::FORBIDDEN
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_project_write_uses_one_connection() {
+    let database = CatalogDatabase::open(1).await;
+    let state = model_state(&database).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    database
+        .execute(
+            r#"
+INSERT INTO "LiteLLM_ProjectTable" (project_id,team_id,models,created_by,updated_by)
+VALUES ('both','research',ARRAY['small','large'],'seed','seed');
+"#,
+        )
+        .await;
+    let project =
+        r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","project_id":"both"}"#;
+    let created = model_write(&app, "/model/new", project, MEMBER_CREATE, StatusCode::OK).await;
+    let row: RouterRow = serde_json::from_slice(&created).unwrap();
+    let path = format!("/model/{}/update", row.model_id);
+    model_write(&app, &path, project, MEMBER_PATCH, StatusCode::OK).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_budget_narrowed_after_approval_blocks_the_write() {
+    let database = CatalogDatabase::open(3).await;
+    let state = model_state(&database).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    database
+        .execute(
+            r#"
+INSERT INTO "LiteLLM_BudgetTable" (budget_id,allowed_models,created_by,updated_by)
+VALUES ('ann-budget',ARRAY['small','large'],'seed','seed');
+UPDATE "LiteLLM_TeamMembership" SET budget_id='ann-budget' WHERE user_id='ann';
+"#,
+        )
+        .await;
+    let status = StatusCode::FORBIDDEN;
+    let write = || model_write(&app, "/model/new", ANN, MEMBER_CREATE, status);
+    let narrow = r#"UPDATE "LiteLLM_BudgetTable" SET allowed_models=ARRAY['small'] WHERE budget_id='ann-budget'"#;
+    change_before_lock(&database, write(), narrow, || {}).await;
+    write().await;
+    let client = database.pool.session().await.unwrap();
+    let rows = client
+        .query(r#"SELECT model_id FROM "LiteLLM_ProxyModelTable""#, &[])
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+    drop(client);
+    database.close().await;
+}
+
+#[rstest]
+#[case::revoked(r#"UPDATE "LiteLLM_TeamTable" SET team_member_permissions=ARRAY[]::text[] WHERE team_id='research'"#,StatusCode::FORBIDDEN)]
+#[case::removed(
+    r#"UPDATE "LiteLLM_TeamTable" SET members_with_roles='[]'::jsonb WHERE team_id='research'"#,
+    StatusCode::FORBIDDEN
+)]
+#[case::still_allowed("SELECT 1", StatusCode::CONFLICT)]
+#[tokio::test]
+async fn locked_team_check_precedes_revision_conflicts(
+    #[case] change: &str,
+    #[case] status: StatusCode,
+) {
+    let (database, app, path) = edit_target().await;
+    let write = model_write(&app, &path, ANN, MEMBER_PATCH, status);
+    let sql = format!(
+        r#"UPDATE "LiteLLM_ProxyModelTable" SET updated_at=updated_at+interval '1 day'; {change}"#
+    );
+    change_before_lock(&database, write, &sql, || {}).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_patch_dependency_query_failure_is_an_internal_error() {
+    let (database, app, path) = edit_target().await;
+    let write = || {
+        model_write(
+            &app,
+            &path,
+            ANN,
+            MEMBER_PATCH,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    };
+    let outage = r#"ALTER TABLE "LiteLLM_TeamMembership" RENAME TO missing_membership"#;
+    let locked = change_before_lock(&database, write(), outage, || {}).await;
+    let initial = write().await;
+    for response in [locked, initial] {
+        let failure: EvalFailure = serde_json::from_slice(&response).unwrap();
+        assert_eq!(failure.error.kind.as_deref(), Some("internal_server_error"));
+        assert_eq!(failure.error.code.as_deref(), Some("500"));
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn member_create_reserves_only_live_config_and_current_database_names() {
+    let database = CatalogDatabase::open(3).await;
+    let state = model_state(&database).await;
+    let router = state.shared.router.get().unwrap();
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::CONFLICT);
+    change_before_lock(&database, write, "SELECT 1", || {
+        let mut snapshot = router.catalog.write().unwrap();
+        let models = &mut Arc::make_mut(&mut snapshot).models;
+        let mut configured = models.first().unwrap().clone();
+        configured.model_name = "advisor".to_owned();
+        models.push(configured);
+    })
+    .await;
+    {
+        let mut snapshot = router.catalog.write().unwrap();
+        let models = &mut Arc::make_mut(&mut snapshot).models;
+        let stale = models.last_mut().unwrap();
+        stale
+            .model_info
+            .insert("db_model".to_owned(), Json::Bool(true));
+    }
+    model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
+    model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::CONFLICT).await;
     database.close().await;
 }

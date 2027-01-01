@@ -14,7 +14,9 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::access_group_models::postgres::PostgresModelGrants;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_allowlist_rename::postgres::PostgresAllowlists;
-use betterlite_server_management::model_patch::error::{HttpDetail, HttpFailure, PatchFailure};
+use betterlite_server_management::model_patch::error::{
+    HttpDetail, HttpFailure, PatchFailure, unexpected,
+};
 use betterlite_server_management::model_patch::ports::StoredGeneralSettings;
 use betterlite_server_management::model_patch::request::PatchRequest;
 use betterlite_server_management::model_patch::service::{Dependencies, patch_stored_model};
@@ -24,7 +26,7 @@ use betterlite_server_management::model_team_assignment::types::{
     PatchSources, PreparedUpdate, StoredDeployment, TeamAssignment, UpdateDeployment,
 };
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
-use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
+use betterlite_server_management::model_write_fields::error::Detail;
 use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_models::store::PostgresTeamModels;
@@ -139,8 +141,8 @@ impl<'db> Ports<'db> {
         let write = patch_stored_model(model_id, request, caller, &dependencies, &mut reload);
         let result = Box::pin(write).await;
         members
-            .rejection()
-            .map_or(result, |refusal| Err(member_failure(refusal)))
+            .failure()
+            .map_or(result, |cause| Err(member_failure(&cause)))
     }
 
     async fn general_settings(&self) -> StoredGeneralSettings {
@@ -198,7 +200,10 @@ fn row_stores<'db>(
     )
 }
 
-fn member_failure(refusal: Rejection) -> PatchFailure {
+fn member_failure(error: &MemberRouterError) -> PatchFailure {
+    let Some(refusal) = error.rejection() else {
+        return unexpected(error);
+    };
     let detail = match refusal.detail {
         Detail::Message(message) => HttpDetail::Message(message),
         Detail::Error(message) => HttpDetail::Error(message),
@@ -252,7 +257,7 @@ impl<'request> MemberRouterWrite for Edit<'request> {
     type Patch = UpdateDeployment;
     type Stored = StoredDeployment;
     type Grant = Approved<'request>;
-    type Refusal = MemberRouterError;
+    type Refusal = Arc<MemberRouterError>;
 
     async fn authorize(
         &self,
@@ -265,7 +270,7 @@ impl<'request> MemberRouterWrite for Edit<'request> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .ok_or(MemberRouterError::NotOwner)?;
+            .ok_or_else(|| Arc::new(MemberRouterError::NotOwner))?;
         self.inputs.approve(caller, team, Some(original)).await
     }
 }

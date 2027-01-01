@@ -2,6 +2,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
+use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
+use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -10,19 +12,15 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::member_router_writes::dependencies::{
-    MemberCatalog, MemberRouterServices,
+    DependencyObjectRows, MemberCatalog, MemberRouterServices,
 };
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::member_router_writes::{
     MemberAutoRouterWrite, MemberRouterWriteRequest, authorize_member_router_write,
 };
-use betterlite_server_management::model_capability_slot::member::{
-    Catalog, MemberPolicy, MemberWrite,
-};
-use betterlite_server_management::model_capability_slot::postgres::PostgresSlot;
+use betterlite_server_management::model_capability_slot::member::{MemberPolicy, MemberWrite};
 use betterlite_server_management::model_capability_slot::{SlotError, SlotGrant, SlotTransaction};
 use betterlite_server_management::model_team_assignment::store::RedisConfigChangePublisher;
-use betterlite_server_management::model_write_fields::error::Rejection;
 
 use super::member_rows::Rows;
 use super::models::Submission;
@@ -33,12 +31,12 @@ use crate::state::shared::routed_stores;
 
 pub(crate) struct Members<'db> {
     server: &'db Arc<ServerState>,
-    store: &'db PostgresStore,
+    pub(super) store: &'db PostgresStore,
     submission: Option<Arc<Submission>>,
     cipher: &'db DbCipher,
-    publisher: RedisConfigChangePublisher<'db>,
-    // The generic management hooks flatten all member errors into 400, losing B378's status and proxy detail.
-    denial: Mutex<Option<Rejection>>,
+    pub(super) publisher: RedisConfigChangePublisher<'db>,
+    // The generic management hooks would otherwise flatten both denials and failed reads.
+    failure: Mutex<Option<Arc<MemberRouterError>>>,
 }
 
 pub(crate) struct Original {
@@ -51,13 +49,16 @@ struct Fields {
     existing: Option<Original>,
 }
 
-pub(crate) struct Approved<'request> {
-    inputs: &'request Members<'request>,
-    slot: PostgresSlot<'request>,
-    catalog: Catalog,
-    actor_id: Option<String>,
+pub(super) struct Decision {
     grant: MemberAutoRouterWrite,
+    actor_id: Option<String>,
     fields: Fields,
+}
+
+pub(crate) struct Approved<'request> {
+    pub(super) inputs: &'request Members<'request>,
+    pub(super) decision: Arc<Decision>,
+    pub(super) rows: Option<&'request dyn DependencyObjectRows>,
 }
 
 impl<'db> Members<'db> {
@@ -77,15 +78,31 @@ impl<'db> Members<'db> {
             publisher: RedisConfigChangePublisher {
                 cache: server.shared.redis.usage.as_deref(),
             },
-            denial: Mutex::new(None),
+            failure: Mutex::new(None),
         }
     }
 
-    pub(crate) fn rejection(&self) -> Option<Rejection> {
-        self.denial
+    pub(crate) fn failure(&self) -> Option<Arc<MemberRouterError>> {
+        self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    fn remember(&self, error: MemberRouterError) -> Arc<MemberRouterError> {
+        let cause = Arc::new(error);
+        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&cause));
+        cause
+    }
+
+    pub(super) fn slot_error(&self, error: MemberRouterError) -> SlotError {
+        let cause = self.remember(error);
+        SlotError::Refused {
+            status: cause
+                .rejection()
+                .map_or(500, |refusal| refusal.status.as_u16()),
+            message: cause.to_string(),
+        }
     }
 
     pub(crate) async fn approve(
@@ -93,12 +110,16 @@ impl<'db> Members<'db> {
         caller: &TeamCaller,
         team: &LiteLLMTeamTable,
         existing: Option<Original>,
-    ) -> Result<Approved<'_>, MemberRouterError> {
-        self.authorize(caller, team, existing)
+    ) -> Result<Approved<'_>, Arc<MemberRouterError>> {
+        let decision = self
+            .authorize(caller, team, existing)
             .await
-            .inspect_err(|error| {
-                *self.denial.lock().unwrap_or_else(PoisonError::into_inner) = error.rejection();
-            })
+            .map_err(|error| self.remember(error))?;
+        Ok(Approved {
+            inputs: self,
+            decision: Arc::new(decision),
+            rows: None,
+        })
     }
 
     async fn authorize(
@@ -106,7 +127,7 @@ impl<'db> Members<'db> {
         caller: &TeamCaller,
         team: &LiteLLMTeamTable,
         existing: Option<Original>,
-    ) -> Result<Approved<'_>, MemberRouterError> {
+    ) -> Result<Decision, MemberRouterError> {
         let submission = self
             .submission
             .as_ref()
@@ -115,23 +136,23 @@ impl<'db> Members<'db> {
             submitted: serde_json::from_slice(&submission.body).map_err(MemberRouterError::Row)?,
             existing,
         };
-        let (grant, catalog) = self
-            .verify(&submission.actor, team, &fields, reserve_names)
+        let session = self.store.session().await.map_err(|error| {
+            let failure = MembershipReadFailure::Access(Box::new(error));
+            MemberRouterError::MembershipRead(MembershipLoadError::from(failure))
+        })?;
+        let grant = self
+            .verify(&submission.actor, team, &fields, &Rows(&session))
             .await?;
-        Ok(Approved {
-            inputs: self,
-            slot: PostgresSlot {
-                store: self.store,
-                publisher: &self.publisher,
-            },
-            catalog,
-            actor_id: caller.user_id.clone(),
+        Ok(Decision {
             grant,
+            actor_id: caller.user_id.clone(),
             fields,
         })
     }
 
-    fn runtime(&self) -> Result<(Arc<CentralPorts>, Arc<ProxyRouter>), MemberRouterError> {
+    pub(super) fn runtime(
+        &self,
+    ) -> Result<(Arc<CentralPorts>, Arc<ProxyRouter>), MemberRouterError> {
         let server = self.server;
         let ports = server
             .virtual_key_auth
@@ -150,13 +171,13 @@ impl<'db> Members<'db> {
         Ok((ports, router))
     }
 
-    async fn verify<Output>(
+    async fn verify(
         &self,
         actor: &UserAPIKeyAuth,
         team: &LiteLLMTeamTable,
         fields: &Fields,
-        finish: fn(MemberAutoRouterWrite, &MemberRouterServices<'_>) -> Output,
-    ) -> Result<Output, MemberRouterError> {
+        rows: &dyn DependencyObjectRows,
+    ) -> Result<MemberAutoRouterWrite, MemberRouterError> {
         let (ports, router) = self.runtime()?;
         let checks = &ports.collaborators;
         let access = ModelAccessContext {
@@ -167,13 +188,9 @@ impl<'db> Members<'db> {
             max_recurse_depth: self.server.auth_model_patterns.max_recurse_depth,
         };
         let admission = ports.member_checks.admission(&access);
-        let rows = Rows {
-            memberships: admission.memberships,
-            store: self.store,
-        };
         let indexes = router.indexes_snapshot();
         let services = MemberRouterServices {
-            objects: Some(&rows),
+            objects: Some(rows),
             admission: &admission,
             lookup: Some(&ports.team_lookup),
             cipher: self.cipher,
@@ -186,9 +203,7 @@ impl<'db> Members<'db> {
         };
         let request = fields.request();
         let decision = authorize_member_router_write(actor, team, &request, &services);
-        Box::pin(decision)
-            .await
-            .map(|grant| finish(grant, &services))
+        Box::pin(decision).await
     }
 }
 
@@ -204,46 +219,19 @@ impl Fields {
     }
 }
 
-fn reserve_names(
-    grant: MemberAutoRouterWrite,
-    services: &MemberRouterServices<'_>,
-) -> (MemberAutoRouterWrite, Catalog) {
-    let snapshot = &services.catalog;
-    let catalog = Catalog {
-        models: snapshot
-            .catalog
-            .models
-            .iter()
-            .map(|model| (model.model_name.clone(), model.model_info.clone()))
-            .collect(),
-        router_aliases: snapshot.model_group_alias.keys().cloned().collect(),
-        global_aliases: services
-            .admission
-            .models
-            .global_model_aliases
-            .keys()
-            .cloned()
-            .collect(),
-    };
-    (grant, catalog)
-}
-
 impl SlotGrant for Approved<'_> {
     fn slot(&self) -> Option<MemberWrite<'_>> {
+        let grant = &self.decision.grant;
+        let existing = self.decision.fields.existing.as_ref();
         Some(MemberWrite {
-            backend: &self.slot,
+            backend: self,
             policy: self,
-            catalog: Some(&self.catalog),
-            team_id: &self.grant.team_id,
-            actor_id: self.actor_id.as_deref(),
-            // Lock the row selected by the path even if a legacy model_info has no id.
-            model_id: self
-                .fields
-                .existing
-                .as_ref()
-                .map(|row| row.model_id.as_str()),
-            updated_at: self.grant.updated_at.as_ref(),
-            public_name: &self.grant.public_name,
+            catalog: None,
+            team_id: &grant.team_id,
+            actor_id: self.decision.actor_id.as_deref(),
+            model_id: existing.map(|row| row.model_id.as_str()),
+            updated_at: grant.updated_at.as_ref(),
+            public_name: &grant.public_name,
         })
     }
 }
@@ -251,8 +239,23 @@ impl SlotGrant for Approved<'_> {
 #[async_trait]
 impl MemberPolicy for Approved<'_> {
     async fn authorize_team(&self, team: &LiteLLMTeamTable) -> Result<(), SlotError> {
-        if team.fields.base.blocked || team.fields.base.team_id != self.grant.team_id {
-            return Err(SlotError::Unavailable);
+        // The key and role were validated by B378. Recheck all mutable team gates before conflicts.
+        let current = &team.fields.base;
+        let member = current
+            .members_with_roles
+            .iter()
+            .any(|entry| entry.base.user_id == self.decision.actor_id);
+        let manage = KeyManagementRoute::AutoRouterManage.value();
+        let permitted = current
+            .team_member_permissions
+            .as_ref()
+            .is_some_and(|permissions| permissions.iter().any(|item| item == manage));
+        if current.team_id != self.decision.grant.team_id
+            || current.blocked
+            || !member
+            || !permitted
+        {
+            return Err(self.inputs.slot_error(MemberRouterError::TeamDenied));
         }
         Ok(())
     }
@@ -262,23 +265,16 @@ impl MemberPolicy for Approved<'_> {
         _transaction: &dyn SlotTransaction,
         team: &LiteLLMTeamTable,
     ) -> Result<(), SlotError> {
-        // The team and deployment are now locked. Recheck the roster and every dependency against the live grants.
+        let rows = self.rows.ok_or(SlotError::Unavailable)?;
         self.inputs
             .verify(
-                &self.grant.actor,
+                &self.decision.grant.actor,
                 team,
-                &self.fields,
-                |_grant, _services| (),
+                &self.decision.fields,
+                rows,
             )
             .await
-            .map_err(|error| {
-                *self
-                    .inputs
-                    .denial
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = error.rejection();
-                SlotError::Unavailable
-            })?;
+            .map_err(|error| self.inputs.slot_error(error))?;
         Ok(())
     }
 }

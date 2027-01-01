@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -16,7 +18,7 @@ use betterlite_server_management::model_team_assignment::types::{
     ModelWriter, StoredDeployment, TeamAssignment,
 };
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
-use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
+use betterlite_server_management::model_write_fields::error::Detail;
 use betterlite_server_management::model_write_fields::fields::ModelPatch;
 use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
@@ -105,12 +107,15 @@ impl<'db> Ports<'db> {
         let write = create_stored_model(request, caller, &dependencies, &mut reload);
         let result = Box::pin(write).await;
         members
-            .rejection()
-            .map_or(result, |refusal| Err(member_failure(refusal)))
+            .failure()
+            .map_or(result, |cause| Err(member_failure(&cause)))
     }
 }
 
-fn member_failure(refusal: Rejection) -> CreateFailure {
+fn member_failure(error: &MemberRouterError) -> CreateFailure {
+    let Some(refusal) = error.rejection() else {
+        return CreateFailure::http(400, format!("Authentication Error, {error}"));
+    };
     match refusal.detail {
         Detail::Message(message) | Detail::Error(message) => {
             CreateFailure::http(i64::from(refusal.status.as_u16()), message)
@@ -126,7 +131,7 @@ impl<'request> MemberRouterWrite for Create<'request> {
     type Patch = ModelPatch;
     type Stored = DeploymentSpec;
     type Grant = Approved<'request>;
-    type Refusal = MemberRouterError;
+    type Refusal = Arc<MemberRouterError>;
 
     async fn authorize(
         &self,
