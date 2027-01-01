@@ -40,6 +40,10 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10655.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/azure_dispatch/embedding.rs"
+    - "crates/betterlite-server/src/routes/embeddings/vertex/settings.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests/identity.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests/mocks.rs"
     - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway.rs"
     - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs"
     - "crates/betterlite-provider/src/xai_mistral.rs"
