@@ -1,0 +1,19 @@
+# ms_teams in alerting with no MS_TEAMS_WEBHOOK_URL is the missing-webhook 422.
+name: health-routes-services-teams-no-url
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [ms_teams]
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=ms_teams"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the Python repr of the detail dict, betterlite writes its own message"}
