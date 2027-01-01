@@ -1,6 +1,7 @@
 pub mod background;
 pub mod cache;
 pub mod cached;
+pub mod database_probe;
 pub mod error;
 pub mod health_state;
 pub mod lease;

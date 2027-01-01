@@ -4,20 +4,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::health_check_rows::HealthCheckRows;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::ptu::store::sleeper::Sleeper;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server::health_shared::background::{
     BackgroundHealthLoop, DeploymentSource, SAVE_DEADLINE, background_loop,
 };
+use betterlite_server::health_shared::database_probe::{DatabaseHealthProbe, RouterDeployments};
 use betterlite_server::health_shared::probe::SharedHealthProbe;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::{HealthCycleState, SystemRandom};
-use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::health_cycle::ports::{
     ProbeFailure, ProbeRequest, ProbeResponse, ProviderHealth,
 };
@@ -28,10 +25,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::ProductionStartup;
-use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::{Db, StepUnit};
 use crate::lifespan::production::HEALTH_SAVE_DEADLINE_SECONDS;
-use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
 
 const UNWIRED_MESSAGE: &str = "provider health checks are not wired yet";
 struct UnwiredProvider;
@@ -56,24 +51,6 @@ impl Sleeper for CancellableSleeper {
         }
     }
 }
-fn unconnected_handle() -> DatabaseHandle {
-    DatabaseHandle {
-        store: Arc::new(PostgresStore { pool: None }),
-        reader: Arc::new(PostgresStore { pool: None }),
-        availability: Arc::new(Availability::default()),
-        reconnect: None,
-    }
-}
-struct RouterDeployments {
-    router: Arc<RouterHandle>,
-}
-impl DeploymentSource for RouterDeployments {
-    fn snapshot(&self) -> Option<Vec<DeploymentSpec>> {
-        self.router
-            .get()
-            .map(|router| router.catalog_snapshot().models.clone())
-    }
-}
 fn health_inputs(
     steps: &ProductionStartup,
 ) -> (Arc<dyn DeploymentSource>, Arc<HealthResultsCache>) {
@@ -91,7 +68,7 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
     let (tasks, cancel) = (steps.tasks(), steps.health_cancel());
     let (deployments, results) = health_inputs(steps);
     let probe: Arc<dyn SharedHealthProbe> = Arc::new(DatabaseHealthProbe {
-        database: db.cloned().unwrap_or_else(unconnected_handle),
+        database: db.map(|handle| Arc::clone(&handle.store)),
         cycle: HealthCycleState {
             provider: Arc::new(UnwiredProvider),
             models: Arc::new(ModelCatalog::default()),
