@@ -84,6 +84,16 @@ fn tuned(base: &str) -> Arc<ServerState> {
     installed(configured(&format!("{}{row}", source(base))))
 }
 
+// the router's default instructions under a row that also names instructions and a previous_response_id
+fn defaulted(base: &str) -> Arc<ServerState> {
+    let row = format!(
+        "  - model_name: chained\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n      instructions: speak\n      previous_response_id: resp_row\n"
+    );
+    let settings = "router_settings:\n  default_litellm_params: {instructions: from-default}\n";
+    let yaml = format!("{}{row}", source(base)).replacen("router_settings:\n", settings, 1);
+    installed(configured(&yaml))
+}
+
 // the proxy before its first router: the model read-through installs it on the first miss
 pub(super) fn late(base: &str) -> Arc<ServerState> {
     let mut state = configured(&source(base));
@@ -470,5 +480,24 @@ async fn read_through_serves_the_first_miss() {
     let (_client, mut backend) =
         native_pair_over("/responses?model=gpt-4o", FLAT, &mut tasks, late).await;
     assert_eq!(receive(&mut backend).await, Message::text(FLAT));
+    tasks.shutdown().await;
+}
+
+// _update_kwargs_with_default_litellm_params fills the kwargs before the row's params go under them, the client's own keys win over both, and the routing hints never become defaults
+#[tokio::test]
+async fn router_defaults_fill_every_turn_without_routing_hints() {
+    let mut tasks = JoinSet::new();
+    let (mut client, mut backend) =
+        native_pair_over("/responses?model=chained", CREATE, &mut tasks, defaulted).await;
+    let first = receive(&mut backend).await;
+    let opened: Object = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(opened.get("instructions").unwrap(), "from-default");
+    assert!(!opened.contains_key("previous_response_id"));
+    let own = r#"{"type":"response.create","instructions":"mine"}"#;
+    client.send(Message::text(own)).await.unwrap();
+    let next = receive(&mut backend).await;
+    let turn: Object = serde_json::from_str(next.to_text().unwrap()).unwrap();
+    assert_eq!(turn.get("instructions").unwrap(), "mine");
+    assert!(!turn.contains_key("previous_response_id"));
     tasks.shutdown().await;
 }

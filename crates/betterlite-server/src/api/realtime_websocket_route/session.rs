@@ -26,7 +26,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -36,6 +36,7 @@ use tokio::sync::Mutex;
 struct RowTransport {
     api_base: Option<String>,
     api_version: Option<String>,
+    azure_ad_token: Option<SecretString>,
     timeout: Option<f64>,
     realtime_protocol: Option<String>,
 }
@@ -221,6 +222,7 @@ impl Session {
             params.api_base.clone_from(&row.api_base);
         }
         params.api_version.clone_from(&row.api_version);
+        params.azure_ad_token.clone_from(&row.azure_ad_token);
         params.timeout = params.timeout.or(row.timeout);
         params.realtime_protocol.clone_from(&row.realtime_protocol);
         params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(

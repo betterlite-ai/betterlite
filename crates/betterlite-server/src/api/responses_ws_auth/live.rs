@@ -264,7 +264,7 @@ impl FallbackRouteProbe for ModelSource<'_> {
         let calls = request_calls(self.state)
             .await
             .map_err(|error| denied(&error.to_string()))?;
-        let planned = route_plan(self.state, Some(&calls), ACOMPLETION, &data, None);
+        let planned = route_plan(self.state, &calls, ACOMPLETION, &data, None);
         Box::pin(planned)
             .await
             .map_err(|refused| denied(&refused.to_string()))

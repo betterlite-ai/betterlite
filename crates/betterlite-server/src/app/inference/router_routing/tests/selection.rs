@@ -8,6 +8,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Deployment;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use crate::app::inference::router_calls::router_calls;
@@ -173,4 +174,48 @@ async fn served_strips_history_no_pool_row_can_read() {
         ("content".to_owned(), Json::Text("next".to_owned())),
     ]);
     assert_eq!(input, Some(Json::List(vec![Json::Object(turn)])));
+}
+
+// one row carries the caller's tag among five that do not, so a pick that skips tag filtering misses it four times in five
+const TAGGED: &str = "model_list:
+  - model_name: tagged
+    model_info: {id: tag-a1}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a, tags: [a]}
+  - model_name: tagged
+    model_info: {id: tag-a2}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a, tags: [a]}
+  - model_name: tagged
+    model_info: {id: tag-a3}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a, tags: [a]}
+  - model_name: tagged
+    model_info: {id: tag-a4}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a, tags: [a]}
+  - model_name: tagged
+    model_info: {id: tag-b}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:8/v1', api_key: sk-b, tags: [b]}
+";
+
+// route_request's override branch moves the key's enable_tag_filtering into the kwargs before the pick, as the websockets' selection reads them
+#[rstest]
+#[case::first("one")]
+#[case::second("two")]
+#[case::third("three")]
+#[tokio::test]
+async fn served_filters_on_the_key_override_tags(#[case] _run: &str) {
+    let state = state_from(TAGGED, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let calls = router_calls(&state).unwrap();
+    let data: Object = serde_json::from_str(
+        r#"{"model":"tagged","metadata":{"tags":["b"]},"router_settings_override":{"enable_tag_filtering":true}}"#,
+    )
+    .unwrap();
+    let dial = DialCall {
+        route_type: "_aresponses_websocket",
+        model: "tagged",
+        data: &data,
+        caller: None,
+    };
+    let picked = Box::pin(served(&state, &calls, dial)).await.unwrap();
+    assert_eq!(text(&picked.row.model_info, "id").as_deref(), Some("tag-b"));
+    assert!(!picked.request.contains_key("router_settings_override"));
 }

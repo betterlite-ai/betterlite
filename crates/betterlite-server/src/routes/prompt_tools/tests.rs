@@ -635,6 +635,9 @@ async fn preview_serves_a_model_only_the_router_knows() {
 #[case::option("mock_timeout", "invalid")]
 #[case::retries("max_retries", "-2")]
 #[case::delay("mock_delay", "-1")]
+// the mock gate refuses a mock key by presence, so a null one is refused as well
+#[case::null_delay("mock_delay", "null")]
+#[case::null_timeout("mock_timeout", "null")]
 #[case::context("context_window_fallback_dict", "1")]
 #[tokio::test]
 async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
@@ -688,17 +691,11 @@ async fn provider_receives_context() {
 
 #[tokio::test]
 async fn provider_omits_call_controls() {
-    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncontext_window_fallback_dict: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\nmax_retries: null\ncontext_window_fallback_dict: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
     let body = provider_body(data).await;
     let fields = serde_json::from_str::<PromptParams>(&body).unwrap();
     assert!(fields.contains_key("max_tokens"));
-    let controls = [
-        "caching",
-        "max_retries",
-        "mock_delay",
-        "mock_timeout",
-        "context_window_fallback_dict",
-    ];
+    let controls = ["caching", "max_retries", "context_window_fallback_dict"];
     assert!(controls.iter().all(|key| !fields.contains_key(*key)));
     assert!(!body.contains("private"));
 }

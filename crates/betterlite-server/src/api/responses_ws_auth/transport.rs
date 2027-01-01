@@ -246,9 +246,11 @@ async fn relay(
     backend.first = Some(first.clone());
     fields.shift_remove("input");
     fields.shift_remove("previous_response_id");
-    // the generic call's kwargs: the selected row's litellm_params under the request's own keys
+    // the generic call's kwargs: the selected row's litellm_params under the request's own keys, without the routing hints
     let mut kwargs = picked.row.litellm_params.clone();
     kwargs.extend(fields.clone());
+    kwargs.shift_remove("input");
+    kwargs.shift_remove("previous_response_id");
     let defaults = request_defaults(&kwargs)?;
     let client = Frontend(call.socket);
     let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {

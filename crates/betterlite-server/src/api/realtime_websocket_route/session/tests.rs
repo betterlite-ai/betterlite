@@ -17,6 +17,7 @@ use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
 use betterlite_core::api::realtime_websocket_route::{Query, Templates};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use secrecy::ExposeSecret as _;
 
 #[test]
 fn connection_inputs() {
@@ -37,7 +38,7 @@ fn connection_inputs() {
     );
 }
 
-// the selected row's realtime_protocol and api_version reach the connect params, so an Azure row on beta dials beta with no client beta header
+// the selected row's realtime_protocol, api_version and azure_ad_token reach the connect params, so an Azure row on beta dials beta with no client beta header
 #[tokio::test]
 async fn row_transport_reaches_the_connect_params() {
     let source = "model_list:\n  - model_name: voice\n    litellm_params: {model: openai/gpt-realtime, api_key: sk-voice}\n";
@@ -64,7 +65,7 @@ async fn row_transport_reaches_the_connect_params() {
         model: "voice".to_owned(),
     };
     let row: RowTransport = serde_json::from_str(
-        r#"{"api_base":"https://azure.example","api_version":"2024-10-01-preview","realtime_protocol":"beta","timeout":9}"#,
+        r#"{"api_base":"https://azure.example","api_version":"2024-10-01-preview","realtime_protocol":"beta","timeout":9,"azure_ad_token":"ad-token"}"#,
     )
     .unwrap();
     let deployment = state.executor.deployments[0].clone();
@@ -75,4 +76,7 @@ async fn row_transport_reaches_the_connect_params() {
     assert_eq!(params.api_version.as_deref(), Some("2024-10-01-preview"));
     assert_eq!(params.api_base.as_deref(), Some("https://azure.example"));
     assert_eq!(params.timeout, Some(9.0_f64));
+    // the Azure branch dials with this token when no api key comes before it
+    let token = params.azure_ad_token.as_ref().unwrap();
+    assert_eq!(token.expose_secret(), "ad-token");
 }

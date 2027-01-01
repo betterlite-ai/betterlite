@@ -102,7 +102,7 @@ impl Execution {
         // route_request raises ProxyModelNotFoundError before any call; every other refusal is the chat route's to answer
         let planned = route_plan(
             &self.server,
-            Some(&calls),
+            &calls,
             ACOMPLETION,
             &output.data,
             Some(&hooks.key),

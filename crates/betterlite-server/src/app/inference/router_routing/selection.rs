@@ -23,13 +23,16 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_calls::realtime_executors::credential_order::load_credentials;
 use crate::app::inference::router_completion::chat_target::startup_marker;
-use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
+use crate::messages_call::steps::shared_steps;
+use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::route_read_through::route_with_read_through;
 use crate::state::ServerState;
 
 const ACOMPLETION: &str = "acompletion";
+// _get_router_metadata_variable_name for _ageneric_api_call_with_fallbacks
+const LITELLM_METADATA: &str = "litellm_metadata";
 
 #[derive(Debug, Error)]
 pub(crate) enum SelectionError {
@@ -97,17 +100,28 @@ pub(crate) async fn routed_row(
     Ok(row)
 }
 
-// route_request's plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs
+// route_request's steps and plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs and the router's default params
 pub(crate) async fn served(
     state: &Arc<ServerState>,
     calls: &RouterCalls,
     call: DialCall<'_>,
 ) -> Result<Served, SelectionError> {
-    route_plan(state, Some(calls), call.route_type, call.data, call.caller)
-        .await
-        .map_err(|refused| SelectionError::Route(Box::new(refused)))?;
+    let refused = |error: MessagesCallError| SelectionError::Route(Box::new(error));
+    let mock_allowed = state.config.sections.mock_testing_params.allowed;
+    let stepped = shared_steps(call.route_type, call.data, mock_allowed)
+        .map_err(|error| refused(MessagesCallError::Steps(error)))?;
+    Box::pin(route_plan(
+        state,
+        calls,
+        call.route_type,
+        &stepped,
+        call.caller,
+    ))
+    .await
+    .map_err(refused)?;
+    let kwargs = overridden(state, &call, stepped);
     let mut request: RequestMap =
-        converted(call.data).map_err(|class| SelectionError::Convert(Box::new(class)))?;
+        converted(&kwargs).map_err(|class| SelectionError::Convert(Box::new(class)))?;
     let mut messages = request.get("messages").cloned().unwrap_or(Json::Null);
     let picked = calls
         .completion
@@ -123,6 +137,10 @@ pub(crate) async fn served(
         ))
         .await;
     let mut row = picked.map_err(Box::new)?.apply(&mut request, &mut messages);
+    calls
+        .completion
+        .update_kwargs_with_default_litellm_params(&mut request, LITELLM_METADATA)
+        .map_err(Box::new)?;
     let deployment = row_deployment(state, calls, &row, &request)?;
     load_credentials(state, &mut row.litellm_params);
     Ok(Served {
@@ -130,6 +148,17 @@ pub(crate) async fn served(
         deployment,
         request,
     })
+}
+
+// route_request's override branch, which comes after the api_key, api_base and user_config branches, merges the key's router settings into the kwargs
+fn overridden(state: &ServerState, call: &DialCall<'_>, mut stepped: Object) -> Object {
+    let proxy_admin = call.caller.is_some_and(auth_is_proxy_admin);
+    let user_model = state.shared.cli.user_model.as_deref();
+    let input = route_input(call.route_type, &stepped, proxy_admin, user_model);
+    if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
+        merge_overrides(&mut stepped);
+    }
+    stepped
 }
 
 // the router attempt's kwargs for the row, with the startup marker its clients stamp before the row's credentials load
@@ -154,7 +183,7 @@ pub(crate) fn row_deployment(
 // route_request before any call, after the model read-through had its turn: the batch branch, the refusals and an A2A agent's registry checks
 pub(crate) async fn route_plan(
     state: &Arc<ServerState>,
-    calls: Option<&RouterCalls>,
+    calls: &RouterCalls,
     route_type: &'static str,
     data: &Object,
     caller: Option<&UserAPIKeyAuth>,
@@ -162,7 +191,7 @@ pub(crate) async fn route_plan(
     let model = data.get("model").and_then(JsonValue::as_str);
     let reader = state.model_read_through.read_through.as_deref();
     let server = Arc::clone(state);
-    let owned_calls = calls.cloned();
+    let owned_calls = calls.clone();
     let body = data.clone();
     let key = caller.cloned();
     // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
@@ -174,7 +203,7 @@ pub(crate) async fn route_plan(
         async move {
             let planned = Planned {
                 state: &routed_server,
-                calls: routed_calls.as_ref(),
+                calls: &routed_calls,
                 route_type,
                 caller: routed_key.as_ref(),
             };
@@ -186,7 +215,7 @@ pub(crate) async fn route_plan(
 
 struct Planned<'plan> {
     state: &'plan ServerState,
-    calls: Option<&'plan RouterCalls>,
+    calls: &'plan RouterCalls,
     route_type: &'static str,
     caller: Option<&'plan UserAPIKeyAuth>,
 }
@@ -198,10 +227,10 @@ impl Planned<'_> {
         let proxy_admin = self.caller.is_some_and(auth_is_proxy_admin);
         let user_model = shared.cli.user_model.as_deref();
         let input = route_input(self.route_type, data, proxy_admin, user_model);
-        let routing = self
-            .calls
-            .filter(|_| shared.router_views.current().is_some())
-            .map(|calls| calls_routing(self.route_type, Arc::clone(&shared.router), calls));
+        let routing = shared
+            .router_views
+            .current()
+            .map(|_| calls_routing(self.route_type, Arc::clone(&shared.router), self.calls));
         let batch = input
             .model
             .as_deref()
