@@ -1,10 +1,17 @@
 use async_trait::async_trait;
+use betterlite_error::error::TaxonomyError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::Chunk;
 use betterlite_router::chat_stream_fallback::adoption::StreamItem;
 use betterlite_router::chat_stream_fallback::ports::{DeploymentHold, StreamFailure};
 use betterlite_sdk::router_completion::types::{DeploymentSlot, RouterError, RouterStream};
+use futures_util::{
+    StreamExt as _,
+    stream::{self, BoxStream},
+};
+use opentelemetry::Context;
+use std::sync::{Mutex, PoisonError};
 
 use crate::router_source::NoRouter;
 
@@ -56,15 +63,52 @@ pub(super) fn router_failure(error: RouterError) -> StreamFailure {
     }
 }
 
-pub(super) fn stream_items(response: Json) -> Vec<Json> {
-    match response {
+#[derive(Debug)]
+pub struct ChunkError {
+    pub error: Box<RouterError>,
+    pub original_status: Option<u16>,
+}
+
+impl From<RouterError> for ChunkError {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error: Box::new(error),
+            original_status: None,
+        }
+    }
+}
+
+pub type Chunks = BoxStream<'static, Result<Json, ChunkError>>;
+
+#[derive(Default)]
+pub struct Live(pub Mutex<Option<Chunks>>);
+
+#[must_use]
+pub fn stream_items(response: Json, context: &Context) -> Chunks {
+    if let Some(slot) = context.get::<Live>()
+        && let Some(items) = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    {
+        return items;
+    }
+    let stored = match response {
         Json::List(chunks) => chunks,
         single @ (Json::Null
         | Json::Bool(_)
         | Json::Number(_)
         | Json::Text(_)
         | Json::Object(_)) => vec![single],
-    }
+    };
+    stream::iter(stored.into_iter().map(Ok)).boxed()
+}
+
+#[must_use]
+pub fn parse_error(cause: serde_json::Error) -> RouterError {
+    let failure = TaxonomyError::Parse {
+        provider: "chat".to_owned(),
+        model: None,
+        cause,
+    };
+    RouterError::from(failure.classify())
 }
 
 pub(super) fn parse_item(mut raw: Json) -> Result<StreamItem, RouterError> {
@@ -78,7 +122,7 @@ pub(super) fn parse_item(mut raw: Json) -> Result<StreamItem, RouterError> {
         None
     };
     let text = serde_json::to_string(&raw)?;
-    let chunk = serde_json::from_str::<Chunk>(&text)?;
+    let chunk = serde_json::from_str::<Chunk>(&text).map_err(parse_error)?;
     Ok(StreamItem { chunk, hidden })
 }
 

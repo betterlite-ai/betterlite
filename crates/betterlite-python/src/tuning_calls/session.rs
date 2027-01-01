@@ -17,18 +17,17 @@ use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchErr
 use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use betterlite_provider::api::fine_tuning_dispatch::vertex::VertexTuning;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
-use tokio::sync::Mutex;
 
 use super::convert::failures::wire_failure;
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
 use super::error::{Raised, WireError};
 use crate::rag_calls::deps::{resolve_environment, vertex_cache};
+use crate::user_secret_manager::session_secrets;
 
 mod tests;
 
@@ -38,7 +37,7 @@ pub(crate) struct TuningCore {
     dispatch: WireDispatch,
     // the token cache and catalog a vertex_ai create reads, built once per session
     vertex: VertexTuning,
-    // the SDK without a configured manager reads get_secret from the session's environment
+    // the SDK reads get_secret through the user's manager, over the session's environment
     secrets: LiveSecrets,
 }
 
@@ -56,10 +55,7 @@ impl TuningCore {
                 cache: vertex_cache(&stack, &chain, &vertex_settings),
                 catalog: BundledCatalog::default().get(),
             },
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(Mutex::new(environment.clone())),
-            },
+            secrets: session_secrets(&environment),
             environment,
             dispatch: WireDispatch { client },
         })

@@ -137,7 +137,7 @@ impl ChatTarget {
         let started = Instant::now();
         let calls = bounded_calls(self, &deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);
-        if calls.bedrock_key.is_some() {
+        if calls.attempt.bedrock.is_some() {
             request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
         }
         let usage = calls.executor.mock.usage;

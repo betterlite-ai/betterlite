@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod a2a_agents;
+mod acompletion_calls;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;

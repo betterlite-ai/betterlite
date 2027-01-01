@@ -132,7 +132,7 @@ impl WithPorts for Ports {
     }
 }
 
-fn failed<E: Display>(error: E) -> GatewayError {
+fn failed(error: &dyn Display) -> GatewayError {
     GatewayError::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
@@ -161,17 +161,17 @@ impl VirtualLogging for Gateway<'_> {
             client_ip: request.client_ip,
         };
         let data = self.backend.enrich_logging(enrich).await?;
-        let runtime = Arc::new(failure_runtime(&ports.state).map_err(failed)?);
-        let payload = convert(&data).map_err(failed)?;
+        let runtime = Arc::new(failure_runtime(&ports.state).map_err(|error| failed(&error))?);
+        let payload = convert(&data).map_err(|error| failed(&error))?;
         let id = (ports.call_id)().to_string();
         let factory = StateLoggingFactory { runtime };
         let logging = factory.logging_state("call_mcp_tool", &id, &payload);
-        let mut state = logging.map_err(failed)?;
+        let mut state = logging.map_err(|error| failed(&error))?;
         state.start_time = Utc::now().fixed_offset();
         let environment = setup_environment(state.model.clone(), &data);
         let update = environment.update;
         update_environment_variables(&mut state, &environment.litellm_params, update)
-            .map_err(failed)?;
+            .map_err(|error| failed(&error))?;
         state.model_call_details.extend(data.clone());
         let log = ports.call_log(state, &data);
         let proxy = Arc::new(Proxy {
