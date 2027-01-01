@@ -72,6 +72,8 @@ pub struct PromptLoggerFactory {
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
     live_secrets: LiveSecrets,
+    // litellm_settings.global_prompt_directory, which the dotprompt arm reads only when it first renders
+    prompt_directory: Option<String>,
     built: Mutex<BTreeMap<PromptArm, FactoryManager>>,
 }
 
@@ -83,6 +85,15 @@ impl PromptLoggerFactory {
         agent: Arc<LitellmAgentResolver>,
         catalog_inputs: CatalogInputs,
     ) -> Self {
+        let prompt_directory = config
+            .sections
+            .prompt_runtime
+            .global_prompt_directory
+            .clone();
+        // proxy_server.py logs that the setting applied, never the path
+        if prompt_directory.is_some() {
+            tracing::info!("the global prompt directory is set");
+        }
         Self {
             agent,
             catalog_inputs,
@@ -90,6 +101,7 @@ impl PromptLoggerFactory {
             http: shared.http.clone(),
             environment: shared.environment.clone(),
             live_secrets: shared.live_secrets.clone(),
+            prompt_directory,
             built: Mutex::new(BTreeMap::new()),
         }
     }

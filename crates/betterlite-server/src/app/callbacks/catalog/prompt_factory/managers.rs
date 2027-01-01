@@ -38,11 +38,17 @@ pub fn build(factory: &PromptLoggerFactory, arm: PromptArm) -> Result<FactoryMan
             resolver: Arc::clone(&factory.agent),
             errors: PhantomData,
         })),
-        // B117 passes litellm.global_prompt_directory here once its config key loads
+        // the setting goes in as the constructor's directory, so the config value, never a process global, picks the files
         PromptArm::Dotprompt => {
-            let manager =
-                DotpromptManager::new(None, None, None, None, &GlobalPromptDirectory::default())
-                    .map_err(ArmError::Dotprompt)?;
+            let directory = factory.prompt_directory.clone();
+            let manager = DotpromptManager::new(
+                directory,
+                None,
+                None,
+                None,
+                &GlobalPromptDirectory::default(),
+            )
+            .map_err(ArmError::Dotprompt)?;
             Ok(Arc::new(Widened { backend: manager }))
         }
         PromptArm::Gitlab => gitlab(factory),
