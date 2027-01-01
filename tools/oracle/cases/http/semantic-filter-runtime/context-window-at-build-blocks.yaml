@@ -1,0 +1,88 @@
+name: semantic-filter-runtime-context-window-at-build-blocks
+# the startup description embedding overflows the model's context, so the filter keeps that failure and the request answers 400 before any model call
+config: |-
+  model_list:
+    - model_name: plain-model
+      litellm_params:
+        model: openai/gpt-plain-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+    - model_name: filter-embed
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_base: "{{upstream}}/v1"
+        api_key: sk-embed
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-filter-master}
+  litellm_settings:
+    mcp_semantic_tool_filter: {enabled: true, embedding_model: filter-embed, top_k: 1}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: semantic-filter-runtime-context-window-at-build-blocks}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-filter-master, content-type: application/json}
+  body:
+    model: plain-model
+    messages: [{role: user, content: Will it be sunny tomorrow?}]
+    tools:
+      - type: function
+        function:
+          name: get_weather
+          description: Get the current weather for a city.
+          parameters:
+            type: object
+            properties:
+              city: {type: string}
+            required: [city]
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: forecast
+            description: Future weather
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+          - name: history
+            description: Past weather
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+          - name: rain
+            description: Chance of rain
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"object":"list","model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1},"data":[{"object":"embedding","index":0,"embedding":[1.0,0.0]}]}
+  - status: 400
+    headers: {content-type: application/json}
+    body: {"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. Please reduce your prompt.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: errors-match-litellm keeps the status, type, param and code and lets betterlite word the message}
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
