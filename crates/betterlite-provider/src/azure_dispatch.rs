@@ -26,6 +26,7 @@ use serde::Deserialize;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
+pub(crate) mod embedding;
 pub mod error;
 pub mod fixtures;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
@@ -36,7 +37,7 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
-const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
+const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
 struct CallOptions {

@@ -9,7 +9,7 @@ use std::mem;
 use std::sync::Arc;
 
 use crate::app::inference::chat_stream::guardrail_headers;
-use crate::app::inference::success_logging::chat_reply;
+use crate::app::inference::success_logging::{FullReply, chat_reply};
 
 use super::failed_call::hook_failed;
 use super::failure::internal_failure;
@@ -43,29 +43,31 @@ pub(super) async fn completion_response(
     if let Some((headers, _)) = &mut stepped.routed {
         response_headers = mem::take(headers);
     }
-    let body = match serde_json::from_slice::<JsonValue>(&answer.body) {
-        Ok(body) => body,
-        Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
-    };
-    // the call's own result, read before the post-call hook rewrites the body
-    let reply = match chat_reply(&answer.body, stepped.hooked.answered_at) {
-        Ok(reply) => reply,
+    let (body, reply) = match parse_reply(&answer.body, &stepped) {
+        Ok(parsed) => parsed,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
     usage::record(&stepped, deployment, &body).await;
     let logging = Arc::clone(&stepped.hooked.logging);
     let post_call = stepped.hooked.post_call(body, &mut response_headers);
-    let outcome = stepped
-        .exit
-        .log_around_hook(&logging, reply, post_call)
-        .await;
-    match outcome {
+    let logged = stepped.exit.log_around_hook(&logging, reply, post_call);
+    match logged.await {
         Ok(sent) => (response_headers, Json(restamp(sent, &stepped))).into_response(),
         Err(error) => {
             let failed = hook_failed(error, &stepped, &prepared.request, call, Some(deployment));
             Box::pin(failed).await
         }
     }
+}
+
+// Logging needs the original reply before the post-call hook rewrites the body.
+fn parse_reply(
+    bytes: &[u8],
+    stepped: &Stepped,
+) -> Result<(JsonValue, FullReply), serde_json::Error> {
+    let body = serde_json::from_slice(bytes)?;
+    let reply = chat_reply(bytes, stepped.hooked.answered_at)?;
+    Ok((body, reply))
 }
 
 fn restamp(mut sent: JsonValue, stepped: &Stepped) -> JsonValue {
