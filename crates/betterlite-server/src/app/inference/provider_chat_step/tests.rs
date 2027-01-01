@@ -5,15 +5,17 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::http::StatusCode as Status;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, StatusCode as Status};
 use axum::{Router, body::to_bytes, routing::post};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
 };
-use betterlite_context::agentic_loop_plan::{AgenticLoopRequestPatch, FollowupMessage, JsonMap};
+use betterlite_context::agentic_loop_plan::{
+    AgenticLoopPlan, AgenticLoopRequestPatch, FollowupMessage, JsonMap,
+};
 use betterlite_core::api::chat_agentic_loop::{
     ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle,
 };
@@ -21,6 +23,12 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider as Adapter;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::completion_call::request::chat_body;
+use betterlite_sdk::completion_request::{
+    call::PreparedCompletion, error::CompletionRequestError, prepare_acompletion,
+};
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use betterlite_websearch::tools::openai_web_search_tool;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -30,8 +38,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::error::ProviderStepError;
-use super::{provider_inputs, run_provider_hooks};
+use super::{ProviderAttempt, provider_kwargs, run_provider_hooks};
+use crate::app::inference::completion_target::Client;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
@@ -39,6 +47,8 @@ use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
 const WEB_SEARCH: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}"#;
+const STREAM_SEARCH: &str = r#"{"model":"routed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"start"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}"#;
+const PLAN: &str = r#"{"id":"c0","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"needs_plan"},"finish_reason":"stop"}]}"#;
 const RESULTS: &str = r#"{"id":"perplexity-ws","results":[{"title":"Paris weather","url":"https://weather.example.test/paris","snippet":"Sunny in Paris.","date":"2025-01-11","last_updated":"2025-01-12"}]}"#;
 const FORCED: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
 const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"litellm_web_search","arguments":"{\"query\":\"paris\"}"}}]},"finish_reason":"tool_calls"}]}"#;
@@ -63,6 +73,8 @@ const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.comple
 enum Run {
     Patch,
     Forward,
+    Headers,
+    MainPlan,
     Nothing,
 }
 
@@ -72,6 +84,7 @@ struct Rerun {
     gate_tools: Mutex<Vec<usize>>,
     runs: Mutex<Vec<JsonMap>>,
     loop_gates: Mutex<Vec<Box<RawValue>>>,
+    main_kwargs: Mutex<Vec<JsonMap>>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +94,6 @@ enum Gate {
 }
 
 impl Rerun {
-    // the chat gate asks for a run on a search call; B8294's gate only records what it saw
     fn answer(&self, call: &AgenticCall<'_>, gate: Gate) -> AgenticGate {
         match gate {
             Gate::Main => {
@@ -89,7 +101,12 @@ impl Rerun {
                     .lock()
                     .unwrap()
                     .push(call.response.to_owned());
-                AgenticGate::default()
+                self.main_kwargs.lock().unwrap().push(call.kwargs.clone());
+                AgenticGate {
+                    run: matches!(self.run, Run::MainPlan)
+                        && call.response.get().contains("needs_plan"),
+                    tools: JsonMap::new(),
+                }
             }
             Gate::Chat => {
                 let seen = call.tools.map_or(0, <[_]>::len);
@@ -97,7 +114,9 @@ impl Rerun {
                 assert!(!call.stream);
                 assert_eq!(call.custom_llm_provider, "openai");
                 AgenticGate {
-                    run: call.response.get().contains("tool_calls"),
+                    run: call.response.get().contains("tool_calls")
+                        && !matches!(self.run, Run::MainPlan)
+                        && (!matches!(self.run, Run::Forward) || seen > 0),
                     tools: serde_json::from_str(r#"{"query":"paris"}"#).unwrap(),
                 }
             }
@@ -115,7 +134,7 @@ impl AgenticCallback for Rerun {
         AgenticOverrides {
             should_run: true,
             run_loop: false,
-            build_plan: false,
+            build_plan: matches!(self.run, Run::MainPlan),
             post_response: false,
             cleanup: false,
         }
@@ -133,6 +152,13 @@ impl AgenticCallback for Rerun {
         call: &AgenticCall<'_>,
     ) -> Result<AgenticGate, AgenticHookError> {
         Ok(self.answer(call, Gate::Chat))
+    }
+
+    async fn build_agentic_loop_plan(
+        &self,
+        _call: &AgenticLoopCall<'_>,
+    ) -> Result<AgenticLoopPlan, AgenticHookError> {
+        Ok(serde_json::from_str(r#"{"run_agentic_loop":true,"request_patch":{"messages":[{"role":"user","content":"after-plan"}]}}"#).unwrap())
     }
 
     async fn run_chat_agentic_loop(
@@ -158,13 +184,29 @@ impl AgenticCallback for Rerun {
                     kwargs,
                 })
             }
-            Run::Nothing => None,
+            Run::Headers => Some(header_patch(call)),
+            Run::Nothing | Run::MainPlan => None,
         })
     }
 }
 
+fn header_patch(call: &AgenticLoopCall<'_>) -> AgenticLoopRequestPatch {
+    let headers: IndexMap<String, String> =
+        serde_json::from_str(call.optional_params["extra_headers"].get()).unwrap();
+    assert_eq!(headers["x-shared"], "extra");
+    assert_eq!(headers["x-base"], "initial");
+    assert!(!call.kwargs.contains_key("headers"));
+    assert!(!call.kwargs.contains_key("extra_headers"));
+    let mut patch: AgenticLoopRequestPatch = serde_json::from_str(
+        r#"{"messages":[{"role":"user","content":"patched"}],"optional_params":{"extra_headers":{"x-shared":"replaced"}}}"#,
+    ).unwrap();
+    patch.kwargs.clone_from(call.kwargs);
+    patch
+}
+
 struct Upstream {
     sent: Arc<Mutex<Vec<String>>>,
+    headers: Arc<Mutex<Vec<HeaderMap>>>,
     address: SocketAddr,
     _tasks: JoinSet<()>,
 }
@@ -174,18 +216,23 @@ async fn upstream(answers: &'static [&'static str]) -> Upstream {
     let address = listener.local_addr().unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&sent);
-    let provider = Router::new().fallback(post(move |body: String| async move {
-        let mut calls = recorded.lock().unwrap();
-        let answer = answers.get(calls.len()).copied().unwrap_or(ANSWER);
-        calls.push(body);
-        ([(CONTENT_TYPE, "application/json")], answer)
-    }));
+    let headers = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&headers);
+    let provider =
+        Router::new().fallback(post(move |fields: HeaderMap, body: String| async move {
+            let mut calls = recorded.lock().unwrap();
+            let answer = answers.get(calls.len()).copied().unwrap_or(ANSWER);
+            received.lock().unwrap().push(fields);
+            calls.push(body);
+            ([(CONTENT_TYPE, "application/json")], answer)
+        }));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
     Upstream {
         sent,
+        headers,
         address,
         _tasks: tasks,
     }
@@ -197,6 +244,7 @@ fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
         gate_tools: Mutex::default(),
         runs: Mutex::default(),
         loop_gates: Mutex::default(),
+        main_kwargs: Mutex::default(),
     });
     let entry = SdkCallbackEntry {
         name: "rerun".to_owned(),
@@ -266,7 +314,9 @@ async fn openai_followup_has_no_ceiling() {
     assert_eq!(runs.len(), 2);
     assert!(
         runs.iter()
-            .all(|kwargs| !kwargs.contains_key("_agentic_loop_depth"))
+            .all(|kwargs| !kwargs.contains_key("_agentic_loop_depth")
+                && !kwargs.contains_key("max_agentic_loops")
+                && !kwargs.contains_key("_agentic_loop_fingerprints"))
     );
     assert!(
         sent.iter()
@@ -341,6 +391,89 @@ async fn openai_dropped_tools_never_reach_the_provider_gate() {
     assert!(!runs[0].contains_key("additional_drop_params"));
 }
 
+#[rstest]
+#[case::unsupported("      drop_params: true\n", false)]
+#[case::global("litellm_settings:\n  drop_params: true\n", false)]
+#[case::allowed("      drop_params: true\n", true)]
+#[tokio::test]
+async fn openai_search_model_gate_uses_the_prepared_tools(
+    #[case] settings: &str,
+    #[case] allowed: bool,
+) {
+    let provider = upstream(&[SEARCH, ANSWER]).await;
+    let (app, state, _logging) =
+        hooked_app("openai/gpt-5-search-api", provider.address, settings).await;
+    let hook = install(&state, Run::Forward);
+    let ask = if allowed {
+        ASK.replace(
+            r#""routed""#,
+            r#""routed","allowed_openai_params":["tools"]"#,
+        )
+    } else {
+        ASK.to_owned()
+    };
+    let answer = post_chat(app, &state, &ask).await;
+    let calls = provider.sent.lock().unwrap();
+    let first: ChatRequest = serde_json::from_str(&calls[0]).unwrap();
+    assert_eq!(first.tools.is_some(), allowed);
+    assert_eq!(hook.runs.lock().unwrap().len(), usize::from(allowed));
+    if allowed {
+        assert_eq!(*hook.gate_tools.lock().unwrap(), [1, 0]);
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].contains("patched"));
+        assert!(answer.contains("sunny"));
+    } else {
+        assert_eq!(*hook.gate_tools.lock().unwrap(), [0]);
+        assert_eq!(calls.len(), 1);
+        assert!(answer.contains("litellm_web_search"));
+    }
+}
+
+#[rstest]
+#[case::one(r#"{"custom_llm_provider":"openai","extra_headers":{"x-scope":"yes"}}"#)]
+#[case::many(r#"[{"custom_llm_provider":"openai","extra_headers":{"x-scope":"yes"}},{"custom_llm_provider":"azure","extra_headers":{"x-scope":"no"}}]"#)]
+#[tokio::test]
+async fn openai_scoped_and_affinity_headers_join_the_provider_parameters(#[case] scoped: &str) {
+    let input = format!(
+        r#"{{"headers":{{"x-scope":"base"}},"provider_specific_header":{scoped},"provider_affinity_header":"x-session","litellm_session_id":"caller"}}"#
+    );
+    let params = prepared(&input, &[]).await.unwrap();
+    let headers: IndexMap<String, String> =
+        serde_json::from_str(params["extra_headers"].get()).unwrap();
+    assert_eq!(headers["x-scope"], "yes");
+    assert_eq!(headers["x-session"], "caller");
+}
+
+#[test]
+fn openai_hook_rejects_an_invalid_affinity_header() {
+    let mut request =
+        serde_json::from_str(r#"{"provider_affinity_header":"authorization"}"#).unwrap();
+    let provider = Adapter::OpenAi {
+        model: "gpt-4o-mini".to_owned(),
+    };
+    let Err(error) = ProviderAttempt::new(&provider, &mut request, false) else {
+        panic!("authentication headers cannot carry affinity");
+    };
+    assert!(error.to_string().contains("provider_affinity_header"));
+}
+
+#[tokio::test]
+async fn openai_header_replacement_survives_preserved_kwargs() {
+    let provider = upstream(&[SEARCH, ANSWER]).await;
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    let hook = install(&state, Run::Headers);
+    let ask = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"headers":{"x-shared":"base","x-base":"initial"},"extra_headers":{"x-shared":"extra"}}"#;
+    let answer = post_chat(app, &state, ask).await;
+    assert!(answer.contains("sunny"));
+    assert_eq!(hook.runs.lock().unwrap().len(), 1);
+    let headers = provider.headers.lock().unwrap();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[0]["x-shared"], "extra");
+    assert_eq!(headers[0]["x-base"], "initial");
+    assert_eq!(headers[1]["x-shared"], "replaced");
+    assert!(!headers[1].contains_key("x-base"));
+}
+
 // The in-memory gateway skips the binary's startup step that loads the router's search tools.
 fn install_search(state: &ServerState, address: SocketAddr) {
     let handle = &state.shared.router;
@@ -365,14 +498,15 @@ fn install_search(state: &ServerState, address: SocketAddr) {
     }]);
 }
 
-async fn web_search_requests(deployment: &str) -> (ChatRequest, ChatRequest) {
+async fn web_search_requests(deployment: &str, ask: &str) -> (ChatRequest, ChatRequest) {
     let provider = upstream(&[SEARCH, ANSWER]).await;
     let search = upstream(&[RESULTS]).await;
     let extra = format!("{deployment}{SEARCH_SETTINGS}");
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, &extra).await;
     install_search(&state, search.address);
-    let answer = post_chat(app, &state, WEB_SEARCH).await;
+    let answer = post_chat(app, &state, ask).await;
     assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(answer.contains("[DONE]"), ask == STREAM_SEARCH);
     assert_eq!(search.sent.lock().unwrap().len(), 1);
     let sent = provider.sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
@@ -382,8 +516,44 @@ async fn web_search_requests(deployment: &str) -> (ChatRequest, ChatRequest) {
 }
 
 #[tokio::test]
+async fn openai_streamed_search_buffers_both_calls_without_stream_options() {
+    let (first, followup) = web_search_requests("", STREAM_SEARCH).await;
+    assert!(!first.stream);
+    assert!(first.stream_options.is_none());
+    assert!(!followup.stream);
+    assert!(followup.stream_options.is_none());
+    assert_eq!(followup.messages.len(), 3);
+}
+
+#[tokio::test]
+async fn openai_search_inside_a_main_plan_starts_without_inherited_safety_state() {
+    let provider = upstream(&[PLAN, SEARCH, ANSWER]).await;
+    let search = upstream(&[RESULTS]).await;
+    let extra = format!("{CEILING}{SEARCH_SETTINGS}");
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, &extra).await;
+    install_search(&state, search.address);
+    let hook = install(&state, Run::MainPlan);
+    let answer = post_chat(app, &state, WEB_SEARCH).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(search.sent.lock().unwrap().len(), 1);
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[1].contains("after-plan"));
+    assert!(sent[2].contains("call_1"));
+    let gates = hook.main_kwargs.lock().unwrap();
+    // The innermost answer reaches the main gate before its parent's provider hook returns.
+    assert_eq!(gates.len(), 3);
+    assert_eq!(gates[0]["max_agentic_loops"].get(), "1");
+    assert!(!gates[1].contains_key("max_agentic_loops"));
+    assert!(!gates[1].contains_key("_agentic_loop_depth"));
+    assert!(!gates[1].contains_key("_agentic_loop_fingerprints"));
+    assert_eq!(gates[2]["_agentic_loop_depth"].get(), "1");
+    assert!(gates[2].contains_key("_agentic_loop_fingerprints"));
+}
+
+#[tokio::test]
 async fn openai_search_omits_dropped_extra_body_fields_from_both_requests() {
-    let (first, followup) = web_search_requests(DROP_VENDOR_FLAG).await;
+    let (first, followup) = web_search_requests(DROP_VENDOR_FLAG, WEB_SEARCH).await;
     assert_eq!(first.passthrough["keep"], 1_u64);
     assert!(!first.passthrough.contains_key("vendor_flag"));
     assert!(!first.passthrough.contains_key("extra_body"));
@@ -394,7 +564,7 @@ async fn openai_search_omits_dropped_extra_body_fields_from_both_requests() {
 
 #[tokio::test]
 async fn openai_search_restores_the_dropped_description_on_the_followup() {
-    let (first, followup) = web_search_requests(DROP_DESCRIPTION).await;
+    let (first, followup) = web_search_requests(DROP_DESCRIPTION, WEB_SEARCH).await;
     let mut tools = followup.tools.unwrap();
     assert_eq!(
         serde_json::to_value(&tools).unwrap(),
@@ -412,6 +582,10 @@ const SEARCH_OPTIONS: &str = r#"{
     "_betterlite_startup_index":0,
     "litellm_trace_id":"trace",
     "max_agentic_loops":1,
+    "_agentic_loop_depth":1,
+    "_agentic_loop_fingerprints":["earlier"],
+    "id":"completion",
+    "stream_options":{"include_usage":true},
     "drop_params":false,
     "additional_drop_params":["tools[0].function.strict"],
     "allowed_openai_params":["temperature"],
@@ -419,15 +593,52 @@ const SEARCH_OPTIONS: &str = r#"{
     "temperature":0.2
 }"#;
 
-#[test]
-fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
-    let options: JsonMap = serde_json::from_str(SEARCH_OPTIONS).unwrap();
-    let mut request: JsonMap =
-        serde_json::from_str(r#"{"model":"routed","messages":[],"stream":false}"#).unwrap();
-    request.extend(options.clone());
-    let drops = [String::from("tools[0].function.strict")];
-    let (params, kwargs) = provider_inputs(&options, &request, &drops).unwrap();
+// Exercise the SDK's real model mapper without sending a provider request for an invalid input.
+async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequestError> {
+    let address = SocketAddr::from(([127_u8, 0, 0, 1], 8080));
+    let model = "openai/gpt-4o-mini";
+    let (_app, state, _logging) = hooked_app(model, address, "").await;
+    let client = Client::from_server(&state).unwrap();
+    let deployment = state.executor.deployments[0].clone();
+    let mut request: RequestMap = serde_json::from_str(input)?;
+    request.insert("model".to_owned(), Json::Text(model.to_owned()));
+    request.insert(
+        "messages".to_owned(),
+        serde_json::from_str(r#"[{"role":"user","content":"start"}]"#)?,
+    );
+    if !drops.is_empty() {
+        request.insert(
+            "additional_drop_params".to_owned(),
+            serde_json::from_value(serde_json::to_value(drops)?)?,
+        );
+    }
+    let attempt = ProviderAttempt::new(&deployment.provider, &mut request, false).unwrap();
+    request.shift_remove("_betterlite_startup_index");
+    let deadline = Deadline(deployment.timeout);
+    let bridge = client.bridge();
+    let calls = Arc::clone(&client.calls);
+    let target = client
+        .target(deployment, &bridge, &deadline, calls)
+        .unwrap();
+    let args = serde_json::from_value(serde_json::to_value(request)?)?;
+    let ready = Box::pin(prepare_acompletion(&args, &target.settings, &target.ports)).await;
+    drain_tasks(&state).await;
+    let PreparedCompletion::Dispatch(call) = ready? else {
+        panic!("expected an OpenAI dispatch");
+    };
+    let mut body = ChatRequest::parse(&chat_body(&call).unwrap()).unwrap();
+    attempt.prepare(&mut body);
+    Ok(attempt.take_params().unwrap().unwrap())
+}
+
+#[tokio::test]
+async fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
+    let request: JsonMap = serde_json::from_str(SEARCH_OPTIONS).unwrap();
+    let params = prepared(SEARCH_OPTIONS, &[]).await.unwrap();
+    let kwargs = provider_kwargs(&request).unwrap();
     assert_eq!(params.len(), 3);
+    assert!(!params.contains_key("stream_options"));
+    assert!(!kwargs.contains_key("stream_options"));
     assert_eq!(params["extra_body"].get(), "{}");
     assert_eq!(params["temperature"].get(), "0.2");
     let expected = r#"[{"type":"function","function":{"name":"lookup"}}]"#;
@@ -435,20 +646,46 @@ fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
         serde_json::from_str::<Json>(params["tools"].get()).unwrap(),
         serde_json::from_str::<Json>(expected).unwrap()
     );
-    assert_eq!(kwargs.len(), 8);
     assert!(!kwargs.contains_key("additional_drop_params"));
     assert!(!kwargs.contains_key("allowed_openai_params"));
     assert_eq!(kwargs["drop_params"].get(), "false");
     assert_eq!(kwargs["metadata"].get(), request["metadata"].get());
     assert_eq!(kwargs["litellm_metadata"].get(), r#"{"session_id":"abc"}"#);
-    assert_eq!(
-        kwargs["litellm_params"].get(),
-        r#"{"litellm_session_id":"xyz"}"#
-    );
-    assert_eq!(kwargs["_litellm_internal"].get(), "true");
-    assert_eq!(kwargs["_betterlite_startup_index"].get(), "0");
+    assert!(!kwargs.contains_key("litellm_params"));
+    assert!(!kwargs.contains_key("_litellm_internal"));
+    assert!(!kwargs.contains_key("_betterlite_startup_index"));
     assert_eq!(kwargs["litellm_trace_id"].get(), r#""trace""#);
-    assert_eq!(kwargs["max_agentic_loops"].get(), "1");
+    assert_eq!(kwargs["completion_call_id"].get(), r#""completion""#);
+    assert!(!kwargs.contains_key("id"));
+    assert!(!kwargs.contains_key("max_agentic_loops"));
+    assert!(!kwargs.contains_key("_agentic_loop_depth"));
+    assert!(!kwargs.contains_key("_agentic_loop_fingerprints"));
+}
+
+#[rstest]
+#[case::routed(r#"{"litellm_metadata":{"model_group":"chat","trace_id":"child"},"num_retries":4,"drop_params":"true"}"#, "child", "0")]
+#[case::direct(
+    r#"{"metadata":{"session_id":"root"},"num_retries":2,"drop_params":true}"#,
+    "root",
+    "2"
+)]
+#[case::separate(r#"{"metadata":{"model_group":"chat","session_id":"root"},"litellm_metadata":{"trace_id":"child"},"drop_params":true}"#, "root", "0")]
+fn openai_provider_kwargs_resolve_session_ids_and_retry_policy(
+    #[case] input: &str,
+    #[case] expected_id: &str,
+    #[case] retries: &str,
+) {
+    let request = serde_json::from_str(input).unwrap();
+    let kwargs = provider_kwargs(&request).unwrap();
+    assert_eq!(kwargs["acompletion"].get(), "true");
+    assert_eq!(kwargs["custom_llm_provider"].get(), r#""openai""#);
+    assert_eq!(kwargs["drop_params"].get(), "true");
+    assert_eq!(kwargs["max_retries"].get(), retries);
+    assert!(!kwargs.contains_key("num_retries"));
+    let expected = serde_json::to_string(expected_id).unwrap();
+    assert_eq!(kwargs["litellm_session_id"].get(), expected);
+    assert_eq!(kwargs["litellm_trace_id"].get(), expected);
+    assert!(kwargs["metadata"].get().contains(expected_id));
 }
 
 #[rstest]
@@ -472,43 +709,44 @@ fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
     &[],
     r#"{"extra_body":{"vendor":1}}"#
 )]
-fn openai_hook_sees_the_merged_extra_body(
+#[tokio::test]
+async fn openai_hook_sees_the_merged_extra_body(
     #[case] input: &str,
     #[case] dropped: &[&str],
     #[case] expected: &str,
 ) {
-    let options: JsonMap = serde_json::from_str(input).unwrap();
-    let drops: Vec<String> = dropped.iter().map(ToString::to_string).collect();
-    let (params, kwargs) = provider_inputs(&options, &options, &drops).unwrap();
-    assert!(kwargs.is_empty());
+    let params = prepared(input, dropped).await.unwrap();
     assert_eq!(
         serde_json::from_str::<Json>(&serde_json::to_string(&params).unwrap()).unwrap(),
         serde_json::from_str::<Json>(expected).unwrap()
     );
 }
 
-#[test]
-fn openai_null_extra_body_cannot_replace_the_merged_provider_fields() {
+#[tokio::test]
+async fn openai_null_extra_body_cannot_replace_the_merged_provider_fields() {
     let request = serde_json::from_str(r#"{"extra_body":null,"vendor":0}"#).unwrap();
-    let options = serde_json::from_str(r#"{"vendor":0}"#).unwrap();
-    let (params, kwargs) = provider_inputs(&options, &request, &[]).unwrap();
-    assert!(kwargs.is_empty());
+    let params = prepared(r#"{"extra_body":null,"vendor":0}"#, &[])
+        .await
+        .unwrap();
+    let kwargs = provider_kwargs(&request).unwrap();
+    assert!(!kwargs.contains_key("extra_body"));
     assert_eq!(params["extra_body"].get(), r#"{"vendor":0}"#);
 }
 
-#[test]
-fn openai_hook_rejects_an_invalid_extra_body() {
-    let options: JsonMap = serde_json::from_str(r#"{"extra_body":[]}"#).unwrap();
-    let error = provider_inputs(&options, &options, &[]).unwrap_err();
+#[tokio::test]
+async fn openai_hook_rejects_an_invalid_extra_body() {
+    let error = prepared(r#"{"extra_body":[]}"#, &[]).await.unwrap_err();
     assert_eq!(error.to_string(), "extra_body must be an object");
 }
 
-#[test]
-fn openai_invalid_nested_drop_returns_the_path_error() {
-    let options = JsonMap::new();
-    let drops = [format!("tools.{}", "x".repeat(512))];
-    let result = provider_inputs(&options, &options, &drops);
-    assert!(matches!(result, Err(ProviderStepError::DropPath(_))));
+#[tokio::test]
+async fn openai_invalid_nested_drop_returns_the_path_error() {
+    let path = format!("tools.{}", "x".repeat(512));
+    let result = prepared("{}", &[&path]).await;
+    assert!(matches!(
+        result,
+        Err(CompletionRequestError::NestedDrops(_))
+    ));
 }
 
 #[derive(Default)]
@@ -547,6 +785,7 @@ async fn openai_adapter_alone_runs_the_provider_loop(
         gate_tools: Mutex::default(),
         runs: Mutex::default(),
         loop_gates: Mutex::default(),
+        main_kwargs: Mutex::default(),
     });
     let callbacks: Vec<Arc<dyn AgenticCallback>> = vec![callback];
     let response = RawValue::from_string(SEARCH.to_owned()).unwrap();
@@ -563,7 +802,10 @@ async fn openai_adapter_alone_runs_the_provider_loop(
         stream: false,
     };
     let continuation = Recorded::default();
-    let result = run_provider_hooks(&call, &provider, &callbacks, &continuation)
+    let attempt = ProviderAttempt::new(&provider, &mut RequestMap::new(), false).unwrap();
+    let mut request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    attempt.prepare(&mut request);
+    let result = run_provider_hooks(&call, &attempt, &callbacks, &continuation)
         .await
         .unwrap();
     assert_eq!(result.is_some(), runs);
