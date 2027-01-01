@@ -5,7 +5,7 @@ mod accounting;
 #[path = "fixtures/http.rs"]
 mod http;
 
-use self::http::{register, send};
+use self::http::{ADMIN, LIMITED, LLM, LOCAL, register, send};
 use crate::{
     routes::tests::{empty_config, state_for},
     routing::strategy_registration::strategy_snapshot,
@@ -17,11 +17,6 @@ use betterlite_server_management::member_router_writes::body::object;
 use rstest::rstest;
 use std::sync::atomic::Ordering;
 
-const ADMIN: &str = r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key"}"#;
-const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":{"model":"judge"}"#;
-
-const LOCAL: &str = r#""classifier_type":"heuristic""#;
-const LIMITED: &str = r#"{"user_role":"proxy_admin","models":["large"]}"#;
 #[rstest]
 #[case::heuristic(LOCAL, false, "small", 0, ADMIN)]
 #[case::limited(LOCAL, false, "small", 0, LIMITED)]
@@ -114,6 +109,10 @@ mod validation {
     #[case::maximum(bad::HIGH)]
     #[case::cooldown(bad::COOLDOWN)]
     #[case::keyword(bad::KEYWORD)]
+    #[case::empty(bad::EMPTY)]
+    #[case::buffer(bad::BUFFER)]
+    #[case::required(bad::REQUIRED)]
+    #[case::gap(bad::GAP)]
     #[tokio::test]
     async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
         let (config, kind, path) = input;

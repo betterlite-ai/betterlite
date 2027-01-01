@@ -59,7 +59,7 @@ async fn drain(state: &ServerState) -> SpendUpdateTransactions {
 async fn gateway(db: &CatalogDatabase, endpoint: SocketAddr) -> Arc<ServerState> {
     let source = format!(
         r#"
-general_settings: {{database_url: "{}"}}
+general_settings: {{master_key: sk-preview-master, database_url: "{}"}}
 router_settings: {{num_retries: 0}}
 model_list:
   - model_name: judge

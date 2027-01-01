@@ -1,6 +1,12 @@
-use super::{Json, JsonObject, Ordering, ServerState, accounting::MEMBER};
+use super::{
+    Json, JsonObject, Ordering, ServerState,
+    accounting::{KEY, MEMBER},
+};
 use crate::{
-    auth::auth_admission::install::{AdmissionFacts, install_rule},
+    auth::auth_admission::{
+        install::{AdmissionFacts, install_rule},
+        rule::AuthAdmissionRule,
+    },
     auth_context::testing::caller_through_key_stage,
     proxy_router::tests::router_over,
     routes::auto_router_preview::{PATH, routes},
@@ -15,6 +21,11 @@ use axum::{
     body::{Body, Bytes, to_bytes},
     http::Request,
 };
+use betterlite_auth::{
+    auth_admission::input::{CentralChecksGate, CommonChecksRun},
+    auth_limit_inputs::account::account_limits,
+    central_auth_checks::error::CentralChecksError,
+};
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
@@ -27,6 +38,12 @@ use secrecy::SecretString;
 use std::sync::{Arc, atomic::AtomicUsize};
 use tower::ServiceExt as _;
 
+pub(super) const ADMIN: &str =
+    r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key"}"#;
+pub(super) const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":{"model":"judge"}"#;
+
+pub(super) const LOCAL: &str = r#""classifier_type":"heuristic""#;
+pub(super) const LIMITED: &str = r#"{"user_role":"proxy_admin","models":["large"]}"#;
 const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
 
 pub(super) struct Judge {
@@ -68,6 +85,23 @@ pub(super) async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge>
     judge
 }
 
+struct Observe {
+    inner: Arc<dyn CentralChecksGate>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl CentralChecksGate for Observe {
+    async fn run(&self, request: CommonChecksRun<'_>) -> Result<(), CentralChecksError> {
+        let limits = account_limits(request.token);
+        assert_eq!(limits.team_id, Some("t"));
+        assert_eq!(limits.hashed_api_key, Some(KEY));
+        let result = self.inner.run(request).await;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+}
+
 pub(super) async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, JsonObject) {
     let body = format!(
         r#"{{"messages":[{{"role":"other","content":[{{}}]}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
@@ -78,20 +112,31 @@ pub(super) async fn send(state: &Arc<ServerState>, actor: &str, config: &str) ->
         .extension(context.clone())
         .extension(Arc::clone(state));
     let mut request = post.body(Body::from(bytes.clone())).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
     if actor == MEMBER {
         let facts = AdmissionFacts {
             token: context.principal.source_key.0.as_ref().unwrap(),
             context: &context,
             bytes: &bytes,
-            master: None,
+            master: Some(state.config.general_settings.master_key.as_ref().unwrap()),
             force_virtual_key_checks: false,
             stage_loop: false,
             api_key: SecretString::from("sk-member"),
             cli_model: None,
         };
         install_rule(&mut request, facts).await.unwrap();
+        let installed = request
+            .extensions_mut()
+            .get_mut::<Arc<AuthAdmissionRule>>()
+            .unwrap();
+        let rule = Arc::get_mut(installed).unwrap();
+        rule.checks = Arc::new(Observe {
+            inner: Arc::clone(&rule.checks),
+            calls: Arc::clone(&calls),
+        });
     }
     let response = routes(state).oneshot(request).await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), usize::from(actor == MEMBER));
     let status = response.status().as_u16();
     let data = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
     (status, serde_json::from_slice(&data).unwrap())

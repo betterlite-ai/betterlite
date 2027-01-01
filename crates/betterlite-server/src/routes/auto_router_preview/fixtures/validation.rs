@@ -25,3 +25,23 @@ pub(super) const KEYWORD: Case = (
     "value_error",
     r#""keyword_tier_rules",0"#,
 );
+pub(super) const EMPTY: Case = (
+    r#"{"keyword_tier_rules":[{"keywords":[],"tier":"SIMPLE"}]}"#,
+    "too_short",
+    r#""keyword_tier_rules",0,"keywords""#,
+);
+pub(super) const BUFFER: Case = (
+    r#"{"context_window_escalation_buffer":0}"#,
+    "greater_than",
+    r#""context_window_escalation_buffer""#,
+);
+pub(super) const REQUIRED: Case = (
+    r#"{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"base_threshold":0.5}}"#,
+    "missing",
+    r#""capability_classifier_config","efficient_tier""#,
+);
+pub(super) const GAP: Case = (
+    r#"{"classifier_type":"llm_v2","classifier_llm_config":{"model":"judge"},"llm_v2_config":{"max_quality_gap":1.1}}"#,
+    "less_than_equal",
+    r#""llm_v2_config","max_quality_gap""#,
+);

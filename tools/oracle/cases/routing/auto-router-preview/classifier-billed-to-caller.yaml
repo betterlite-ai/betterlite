@@ -121,3 +121,21 @@ steps:
           classifier_llm_config: {model: mixed-judge, vision: {enabled: true}}
           tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
     compare: *complete
+  - name: exclude-unknown-speakers-from-assistant-history
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        messages:
+          - {role: other, content: excluded-speaker}
+          - {role: assistant, content: include-this-turn}
+          - {role: user, content: hello}
+        complexity_router_config:
+          classifier_type: llm
+          classifier_context_include_assistant_turns: true
+          classifier_context_window_size: 4
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: fast, MEDIUM: fast, COMPLEX: strong, REASONING: strong}
+    upstream: *classifier
+    compare: *complete

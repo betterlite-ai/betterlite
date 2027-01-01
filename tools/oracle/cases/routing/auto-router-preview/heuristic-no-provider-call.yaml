@@ -74,3 +74,32 @@ steps:
           tier_model_configs:
             SIMPLE: [{model_name: gpt-4o-mini, litellm_params: {temperature: 0.2}}]
     compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: choose
+        complexity_router_config:
+          tiers: {SIMPLE: os.environ/example}
+          keyword_tier_rules: [{keywords: [" choose "], tier: " SIMPLE "}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: user, content: hello}
+          - role: assistant
+            tool_calls: [{id: first, type: function, function: {name: retry, arguments: '{}'}}]
+          - {role: tool, tool_call_id: first, content: unavailable}
+          - role: assistant
+            tool_calls: [{id: second, type: function, function: {name: retry, arguments: '{}'}}]
+          - {role: tool, tool_call_id: second, content: unavailable}
+          - {role: user, content: hello}
+        complexity_router_config:
+          stall_escalation_enabled: true
+          stall_escalation_repeat_threshold: 2
+          tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
+    compare: *exact
