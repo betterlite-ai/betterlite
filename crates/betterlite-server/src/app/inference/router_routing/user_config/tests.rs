@@ -10,6 +10,8 @@ use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_observations::logged::request_facts;
 use futures_util::StreamExt as _;
@@ -17,6 +19,8 @@ use rstest::rstest;
 
 use super::{refused, user_config_router};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -238,6 +242,66 @@ async fn a_single_call_reaches_the_user_row(
     assert_eq!(taken.line, line);
     let head = taken.head.to_lowercase();
     assert!(head.contains("authorization: bearer user-key"), "{head}");
+}
+
+#[tokio::test]
+async fn a_speech_answer_lands_in_the_media_the_route_registered() {
+    let upstream = serving("audio/mpeg", "ID3");
+    let state = proxy(UNREACHABLE);
+    let base = format!("http://{}/v1", upstream.address);
+    let config = user_config("client-model", "openai/tts-1", &base);
+    let calls = router_calls(&state).unwrap();
+    let held = calls
+        .audio
+        .handoff
+        .register(None, &JsonObject::new(), None)
+        .unwrap();
+    let data = map(&format!(
+        r#"{{"model":"client-model","input":"hi","voice":"alloy","{MEDIA_KEY}":"{}"}}"#,
+        held.id
+    ));
+    user_config_router(&state)
+        .route(SPEECH, config, data, None)
+        .await
+        .unwrap();
+    let slot = &held.media.speech;
+    slot.lock().unwrap().take().unwrap();
+    let taken = upstream.finish().unwrap();
+    assert_eq!(taken.line, "POST /v1/audio/speech HTTP/1.1");
+    let head = taken.head.to_lowercase();
+    assert!(head.contains("authorization: bearer user-key"), "{head}");
+    // the user router's copy goes with the call, and the route's own entry stays until it drops its registration
+    calls.audio.handoff.get(&held.id).unwrap();
+}
+
+#[tokio::test]
+async fn a_transcription_reads_the_upload_the_route_registered() {
+    let upstream = serving("application/json", r#"{"text":"hello"}"#);
+    let state = proxy(UNREACHABLE);
+    let base = format!("http://{}/v1", upstream.address);
+    let config = user_config("client-model", "openai/whisper-1", &base);
+    let calls = router_calls(&state).unwrap();
+    let upload = ProcessedAudioFile {
+        file_content: b"RIFF".to_vec(),
+        filename: String::from("clip.wav"),
+        content_type: String::from("audio/wav"),
+    };
+    let held = calls
+        .audio
+        .handoff
+        .register(Some(upload), &JsonObject::new(), None)
+        .unwrap();
+    let data = map(&format!(
+        r#"{{"model":"client-model","file":"{}"}}"#,
+        held.id
+    ));
+    user_config_router(&state)
+        .route(TRANSCRIPTION, config, data, None)
+        .await
+        .unwrap();
+    let taken = upstream.finish().unwrap();
+    assert_eq!(taken.line, "POST /v1/audio/transcriptions HTTP/1.1");
+    assert!(taken.body.contains("clip.wav"), "{}", taken.body);
 }
 
 #[rstest]

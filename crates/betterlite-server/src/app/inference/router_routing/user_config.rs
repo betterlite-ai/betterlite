@@ -19,7 +19,9 @@ use super::single::user_single;
 use super::{RouterRouting, RouterTarget, calls_routing};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::audio_executors::{SPEECH, TRANSCRIPTION};
+use crate::app::inference::router_calls::audio_executors::handoff::Registration;
+use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TRANSCRIPTION};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
 use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -60,6 +62,7 @@ impl UserConfigRouting for UserConfigRouter {
         let user = source.build(config).await.map_err(refused)?;
         if !matches!(route_type, ACOMPLETION | COMPLETION | EMBEDDING) {
             let routing = user_routing(route_type, &user);
+            let _media = self.shared_media(route_type, &data, &user);
             return routing.route_call(data, false, logging).await;
         }
         // the key reaches the user's router only inside data, as LiteLLM's **data carries it, so no caller scopes the attempt
@@ -89,6 +92,23 @@ impl UserConfigRouter {
         let answer = Box::pin(call).await.map_err(router_failure)?;
         let tasks = &self.state.shared.http.tracker;
         completion_outcome(answer, tasks, &self.state.redactor)
+    }
+
+    // The audio route registered its media on the proxy router's handoff, and the user router's executor reads its own
+    fn shared_media<'user>(
+        &self,
+        route_type: &str,
+        data: &JsonMap,
+        user: &'user UserRouter,
+    ) -> Option<Registration<'user>> {
+        let field = match route_type {
+            SPEECH => MEDIA_KEY,
+            TRANSCRIPTION => "file",
+            _ => return None,
+        };
+        let id = data.get(field).and_then(JsonValue::as_str)?;
+        let media = router_calls(&self.state).ok()?.audio.handoff.get(id)?;
+        Some(user.calls.audio.handoff.share(id, media))
     }
 }
 

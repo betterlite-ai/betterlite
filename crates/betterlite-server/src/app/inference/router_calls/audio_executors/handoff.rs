@@ -82,6 +82,18 @@ impl UploadHandoff {
         })
     }
 
+    // A user_config request's router reads the media the route registered on the proxy's handoff
+    pub(crate) fn share(&self, id: &str, media: Arc<Media>) -> Registration<'_> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.insert(id.to_owned(), Arc::clone(&media));
+        drop(entries);
+        Registration {
+            handoff: self,
+            id: id.to_owned(),
+            media,
+        }
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Media>> {
         self.entries
             .lock()
