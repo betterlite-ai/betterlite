@@ -52,13 +52,13 @@ pub trait GrantedToolsetIds: Send + Sync {
 }
 
 // get_mcp_gateway_sessions_report: this worker's live stateful gateway sessions
-pub(crate) trait SessionReport: Send + Sync {
+pub trait SessionReport: Send + Sync {
     fn report(&self) -> MCPGatewaySessionsResponse;
 }
 
 // terminate_mcp_gateway_sessions: close every live session matching the selectors
 #[async_trait]
-pub(crate) trait SessionTermination: Send + Sync {
+pub trait SessionTermination: Send + Sync {
     async fn terminate(
         &self,
         session_id_prefix: Option<&str>,
