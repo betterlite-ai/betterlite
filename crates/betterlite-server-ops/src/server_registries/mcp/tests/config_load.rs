@@ -799,11 +799,7 @@ async fn superseded_load_skips_discovery() {
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
     let earlier = delayed_document(&mut tasks, Document::OpenApi).await;
     let later = delayed_document(&mut tasks, Document::OpenApi).await;
-    let pending = &earlier.url;
-    let plain: JsonValue = serde_json::from_str(&format!(r#"{{
-        "plain":{{"server_id":"id","transport":"http","url":"https://plain.test"}},
-        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{pending}"}}
-    }}"#)).unwrap();
+    let plain = staged_config(None, &earlier.url);
     let oauth = oauth_config(&format!("{url}/tool"), &later.url);
     let finished = Notify::new();
     let first = async {
@@ -813,6 +809,7 @@ async fn superseded_load_skips_discovery() {
     };
     let second = async {
         earlier.started.notified().await;
+        assert_server_name(&live, "id", "plain").await;
         live.load_servers_from_config(&oauth, None).await
     };
     // The earlier load ends while the later one still stages its OAuth2 replacement of id.
@@ -875,10 +872,19 @@ async fn reversed_install_discovers_live() {
     tasks.shutdown().await;
 }
 
-fn staged_oauth(url: &str, spec: &str) -> JsonValue {
+fn staged_config(oauth_url: Option<&str>, spec: &str) -> JsonValue {
+    let first = match oauth_url {
+        Some(url) => format!(
+            r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code"}}"#
+        ),
+        None => String::from(
+            r#""plain":{"server_id":"id","transport":"http","url":"https://plain.test"}"#,
+        ),
+    };
+    // The sorted mapping must install id before the spec fetch pauses the load.
     serde_json::from_str(&format!(r#"{{
-        "docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code"}},
-        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{spec}"}}
+        {first},
+        "slow_archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{spec}"}}
     }}"#)).unwrap()
 }
 
@@ -890,8 +896,8 @@ async fn identical_load_skips_discovery() {
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
     let earlier = delayed_document(&mut tasks, Document::OpenApi).await;
     let later = delayed_document(&mut tasks, Document::OpenApi).await;
-    let first = staged_oauth(&url, &earlier.url);
-    let second = staged_oauth(&url, &later.url);
+    let first = staged_config(Some(&url), &earlier.url);
+    let second = staged_config(Some(&url), &later.url);
     let finished = Notify::new();
     let older = async {
         let result = live.load_servers_from_config(&first, None).await;
@@ -900,6 +906,7 @@ async fn identical_load_skips_discovery() {
     };
     let newer = async {
         earlier.started.notified().await;
+        assert_server_name(&live, "id", "docs").await;
         live.load_servers_from_config(&second, None).await
     };
     // The older load ends while the newer one, which installed the same definition of id, still fetches a spec.
@@ -930,7 +937,7 @@ async fn failed_load_skips_discovery() {
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("missing.json");
-    let servers = staged_oauth(&url, missing.to_str().unwrap());
+    let servers = staged_config(Some(&url), missing.to_str().unwrap());
     let error = live
         .load_servers_from_config(&servers, None)
         .await
