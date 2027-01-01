@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use axum::extract::Extension;
 use axum::http::StatusCode;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -15,8 +14,9 @@ use super::handler_hooks::gateway;
 use super::hosted::{UPSTREAM, server};
 use super::{PATH, request};
 use crate::api::rerank_routes::routes;
-use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, record_own, said};
-use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
+use crate::app::inference::attempt_logging::own_call::tests::{
+    cache_locally, cache_written, hit_and_miss, record_own, said,
+};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged};
 use crate::routes::rerank::routes as routed_routes;
 
@@ -88,13 +88,8 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
         );
         (server("model_list: []\n"), direct)
     };
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    state.shared.cache_reinit.init_cache(&params).unwrap();
+    cache_locally(&state, routed);
     let app = if routed {
-        let router = &state.shared.router;
-        let installed =
-            router.install_from_config(&state.config, true, RouterConstruction::default());
-        assert!(installed.unwrap());
         routed_routes(&state).layer(Extension(master_caller()))
     } else {
         routes(&state, None).layer(Extension(master_caller()))
@@ -106,25 +101,13 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
         .await
         .unwrap();
     assert_eq!(missed.status(), StatusCode::OK);
-    let writes = &state.shared.cache_writes.tasks;
-    writes.close();
-    writes.wait().await;
-    writes.reopen();
+    cache_written(&state).await;
     let exchange = exchanged(app, request(PATH, &body, Some(CALL_ID)), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(exchange.headers.contains_key("x-litellm-cache-key"));
     drain_tasks(&state).await;
     let successes = logged.successes();
-    let (hits, misses): (Vec<&OwnEvent>, Vec<&OwnEvent>) = successes
-        .iter()
-        .partition(|event| event.cache_hit == Some(true));
-    let ([hit], [miss]) = (hits.as_slice(), misses.as_slice()) else {
-        panic!(
-            "expected one miss and one hit, got {} and {}",
-            misses.len(),
-            hits.len()
-        );
-    };
+    let (hit, miss) = hit_and_miss(&successes);
     assert_eq!(miss.call_id.as_deref(), Some(CALL_ID));
     assert_eq!(miss.messages, said("q"));
     assert_eq!(miss.model_name.as_deref(), Some(model));

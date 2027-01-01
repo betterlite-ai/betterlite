@@ -4,7 +4,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -19,8 +18,9 @@ use tower::ServiceExt as _;
 use super::handler_hooks::{CALL_ID, PROVIDER_FAILURE, Route, SPEECH, TRANSCRIPTION, request};
 use super::support::{authenticated_request, config_with, transcription_form};
 use crate::api::audio_routes::upload::NoFiles;
-use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own, said};
-use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
+use crate::app::inference::attempt_logging::own_call::tests::{
+    OwnLog, cache_locally, cache_written, hit_and_miss, record_own, said,
+};
 use crate::routes::chat::call_hooks::tests::{Exchanged, drain_tasks, exchanged, hooked_app};
 use crate::routes::tests::{router, state_for};
 
@@ -170,33 +170,17 @@ async fn own_log_a_cached_transcription_logs_its_hit_at_no_cost() {
     let answer = reply("200 OK", &[("content-type", "application/json")], TIMED);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let (app, state, _test) = hooked_app(TRANSCRIPTION.model, upstream.address, EXTRA).await;
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    state.shared.cache_reinit.init_cache(&params).unwrap();
-    let router = &state.shared.router;
-    let installed = router.install_from_config(&state.config, true, RouterConstruction::default());
-    assert!(installed.unwrap());
+    cache_locally(&state, true);
     let logged = record_own(&state);
     let missed = app.clone().oneshot(request(TRANSCRIPTION)).await.unwrap();
     assert_eq!(missed.status(), StatusCode::OK);
-    let writes = &state.shared.cache_writes.tasks;
-    writes.close();
-    writes.wait().await;
-    writes.reopen();
+    cache_written(&state).await;
     let hit = app.oneshot(request(TRANSCRIPTION)).await.unwrap();
     assert_eq!(hit.status(), StatusCode::OK);
     upstream.finish().unwrap();
     drain_tasks(&state).await;
     let successes = logged.successes();
-    let (hits, misses): (Vec<&OwnEvent>, Vec<&OwnEvent>) = successes
-        .iter()
-        .partition(|event| event.cache_hit == Some(true));
-    let ([hit_event], [miss_event]) = (hits.as_slice(), misses.as_slice()) else {
-        panic!(
-            "expected one miss and one hit, got {} and {}",
-            misses.len(),
-            hits.len()
-        );
-    };
+    let (hit_event, miss_event) = hit_and_miss(&successes);
     assert!(miss_event.cost > Decimal::ZERO);
     assert_eq!(hit_event.cost, Decimal::ZERO);
     assert_eq!(hit_event.call_id.as_deref(), Some(CALL_ID));

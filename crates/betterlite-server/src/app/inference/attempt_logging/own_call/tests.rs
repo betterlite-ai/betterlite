@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -15,6 +16,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use crate::app::inference::success_logging::tests::recording::record_successes;
+use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::state::ServerState;
 
 // what a success or failure event on a call's own state carries
@@ -57,6 +59,44 @@ impl From<&LoggerEvent> for OwnEvent {
 // the messages function_setup logs for a call whose input is one text
 pub(crate) fn said(text: &str) -> String {
     format!(r#"[{{"role":"user","content":"{text}"}}]"#)
+}
+
+// the local response cache, and a router rebuilt over it when the call is routed
+pub(crate) fn cache_locally(state: &ServerState, routed: bool) {
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    state.shared.cache_reinit.init_cache(&params).unwrap();
+    if routed {
+        let construction = RouterConstruction::default();
+        let router = &state.shared.router;
+        assert!(
+            router
+                .install_from_config(&state.config, true, construction)
+                .unwrap()
+        );
+    }
+}
+
+// the miss's cache write lands before the repeated call reads the cache
+pub(crate) async fn cache_written(state: &ServerState) {
+    let writes = &state.shared.cache_writes.tasks;
+    writes.close();
+    writes.wait().await;
+    writes.reopen();
+}
+
+// the one cache hit and the one miss a repeated call logs
+pub(crate) fn hit_and_miss(events: &[OwnEvent]) -> (&OwnEvent, &OwnEvent) {
+    let (hits, misses): (Vec<&OwnEvent>, Vec<&OwnEvent>) = events
+        .iter()
+        .partition(|event| event.cache_hit == Some(true));
+    let ([hit], [miss]) = (hits.as_slice(), misses.as_slice()) else {
+        panic!(
+            "expected one hit and one miss, got {} and {}",
+            hits.len(),
+            misses.len()
+        );
+    };
+    (*hit, *miss)
 }
 
 #[derive(Default)]
