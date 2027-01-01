@@ -276,5 +276,5 @@ it("workerCommandUsesLocalBuild", async () => {
   expect(preview).toHaveTextContent(`LITELLM_URL=${BASE}`);
   expect(preview).toHaveTextContent("LENS_WORKER_TOKEN=lens-one-time-token");
   expect(preview).toHaveTextContent("betterlite-lens-worker:local");
-  expect(preview.textContent).not.toMatch(/ghcr\.io|berriai|--platform/);
+  expect(preview).not.toHaveTextContent(/ghcr\.io|berriai|--platform/);
 });
