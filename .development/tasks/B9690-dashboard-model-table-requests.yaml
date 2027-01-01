@@ -101,6 +101,10 @@ description: >-
 scope:
   paths:
     - tools/oracle/cases/ui/model-deployments/**
+    - tools/oracle/src/case/browser_flow.rs
+    - tools/oracle/src/case/browser_flow/**
+    - tools/oracle/src/http/browser_flow.rs
+    - tools/oracle/src/http/browser_flow/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L1533-L1654
