@@ -21,6 +21,7 @@ use betterlite_oracle_runner::multipart_oracle::error::MultipartError;
 mod capture;
 mod interpolate;
 pub(crate) mod tests;
+mod until;
 
 #[derive(Debug, Error)]
 pub enum BrowserFlowError {
@@ -86,6 +87,12 @@ pub enum BrowserFlowError {
     },
     #[error("the transcript ran past its deadline at step {index}")]
     DeadlineExceeded { index: usize },
+    #[error("step {index} timed out on gateway {gateway}, missing JSON pointers: {missing}")]
+    PollTimeout {
+        index: usize,
+        gateway: String,
+        missing: String,
+    },
 }
 
 impl From<BrowserFlowError> for OracleError {
@@ -199,14 +206,11 @@ pub(crate) fn run_case_steps(
     Ok(responses)
 }
 
-fn run_step(
-    client: &Client,
-    base: &str,
+fn step_headers(
     index: usize,
     step: &Step,
-    state: &mut StepState<'_>,
-) -> Result<Response, OracleError> {
-    let path = interpolate::resolve_text(index, &step.request.path, state.captures)?;
+    state: &StepState<'_>,
+) -> Result<BTreeMap<String, String>, BrowserFlowError> {
     let mut headers = step
         .request
         .headers
@@ -223,21 +227,35 @@ fn run_step(
             .keys()
             .any(|name| name.eq_ignore_ascii_case("cookie"))
         {
-            return Err(OracleError::from(BrowserFlowError::CookieConflict {
-                index,
-            }));
+            return Err(BrowserFlowError::CookieConflict { index });
         }
         headers.insert("cookie".to_owned(), cookie_header);
     }
-    let body = interpolate::step_body(index, step, state)?;
+    Ok(headers)
+}
+
+fn run_step(
+    client: &Client,
+    base: &str,
+    index: usize,
+    step: &Step,
+    state: &mut StepState<'_>,
+) -> Result<Response, OracleError> {
     let request = Request {
         method: step.request.method.clone(),
-        path,
-        headers,
+        path: interpolate::resolve_text(index, &step.request.path, state.captures)?,
+        headers: step_headers(index, step, state)?,
         body: serde_json::Value::Null,
         body_kind: step.request.body_kind,
     };
-    let (response, raw_headers) = send_with_raw_headers(client, base, &request, body)?;
+    let body = interpolate::step_body(index, step, state)?;
+    let (response, raw_headers) = if let Some(condition) = &step.until {
+        until::poll(index, base, condition, || {
+            send_with_raw_headers(client, base, &request, body.clone())
+        })?
+    } else {
+        send_with_raw_headers(client, base, &request, body)?
+    };
     state
         .jar
         .update_from_response(index, state.base_url, &raw_headers)?;
