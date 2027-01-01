@@ -1,6 +1,4 @@
-use super::calls::{
-    AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure, with_call_id,
-};
+use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -45,7 +43,7 @@ pub(super) fn failure(
 ) -> Response {
     match failure {
         AudioFailure::Http(http) => match call_type {
-            AudioCallType::Speech => detail_response(&http, call_id),
+            AudioCallType::Speech => detail_response(&http, call_id, &http.detail),
             AudioCallType::Transcription => exception_response(
                 &with_call_id(
                     *generic_failure(http.detail.clone(), None, None, Some(http.status), None),
@@ -78,12 +76,14 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         provider_specific_fields: original.provider_specific_fields,
     })
 }
-fn detail_response(http: &HttpFailure, call_id: &str) -> Response {
+pub(super) fn detail_response<T: Serialize>(
+    http: &HttpFailure,
+    call_id: &str,
+    detail: T,
+) -> Response {
     let mut response = (
         StatusCode::from_u16(http.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(DetailBody {
-            detail: http.detail.clone(),
-        }),
+        Json(DetailBody { detail }),
     )
         .into_response();
     insert_call_id(&mut response, call_id);
@@ -151,4 +151,12 @@ struct ErrorBody<B> {
 #[derive(Serialize)]
 struct ErrorEnvelope<B> {
     error: ErrorBody<B>,
+}
+
+fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
+    exception
+        .headers
+        .entry(String::from(CALL_ID_HEADER))
+        .or_insert_with(|| call_id.to_owned());
+    exception
 }
