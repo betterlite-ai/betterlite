@@ -1,7 +1,7 @@
 mod direct;
 mod tail;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::response::Response;
@@ -17,12 +17,14 @@ use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
 use self::direct::InteractionDirect;
-use self::tail::{Caller, json_tail, stream_tail};
+use self::tail::{Caller, StreamTail, json_tail, stream_tail};
 use crate::api::interaction_routes::processing::{
     InteractionCall, InteractionProcessing, Operation,
 };
 use crate::api::llm_api_exception::convert::RouteCallError;
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::{RouterRouting, table_call_type};
 use crate::failure_hook::ports::RequestStatus;
@@ -57,11 +59,27 @@ impl InteractionProcessor {
 
     // _process_llm_request for one call; a failure reaches the exception mapping with self.data as the steps left it
     async fn processed(&self, call: InteractionCall<'_>) -> Response {
-        let key = call.key;
-        let mut data = call.data.clone();
-        match Box::pin(self.attempt(call, &mut data)).await {
+        let InteractionCall {
+            data,
+            logging,
+            request,
+            key,
+            operation,
+            client_model,
+            version,
+        } = call;
+        let mut data = data.clone();
+        // the pre-call step's logging object, which every step and both tails share as the request's own
+        let logging = Arc::new(Mutex::new(logging));
+        let caller = Caller {
+            key,
+            request,
+            client_model,
+            version,
+        };
+        match Box::pin(self.attempt(&caller, operation, &mut data, &logging)).await {
             Ok(response) => response,
-            Err(failure) => Box::pin(self.failed(failure, data, key)).await,
+            Err(failure) => Box::pin(self.failed(failure, data, key, Some(&logging))).await,
         }
     }
 
@@ -71,17 +89,20 @@ impl InteractionProcessor {
         failure: LlmApiFailure,
         data: JsonMap,
         key: &UserAPIKeyAuth,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Response {
         let state = &self.state;
         let call_id = data
             .get(CALL_ID)
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
+        let model_id = logging
+            .and_then(|held| logged_model_id(&held.lock().unwrap_or_else(PoisonError::into_inner)));
         let call = FailureCall {
             key,
             data,
             call_id: call_id.as_deref(),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: Some(env!("CARGO_PKG_VERSION")),
             redactor: &state.executor.redactor,
             notices: &state.proxy_diagnostics.notices,
@@ -95,35 +116,30 @@ impl InteractionProcessor {
 
     async fn attempt(
         &self,
-        call: InteractionCall<'_>,
+        caller: &Caller<'_>,
+        operation: Operation,
         data: &mut JsonMap,
+        logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<Response, LlmApiFailure> {
-        let InteractionCall {
-            data: _,
-            logging,
-            request,
-            key,
-            operation,
-            client_model,
-            version,
-        } = call;
-        let call_id = logging.litellm_call_id.clone();
-        let caller = Caller {
-            key,
-            request,
-            client_model,
-            version,
-        };
-        let lent = Arc::new(Mutex::new(Some(logging)));
-        let outcome = Box::pin(self.call_steps(&caller, operation, data, &lent)).await?;
+        let call_id = logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .litellm_call_id
+            .clone();
+        let outcome = Box::pin(self.call_steps(caller, operation, data, logging)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         match outcome {
             MessagesOutcome::Message { body, hidden } => {
-                json_tail(&self.state, &caller, data, &call_id, body, hidden).await
+                json_tail(&self.state, caller, data, &call_id, body, hidden).await
             }
             MessagesOutcome::Stream { source, hidden } => {
-                stream_tail(&self.state, &caller, data, &call_id, source, hidden).await
+                let tail = StreamTail {
+                    caller,
+                    call_id: &call_id,
+                    logging,
+                };
+                stream_tail(&self.state, &tail, data, source, hidden).await
             }
         }
     }
@@ -134,7 +150,6 @@ impl InteractionProcessor {
         route_type: &'static str,
         operation: Operation,
         caller: Arc<UserAPIKeyAuth>,
-        logging: Arc<Mutex<Option<LoggingState>>>,
     ) -> MessagesCallSteps {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
@@ -154,7 +169,7 @@ impl InteractionProcessor {
                     operation,
                     calls: Arc::clone(&self.calls.interactions),
                     caller,
-                    logging,
+                    state: Arc::clone(&self.state),
                 }),
                 routing,
                 read_through: None,
@@ -170,7 +185,7 @@ impl InteractionProcessor {
         caller: &Caller<'_>,
         operation: Operation,
         data: &mut JsonMap,
-        logging: &Arc<Mutex<Option<LoggingState>>>,
+        logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let route_type = <&'static str>::from(operation.route());
         let source = data.clone();
@@ -182,9 +197,10 @@ impl InteractionProcessor {
             .map(str::to_owned);
         // the AsyncFn bound cannot prove Send for a captured reference, so each attempt's future owns its reads
         let attempt = move || {
-            let steps = self.steps(route_type, operation, Arc::clone(&key), Arc::clone(logging));
+            let steps = self.steps(route_type, operation, Arc::clone(&key));
             let source = source.clone();
-            async move { steps.call(source, admin, None).await }
+            let logging = Arc::clone(logging);
+            async move { steps.call(source, admin, Some(&logging)).await }
         };
         let reader = self.read_through.as_deref();
         let routed = route_with_read_through(model.as_deref(), reader, attempt)
@@ -216,6 +232,6 @@ impl InteractionProcessing for InteractionProcessor {
         data: &JsonMap,
         key: &UserAPIKeyAuth,
     ) -> Response {
-        Box::pin(self.failed(failure, data.clone(), key)).await
+        Box::pin(self.failed(failure, data.clone(), key, None)).await
     }
 }

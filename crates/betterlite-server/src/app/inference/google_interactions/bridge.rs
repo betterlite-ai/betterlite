@@ -3,19 +3,33 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::interactions::create::error::operation::{ClassScope, OperationFailure};
+use betterlite_core::api::response_id_traversal::response_id::{
+    rewrite_typed_response, rewrite_value,
+};
+use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_handler::operation::AsyncResponsesOperation;
 use betterlite_core::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer,
 };
 use betterlite_core::api::responses_stream_driver::source::PayloadSource;
-use betterlite_core::api::responses_stream_primitives::error_fields::StreamErrorObject;
-use betterlite_core::api::responses_stream_primitives::failure::map_stream_error_to_exception;
+use betterlite_core::api::responses_stream_events::record::{ResponseTarget, response_target};
+use betterlite_core::api::responses_stream_events::{
+    BaseStreamStateInput, LoggingSnapshot, ResponsesStreamBaseState, StreamTimes, affinity,
+    base_stream_state, identity,
+};
+use betterlite_core::api::responses_stream_hooks::ResponsesStreamHooks;
+use betterlite_core::api::responses_stream_hooks::failed::maybe_raise_for_error_event;
+use betterlite_core::api::responses_stream_primitives::state::ResponsesApiBase;
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_error::error::ErrorClass;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_logging::logging_service_events::clock::SystemClock;
+use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_models::api_base_lookup::{ApiBaseError, ApiBaseParams};
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use chrono::Utc;
+use indexmap::IndexMap;
+use num_traits::ToPrimitive as _;
 
 use crate::api::responses_routes::provider::bridge::{Bridged, BridgedError, run};
 use crate::app::inference::sdk_hooks::messages::status_class;
@@ -32,42 +46,91 @@ pub(crate) struct ResponsesBridge {
     pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
-// the typed events of a live provider stream, one per payload; an error event ends the stream with the class LiteLLM maps it to
+// the stream's api base is never read, since its events carry no base of their own
+struct NoApiBase;
+
+impl ResponsesApiBase for NoApiBase {
+    fn resolve(
+        &self,
+        _model: &str,
+        _params: &ApiBaseParams,
+    ) -> Result<Option<String>, ApiBaseError> {
+        Ok(None)
+    }
+}
+
+// the typed events of a live provider stream, one per payload, with the ids the Responses route gives them; an error event ends the stream with the class LiteLLM maps it to
 struct LiveEvents {
     source: Box<dyn PayloadSource>,
     state: Arc<ServerState>,
-    model: String,
-    provider: String,
+    stream: ResponsesStreamBaseState,
+    clock: Arc<dyn SuccessClock>,
 }
 
-fn object_at(fields: &JsonObject, name: &str) -> JsonObject {
-    match fields.get(name) {
-        Some(Json::Object(inner)) => inner.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            JsonObject::new()
+impl LiveEvents {
+    fn new(live: CreateLive, state: Arc<ServerState>) -> Self {
+        let CreateLive { setup, source } = live;
+        Self {
+            source,
+            state,
+            stream: stream_state(&setup),
+            clock: Arc::new(SystemClock),
         }
     }
-}
 
-// the error object of an error or response.failed event; an error event with no nested error is its own object
-fn failure_fields(fields: &JsonObject) -> Option<JsonObject> {
-    let Some(Json::Text(kind)) = fields.get("type") else {
-        return None;
-    };
-    match kind.as_str() {
-        "error" => {
-            let nested = object_at(fields, "error");
-            if !nested.is_empty() {
-                return Some(nested);
+    fn event(&self, bytes: &[u8]) -> Result<Event, BridgedError> {
+        let mut event: Event = serde_json::from_slice(bytes).map_err(BridgedError::Decode)?;
+        let hooks = ResponsesStreamHooks {
+            cache: None,
+            cache_handler: None,
+            success: None,
+            failure: None,
+            metadata: None,
+            success_hook: None,
+            chunk_hooks: Vec::new(),
+            clock: Arc::clone(&self.clock),
+            redactor: &self.state.executor.redactor,
+        };
+        maybe_raise_for_error_event(&hooks, &self.stream, &event).map_err(|failure| {
+            BridgedError::Event(failure.original_exception.unwrap_or(failure.exception))
+        })?;
+        let provider = self.stream.custom_llm_provider.as_deref();
+        let metadata = affinity::request_metadata(&self.stream);
+        let rewritten = match response_target(&mut event) {
+            Some(ResponseTarget::Typed(response)) => {
+                rewrite_typed_response(response, provider, &metadata)
             }
-            let mut flat = fields.clone();
-            flat.shift_remove("type");
-            Some(flat)
-        }
-        "response.failed" => Some(object_at(&object_at(fields, "response"), "error")),
-        _ => None,
+            Some(ResponseTarget::Value(value)) => rewrite_value(value, provider, &metadata),
+            None => Ok(()),
+        };
+        rewritten.map_err(BridgedError::Rewrite)?;
+        let model_id = self.stream.hidden_params.model_id.as_deref();
+        identity::encode(&mut event, provider, model_id).map_err(BridgedError::Rewrite)?;
+        Ok(event)
     }
+}
+
+// the state the Responses route's create stream starts from, over what the create resolved
+fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
+    let now = Utc::now().fixed_offset();
+    base_stream_state(&BaseStreamStateInput {
+        model: &setup.model,
+        custom_llm_provider: Some(setup.custom_llm_provider.as_str()),
+        litellm_metadata: setup.litellm_metadata.as_ref(),
+        request_data: setup.request_data.as_ref(),
+        call_type: setup.call_type.as_deref(),
+        logging: LoggingSnapshot {
+            start_time: None,
+            litellm_params: IndexMap::new(),
+        },
+        headers: &IndexMap::new(),
+        api_base: &NoApiBase,
+        times: StreamTimes {
+            now,
+            created_timestamp: now.timestamp().to_f64().unwrap_or_default(),
+        },
+        max_streaming_duration_seconds: None,
+    })
 }
 
 #[async_trait]
@@ -75,26 +138,14 @@ impl AsyncResponsesEventStream for LiveEvents {
     type Error = BridgedError;
 
     async fn next_event(&mut self) -> Option<Result<Event, BridgedError>> {
-        let payload = self.source.next_payload().await?;
-        let bytes = match payload {
+        let bytes = match self.source.next_payload().await? {
             Ok(bytes) => bytes,
-            Err(error) => return Some(Err(BridgedError::Stream(error))),
+            Err(error) => return Some(Err(BridgedError::from(error))),
         };
         if bytes.as_slice() == DONE {
             return None;
         }
-        if let Ok(fields) = serde_json::from_slice::<JsonObject>(&bytes)
-            && let Some(failure) = failure_fields(&fields)
-        {
-            let class = map_stream_error_to_exception(
-                StreamErrorObject::Mapping(&failure),
-                &self.model,
-                &self.provider,
-                &self.state.executor.redactor,
-            );
-            return Some(Err(BridgedError::Event(class)));
-        }
-        Some(serde_json::from_slice(&bytes).map_err(BridgedError::Decode))
+        Some(self.event(&bytes))
     }
 }
 
@@ -110,18 +161,9 @@ impl AsyncResponsesOperation for ResponsesBridge {
     ) -> Result<AsyncResponsesAnswer<BridgedError>, BridgedError> {
         match run(&self.state, &self.rows, self.caller.as_deref(), request).await? {
             Bridged::Response(response) => Ok(ResponsesAnswer::Complete(response)),
-            Bridged::Live(source) => {
-                let provider = request
-                    .model
-                    .split_once('/')
-                    .map_or("openai", |(name, _)| name);
+            Bridged::Live(live) => {
                 let events: Box<dyn AsyncResponsesEventStream<Error = BridgedError>> =
-                    Box::new(LiveEvents {
-                        source,
-                        state: Arc::clone(&self.state),
-                        model: request.model.clone(),
-                        provider: provider.to_owned(),
-                    });
+                    Box::new(LiveEvents::new(*live, Arc::clone(&self.state)));
                 Ok(ResponsesAnswer::Stream(events))
             }
         }
@@ -138,8 +180,10 @@ impl OperationFailure for BridgedError {
             Self::Logging(_)
             | Self::Answer(_)
             | Self::Synthetic(_)
-            | Self::Stream(_)
+            | Self::Transport(_)
+            | Self::SourceDecode(_)
             | Self::Decode(_)
+            | Self::Rewrite(_)
             | Self::Chat => 500,
         };
         let text = scope.redactor.redact_string(&self.to_string());
