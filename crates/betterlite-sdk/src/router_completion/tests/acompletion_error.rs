@@ -147,7 +147,7 @@ async fn acompletion_error_selection_failure_keeps_the_hooks_pick() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     let failed = RouterError::from(plain_class("no deployments are healthy"));
     *lock(&harness.routing.selection_error) = Some(failed);
-    *lock(&harness.routing.selection_pick) = Some(String::from("tier"));
+    lock(&harness.routing.selection_pick).selection = Some(String::from("tier"));
     let attempt = RouterAsyncAttempt {
         router: harness.router.clone(),
         compaction: harness.router.parts.compaction.begin("chat"),
@@ -156,7 +156,7 @@ async fn acompletion_error_selection_failure_keeps_the_hooks_pick() {
     let Err(failure) = attempt.call_for_retry(chat_request("group")).await else {
         panic!("the selection fails");
     };
-    assert_eq!(failure.pre_routing_selection.as_deref(), Some("tier"));
+    assert_eq!(failure.pre_routing.selection.as_deref(), Some("tier"));
     assert_eq!(failure.error.to_string(), "no deployments are healthy");
     assert_eq!(failure.error.failed_deployment_id, None);
 }

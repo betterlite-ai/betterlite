@@ -25,7 +25,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::ports::FallbackRuns as _;
+use betterlite_sdk::router_completion::ports::{FallbackRuns as _, HookStamps};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, FallbackRun, RetryFailure, RouterError, SyncAnswer,
     SyncAttempt,
@@ -584,7 +584,7 @@ impl AsyncAttempt for RetryOnly {
         Err(RetryFailure {
             error: Box::new(RouterError::from(ErrorClass::Api(Box::new(details)))),
             retry_skip_deployment_id: Some(PRIMARY.to_owned()),
-            pre_routing_selection: None,
+            pre_routing: HookStamps::default(),
         })
     }
 }

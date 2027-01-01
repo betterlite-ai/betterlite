@@ -5,7 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::ErrorStamps;
+use betterlite_sdk::router_completion::ports::{ErrorStamps, HookStamps};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 
 use super::errors::{integer, text};
@@ -59,7 +59,22 @@ impl ErrorStamps for StampsAdapter {
         }
     }
 
-    fn pre_routing_selection(&self, request: &RequestMap) -> Option<String> {
-        get_pre_routing_selection(&request_metadata(request)).map(str::to_owned)
+    fn pre_routing_stamps(&self, request: &RequestMap) -> HookStamps {
+        hook_stamps(request)
+    }
+}
+
+// get_pre_routing_selection and the model_group of the bucket the router reads, as the hook left them on the attempt's request
+pub(crate) fn hook_stamps(request: &RequestMap) -> HookStamps {
+    let state = request_metadata(request);
+    let selection = get_pre_routing_selection(&state).map(str::to_owned);
+    let bucket = if state.litellm_metadata.present {
+        state.litellm_metadata
+    } else {
+        state.metadata
+    };
+    HookStamps {
+        selection,
+        model_group: bucket.values.model_group,
     }
 }

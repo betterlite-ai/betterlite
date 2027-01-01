@@ -29,7 +29,8 @@ use crate::call_wrapper::target::CallTarget;
 use crate::router_completion::acompletion::RouterAsyncAttempt;
 use crate::router_completion::ports::{
     CallCompaction, Compaction, CompletionTimeouts, DeploymentClients, ErrorStamps, FallbackRuns,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    HookStamps, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
@@ -215,7 +216,7 @@ pub(super) struct FakeRouting {
     pub deployment: Mutex<Deployment>,
     pub by_group: Mutex<BTreeMap<String, Deployment>>,
     pub selection_error: Mutex<Option<RouterError>>,
-    pub selection_pick: Mutex<Option<String>>,
+    pub selection_pick: Mutex<HookStamps>,
     pub blocked: AtomicBool,
     pub model_names: Mutex<Vec<String>>,
     pub model_ids: Mutex<Vec<String>>,
@@ -262,7 +263,7 @@ impl Routing for FakeRouting {
             .map_err(|error| RetryFailure {
                 error: Box::new(error),
                 retry_skip_deployment_id: None,
-                pre_routing_selection: lock(&self.selection_pick).clone(),
+                pre_routing: lock(&self.selection_pick).clone(),
             })
     }
     fn model_names_contains(&self, model: &str) -> bool {
@@ -852,7 +853,7 @@ fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
         deployment: Mutex::new(deployment),
         by_group: Mutex::new(BTreeMap::new()),
         selection_error: Mutex::new(None),
-        selection_pick: Mutex::new(None),
+        selection_pick: Mutex::default(),
         blocked: AtomicBool::new(false),
         model_names: Mutex::new(Vec::new()),
         model_ids: Mutex::new(Vec::new()),

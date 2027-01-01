@@ -12,7 +12,9 @@ use betterlite_router::fallback_attempts::engine::{
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
-use betterlite_router::fallback_attempts::metadata::{request_metadata, write_metadata_state};
+use betterlite_router::fallback_attempts::metadata::{
+    MODEL_GROUP_KEY, request_metadata, write_metadata_state,
+};
 use betterlite_router::fallback_attempts::targets::{
     has_client_fallback_format, target_model_group,
 };
@@ -58,13 +60,23 @@ fn take_pending(successors: &Successors, failed: &mut FailedHop<'_>) -> Option<R
         .pending
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let (pending, selection) = (held.error.take(), held.selection.take());
+    let (pending, stamps) = (held.error.take(), mem::take(&mut held.stamps));
     drop(held);
-    // Python's attempt stamps the metadata dict the walk's kwargs share, so the level's lookup reads the hop's pick
-    if let Some(selected) = selection {
-        let mut state = request_metadata(failed.request);
+    // Python's attempt stamps the metadata dict the walk's kwargs share, so the level's lookup reads the hop's pick and routed group
+    let mut state = request_metadata(failed.request);
+    if let Some(selected) = stamps.selection {
         record_pre_routing_selection(&mut state, &selected);
         write_metadata_state(failed.request, &state);
+    }
+    let bucket = if state.litellm_metadata.present {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    if let (Some(group), Some(Json::Object(fields))) =
+        (stamps.model_group, failed.request.get_mut(bucket))
+    {
+        fields.insert(MODEL_GROUP_KEY.to_owned(), Json::Text(group));
     }
     // A retry exclusion alone cannot identify the failed deployment for failover or cooldown.
     if let (Some(attempt), FallbackError::Provider(failure)) = (&pending, &mut failed.error) {

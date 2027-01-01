@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_models::decisions::Json;
@@ -287,4 +288,33 @@ async fn text_holds_the_deployment_slot() {
     let executor = harness.executor("atext_completion");
     assert_eq!(*lock(&executor.released_at_call), vec![false]);
     assert!(harness.clients.released.load(Ordering::SeqCst));
+}
+
+// Router.atext_completion's failed pick still hands the walk the tier its pre-routing hook stamped
+#[tokio::test]
+async fn text_selection_failure_keeps_the_hooks_pick() {
+    let harness = Harness::new(
+        settings(),
+        deployment("text", "gpt-3.5-turbo-instruct"),
+        &["atext_completion"],
+    );
+    harness
+        .calls
+        .async_call(
+            "text",
+            AsyncCall::TextCompletion("once upon a time"),
+            request(&[]),
+            &AttemptScope::default(),
+        )
+        .await
+        .expect("the text call answers");
+    let attempt = Arc::clone(&lock(&harness.fallbacks.attempts)[0]);
+    let sent = lock(&harness.fallbacks.runs)[0].request.clone();
+    *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
+    lock(&harness.routing.selection_pick).selection = Some(String::from("tier"));
+    let Err(failure) = attempt.call_for_retry(sent).await else {
+        panic!("the selection fails");
+    };
+    assert_eq!(failure.pre_routing.selection.as_deref(), Some("tier"));
+    assert_eq!(failure.error.to_string(), "no deployment");
 }

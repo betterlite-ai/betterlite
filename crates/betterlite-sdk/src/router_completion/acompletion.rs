@@ -51,7 +51,7 @@ impl AsyncAttempt for RouterAsyncAttempt {
             RetryFailure {
                 error: Box::new(failed),
                 retry_skip_deployment_id: None,
-                pre_routing_selection: router.parts.stamps.pre_routing_selection(&context.request),
+                pre_routing: router.parts.stamps.pre_routing_stamps(&context.request),
             }
         })
     }

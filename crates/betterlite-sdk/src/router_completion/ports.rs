@@ -47,10 +47,17 @@ pub trait Routing: Send + Sync {
 pub trait ErrorStamps: Send + Sync {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
 
-    // get_pre_routing_selection over the attempt's request, which the fallback walk's lookup reads after a failure
-    fn pre_routing_selection(&self, _request: &RequestMap) -> Option<String> {
-        None
+    // the attempt request's pre-routing stamps, which the fallback walk's lookup reads after a failure
+    fn pre_routing_stamps(&self, _request: &RequestMap) -> HookStamps {
+        HookStamps::default()
     }
+}
+
+// the pick and the routed model_group a pre-routing hook left in the attempt's metadata, a dict Python's attempt shares with the fallback walk
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookStamps {
+    pub selection: Option<String>,
+    pub model_group: Option<String>,
 }
 
 // The router's effective settings before default_litellm_params, in seconds.

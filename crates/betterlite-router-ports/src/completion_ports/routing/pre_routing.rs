@@ -11,8 +11,6 @@ use betterlite_router::complexity_placement::params_on_request::{
     TierTarget, pin_tier_params_onto_request,
 };
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::pre_routing::CallContext;
@@ -34,6 +32,7 @@ use super::route_inputs::{request_kwargs, typed_messages};
 use crate::completion_ports::affinity_parts::AffinityParts;
 use crate::completion_ports::error_classes::selection_error;
 use crate::completion_ports::reasoning::DynSupport;
+use crate::completion_ports::stamps::hook_stamps;
 use crate::proxy_router::router::ProxyRouter;
 
 // B10553's arming table, which arms a call by its requested group when no pre-routing hook arms it
@@ -221,11 +220,10 @@ fn request_writes(
         Ok(found) => found,
         // LiteLLM's attempt shares the metadata dict the hook stamped, so a failed route still hands the walk the pick
         Err(error) => {
-            let pick = get_pre_routing_selection(&request_metadata(&after)).map(str::to_owned);
             return Err(RetryFailure {
                 error: Box::new(hook_failure(error, selection.0)),
                 retry_skip_deployment_id: None,
-                pre_routing_selection: pick,
+                pre_routing: hook_stamps(&after),
             });
         }
     };

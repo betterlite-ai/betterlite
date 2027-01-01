@@ -21,6 +21,7 @@ use betterlite_router::routing_retries::attempt::{
     AttemptDispatch, AttemptFailure, AttemptRequest, ProviderFailure,
 };
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ports::HookStamps;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, RetryFailure, RouterError, SyncAnswer, SyncAttempt,
 };
@@ -89,11 +90,11 @@ pub(super) struct Source {
     pub(super) chains: Arc<ParsedChains>,
 }
 
-// Only the last retry can supply facts when the successor selects this hop; the last pick any attempt stamped is the hop's selection.
+// Only the last retry can supply facts when the successor selects this hop; the last stamps any attempt left are the hop's.
 #[derive(Default)]
 pub(super) struct Pending {
     pub(super) error: Option<RouterError>,
-    pub(super) selection: Option<String>,
+    pub(super) stamps: HookStamps,
 }
 
 pub(super) struct Dispatch<'hop, Shared> {
@@ -164,9 +165,9 @@ where
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(selected) = failure.pre_routing_selection {
-            pending.selection = Some(selected);
-        }
+        let stamps = failure.pre_routing;
+        pending.stamps.selection = stamps.selection.or(pending.stamps.selection.take());
+        pending.stamps.model_group = stamps.model_group.or(pending.stamps.model_group.take());
         if self.retain_facts {
             pending.error = Some(error.clone());
         }

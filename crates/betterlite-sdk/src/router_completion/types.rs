@@ -14,7 +14,7 @@ use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
 use self::timeout::TimeoutError;
-use super::ports::CallCompaction;
+use super::ports::{CallCompaction, HookStamps};
 use super::{CountKind, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
@@ -137,8 +137,7 @@ pub struct RetryFailure {
     #[source]
     pub error: Box<RouterError>,
     pub retry_skip_deployment_id: Option<String>,
-    // the pre-routing pick the attempt stamped into its metadata, a dict Python's attempt shares with the fallback walk
-    pub pre_routing_selection: Option<String>,
+    pub pre_routing: HookStamps,
 }
 
 impl From<RouterError> for RetryFailure {
@@ -146,7 +145,7 @@ impl From<RouterError> for RetryFailure {
         Self {
             error: Box::new(error),
             retry_skip_deployment_id: None,
-            pre_routing_selection: None,
+            pre_routing: HookStamps::default(),
         }
     }
 }

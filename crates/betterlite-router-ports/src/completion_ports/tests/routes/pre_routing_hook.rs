@@ -11,14 +11,24 @@ use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ports::{CallCompaction, Routing as _};
-use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{AttemptScope, Deployment, RouterError, Selection};
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use rstest::rstest;
 use serde_json::from_str;
 
 use super::super::routed;
-use super::super::support::{Services, chat_request, entry, lock, parts, text};
+use super::super::support::{
+    Services, chat_request, completion, entry, fallbacks_adapter, lock, parts, server_error, text,
+};
+use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
+use crate::call_ports::pre_call::PreCallChecksAdapter;
+use crate::completion_ports::prompts::UnmanagedPrompts;
+use crate::completion_ports::tests::applied::install_applied;
 use crate::proxy_router::router::ProxyRouter;
 
 // stands in for B021's service: it records each model it saw and whether the call's handle came with it, arms the call when told to, and answers or refuses
@@ -39,6 +49,10 @@ impl PreRoutingHook for TierHook {
         context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         lock(&self.models).push((call.model.to_owned(), context.compaction.is_some()));
+        // the hook routes only the marker, as B021 leaves a plain group it has no strategy for unrouted
+        if call.model != "chat" {
+            return Ok(None);
+        }
         if self.refuses {
             let details =
                 ResponseDetails::for_provider(String::from("the router refused"), None, "litellm");
@@ -210,7 +224,7 @@ async fn a_failed_route_after_the_hook_carries_its_pick(
     let Err(failure) = routing.select_for_retry(&selection).await else {
         panic!("the pick found a tier group the router lacks");
     };
-    assert_eq!(failure.pre_routing_selection.as_deref(), expected);
+    assert_eq!(failure.pre_routing.selection.as_deref(), expected);
     assert_eq!(failure.retry_skip_deployment_id, None);
 }
 
@@ -233,6 +247,77 @@ async fn a_refusing_hook_answers_its_class_and_picks_nothing() {
         failure.error.class,
         ErrorClass::PermissionDenied(_)
     ));
-    assert_eq!(failure.pre_routing_selection, None);
+    assert_eq!(failure.pre_routing.selection, None);
     assert_eq!(lock(&hook.models).len(), 1);
+}
+
+// a text completion executor that fails on the tier and answers on any other deployment, recording each id it was handed
+#[derive(Default)]
+struct TierFails(Mutex<Vec<String>>);
+
+#[async_trait]
+impl GenericCallExecutor for TierFails {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let id = model_info_id(&request.args).unwrap().to_owned();
+        lock(&self.0).push(id.clone());
+        if id == "dep-tier" {
+            return Err(GenericError::from(server_error()));
+        }
+        Ok(GenericOutcome::Json(
+            from_str(r#"{"id": "text-answer"}"#).unwrap(),
+        ))
+    }
+}
+
+// Router.atext_completion's attempt hands the walk the tier its hook picked, so the chain configured only for the tier runs
+#[tokio::test]
+async fn a_text_completion_falls_back_along_the_failed_tiers_chain() {
+    let entries = vec![
+        entry("chat", "dep-marker", "openai/gpt-4o"),
+        entry("tier", "dep-tier", "openai/gpt-4o-mini"),
+        entry("backup", "dep-backup", "openai/gpt-4.1"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    install_applied(&router, &[("fallbacks", r#"[{"tier": ["backup"]}]"#)]);
+    let mut walk = fallbacks_adapter(Arc::clone(&router));
+    Arc::get_mut(&mut walk.config).unwrap().num_retries = 0;
+    let blocking = BlockingFallbacksAdapter {
+        source: Arc::clone(&walk.source),
+        config: Arc::clone(&walk.config),
+    };
+    let checks = PreCallChecksAdapter {
+        source: Arc::clone(&walk.source),
+        config: Arc::default(),
+    };
+    let mut gateway = completion(
+        Arc::clone(&router),
+        Arc::default(),
+        Arc::new(walk),
+        Arc::new(UnmanagedPrompts),
+    );
+    let mut built = Arc::into_inner(gateway.parts).unwrap();
+    let hook = tier_hook(None, None);
+    built.routing = Arc::new(routed(router, Hooked(Arc::clone(&hook))));
+    gateway.parts = Arc::new(built);
+    let executor = Arc::new(TierFails::default());
+    let shared: Arc<dyn GenericCallExecutor> = Arc::<TierFails>::clone(&executor);
+    let executors = vec![(String::from("atext_completion"), shared)];
+    let calls =
+        RouterSingleCalls::new(gateway, Arc::new(blocking), Arc::new(checks), executors).unwrap();
+    let request: RequestMap = from_str(r#"{"metadata": {}}"#).unwrap();
+    let call = AsyncCall::TextCompletion("hello");
+    let scope = AttemptScope::default();
+    calls
+        .async_call("chat", call, request, &scope)
+        .await
+        .unwrap();
+    assert_eq!(
+        *lock(&executor.0),
+        vec![String::from("dep-tier"), String::from("dep-backup")]
+    );
+    let models: Vec<String> = lock(&hook.models)
+        .iter()
+        .map(|(model, _)| model.clone())
+        .collect();
+    assert_eq!(models, vec![String::from("chat"), String::from("backup")]);
 }

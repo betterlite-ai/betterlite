@@ -5,21 +5,22 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::arguments::attempt_arguments;
+use super::blocking::prepare_request;
 use super::ports::PreCallChecks;
 use super::support::{
-    bind, carry_json, generic_from_router, keep_client, merge_metadata_into, retry_skip_id,
-    router_from_generic, stamp_retry_skip,
+    bind, carry_json, generic_from_router, keep_client, retry_skip_id, router_from_generic,
+    stamp_retry_skip,
 };
-use super::types::{
-    Bound, CallType, ClientKind, DeploymentModel, FallbackUpdate, SelectionMode, SlotHold,
-};
-use super::{MODEL, MODEL_GROUP, RouterSingleCalls};
+use super::types::{Bound, CallType, ClientKind, DeploymentModel, SelectionMode, SlotHold};
+use super::{MODEL, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::{DeploymentClients, FallbackRuns, Routing};
+use crate::router_completion::ports::{
+    DeploymentClients, ErrorStamps, FallbackRuns, HookStamps, Routing,
+};
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, RetryFailure, RouterError,
     Selection,
@@ -32,10 +33,15 @@ pub(crate) async fn run_attempt(
     executor: &dyn GenericCallExecutor,
     request: RequestMap,
     scope: &AttemptScope,
-) -> Result<GenericOutcome, GenericError> {
+) -> Result<GenericOutcome, AttemptFailure> {
     let mut bound = bind(call, request).map_err(|error| generic_from_router(error, None))?;
     let deployment = choose(calls, call, &mut bound, scope).await?;
-    let started = start(calls, call, &deployment, &mut bound)?;
+    let stamps =
+        ErrorStamps::pre_routing_stamps(calls.completion.parts.stamps.as_ref(), &bound.request);
+    let started = start(calls, call, &deployment, &mut bound).map_err(|error| AttemptFailure {
+        error,
+        stamps: stamps.clone(),
+    })?;
     let caching = calls.completion.settings.cache_responses;
     let arguments = attempt_arguments(&started.params, call, &bound, started.client, caching);
     let generic = GenericRequest {
@@ -48,13 +54,32 @@ pub(crate) async fn run_attempt(
     if let Some(held) = started.slot {
         held.release();
     }
-    settle(
-        calls,
-        call,
-        &bound,
-        started.deployment_model.as_deref(),
-        outcome,
-    )
+    let model = started.deployment_model.as_deref();
+    match outcome {
+        Ok(answered) => {
+            bump(calls, call, &bound, model, CountKind::Success);
+            Ok(answered)
+        }
+        Err(error) => Err(AttemptFailure {
+            error: failed(calls, call, &bound, model, error),
+            stamps,
+        }),
+    }
+}
+
+// a failed attempt and the pre-routing stamps its request held, which Python's attempt shares with the fallback walk
+pub(crate) struct AttemptFailure {
+    pub(crate) error: GenericError,
+    pub(crate) stamps: HookStamps,
+}
+
+impl From<GenericError> for AttemptFailure {
+    fn from(error: GenericError) -> Self {
+        Self {
+            error,
+            stamps: HookStamps::default(),
+        }
+    }
 }
 
 struct StartedAttempt {
@@ -104,29 +129,13 @@ fn start(
     })
 }
 
-fn settle(
-    calls: &RouterSingleCalls,
-    call: CallType,
-    bound: &Bound,
-    deployment_model: Option<&str>,
-    outcome: Result<GenericOutcome, GenericError>,
-) -> Result<GenericOutcome, GenericError> {
-    match outcome {
-        Ok(answered) => {
-            bump(calls, call, bound, deployment_model, CountKind::Success);
-            Ok(answered)
-        }
-        Err(error) => Err(failed(calls, call, bound, deployment_model, error)),
-    }
-}
-
-// async_get_available_deployment or get_available_deployment, each failing into the fail bucket; the async filters edit request_kwargs in place.
+// async_get_available_deployment or get_available_deployment, each failing into the fail bucket; the async filters edit request_kwargs in place, the hook's pick and group included.
 async fn choose(
     calls: &RouterSingleCalls,
     call: CallType,
     bound: &mut Bound,
     scope: &AttemptScope,
-) -> Result<Deployment, GenericError> {
+) -> Result<Deployment, AttemptFailure> {
     let selection = Selection(
         &bound.group,
         &bound.messages,
@@ -137,17 +146,22 @@ async fn choose(
     );
     let routing = calls.completion.parts.routing.as_ref();
     let picked = if matches!(call.selection, SelectionMode::Sync) {
-        Routing::select_sync(routing, &selection).await
+        Routing::select_sync(routing, &selection)
+            .await
+            .map_err(RetryFailure::from)
     } else {
-        Routing::select_editing(routing, &selection)
+        Routing::select_for_retry(routing, &selection)
             .await
             .map(|picked| picked.apply(&mut bound.request, &mut bound.messages))
     };
     match picked {
         Ok(deployment) => Ok(deployment),
-        Err(error) => {
-            let report = generic_from_router(error, None);
-            Err(failed(calls, call, bound, None, report))
+        Err(failure) => {
+            let report = generic_from_router(*failure.error, None);
+            Err(AttemptFailure {
+                error: failed(calls, call, bound, None, report),
+                stamps: failure.pre_routing,
+            })
         }
     }
 }
@@ -217,21 +231,6 @@ fn failed(
     report
 }
 
-// A public call's step before the fallback executor: B310's update, or the model_group merge.
-pub(crate) fn prepare_request(
-    calls: &RouterSingleCalls,
-    call: CallType,
-    model: &str,
-    request: &mut RequestMap,
-) -> Result<(), RouterError> {
-    if matches!(call.fallback, FallbackUpdate::Before) {
-        let chains = calls.completion.parts.fallbacks.as_ref();
-        return FallbackRuns::update(chains, model, request);
-    }
-    let defaults = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
-    merge_metadata_into(request, &defaults)
-}
-
 pub(crate) async fn run_async_call(
     calls: &RouterSingleCalls,
     call: CallType,
@@ -263,10 +262,10 @@ pub(crate) struct AsyncExecutorAttempt {
 }
 
 impl AsyncExecutorAttempt {
-    async fn execute(&self, request: RequestMap) -> Result<AsyncAnswer, GenericError> {
+    async fn execute(&self, request: RequestMap) -> Result<AsyncAnswer, AttemptFailure> {
         let executor = self.executor.as_ref();
         let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope).await?;
-        carry_json(self.call.executor, outcome)
+        Ok(carry_json(self.call.executor, outcome)?)
     }
 }
 
@@ -277,19 +276,20 @@ impl AsyncAttempt for AsyncExecutorAttempt {
     }
 
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.execute(request).await.map_err(router_from_generic)
+        let answered = self.execute(request).await;
+        answered.map_err(|failure| router_from_generic(failure.error))
     }
 
     async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
-        self.execute(request).await.map_err(|mut error| {
-            let retry_skip_deployment_id = match &mut error {
-                GenericError::Failed(failure) => failure.retry_skip_deployment_id.take(),
+        self.execute(request).await.map_err(|mut failure| {
+            let retry_skip_deployment_id = match &mut failure.error {
+                GenericError::Failed(failed) => failed.retry_skip_deployment_id.take(),
                 GenericError::UnknownCallType(_) => None,
             };
             RetryFailure {
-                error: Box::new(router_from_generic(error)),
+                error: Box::new(router_from_generic(failure.error)),
                 retry_skip_deployment_id,
-                pre_routing_selection: None,
+                pre_routing: failure.stamps,
             }
         })
     }
