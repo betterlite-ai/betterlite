@@ -1,7 +1,7 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use super::SecretPort;

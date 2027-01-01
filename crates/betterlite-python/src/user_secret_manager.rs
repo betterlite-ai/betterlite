@@ -88,18 +88,13 @@ pub(crate) fn session_secrets(environment: &BTreeMap<String, String>) -> LiveSec
 // LiteLLM reads the PTU flag with get_secret_bool, so a router or session built on the Python thread reads it through the user's client too
 pub(crate) fn ptu_cost_flag(lookup: &SecretLookup, environment: &BTreeMap<String, String>) -> bool {
     // a Python client's read takes the GIL, and the runtime's block_on panics on a runtime thread, so the read settles on a scoped thread
-    Python::attach(|py| {
-        py.detach(|| {
-            thread::scope(|scope| {
-                let read =
-                    scope.spawn(|| get_runtime().block_on(load_ptu_cost_flag(lookup, environment)));
-                match read.join() {
-                    Ok(flag) => flag,
-                    Err(payload) => panic::resume_unwind(payload),
-                }
-            })
-        })
-    })
+    let read = || get_runtime().block_on(load_ptu_cost_flag(lookup, environment));
+    let settled =
+        Python::attach(|py| py.detach(|| thread::scope(|scope| scope.spawn(read).join())));
+    match settled {
+        Ok(flag) => flag,
+        Err(payload) => panic::resume_unwind(payload),
+    }
 }
 
 fn read_state(py: Python<'_>) -> Result<Option<ManagerState>, UserManagerError> {

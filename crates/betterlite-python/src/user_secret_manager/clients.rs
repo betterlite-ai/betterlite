@@ -43,11 +43,12 @@ enum Call {
 type Decode<T> = fn(&'static str, &Bound<'_, PyAny>) -> Result<T, UserManagerError>;
 
 impl PythonClient {
-    fn answer<'py>(
+    fn decoded<T>(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         call: &Call,
-    ) -> Result<(&'static str, Bound<'py, PyAny>), UserManagerError> {
+        decode: Decode<T>,
+    ) -> Result<T, UserManagerError> {
         let object = self.object.bind(py);
         let keywords = PyDict::new(py);
         let (method, answer) = match call {
@@ -86,7 +87,7 @@ impl PythonClient {
                     .and_then(|response| response.get_item("Plaintext")),
             ),
         };
-        raised(py, method, answer).map(|value| (method, value))
+        decode(method, &raised(py, method, answer)?)
     }
 
     // the user's method is sync and holds the GIL while it runs, so it runs on the blocking pool
@@ -103,12 +104,7 @@ impl PythonClient {
         let client = self.clone();
         Box::pin(async move {
             let mut tasks = JoinSet::new();
-            tasks.spawn_blocking(move || {
-                Python::attach(|py| {
-                    let (method, answer) = client.answer(py, &call)?;
-                    decode(method, &answer)
-                })
-            });
+            tasks.spawn_blocking(move || Python::attach(|py| client.decoded(py, &call, decode)));
             let answer = match tasks.join_next().await {
                 Some(Ok(answer)) => answer,
                 Some(Err(source)) => Err(UserManagerError::Task { source }),
