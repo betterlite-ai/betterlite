@@ -20,6 +20,7 @@ use tower::ServiceExt as _;
 use super::mount;
 use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::app::callbacks::start;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::tests::started_state;
@@ -254,9 +255,10 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
     } else {
         assert!(tail.is_empty(), "{tail}");
     }
-    let scanned: Scanned = serde_json::from_str(&scanner.finish().unwrap().body).unwrap();
+    let scan = capture(scanner).await.unwrap();
+    let scanned: Scanned = serde_json::from_str(&scan.body).unwrap();
     assert_eq!(scanned.texts, ["Call Ana at 555-0100."]);
-    let sent = gemini.finish().unwrap();
+    let sent = capture(gemini).await.unwrap();
     assert!(
         sent.line.contains(":streamGenerateContent"),
         "{}",
