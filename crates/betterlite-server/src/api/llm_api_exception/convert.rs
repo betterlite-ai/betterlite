@@ -18,7 +18,6 @@ use crate::proxy_logging::adapters::rate_limited_exception;
 const BAD_REQUEST: u16 = 400;
 const FORBIDDEN: u16 = 403;
 
-// A call step's error with the route type it ran under
 pub struct RouteCallError {
     pub route_type: &'static str,
     pub error: MessagesCallError,

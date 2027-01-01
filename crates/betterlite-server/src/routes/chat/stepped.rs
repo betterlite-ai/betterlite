@@ -21,6 +21,7 @@ use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
+use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
@@ -205,13 +206,18 @@ async fn routed_chat(
     prepared: PreparedChat,
     call: &CallContext<'_>,
 ) -> Response {
-    let model = prepared
-        .stepped
-        .as_ref()
-        .and_then(|step| step.hooked.data.get("model"))
+    let data = prepared.stepped.as_ref().map(|step| &step.hooked.data);
+    let model = data
+        .and_then(|fields| fields.get("model"))
         .and_then(JsonValue::as_str);
+    // the user_config branch answers from the request's own router and its cache, never the proxy row's
+    let own_router = data.is_some_and(|fields| {
+        let input = route_input("acompletion", fields, false, None);
+        plan_messages_route(&input, None) == MessagesRoute::UserConfig
+    });
     let mut rows = state.executor.deployments.iter().enumerate();
-    let Some((index, row)) = rows.find(|(_, row)| Some(row.model_group.as_str()) == model) else {
+    let found = rows.find(|(_, row)| Some(row.model_group.as_str()) == model);
+    let Some((index, row)) = found.filter(|_| !own_router) else {
         return Box::pin(router_chat(state, prepared, call)).await;
     };
     let keyed = prepared.routed(DeploymentSlot(index), call.started);

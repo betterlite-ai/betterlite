@@ -264,6 +264,76 @@ async fn router_answer_counts_the_deployments_tokens() {
     let _sent = upstream.finish().unwrap();
 }
 
+const CLIENT_SIDE: &str = "general_settings: {allow_client_side_credentials: true}\n";
+const TEXT: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"up","choices":[{"text":"hi","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const EMBEDDED: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"model":"up","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+// route_request pops user_config before the router call, so the provider request never carries it
+#[rstest]
+#[case::text_completion(
+    "/v1/completions",
+    "openai/gpt-3.5-turbo-instruct",
+    r#""prompt":"hi""#,
+    TEXT
+)]
+#[case::embedding(
+    "/v1/embeddings",
+    "openai/text-embedding-3-small",
+    r#""input":"hi""#,
+    EMBEDDED
+)]
+#[tokio::test]
+async fn a_user_config_request_reaches_the_users_row(
+    #[case] path: &str,
+    #[case] model: &str,
+    #[case] field: &str,
+    #[case] answer: &str,
+) {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], answer), Duration::ZERO).unwrap();
+    let source = format!(
+        "{CLIENT_SIDE}model_list:\n{}",
+        deployment("primary", "primary-id", "127.0.0.1:9")
+    );
+    let (app, _state) = booted(&config(&source)).await;
+    let body = format!(
+        r#"{{"model":"client-model",{field},"user_config":{{"model_list":[{{"model_name":"client-model","litellm_params":{{"model":"{model}","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}}}"#,
+        upstream.address
+    );
+    let response = app.oneshot(posted(path, &body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert!(sent.head.to_lowercase().contains("bearer user-key"));
+    assert!(!sent.body.contains("user_config"), "{}", sent.body);
+}
+
+// a warmed proxy cache never answers a user_config request, whose own router here has no deployment
+#[tokio::test]
+async fn a_user_config_request_skips_the_proxy_rows_cache() {
+    let upstream = serve(reply("200 OK", &[JSON_TYPE], ANSWER), Duration::ZERO).unwrap();
+    let row = deployment("primary", "primary-id", &upstream.address.to_string());
+    let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let first = ask(app.clone(), CHAT).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    let body = r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"user_config":{"model_list":[]}}"#;
+    let second = ask(app, body).await;
+    assert_eq!(second.status, StatusCode::BAD_REQUEST, "{}", second.body);
+    assert!(header(&second.headers, "x-litellm-cache-key").is_none());
+    let _served = upstream.finish().unwrap();
+}
+
 // the client decorator answers a stored answer before route_request, keyed on the group's startup row
 #[tokio::test]
 async fn router_cached_answer_skips_the_upstream_call() {

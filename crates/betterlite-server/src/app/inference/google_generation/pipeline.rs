@@ -147,7 +147,7 @@ impl GoogleGeneration {
                 read_through: None,
                 mock: self.state.config.sections.mock_testing_params,
                 user_model: None,
-                user_config: user_config_router(&self.state),
+                user_config: user_config_router(&self.state, Some(Arc::new(key.clone()))),
             },
         );
         let routed = steps

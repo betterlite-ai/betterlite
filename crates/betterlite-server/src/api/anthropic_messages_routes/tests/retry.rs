@@ -54,7 +54,7 @@ async fn read_through_skips_ineligible_calls(
             read_through: Some(read_through),
             mock: MockTestingParams { allowed: false },
             user_model: None,
-            user_config: user_config_router(&fixture.server),
+            user_config: user_config_router(&fixture.server, None),
         },
     );
     let mut data = messages_body(None);

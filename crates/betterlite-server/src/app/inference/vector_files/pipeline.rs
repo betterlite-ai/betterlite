@@ -185,7 +185,7 @@ impl VectorFileProcessor {
             read_through: None,
             mock: self.mock,
             user_model: self.user_model.clone(),
-            user_config: user_config_router(&self.state),
+            user_config: user_config_router(&self.state, None),
         };
         MessagesCallSteps::new(route_type, parts)
     }

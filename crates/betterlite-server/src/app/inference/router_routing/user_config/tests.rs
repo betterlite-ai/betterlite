@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -80,6 +82,11 @@ fn chat(model: &str, stream: bool) -> JsonMap {
     ))
 }
 
+fn team_key(team: &str) -> Arc<UserAPIKeyAuth> {
+    let fields = BTreeMap::from([(String::from("team_id"), JsonData::String(team.to_owned()))]);
+    Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+}
+
 fn call_failure(answer: Result<MessagesOutcome, MessagesCallError>) -> (u16, String) {
     let Err(error) = answer else {
         panic!("the call answered");
@@ -94,7 +101,7 @@ async fn acompletion_reaches_the_user_row_with_the_users_key_and_logging() {
     let base = format!("http://{}/v1", upstream.address);
     let config = user_config("client-model", "openai/gpt-4o", &base);
     let handle = logging(0.0_f64);
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route(
             "acompletion",
             config,
@@ -115,13 +122,56 @@ async fn acompletion_reaches_the_user_row_with_the_users_key_and_logging() {
     assert_eq!(request_facts(&params).deployment_id, Some("user-one"));
 }
 
+// the user router's one row belongs to team-a, so Router.should_include_deployment hides it from a team-b key
+#[rstest]
+#[case::owner("team-a", true)]
+#[case::other_team("team-b", false)]
+#[tokio::test]
+async fn the_callers_team_picks_the_user_routers_rows(#[case] team: &str, #[case] served: bool) {
+    let upstream = serving("application/json", ANSWER);
+    let state = proxy(UNREACHABLE);
+    let config = json(&format!(
+        r#"{{"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one","team_id":"team-a"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}"#,
+        upstream.address
+    ));
+    let answer = user_config_router(&state, Some(team_key(team)))
+        .route("acompletion", config, chat("client-model", false), None)
+        .await;
+    assert_eq!(answer.is_ok(), served);
+    assert_eq!(upstream.finish().is_ok(), served);
+}
+
+// the user row reuses the proxy row's id proxy-vs, and the embedding step still resolves it on the user router
+#[tokio::test]
+async fn an_embedding_resolves_its_deployment_id_on_the_user_router() {
+    let upstream = serving("application/json", EMBEDDING_ANSWER);
+    let proxy_host = serving("application/json", EMBEDDING_ANSWER);
+    let state = proxy(&proxy_host.address.to_string());
+    let config = json(&format!(
+        r#"{{"model_list":[{{"model_name":"client-model","model_info":{{"id":"proxy-vs"}},"litellm_params":{{"model":"openai/text-embedding-3-large","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}"#,
+        upstream.address
+    ));
+    let data = map(r#"{"model":"client-model","input":"hi"}"#);
+    user_config_router(&state, None)
+        .route("aembedding", config, data, None)
+        .await
+        .unwrap();
+    let taken = upstream.finish().unwrap();
+    assert!(
+        taken.body.contains("text-embedding-3-large"),
+        "{}",
+        taken.body
+    );
+    assert!(matches!(proxy_host.finish(), Err(FixtureError::NoRequest)));
+}
+
 #[tokio::test]
 async fn a_streamed_answer_reads_after_the_user_router_is_gone() {
     let upstream = serving("text/event-stream", CHAT_STREAM);
     let state = proxy(UNREACHABLE);
     let base = format!("http://{}/v1", upstream.address);
     let config = user_config("client-model", "openai/gpt-4o", &base);
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route("acompletion", config, chat("client-model", true), None)
         .await
         .unwrap();
@@ -140,7 +190,7 @@ async fn a_model_outside_the_user_router_answers_no_deployment() {
     let state = proxy(&upstream.address.to_string());
     let base = format!("http://{UNREACHABLE}/v1");
     let config = user_config("client-model", "openai/gpt-4o", &base);
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route("acompletion", config, chat("proxy-model", false), None)
         .await;
     let (status, message) = call_failure(answer);
@@ -153,7 +203,7 @@ async fn a_model_outside_the_user_router_answers_no_deployment() {
 async fn a_config_without_model_list_has_no_deployment() {
     let upstream = serving("application/json", ANSWER);
     let state = proxy(&upstream.address.to_string());
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route("acompletion", json("{}"), chat("proxy-model", false), None)
         .await;
     let (status, message) = call_failure(answer);
@@ -171,7 +221,7 @@ async fn a_vector_file_create_reaches_the_users_vs_group_row() {
     let config = user_config("vs-group", "openai/text-embedding-3-small", &base);
     let data = map(r#"{"model":"vs-group","vector_store_id":"vs_a","file_id":"file-1"}"#);
     let handle = logging(0.0_f64);
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route(
             "avector_store_file_create",
             config,
@@ -234,7 +284,7 @@ async fn a_single_call_reaches_the_user_row(
     let request = map(data);
     let name = request.get("model").and_then(JsonValue::as_str).unwrap();
     let config = user_config(name, model, &base);
-    user_config_router(&state)
+    user_config_router(&state, None)
         .route(route_type, config, request, None)
         .await
         .unwrap();
@@ -260,7 +310,7 @@ async fn a_speech_answer_lands_in_the_media_the_route_registered() {
         r#"{{"model":"client-model","input":"hi","voice":"alloy","{MEDIA_KEY}":"{}"}}"#,
         held.id
     ));
-    user_config_router(&state)
+    user_config_router(&state, None)
         .route(SPEECH, config, data, None)
         .await
         .unwrap();
@@ -295,7 +345,7 @@ async fn a_transcription_reads_the_upload_the_route_registered() {
         r#"{{"model":"client-model","file":"{}"}}"#,
         held.id
     ));
-    user_config_router(&state)
+    user_config_router(&state, None)
         .route(TRANSCRIPTION, config, data, None)
         .await
         .unwrap();
@@ -316,7 +366,7 @@ async fn a_transcription_reads_the_upload_the_route_registered() {
 async fn refuse_an_invalid_user_config(#[case] config: &str, #[case] param: Option<&str>) {
     let upstream = serving("application/json", ANSWER);
     let state = proxy(&upstream.address.to_string());
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route(
             "acompletion",
             json(config),
@@ -349,7 +399,7 @@ async fn refuse_an_os_environ_value_with_the_health_route_message() {
     let config = json(
         r#"{"model_list":[{"model_name":"user-model","litellm_params":{"model":"openai/gpt-4o","api_base":"http://127.0.0.1:1/v1","api_key":"os.environ/OPENAI_API_KEY"}}]}"#,
     );
-    let answer = user_config_router(&state)
+    let answer = user_config_router(&state, None)
         .route(
             "aresponses",
             config,

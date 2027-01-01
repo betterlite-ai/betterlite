@@ -732,7 +732,7 @@ pub(crate) fn harness_with(
         read_through: None,
         mock: MockTestingParams::default(),
         user_model,
-        user_config: user_config_router(&server),
+        user_config: user_config_router(&server, None),
     };
     let parts = MessagesRouteParts {
         server: Arc::clone(&server),

@@ -83,7 +83,7 @@ pub(crate) fn steps(
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),
-        user_config: user_config_router(server),
+        user_config: user_config_router(server, Some(Arc::new(auth.clone()))),
     };
     MessagesCallSteps::new(route_type, parts)
 }

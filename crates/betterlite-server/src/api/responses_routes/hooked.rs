@@ -214,7 +214,7 @@ fn steps(
         read_through,
         mock: server.config.sections.mock_testing_params,
         user_model: None,
-        user_config: user_config_router(server),
+        user_config: user_config_router(server, scope.caller.clone()),
     };
     Ok((MessagesCallSteps::new(CALL_TYPE, parts), scope))
 }

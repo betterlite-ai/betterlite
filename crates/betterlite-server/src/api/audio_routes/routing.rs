@@ -165,14 +165,14 @@ impl AudioCall<'_> {
         let parts = MessagesCallParts {
             dispatch: Arc::new(Direct {
                 audio: Arc::clone(&calls.audio),
-                caller,
+                caller: caller.clone(),
                 route,
             }),
             routing,
             read_through,
             mock: server.config.sections.mock_testing_params,
             user_model: self.state.user_model.clone(),
-            user_config: user_config_router(server),
+            user_config: user_config_router(server, caller),
         };
         MessagesCallSteps::new(route, parts)
     }

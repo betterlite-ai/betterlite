@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_logging::logging_state::LoggingState;
@@ -24,7 +25,7 @@ use crate::app::inference::router_calls::audio_executors::{MEDIA_KEY, SPEECH, TR
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
 use crate::app::inference::user_router::{UserRouter, UserRouterSource};
-use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::user_config::UserConfigRouting;
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::router_views::RouterViews;
@@ -36,13 +37,34 @@ type Routed = Result<MessagesOutcome, MessagesCallError>;
 
 struct UserConfigRouter {
     state: Arc<ServerState>,
+    caller: Option<Arc<UserAPIKeyAuth>>,
+    // the route's own call for the functions a Router method runs with no deployment, the managed-agent ones
+    direct: Option<Arc<dyn MessagesDispatch>>,
 }
 
 // The router lives only for the call: it and its services drop once the answer is built, and a stream owns what it reads
 #[must_use]
-pub fn user_config_router(state: &Arc<ServerState>) -> Arc<dyn UserConfigRouting> {
+pub fn user_config_router(
+    state: &Arc<ServerState>,
+    caller: Option<Arc<UserAPIKeyAuth>>,
+) -> Arc<dyn UserConfigRouting> {
     Arc::new(UserConfigRouter {
         state: Arc::clone(state),
+        caller,
+        direct: None,
+    })
+}
+
+// Router.acreate_agent and the other agent methods call litellm.interactions.agents directly once the Router is built
+#[must_use]
+pub fn user_config_direct(
+    state: &Arc<ServerState>,
+    direct: Arc<dyn MessagesDispatch>,
+) -> Arc<dyn UserConfigRouting> {
+    Arc::new(UserConfigRouter {
+        state: Arc::clone(state),
+        caller: None,
+        direct: Some(direct),
     })
 }
 
@@ -60,24 +82,31 @@ impl UserConfigRouting for UserConfigRouter {
             state: Arc::clone(&self.state),
         };
         let user = source.build(config).await.map_err(refused)?;
-        if !matches!(route_type, ACOMPLETION | COMPLETION | EMBEDDING) {
-            let routing = user_routing(route_type, &user);
-            let _media = self.shared_media(route_type, &data, &user);
-            return routing.route_call(data, false, logging).await;
+        if let Some(direct) = &self.direct {
+            return direct.dispatch(data, logging).await;
         }
-        // the key reaches the user's router only inside data, as LiteLLM's **data carries it, so no caller scopes the attempt
         let scope = AttemptScope {
             logging: logging.map(|state| LoggingHandle {
                 state,
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: None,
+            caller: self.caller.clone(),
         };
-        if route_type == ACOMPLETION {
-            return self.completion(&user, data, &scope).await;
+        match route_type {
+            ACOMPLETION => self.completion(&user, data, &scope).await,
+            COMPLETION | EMBEDDING => {
+                user_single(&self.state, &user, route_type, data, scope).await
+            }
+            GENERATE | SPEECH | TRANSCRIPTION => {
+                self.targeted(route_type, &user, data, &scope).await
+            }
+            _ => {
+                let state = scope.logging.map(|handle| handle.state);
+                let routing = calls_routing(route_type, Arc::clone(&user.router), &user.calls);
+                routing.route_call(data, false, state).await
+            }
         }
-        user_single(&self.state, &user, route_type, data, scope).await
     }
 }
 
@@ -85,13 +114,45 @@ impl UserConfigRouter {
     // Router.acompletion on the user's router
     async fn completion(&self, user: &UserRouter, data: JsonMap, scope: &AttemptScope) -> Routed {
         let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        let caller = self.caller.as_deref();
         let call = user
             .calls
             .completion
-            .acompletion(request, scope.logging.as_ref(), None);
+            .acompletion(request, scope.logging.as_ref(), caller);
         let answer = Box::pin(call).await.map_err(router_failure)?;
         let tasks = &self.state.shared.http.tracker;
         completion_outcome(answer, tasks, &self.state.redactor)
+    }
+
+    // image generation and audio on the user router's single calls, under this request's caller
+    async fn targeted(
+        &self,
+        route_type: &'static str,
+        user: &UserRouter,
+        data: JsonMap,
+        scope: &AttemptScope,
+    ) -> Routed {
+        let calls = &user.calls;
+        let single = Arc::clone(&calls.single);
+        let target = if route_type == GENERATE {
+            RouterTarget::Generation(single, Arc::clone(&calls.completion.settings))
+        } else {
+            let caller = self.caller.clone();
+            RouterTarget::Audio(Audio { single, caller })
+        };
+        let routing = RouterRouting {
+            route_type,
+            views: RouterViews {
+                handle: Arc::clone(&user.router),
+            },
+            target,
+            completion: None,
+            agents: None,
+            single: None,
+        };
+        let _media = self.shared_media(route_type, &data, user);
+        let request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        routing.dispatch(request, scope).await
     }
 
     // The audio route registered its media on the proxy router's handoff, and the user router's executor reads its own
@@ -110,32 +171,6 @@ impl UserConfigRouter {
         let media = router_calls(&self.state).ok()?.audio.handoff.get(id)?;
         Some(user.calls.audio.handoff.share(id, media))
     }
-}
-
-// The route type's router call over the user's router, as the proxy routes pick it over theirs
-fn user_routing(route_type: &'static str, user: &UserRouter) -> Arc<dyn MessagesRouting> {
-    let calls = &user.calls;
-    let target = match route_type {
-        GENERATE => RouterTarget::Generation(
-            Arc::clone(&calls.single),
-            Arc::clone(&calls.completion.settings),
-        ),
-        SPEECH | TRANSCRIPTION => RouterTarget::Audio(Audio {
-            single: Arc::clone(&calls.single),
-            caller: None,
-        }),
-        _ => return calls_routing(route_type, Arc::clone(&user.router), calls),
-    };
-    Arc::new(RouterRouting {
-        route_type,
-        views: RouterViews {
-            handle: Arc::clone(&user.router),
-        },
-        target,
-        completion: None,
-        agents: None,
-        single: None,
-    })
 }
 
 // the builder's refusal in the shape the call steps answer any other call failure with

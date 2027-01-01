@@ -51,7 +51,7 @@ pub(crate) async fn route_request(
             read_through: state.model_read_through.read_through.clone(),
             mock: state.config.sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
-            user_config: user_config_router(state),
+            user_config: user_config_router(state, None),
         },
     );
     steps.call(data, is_proxy_admin, logging).await

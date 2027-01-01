@@ -156,7 +156,7 @@ impl RouterDecisions {
                 mock: self.users.state.config.sections.mock_testing_params,
                 // both decisions routes pass no user_model, so without a router only api_key, api_base or router_settings_override reach the call
                 user_model: None,
-                user_config: user_config_router(&self.users.state),
+                user_config: user_config_router(&self.users.state, None),
             },
         )
     }

@@ -113,7 +113,7 @@ async fn steps(
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
-        user_config: user_config_router(state),
+        user_config: user_config_router(state, None),
     };
     Ok(MessagesCallSteps::new(route_type, parts))
 }

@@ -20,9 +20,9 @@ use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::json_tail::{TailCall, finish_json};
 use crate::app::inference::router_routing::router_routing;
-use crate::app::inference::router_routing::user_config::user_config_router;
+use crate::app::inference::router_routing::user_config::user_config_direct;
 use crate::failure_hook::ports::RequestStatus;
-use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
 
@@ -129,20 +129,21 @@ fn agent_steps(
             Arc::clone(&agents.generic),
         )
     });
+    let direct: Arc<dyn MessagesDispatch> = Arc::new(AgentDirectCall {
+        operation,
+        state: Arc::clone(state),
+        setup: Arc::clone(&agents.setup),
+        logging: Mutex::new(logging),
+    });
     MessagesCallSteps::new(
         route_type,
         MessagesCallParts {
-            dispatch: Arc::new(AgentDirectCall {
-                operation,
-                state: Arc::clone(state),
-                setup: Arc::clone(&agents.setup),
-                logging: Mutex::new(logging),
-            }),
+            dispatch: Arc::clone(&direct),
             routing,
             read_through: None,
             mock: state.config.sections.mock_testing_params,
             user_model: None,
-            user_config: user_config_router(state),
+            user_config: user_config_direct(state, direct),
         },
     )
 }

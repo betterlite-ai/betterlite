@@ -15,6 +15,7 @@ use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
 use crate::app::agents::services::AgentServices;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
@@ -237,7 +238,7 @@ impl MessagesPipeline {
             read_through: self.calls.read_through.clone(),
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
-            user_config: Arc::clone(&self.calls.user_config),
+            user_config: user_config_router(&self.server, Some(Arc::new(key.auth.clone()))),
         };
         let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
         let tokenizer = request.extensions.get::<Arc<Counter>>().cloned();

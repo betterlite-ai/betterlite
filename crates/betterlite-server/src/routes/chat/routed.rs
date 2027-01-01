@@ -99,7 +99,7 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: None,
-        user_config: user_config_router(server),
+        user_config: user_config_router(server, Some(Arc::new(key.clone()))),
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
 }

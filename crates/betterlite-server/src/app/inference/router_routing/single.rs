@@ -45,6 +45,9 @@ pub(crate) struct Intake {
     pub(crate) id: String,
 }
 
+// the router whose catalog the embedding step resolves the selected deployment id against
+pub(crate) struct RoutedOn(pub(crate) Arc<RouterHandle>);
+
 pub(super) struct Single {
     calls: Arc<RouterSingleCalls>,
     // the router the call runs on: the proxy's, or a user_config request's own
@@ -94,9 +97,12 @@ pub(crate) async fn invoke(
     };
     let ports = parts(state, route, calls, scope, read_through).map_err(CallFailure::Call)?;
     let steps = MessagesCallSteps::new(route, ports);
+    let mut data = intake_fields(&step.data, route);
+    // data.pop("user_config") runs before the router call, so the provider parameters never carry it
+    data.remove("user_config");
     let context = Context::current_with_value(Intake {
         id: id.to_owned(),
-        data: intake_fields(&step.data, route),
+        data,
         logging: Arc::clone(&step.logging),
     });
     let call = steps.call(
@@ -173,7 +179,7 @@ fn parts(
         read_through,
         mock: state.config.sections.mock_testing_params,
         user_model: None,
-        user_config: user_config_router(state),
+        user_config: user_config_router(state, direct.scope.caller.clone()),
     })
 }
 
@@ -236,9 +242,12 @@ impl Single {
             }
             _ => return Err(class_failure(&plain_error("unsupported single call"))),
         };
-        let answer = Box::pin(self.calls.async_call(&model, call, args, &self.scope))
-            .await
-            .map_err(generic_failure)?;
+        let on = Context::current_with_value(RoutedOn(Arc::clone(&self.router)));
+        let attempt = self
+            .calls
+            .async_call(&model, call, args, &self.scope)
+            .with_context(on);
+        let answer = Box::pin(attempt).await.map_err(generic_failure)?;
         let tracker = &self.state.shared.http.tracker;
         let mut outcome = completion_outcome(answer, tracker, &self.state.redactor)?;
         // Only a routed answer can trust the group in the attempt metadata.
