@@ -108,6 +108,8 @@ description: >-
   "vault-completion-secret", then a text_completion body; POST /v1/completions).
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_completion/tests/startup.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/tests/fallback_cooldown_walk.rs"
     - crates/betterlite-server/src/app/inference/default_keys.rs
     - crates/betterlite-server/src/app/inference/default_keys/**
     - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs

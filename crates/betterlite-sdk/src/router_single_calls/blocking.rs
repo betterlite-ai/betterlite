@@ -43,12 +43,11 @@ pub(super) async fn text_completion(
     let group = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
     merge_metadata_into(&mut request, &group).map_err(|error| generic_from_router(error, None))?;
     let deployment = choose_text(calls, model, prompt, &mut request).await?;
-    let params = deployment.litellm_params.clone();
     let defaults = &calls.completion.settings.default_litellm_params;
     merge_router_defaults(&mut request, defaults)
         .map_err(|error| generic_from_router(error, None))?;
     let caching = calls.completion.settings.cache_responses;
-    let arguments = text_arguments(&params, prompt, caching, request);
+    let arguments = text_arguments(deployment, prompt, caching, request);
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
         args: arguments,

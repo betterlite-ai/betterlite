@@ -1,18 +1,28 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::str::from_utf8;
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_semantic::{EmbedError, Embedder as _};
 use rstest::rstest;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
-use super::{EMBEDDING, Intake, intake_fields, parameters, text_executors};
+use super::{BLOCKING_EMBEDDING, EMBEDDING, Intake, intake_fields, parameters, text_executors};
 
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::embedder::router_embedder;
@@ -20,7 +30,12 @@ use crate::app::inference::router_calls::tests::{
     EMBED_CONFIG, answering_upstream, caller, installed,
 };
 use crate::app::inference::router_calls::{completion_parts, proxy_seam};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::routes::embeddings::tests::router_logging_calls::ensure_router;
+use crate::routes::tests::executor_and_shared;
+use crate::server::application;
 use crate::server::chat_setup::provider_call::embedding::tests::AZURE_ANSWER;
+use crate::state::ServerState;
 
 const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
         "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
@@ -36,9 +51,12 @@ const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","
 #[rstest]
 #[case::direct(false)]
 #[case::routed(true)]
-fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool) {
+fn embedding_secrets_stay_out_of_provider_and_cache_fields(
+    #[case] routed: bool,
+    #[values(EMBEDDING, BLOCKING_EMBEDDING)] call_type: &str,
+) {
     let mut request = GenericRequest {
-        call_type: EMBEDDING.to_owned(),
+        call_type: call_type.to_owned(),
         args: serde_json::from_str(INTAKE).unwrap(),
         logging: None,
         caller: None,
@@ -54,7 +72,7 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
         id: "call".to_owned(),
         logging: logging(0.0).state,
     };
-    let snapshot = intake_fields(&intake.data, EMBEDDING);
+    let snapshot = intake_fields(&intake.data, call_type);
     let (fields, data) = parameters(&request, Some(&intake)).unwrap();
     let callbacks = &intake.data["litellm_trusted_callback_vars"];
     assert_eq!(callbacks["langfuse_secret_key"], "team-secret");
@@ -124,7 +142,7 @@ pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) 
     let completion = completion_parts(&state).unwrap().completion;
     let registered = text_executors(&state, &seam, &completion);
     let names: Vec<_> = registered.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["atext_completion", "aembedding"]);
+    assert_eq!(names, ["atext_completion", "aembedding", "embedding"]);
     let request = GenericRequest {
         call_type: String::from("aembedding"),
         args: serde_json::from_str(r#"{"model":"openai/text-embedding-3-small","input":["first","second"],"api_key":"forwarded-key","dimensions":256,"model_info":{"id":"embed-one"}}"#).unwrap(),
@@ -281,4 +299,207 @@ pub(in crate::app::inference::router_calls) async fn check_marengo() {
     assert_eq!(fields["modelInput"]["embeddingOption"][0], "visual-text");
     assert!(!fields.contains_key("aws_secret_access_key"));
     assert!(!fields.contains_key("num_retries"));
+}
+
+const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+const KEY: &str = "OPENAI_API_KEY";
+const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
+const NEBIUS: &str = "NEBIUS_API_KEY";
+const EMBEDDED: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+const TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const CHAT_ANSWER: &str = r#"{"id":"chat-1","object":"chat.completion","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const EMBED_BODY: &str = r#"{"model":"routed","input":"hi"}"#;
+const PROMPT_BODY: &str = r#"{"model":"routed","prompt":"hi"}"#;
+const ANSWERS: [(&str, &str); 3] = [
+    (KEY, "managed-key"),
+    (ORGANIZATION, "managed-org"),
+    (NEBIUS, "nebius-key"),
+];
+
+// the application over one routed row, with the recording reader as the Vault manager in Shared.secrets
+struct Served {
+    app: Router,
+    state: Arc<ServerState>,
+    reader: Arc<RecordingReader>,
+}
+
+fn pairs(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+async fn routed(params: &str, hosted: &[&str], answers: &[(&str, &str)]) -> Served {
+    let source = format!(
+        "model_list:\n  - model_name: routed\n    litellm_params: {{{params}}}\nrouter_settings: {{num_retries: 0}}\n"
+    );
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let tasks = TaskTracker::new();
+    let (app, state) = application(&config, chat, Arc::new(shared), &tasks)
+        .await
+        .unwrap();
+    ensure_router(&state);
+    let reader = Arc::new(RecordingReader::default());
+    *reader.answers.lock().unwrap() = pairs(answers);
+    let keys = hosted.iter().map(|name| (*name).to_owned()).collect();
+    let live = live_with_reader(Arc::clone(&reader), Some(keys), Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
+    Served { app, state, reader }
+}
+
+async fn post(served: &Served, path: &str, body: &str) {
+    let response = served
+        .app
+        .clone()
+        .oneshot(posted(path, body))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+fn header<'head>(head: &'head str, name: &str) -> Option<&'head str> {
+    head.lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(sent, _)| sent.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+#[rstest]
+#[case::embedding("openai/text-embedding-3-small", "/v1/embeddings", EMBED_BODY, EMBEDDED, &[KEY])]
+#[case::text_completion("openai/gpt-3.5-turbo-instruct", "/v1/completions", PROMPT_BODY, TEXT_ANSWER, &[KEY, ORGANIZATION])]
+#[tokio::test]
+async fn default_key_managed_key_reaches_each_call(
+    #[case] model: &str,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] answer: &str,
+    #[case] hosted: &[&str],
+) {
+    let mock = serve_each(vec![reply("200 OK", &JSON, answer); 2]).unwrap();
+    let params = format!("model: {model}, api_base: 'http://{}/v1'", mock.address);
+    let served = routed(&params, hosted, &[(KEY, "one")]).await;
+    post(&served, path, body).await;
+    *served.reader.answers.lock().unwrap() = pairs(&[(KEY, "two")]);
+    post(&served, path, body).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].line, format!("POST {path} HTTP/1.1"));
+    assert_eq!(header(&sent[0].head, "authorization"), Some("Bearer one"));
+    assert_eq!(header(&sent[1].head, "authorization"), Some("Bearer two"));
+    assert_eq!(header(&sent[1].head, "openai-organization"), None);
+    assert_eq!(*served.reader.reads.lock().unwrap(), [KEY, KEY]);
+    drain_tasks(&served.state).await;
+}
+
+const BASE_URL: &str = "OPENAI_BASE_URL";
+const API_BASE: &str = "OPENAI_API_BASE";
+const REFUSED: &str = "http://127.0.0.1:1/v1";
+const EMBED_CALL: [&str; 4] = [
+    "openai/text-embedding-3-small",
+    "/v1/embeddings",
+    EMBED_BODY,
+    EMBEDDED,
+];
+const TEXT_CALL: [&str; 4] = [
+    "openai/gpt-3.5-turbo-instruct",
+    "/v1/completions",
+    PROMPT_BODY,
+    TEXT_ANSWER,
+];
+
+// one attempt after the manager and the live map moved to a fresh upstream, which must receive it
+async fn attempt_at_fresh_base(served: &Served, call: [&str; 4], fallback: Option<&str>) {
+    let [_model, path, body, answer] = call;
+    let mock = serve(reply("200 OK", &JSON, answer), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    *served.reader.answers.lock().unwrap() = pairs(&[(BASE_URL, base.as_str())]);
+    let mapped = fallback.unwrap_or(base.as_str());
+    let live = &served.state.shared.live_secrets.environment;
+    *live.lock().await = pairs(&[(BASE_URL, ""), (API_BASE, mapped)]);
+    post(served, path, body).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert_eq!(header(&sent.head, "authorization"), Some("Bearer own"));
+}
+
+// a row without api_base sends each attempt to the base the manager or the live map holds at that attempt
+#[rstest]
+#[case::manager_base_url(&[BASE_URL], Some(REFUSED), &[BASE_URL, BASE_URL])]
+#[case::map_api_base_fallback(&[], None, &[])]
+#[tokio::test]
+async fn default_key_base_follows_each_attempt(
+    #[values(EMBED_CALL, TEXT_CALL)] call: [&str; 4],
+    #[case] hosted: &[&str],
+    #[case] fallback: Option<&str>,
+    #[case] names: &[&str],
+) {
+    let [model, ..] = call;
+    let params = format!("model: {model}, api_key: own");
+    let served = routed(&params, hosted, &[]).await;
+    attempt_at_fresh_base(&served, call, fallback).await;
+    attempt_at_fresh_base(&served, call, fallback).await;
+    assert_eq!(*served.reader.reads.lock().unwrap(), names);
+    drain_tasks(&served.state).await;
+}
+
+#[rstest]
+#[case::outside_hosted_keys("openai/text-embedding-3-small", "", &[NEBIUS], "Bearer live-key", &[])]
+#[case::row_key("openai/text-embedding-3-small", ", api_key: own", &[KEY], "Bearer own", &[])]
+#[case::organization("openai/text-embedding-3-small", ", api_key: own, organization: row-org", &[ORGANIZATION], "Bearer own", &[ORGANIZATION])]
+#[case::nebius("nebius/BAAI/bge-en-icl", "", &[NEBIUS], "Bearer nebius-key", &[NEBIUS])]
+#[tokio::test]
+async fn default_key_embedding_reads(
+    #[case] model: &str,
+    #[case] key: &str,
+    #[case] hosted: &[&str],
+    #[case] bearer: &str,
+    #[case] names: &[&str],
+) {
+    let mock = serve(reply("200 OK", &JSON, EMBEDDED), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: {model}, api_base: 'http://{}/v1'{key}",
+        mock.address
+    );
+    let served = routed(&params, hosted, &ANSWERS).await;
+    let live = &served.state.shared.live_secrets.environment;
+    live.lock()
+        .await
+        .insert(KEY.to_owned(), "live-key".to_owned());
+    post(&served, "/v1/embeddings", EMBED_BODY).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
+    assert_eq!(header(&sent.head, "authorization"), Some(bearer));
+    assert_eq!(header(&sent.head, "openai-organization"), None);
+    assert_eq!(*served.reader.reads.lock().unwrap(), names);
+    drain_tasks(&served.state).await;
+}
+
+#[rstest]
+#[case::chat_backed("openai/gpt-4o", Some("managed-org"), &[ORGANIZATION])]
+#[case::bridged_groq("groq/llama-3.1-8b-instant", None, &[])]
+#[tokio::test]
+async fn default_key_text_completion_organization(
+    #[case] model: &str,
+    #[case] organization: Option<&str>,
+    #[case] names: &[&str],
+) {
+    let mock = serve(reply("200 OK", &JSON, CHAT_ANSWER), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: {model}, api_base: 'http://{}/v1', api_key: own",
+        mock.address
+    );
+    let served = routed(&params, &[ORGANIZATION], &ANSWERS).await;
+    post(&served, "/v1/completions", PROMPT_BODY).await;
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(header(&sent.head, "authorization"), Some("Bearer own"));
+    assert_eq!(header(&sent.head, "openai-organization"), organization);
+    assert_eq!(*served.reader.reads.lock().unwrap(), names);
+    drain_tasks(&served.state).await;
 }

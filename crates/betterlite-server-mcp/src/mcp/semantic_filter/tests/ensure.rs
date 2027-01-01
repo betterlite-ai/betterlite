@@ -80,7 +80,7 @@ async fn ensure_accepts_zero_top_k_with_an_existing_router() {
         .build_router_from_mcp_registry(&catalog)
         .await
         .unwrap();
-    filter.top_k = 0;
+    filter.settings.top_k = 0;
     let available = vec![
         DemoTool::new("old", "old tool"),
         DemoTool::new("new", "new tool"),

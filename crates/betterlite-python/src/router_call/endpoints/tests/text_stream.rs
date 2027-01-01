@@ -359,16 +359,22 @@ fn text_event(message: &str, ending: &str) -> Serving {
 
 #[rstest]
 #[case::slow("slow down", ("InternalServerError", 500, INTERNAL_KIND))]
-#[case::limited("Rate limit reached", ("RateLimitError", 429, "throttling_error"))]
+#[case::limited("Rate limit reached", ("RateLimitError", 429, ""))]
 #[case::timeout("Request timed out.", ("Timeout", 408, ""))]
 #[tokio::test]
 async fn endpoint_text_stream_error(#[case] message: &str, #[case] expected: (&str, u16, &str)) {
-    let (class, status, kind) = expected;
     let (router, result) = routed_text_stream(text_event(message, "\n\n")).await;
     let payload = text_error_payload(&result.unwrap_err(), message);
-    assert_text_error(&payload, class, status, kind);
+    assert_iteration(&payload, expected);
     assert!(!payload.contains_key("response_headers"));
     assert_failed_text(&router).await;
+}
+
+fn assert_iteration(payload: &RequestMap, (class, status, kind): (&str, u16, &str)) {
+    assert_text_error(payload, class, status, kind);
+    if status == 429 {
+        assert_eq!(payload.get("body"), Some(&Json::Null));
+    }
 }
 
 fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str) {
@@ -409,18 +415,13 @@ async fn endpoint_text_malformed_json(#[case] data: &str, #[case] message: &str)
 
 #[rstest]
 #[case::plain("repeat", ("InternalServerError", 500, INTERNAL_KIND))]
-#[case::limited("Rate limit reached", ("RateLimitError", 429, "throttling_error"))]
+#[case::limited("Rate limit reached", ("RateLimitError", 429, ""))]
 #[tokio::test]
 async fn endpoint_text_repetition(#[case] text: &str, #[case] expected: (&str, u16, &str)) {
-    let (class, status, kind) = expected;
     let delta = TEXT_DELTA.replace(r#""h""#, &format!(r#""{text}""#));
     let body = format!("{delta}\n\n").repeat(110);
     let (router, payload) = text_policy_failure(&body, "repeating the same chunk").await;
-    assert_text_error(&payload, class, status, kind);
-    if status == 429 {
-        let error = payload.get("body").unwrap();
-        assert_eq!(object_field(error, "code").and_then(as_text), Some("429"));
-    }
+    assert_iteration(&payload, expected);
     assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
 }
 

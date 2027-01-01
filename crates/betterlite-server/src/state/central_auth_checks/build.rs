@@ -42,7 +42,7 @@ use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::budget_admission_handoff::counters::ReservationCounters;
 use crate::state::end_user_identity::{
-    ResolverSettings, production_cache, production_end_users, user_lookup, wall_clock,
+    ResolverSettings, end_user_rows, production_cache, user_lookup, wall_clock,
 };
 
 // litellm/constants.py: DEFAULT_IN_MEMORY_TTL = int(os.getenv("DEFAULT_IN_MEMORY_TTL", 5))
@@ -87,7 +87,7 @@ pub(super) fn build(
         tasks,
         team_lookup: team_lookup(state, store, &cache, settings, tasks)?,
         org: org_lookup(state, store, &cache, settings.deadline_seconds, tasks),
-        rows: store.map(|stores| production_end_users(stores, settings.deadline_seconds, tasks)),
+        rows: store.map(|stores| end_user_rows(stores, settings.reads(tasks))),
         users: user_lookup(store, &cache, settings, tasks)?,
         deadline_seconds: settings.deadline_seconds,
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
@@ -135,7 +135,13 @@ fn check_collaborators(
     defaults: Arc<dyn DefaultBudgetSource>,
 ) -> Arc<CheckCollaborators> {
     let memberships = parts.store.map(|stores| {
-        memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
+        memberships::lookup(
+            &parts.cache,
+            stores,
+            parts.deadline_seconds,
+            &parts.state.lookup_stalls,
+            parts.tasks,
+        )
     });
     collaborators::build(collaborators::Parts {
         state: parts.state,
@@ -153,9 +159,7 @@ fn check_collaborators(
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
-    let global_spend = parts
-        .store
-        .and_then(|stores| global_spend(parts.slot, stores, parts.deadline_seconds, parts.tasks));
+    let global_spend = parts.store.and_then(|stores| global_spend(parts, stores));
     Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
@@ -174,6 +178,25 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
     })
 }
 
+pub(crate) fn serving_team_database(
+    settings: &ResolverSettings,
+    stores: &RoutedStores,
+    tasks: &TaskTracker,
+) -> TeamDatabase {
+    TeamDatabase {
+        store: Arc::new(DatabaseTeamStore {
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
+            default_deadline_seconds: settings.deadline_seconds,
+            tracker: Arc::clone(&settings.lookup_stalls),
+            tasks: tasks.clone(),
+        }),
+        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
+        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
+    }
+}
+
 fn team_lookup(
     state: &Arc<ServerState>,
     store: Option<&RoutedStores>,
@@ -186,34 +209,17 @@ fn team_lookup(
         cache: Arc::clone(cache),
         invalidation,
     });
-    let database = store.map(|stores| TeamDatabase {
-        store: Arc::new(DatabaseTeamStore {
-            reader: stores.reader.as_ref().clone(),
-            writer: stores.writer.as_ref().clone(),
-            availability: Arc::clone(&stores.availability),
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(tracker()),
-            tasks: tasks.clone(),
-        }),
-        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
-        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
-    });
     Some(Arc::new(TeamLookup {
         cache: team_cache,
         permission_cache: Arc::<GatewayCache>::clone(cache),
-        database,
+        database: store.map(|stores| serving_team_database(settings, stores, tasks)),
         provisioner: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         in_memory_ttl: DEFAULT_IN_MEMORY_TTL,
     }))
 }
 
-fn global_spend(
-    slot: &PortsInstall,
-    stores: &RoutedStores,
-    deadline_seconds: f64,
-    tasks: &TaskTracker,
-) -> Option<GlobalSpendFetcher> {
+fn global_spend(parts: &BuildParts<'_>, stores: &RoutedStores) -> Option<GlobalSpendFetcher> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
     Some(GlobalSpendFetcher {
         rows: Arc::new(ProxyBudget(stores.clone())),
@@ -222,12 +228,12 @@ fn global_spend(
             GLOBAL_SPEND_COORDINATOR.to_owned(),
             Duration::from_secs(GLOBAL_SPEND_WAIT_SECONDS),
         ),
-        tracker: Arc::new(tracker()),
-        tasks: tasks.clone(),
-        default_deadline_seconds: deadline_seconds,
+        tracker: Arc::clone(&parts.state.lookup_stalls),
+        tasks: parts.tasks.clone(),
+        default_deadline_seconds: parts.deadline_seconds,
         alerts: Arc::new(BudgetAlerts {
-            alerts: Arc::clone(&slot.alerts),
-            tasks: tasks.clone(),
+            alerts: Arc::clone(&parts.slot.alerts),
+            tasks: parts.tasks.clone(),
         }),
     })
 }
