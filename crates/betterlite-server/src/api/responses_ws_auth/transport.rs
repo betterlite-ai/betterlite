@@ -21,9 +21,10 @@ use betterlite_core::api::responses_ws_native::relay::{
 use betterlite_core::api::responses_ws_native::request::ws_request_defaults;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::tls::{TlsError, websocket_client_config};
+use betterlite_http::websocket_client::connect;
+use betterlite_http::websocket_client::connection::WebSocketConnection;
 use betterlite_http::websocket_client::error::WebSocketClientError;
 use betterlite_http::websocket_client::request::WebSocketRequest;
-use betterlite_http::websocket_client::{connect, connection::WebSocketConnection};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_shapes::websocket::{
@@ -213,10 +214,10 @@ async fn open(
     plan: &Plan,
     logging: &Native<'_>,
 ) -> Result<WebSocketConnection, SessionError> {
-    // The realtime SSL context reads only the global ssl_verify.
-    let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
-        .map_err(TlsError::from)?;
-    let tls = websocket_client_config(&policy.verification)?;
+    // LiteLLM's realtime SSL context reads only the global ssl_verify, never a deployment's
+    let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
+        .map_err(TlsError::from)
+        .and_then(|policy| websocket_client_config(&policy.verification))?;
     logging.connecting();
     let connection = connect(WebSocketRequest {
         url: plan.url.clone(),
@@ -258,7 +259,7 @@ async fn relay(
         request_defaults: plan.defaults.as_ref(),
         redactor: &state.executor.redactor,
     });
-    *backend.shared.lock().await = Some(&relay.request_data);
+    let _bound = backend.shared.set(&relay.request_data);
     relay.bidirectional_forward().await.map(|error| Failure {
         status: Status::Integer(i64::from(error.metadata().status_code)),
         message: class_message(&error),

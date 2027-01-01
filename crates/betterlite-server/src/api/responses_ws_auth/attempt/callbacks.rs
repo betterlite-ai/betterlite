@@ -28,7 +28,6 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
-
 struct Quota(Arc<RateLimitPreCallHook>);
 
 #[async_trait]
@@ -74,13 +73,11 @@ impl ProjectQuotaCallback for Quota {
             })
     }
 }
-
 pub(crate) struct Guard<'call>(&'call PresidioGuard, &'call Mutex<RequestData>);
 
 impl PresidioGuardrailCallback for Guard<'_> {
     type Settings = BTreeMap<String, GuardrailValue>;
     type Error = GuardrailFailure;
-
     fn presidio_settings(&self, data: &RequestData) -> Option<Self::Settings> {
         converted(data).ok()
     }
@@ -96,8 +93,7 @@ impl PresidioGuardrailCallback for Guard<'_> {
         if !output_parse_pii {
             return self.mask_output(text, &mut data).await;
         }
-        let mut pending = self.1.lock().await;
-        if let Some(raw) = pending.get("metadata")
+        if let Some(raw) = self.1.lock().await.get("metadata")
             && let Ok(metadata) = serde_json::from_str(raw.get())
         {
             data.insert("metadata".to_owned(), metadata);
@@ -116,13 +112,12 @@ impl PresidioGuardrailCallback for Guard<'_> {
             .apply_guardrail(inputs, &mut data, GuardrailInputType::Request, None)
             .await?;
         if let Some(metadata) = to_request_data(&data)?.shift_remove("metadata") {
-            pending.insert("metadata".to_owned(), metadata);
+            self.1.lock().await.insert("metadata".to_owned(), metadata);
         }
         let masked = result.texts.and_then(|mut items| items.pop());
         Ok(masked.unwrap_or_default())
     }
 }
-
 impl Guard<'_> {
     async fn mask_output(
         &self,
@@ -148,7 +143,6 @@ impl Guard<'_> {
         Ok(String::new())
     }
 }
-
 #[derive(Default)]
 pub(crate) struct Policies<'call> {
     pub(crate) input: Vec<InputGuardrail<'static, Guard<'call>>>,

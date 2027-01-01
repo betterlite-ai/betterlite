@@ -1,5 +1,6 @@
 use betterlite_core::api::responses_ws_frame_policy::RequestData;
 use std::mem::take;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use betterlite_openai::api::responses_shapes::websocket::ResponsesWebSocketMessa
 use tokio::{sync::Mutex, time::timeout};
 
 pub(super) struct Backend<'data> {
-    pub(super) shared: Mutex<Option<&'data Mutex<RequestData>>>,
+    pub(super) shared: OnceLock<&'data Mutex<RequestData>>,
     pub(super) pending: Mutex<RequestData>,
     sender: WebSocketSender,
     receiver: Mutex<WebSocketReceiver>,
@@ -27,7 +28,7 @@ impl From<WebSocketConnection> for Backend<'_> {
         Self {
             sender: connection.sender,
             receiver: Mutex::new(connection.receiver),
-            shared: Mutex::default(),
+            shared: OnceLock::new(),
             pending: Mutex::default(),
             first: None,
             sent: AtomicBool::new(false),
@@ -56,7 +57,7 @@ impl NativeWsBackend for Backend<'_> {
         // Masking borrows the session data. Publish its tokens once the relay releases the lock, before the provider can reply.
         let changes = take(&mut *self.pending.lock().await);
         if !changes.is_empty()
-            && let Some(data) = *self.shared.lock().await
+            && let Some(data) = self.shared.get()
         {
             data.lock().await.extend(changes);
         }
