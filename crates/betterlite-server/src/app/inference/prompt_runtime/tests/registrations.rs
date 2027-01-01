@@ -222,6 +222,7 @@ async fn callback_order_and_clients_come_from_one_registration_snapshot() {
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
     };
+    writer.callbacks = Arc::downgrade(&state.shared.callbacks);
     writer
         .initialize_prompt(&greeting("Hello"), None, &mut callbacks)
         .unwrap();

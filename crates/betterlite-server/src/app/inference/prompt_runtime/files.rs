@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
+use super::transport::GenericPromptTransport;
 use betterlite_core::api::prompt_hook_dispatch::{
     CompatibleLoggerFactory, PromptCheckError, PromptManager,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::generic_prompt_api::manager::GenericPromptManager;
+
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::prompt_contracts::StandardCallbackDynamicParams;
 use betterlite_models::prompt_spec::PromptSpec;
@@ -18,6 +21,8 @@ use tokio_util::task::TaskTracker;
 use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
 use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
+
+const GENERIC: &str = GenericPromptManager::<GenericPromptTransport>::INTEGRATION_NAME;
 
 #[derive(Clone)]
 pub(super) struct Files {
@@ -39,10 +44,13 @@ impl Files {
         manager: &mut FactoryManager,
         id: Option<&str>,
     ) -> Result<(), PromptRuntimeError> {
-        if manager.integration_name() != DotpromptManager::INTEGRATION_NAME {
+        if !matches!(
+            manager.integration_name(),
+            GENERIC | DotpromptManager::INTEGRATION_NAME
+        ) {
             return Ok(());
         }
-        let eligible = if let Some(name) = id {
+        let eligible = if let Some(name) = id.filter(|_| manager.integration_name() != GENERIC) {
             let permit = Arc::clone(&self.slots).acquire_owned().await?;
             let prompt_id = name.to_owned();
             let candidate = Arc::clone(manager);
@@ -73,15 +81,18 @@ enum Mode {
 
 impl PromptManager<PromptFactoryError> for Checked {
     fn integration_name(&self) -> &'static str {
-        DotpromptManager::INTEGRATION_NAME
+        self.manager.integration_name()
     }
 
     fn should_run(
         &self,
-        _prompt_id: Option<&str>,
-        _spec: Option<&PromptSpec>,
-        _dynamic: &StandardCallbackDynamicParams,
+        prompt_id: Option<&str>,
+        spec: Option<&PromptSpec>,
+        dynamic: &StandardCallbackDynamicParams,
     ) -> Result<bool, PromptCheckError> {
+        if self.manager.integration_name() == GENERIC {
+            return self.manager.should_run(prompt_id, spec, dynamic);
+        }
         Ok(self.eligible)
     }
 
@@ -96,6 +107,9 @@ impl PromptManager<PromptFactoryError> for Checked {
         &'call self,
         request: ChatCompletionPromptRequest<'call>,
     ) -> CompletionFuture<'call, PromptFactoryError> {
+        if self.manager.integration_name() == GENERIC {
+            return self.manager.async_completion_prompt(request);
+        }
         self.render(request, Mode::Async)
     }
 }

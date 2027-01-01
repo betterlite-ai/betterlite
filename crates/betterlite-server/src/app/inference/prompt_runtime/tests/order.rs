@@ -1,0 +1,225 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::PromptRegistryMutation as _;
+use betterlite_prompts::registry::prompt_registry::RegistryPromptCallbacks;
+use betterlite_prompts::registry::prompt_registry_helpers::registry_key_for_prompt;
+use betterlite_prompts::startup_init::init::init_prompts;
+use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
+use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
+use futures_util::future::join;
+use rstest::rstest;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
+
+use super::{NO_PROMPTS, configured, register, serve_prompt, spec};
+use crate::app;
+use crate::app::inference::chat_stream::tests::logging_state;
+use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::tests::started_state;
+use crate::routes::tests::executor_and_shared;
+use crate::server::application;
+use crate::state::{ServerState, logging_wiring};
+
+async fn auto_detect(state: &ServerState, id: &str) -> String {
+    let runtime = PromptRuntime::for_server(state);
+    let mut data: JsonMap = serde_json::from_str(&format!(r#"{{"model":"gpt-4o","messages":[],"prompt_id":"{id}","prompt_variables":{{"name":"Lin"}}}}"#)).unwrap();
+    let mut log = logging_state();
+    runtime.prepare_chat(&mut log, &mut data).await.unwrap();
+    serde_json::to_string(&data["messages"]).unwrap()
+}
+
+#[tokio::test]
+async fn startup_names_precede_inline_registrations() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("greeting.prompt"),
+        "User: Directory {{name}}",
+    )
+    .unwrap();
+    let config = ConfigLoader {lookup: BTreeMap::<String,String>::new()}.load(&format!(
+        "litellm_settings:\n  callbacks: [dotprompt]\n  global_prompt_directory: '{}'\nprompts:\n  - prompt_id: outer\n    litellm_params:\n      prompt_integration: dotprompt\n      prompt_id: greeting\n      dotprompt_content: 'User: Inline {{{{name}}}}'\n",
+        directory.path().display()
+    )).unwrap();
+    let state = with_config_prompts(&config).await;
+    let runtime = PromptRuntime::for_server(&state);
+    assert_eq!(runtime.configured().await.unwrap().len(), 2);
+    assert!(
+        auto_detect(&state, "greeting")
+            .await
+            .contains("Directory Lin")
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+async fn with_config_prompts(config: &Config) -> Arc<ServerState> {
+    let (executor, shared) = executor_and_shared(config, BTreeMap::new(), None);
+    let mut callbacks = RegistryPromptCallbacks {
+        registry: Arc::clone(&shared.callbacks),
+    };
+    let mut prompts = shared.prompts.write().await;
+    prompts.callbacks = Arc::downgrade(&shared.callbacks);
+    init_prompts(
+        &mut prompts,
+        &config.sections.prompts.prompts,
+        None,
+        &mut callbacks,
+    )
+    .unwrap();
+    drop(prompts);
+    let (_router, state) = application(config, executor, Arc::new(shared), &TaskTracker::new())
+        .await
+        .unwrap();
+    app::start(&state).await.unwrap();
+    state
+}
+
+#[rstest]
+#[case("success_callback: [dotprompt]")]
+#[case("failure_callback: [dotprompt]")]
+#[case("success_callback: [dotprompt]\n  failure_callback: [dotprompt]")]
+#[tokio::test]
+async fn phase_callbacks_supply_one_directory_manager(#[case] callbacks: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("phase.prompt"),
+        "User: Phase {{name}}",
+    )
+    .unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "litellm_settings:\n  {callbacks}\n  global_prompt_directory: '{}'\n",
+        directory.path().display()
+    ))
+    .unwrap();
+    let state = started_state(&config).await;
+    app::start(&state).await.unwrap();
+    let runtime = PromptRuntime::for_server(&state);
+    assert_eq!(runtime.configured().await.unwrap().len(), 1);
+    assert!(auto_detect(&state, "phase").await.contains("Phase Lin"));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+#[tokio::test]
+async fn a_later_file_is_read_only_when_its_turn_arrives() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("later.prompt");
+    fs::write(&path, "User: Before {{name}}").unwrap();
+    let state = configured(NO_PROMPTS);
+    register(&state, &spec("first", "dotprompt", "Hello", 1)).await;
+    let mut later = spec("second", "dotprompt", "ignored", 1);
+    later.litellm_params.prompt_id = Some("later".to_owned());
+    later.litellm_params.extra.insert(
+        "prompt_file".to_owned(),
+        Json::Text(path.display().to_string()),
+    );
+    register(&state, &later).await;
+    assert!(auto_detect(&state, "greeting").await.contains("Hello Lin"));
+    fs::write(&path, "User: After {{name}}").unwrap();
+    assert!(auto_detect(&state, "later").await.contains("After Lin"));
+}
+
+#[tokio::test]
+async fn router_falls_back_to_generic_with_a_shared_backend_id() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let state = configured(NO_PROMPTS);
+    let inline = spec("outer", "dotprompt", "Inline", 1);
+    register(&state, &inline).await;
+    let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"remote","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
+    register(&state, &prompt).await;
+    let runtime = PromptRuntime::for_server(&state);
+    let managers = runtime.configured().await.unwrap();
+    assert_eq!(managers.len(), 2);
+    assert_eq!(managers[0].integration_name(), "dotprompt");
+    assert_eq!(managers[1].integration_name(), "generic_prompt");
+    fetch_unrelated(&state, &listener).await;
+    register(&state, &inline).await;
+    let replaced = runtime.configured().await.unwrap();
+    assert!(Arc::ptr_eq(&managers[1], &replaced[0]));
+    let mut callbacks = RegistryPromptCallbacks {
+        registry: Arc::clone(&state.shared.callbacks),
+    };
+    state
+        .shared
+        .prompts
+        .write()
+        .await
+        .remove_prompt(&registry_key_for_prompt(&inline), &mut callbacks);
+    let remaining = runtime.configured().await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(Arc::ptr_eq(&managers[1], &remaining[0]));
+}
+
+async fn fetch_unrelated(state: &ServerState, listener: &TcpListener) {
+    let runtime = PromptRuntime::for_server(state);
+    let fields = JsonObject::new();
+    let id = Json::Text("unrelated".to_owned());
+    let variables = Json::Object(JsonObject::from([(
+        "name".to_owned(),
+        Json::Text("Lin".to_owned()),
+    )]));
+    let call = CompilePromptCall {
+        model: "gitlab/writer",
+        messages: &[],
+        non_default_params: &fields,
+        prompt_id: Some(&id),
+        prompt_variables: Some(&variables),
+        prompt_label: None,
+        request: &fields,
+        injected_for_every_deployment: false,
+    };
+    let backend = serve_prompt(listener, state, "Remote");
+    let compile = PromptCompiler::compile(runtime.as_ref(), call, None);
+    let ((), result) = timeout(Duration::from_secs(5), join(backend, compile))
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_string(&result.unwrap().messages)
+            .unwrap()
+            .contains("Remote Lin")
+    );
+}
+
+#[tokio::test]
+async fn a_prefix_winner_leaves_the_callback_directory_cold() {
+    use super::add_callback;
+    let directory = tempfile::tempdir().unwrap();
+    let state = configured(&format!(
+        "litellm_settings:
+  global_prompt_directory: '{}'
+",
+        directory.path().display()
+    ));
+    add_callback(&state, "dotprompt");
+    let path = directory.path().join("greeting.prompt");
+    fs::write(&path, "User: Before {{name}}").unwrap();
+    let runtime = PromptRuntime::for_server(&state);
+    let mut log = logging_state();
+    let mut data: JsonMap = serde_json::from_str(
+        r#"{"model":"litellm_agent/target","messages":[],"prompt_id":"greeting"}"#,
+    )
+    .unwrap();
+    runtime.prepare_chat(&mut log, &mut data).await.unwrap();
+    assert_eq!(data["model"], "target");
+    fs::write(&path, "User: After {{name}}").unwrap();
+    assert!(auto_detect(&state, "greeting").await.contains("After Lin"));
+}

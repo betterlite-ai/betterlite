@@ -5106,6 +5106,7 @@ dependencies = [
  "fancy-regex 0.19.2",
  "flate2",
  "form_urlencoded",
+ "futures-executor",
  "futures-util",
  "getrandom 0.4.3",
  "h2",

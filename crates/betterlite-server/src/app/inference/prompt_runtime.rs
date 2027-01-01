@@ -1,5 +1,4 @@
 pub(crate) mod chat;
-mod directory;
 mod files;
 pub mod managers;
 pub(crate) mod pre_call;
@@ -14,22 +13,25 @@ use std::slice;
 use std::sync::{Arc, PoisonError, RwLock as CallbackLock, Weak};
 
 use self::files::{CallFactory, Files};
-use betterlite_core::api::prompt_hook_dispatch::PromptHookDispatch;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest, async_completion_prompt, get_chat_completion_prompt,
 };
+use betterlite_core::api::prompt_hook_dispatch::{
+    CompatibleLoggerFactory as _, PromptHookDispatch,
+};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::Attribute;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_prompts::registry::prompt_registry::{
-    InMemoryPromptRegistry, Registration, callback_identity,
+    InMemoryPromptRegistry, PROMPT_CALLBACK_CLASS, REGISTRY_KEY, Registration,
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
-use indexmap::IndexMap;
 use tokio::sync::{RwLock, Semaphore};
 
 use self::managers::SpecManagers;
@@ -95,27 +97,26 @@ impl PromptRuntime {
         };
         // Take the prompt lock first to match the writers' lock order.
         let live = self.registry.read().await;
-        let entries = callbacks
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .list_identities(CallbackList::Callbacks)
-            .to_vec();
-        let mut keys = IndexMap::new();
-        for (key, client) in &live.prompt_id_to_custom_prompt {
-            keys.entry(callback_identity(client).key()).or_insert(key);
-        }
-        entries
-            .into_iter()
-            .filter_map(|entry| {
-                if entry.class_name != "CustomPromptManagement" {
-                    return Some(Callback::Named(entry.class_name));
-                }
-                let key = *keys.get(&entry.key())?;
-                let spec = live.in_memory_prompts.get(key)?;
-                let slot = live.registrations.get(key)?;
-                Some(Callback::Registered(Box::new(spec.clone()), slot.clone()))
-            })
-            .collect()
+        let order = callbacks.read().unwrap_or_else(PoisonError::into_inner);
+        [
+            CallbackList::Callbacks,
+            CallbackList::Success,
+            CallbackList::Failure,
+        ]
+        .into_iter()
+        .flat_map(|list| order.list_identities(list))
+        .filter_map(|entry| {
+            if entry.class_name != PROMPT_CALLBACK_CLASS {
+                return Some(Callback::Named(entry.class_name.clone()));
+            }
+            let Attribute::Text(key) = entry.attributes.get(REGISTRY_KEY)? else {
+                return None;
+            };
+            let spec = live.in_memory_prompts.get(key)?;
+            let slot = live.registrations.get(key)?;
+            Some(Callback::Registered(Box::new(spec.clone()), slot.clone()))
+        })
+        .collect()
     }
 
     async fn configured(&self) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
@@ -136,6 +137,39 @@ impl PromptRuntime {
         Ok(managers)
     }
 
+    async fn candidates(
+        &self,
+        input: &mut PromptCallRequest<'_, PromptFactoryError>,
+        logging: &LoggingState,
+    ) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
+        if let Some(selected) = &mut input.manager {
+            self.files.check(selected, None).await?;
+            return Ok(Vec::new());
+        }
+        // A successful prefix initialization bypasses all configured eligibility checks.
+        if self
+            .factory
+            .known_callbacks()
+            .iter()
+            .any(|name| input.model.starts_with(*name) && self.factory.init(name).is_some())
+        {
+            return Ok(Vec::new());
+        }
+        let dynamic = Json::Object(logging.callback_dynamic_params.clone());
+        let mut candidates = Vec::new();
+        for mut manager in self.configured().await? {
+            self.files.check(&mut manager, input.prompt_id).await?;
+            let runs = manager
+                .should_run(input.prompt_id, input.prompt_spec, &dynamic)
+                .unwrap_or(false);
+            candidates.push(manager);
+            if runs || input.prompt_id == Some("") {
+                break;
+            }
+        }
+        Ok(candidates)
+    }
+
     async fn dispatch(
         &self,
         logging: &mut LoggingState,
@@ -145,16 +179,7 @@ impl PromptRuntime {
             Hook::Async(hook) => &mut hook.call,
             Hook::Blocking(call) => call,
         };
-        let mut managers = if let Some(selected) = &mut input.manager {
-            self.files.check(selected, None).await?;
-            Vec::new()
-        } else {
-            let mut configured = self.configured().await?;
-            for candidate in &mut configured {
-                self.files.check(candidate, input.prompt_id).await?;
-            }
-            configured
-        };
+        let mut managers = self.candidates(input, logging).await?;
         let factory = CallFactory {
             factory: &self.factory,
             files: &self.files,
@@ -191,6 +216,10 @@ fn merged_options(
 }
 
 pub fn install_prompt_runtime(state: &Arc<ServerState>) {
+    state
+        .callback_loggers
+        .startup_prompts
+        .install(&state.shared);
     set_prompt_templates(
         &state.shared.proxy_logging,
         Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),

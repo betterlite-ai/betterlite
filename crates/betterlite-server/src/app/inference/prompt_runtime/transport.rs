@@ -6,6 +6,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::generic_prompt_api::request::{
     PromptApiRequest, PromptApiResponse, PromptApiTransport,
 };
+use futures_executor::block_on;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::ExposeSecret as _;
@@ -19,12 +20,9 @@ pub struct GenericPromptTransport {
 impl PromptApiTransport for GenericPromptTransport {
     type Error = io::Error;
 
-    // the server has no blocking client, and no proxy route runs the generic manager's sync fetch
-    fn get(&self, _request: &PromptApiRequest) -> Result<PromptApiResponse, io::Error> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the generic prompt API is only fetched asynchronously",
-        ))
+    // The sync manager runs on the bounded blocking pool, with Tokio already driving its hook.
+    fn get(&self, request: &PromptApiRequest) -> Result<PromptApiResponse, io::Error> {
+        block_on(self.get_async(request))
     }
 
     fn get_async(

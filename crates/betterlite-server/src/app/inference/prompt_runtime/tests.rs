@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,7 +28,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_models::generic_prompt_api::request::{PromptApiRequest, PromptApiTransport as _};
+use betterlite_models::generic_prompt_api::request::PromptApiRequest;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -51,7 +50,7 @@ use tokio::time::timeout;
 
 use super::PromptRuntime;
 use super::responses::Responses;
-use super::transport::{GenericPromptTransport, outbound};
+use super::transport::outbound;
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::completion_target::Client;
@@ -221,13 +220,9 @@ async fn register(state: &ServerState, prompt: &PromptSpec) {
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
     };
-    state
-        .shared
-        .prompts
-        .write()
-        .await
-        .reload_prompt(prompt, &mut callbacks)
-        .unwrap();
+    let mut registry = state.shared.prompts.write().await;
+    registry.callbacks = Arc::downgrade(&state.shared.callbacks);
+    registry.reload_prompt(prompt, &mut callbacks).unwrap();
 }
 
 async fn registration(runtime: &PromptRuntime, prompt: &PromptSpec) -> Registration {
@@ -518,8 +513,8 @@ async fn callback_failure_frees_the_only_parallel_slot() {
     stop(&proxy).await;
 }
 
-#[tokio::test]
-async fn the_generic_fetch_keeps_its_headers_secret() {
+#[test]
+fn the_generic_fetch_keeps_its_headers_secret() {
     let request = PromptApiRequest {
         url: "https://prompts.example/beta/litellm_prompt_management".to_owned(),
         query: vec![("prompt_id".to_owned(), "greeting".to_owned())],
@@ -537,12 +532,6 @@ async fn the_generic_fetch_keeps_its_headers_secret() {
     let authorization = &built.headers[AUTHORIZATION];
     assert!(authorization.is_sensitive());
     assert_eq!(authorization, "Bearer sk-prompt");
-    let state = configured(NO_PROMPTS);
-    let transport = GenericPromptTransport {
-        client: state.shared.http.clone(),
-    };
-    let blocking = transport.get(&request).unwrap_err();
-    assert_eq!(blocking.kind(), io::ErrorKind::Unsupported);
 }
 
 #[tokio::test]
@@ -613,7 +602,10 @@ async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
     let runtime = PromptRuntime::for_server(&state);
     let params = JsonObject::new();
     let id = Json::Text("private-prompt".to_owned());
-    let variables = Json::Object(JsonObject::from([("age".to_owned(), Json::Bool(false))]));
+    let variables = Json::Object(JsonObject::from([(
+        "age".to_owned(),
+        Json::Text("private-value".to_owned()),
+    )]));
     let request = CompilePromptCall {
         model: "openai/gpt-4",
         messages: &[],
@@ -847,7 +839,14 @@ async fn serve_prompt(listener: &TcpListener, state: &ServerState, greeting: &st
     assert!(request.contains("authorization: bearer repository"));
     assert!(request.contains("team=docs"));
     let registry = state.shared.prompts.try_write().unwrap();
-    assert_eq!(registry.in_memory_prompts.len(), 1);
+    if registry
+        .in_memory_prompts
+        .contains_key("remote::development")
+    {
+        assert!(request.contains("prompt_id=unrelated"), "{request}");
+    } else {
+        assert_eq!(registry.in_memory_prompts.len(), 1);
+    }
     drop(registry);
     let body = r#"{"prompt_template":[{"role":"system","content":"Hello {name}"}],"prompt_template_model":"gpt-4","prompt_template_optional_params":{"temperature":0.2}}"#.replace("Hello",greeting);
     let reply = format!(
@@ -909,4 +908,5 @@ async fn registered_file_uses_the_configured_directory() {
 }
 
 mod errors;
+mod order;
 mod registrations;
