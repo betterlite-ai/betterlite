@@ -9,7 +9,7 @@ use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
-use betterlite_router::router_core::pipeline::pre_routing::PreRoutingHook;
+use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Routing as _};
@@ -21,13 +21,13 @@ use super::super::routed;
 use super::super::support::{Services, chat_request, entry, lock, parts, text};
 use crate::proxy_router::router::ProxyRouter;
 
-// stands in for B021's service: it records each model it saw, arms the call when told to, and answers or refuses
+// stands in for B021's service: it records each model it saw and whether the call's handle came with it, arms the call when told to, and answers or refuses
 struct TierHook {
     answer: Option<PreRoutingResponse>,
     // None arms nothing; Some carries the name the hook arms with, as B021 arms with the strategy's registered name
     arms: Option<Option<&'static str>>,
     refuses: bool,
-    models: Mutex<Vec<String>>,
+    models: Mutex<Vec<(String, bool)>>,
 }
 
 #[async_trait]
@@ -36,8 +36,9 @@ impl PreRoutingHook for TierHook {
         &self,
         call: HookCall<'_>,
         arm: Option<&dyn CompactionArm>,
+        context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
-        lock(&self.models).push(call.model.to_owned());
+        lock(&self.models).push((call.model.to_owned(), context.compaction.is_some()));
         if self.refuses {
             let details =
                 ResponseDetails::for_provider(String::from("the router refused"), None, "litellm");
@@ -128,7 +129,7 @@ async fn the_hooked_pick_routes_the_replaced_group_and_hands_back_its_writes() {
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select_editing(&selection).await.unwrap();
-    assert_eq!(*lock(&hook.models), vec![String::from("chat")]);
+    assert_eq!(*lock(&hook.models), vec![(String::from("chat"), false)]);
     assert_eq!(
         picked.deployment.model_info.get("id"),
         Some(&text("dep-tier"))
@@ -184,8 +185,8 @@ async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
     let picked = routing.select_editing(&selection).await.unwrap();
     assert_eq!(*lock(&handle.0), expected);
     assert_eq!(picked.removed, Vec::<String>::new());
-    let seen = hook.as_ref().map(|found| lock(&found.models).len());
-    assert_eq!(seen, registered.then_some(1_usize));
+    let seen = hook.as_ref().map(|found| lock(&found.models).clone());
+    assert_eq!(seen, registered.then(|| vec![(String::from("chat"), true)]));
 }
 
 #[tokio::test]

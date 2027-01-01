@@ -16,7 +16,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::pre_routing_registry::Request;
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::support::{Offline, load};
-use crate::router_core::pipeline::pre_routing::PreRoutingHook;
+use crate::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use crate::router_predicates::JsonMap;
 use crate::routing_value_store::{RoutingValueStore, StoreSettings};
 use crate::semantic_router::service::AutoRouter;
@@ -121,7 +121,7 @@ pub(super) async fn run(
         request: &request,
     };
     // every case runs through the selection's seam, so the trait answers exactly what the service decides
-    PreRoutingHook::pre_route(&hook, call, arm).await
+    PreRoutingHook::pre_route(&hook, call, arm, CallContext::default()).await
 }
 
 impl Ports {

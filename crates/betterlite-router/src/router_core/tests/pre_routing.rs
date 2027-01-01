@@ -25,7 +25,7 @@ use crate::model_catalog_lookup::lookup::CatalogLookup;
 use crate::pre_routing_registry::Request;
 use crate::router_core::attempt::AttemptResult;
 use crate::router_core::error::RoutingError;
-use crate::router_core::pipeline::pre_routing::PreRoutingHook;
+use crate::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use crate::router_core::pipeline::select::{
     Hooked, Routed, RoutedMessages, SelectError, SelectionCall, SelectionRoute, select,
 };
@@ -65,6 +65,7 @@ impl PreRoutingHook for FakeHook {
         &self,
         call: HookCall<'_>,
         arm: Option<&dyn CompactionArm>,
+        _context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         self.calls
             .lock()
@@ -238,6 +239,7 @@ fn hooked_by(hook: &FakeHook) -> Hooked<'_> {
     Hooked {
         hook: Some(hook),
         arm: None,
+        context: CallContext::default(),
     }
 }
 
@@ -293,6 +295,7 @@ async fn no_hook_leaves_the_request_and_the_group_alone() {
     let unhooked = Hooked {
         hook: None,
         arm: None,
+        context: CallContext::default(),
     };
     let result = run(unhooked, &mut request, &router, None).await.unwrap();
     assert_eq!(result.group, "smart");
@@ -378,6 +381,7 @@ async fn the_restore_runs_without_a_hook() {
     let unhooked = Hooked {
         hook: None,
         arm: None,
+        context: CallContext::default(),
     };
     run(unhooked, &mut request, &router, None).await.unwrap();
     assert_eq!(
@@ -395,6 +399,7 @@ async fn the_arm_handed_to_select_reaches_the_hook() {
     let hooked = Hooked {
         hook: Some(&fake),
         arm: Some(&arm),
+        context: CallContext::default(),
     };
     run(hooked, &mut request, &router, None).await.unwrap();
     assert_eq!(

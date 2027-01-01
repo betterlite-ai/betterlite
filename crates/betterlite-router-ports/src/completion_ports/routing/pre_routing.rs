@@ -13,6 +13,7 @@ use betterlite_router::complexity_placement::params_on_request::{
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::pre_routing_registry::Request;
 use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_core::pipeline::pre_routing::CallContext;
 use betterlite_router::router_core::pipeline::select::{
     Hooked, Routed, RoutedMessages, SelectError, SelectionCall, SelectionRoute, select,
 };
@@ -152,6 +153,10 @@ pub(super) async fn hooked(
     let hooked = Hooked {
         hook,
         arm: held.as_ref().map(|found| -> &dyn CompactionArm { found }),
+        context: CallContext {
+            caller: selection.4,
+            compaction: selection.5,
+        },
     };
     let route = AdapterRoute {
         adapter,
@@ -162,13 +167,12 @@ pub(super) async fn hooked(
     let (deployment, affinity_edits) = select(hooked, call, &mut written, &route)
         .await
         .map_err(|error| hook_failure(error, selection.0))?;
-    let (mut edits, removed) = request_writes(selection.3, written);
-    edits.extend(affinity_edits);
-    Ok(Picked {
+    Ok(request_writes(
+        selection.3,
+        written,
         deployment,
-        edits,
-        removed,
-    })
+        affinity_edits,
+    ))
 }
 
 // the caller's authority, tags and tag filtering flag, which the hook's strategy lookup reads
@@ -188,18 +192,28 @@ fn hook_request<'call>(selection: &Selection<'call>) -> Result<Request<'call>, R
     })
 }
 
-// the keys the hook, the stamp and the pins set on the request, and the ones they took off it
-fn request_writes(before: &RequestMap, after: RequestMap) -> (RequestMap, Vec<String>) {
+// the pick with the keys the hook, the stamp and the pins set on the request, the ones they took off it and the affinity's own
+fn request_writes(
+    before: &RequestMap,
+    after: RequestMap,
+    deployment: Deployment,
+    affinity_edits: RequestMap,
+) -> Picked {
     let removed = before
         .keys()
         .filter(|key| !after.contains_key(*key))
         .cloned()
         .collect();
-    let edits = after
+    let mut edits: RequestMap = after
         .into_iter()
         .filter(|(key, value)| before.get(key) != Some(value))
         .collect();
-    (edits, removed)
+    edits.extend(affinity_edits);
+    Picked {
+        deployment,
+        edits,
+        removed,
+    }
 }
 
 fn hook_failure(error: SelectError<RouterError>, model: &str) -> RouterError {

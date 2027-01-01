@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
@@ -9,6 +9,7 @@ use betterlite_router::deployment_clients::clients::{CachedClients, ClientClock}
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
+use betterlite_router::router_core::pipeline::pre_routing::PreRoutingHook;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
@@ -24,6 +25,7 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_tokenizer::count::Counter;
 
+use super::pre_routing::ProxyPreRouting;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
 use super::{RouterPortError, RouterSeam};
@@ -36,7 +38,7 @@ use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
-use crate::routing::routing_timeouts as timeouts;
+use crate::routing::routing_timeouts::{self as timeouts, RoutingTimeoutError};
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::ServerState;
 
@@ -53,6 +55,8 @@ pub(super) struct Inputs {
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) timeouts: timeouts::TimeoutSettings,
     pub(super) armings: Arc<Armings>,
+    // B021's hook on the proxy router, whose health probes read the selection adapter the assembly binds
+    pub(super) pre_routing: Option<Arc<ProxyPreRouting>>,
     pub(super) turn_off_message_logging: bool,
     pub(super) enable_pre_call_checks: bool,
 }
@@ -65,7 +69,10 @@ impl Inputs {
         let router_source: Arc<dyn RouterSource> = Arc::<RouterHandle>::clone(&seam.router);
         // the chat routes' one tokenizer, so the router, its cost step and the v3 limiter count alike
         let counter = Arc::clone(&seam.calls.counter);
-        let services = Arc::new(started_services(state, seam)?);
+        let timeouts = timeouts::resolve(&seam.config.sections.routing_timeouts)
+            .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
+        let pre_routing = proxy_pre_routing(state, seam, &timeouts)?;
+        let services = Arc::new(started_services(state, seam, pre_routing.as_ref())?);
         let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
             source: Arc::clone(&router_source),
@@ -77,13 +84,12 @@ impl Inputs {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        let timeouts = timeouts::resolve(&seam.config.sections.routing_timeouts)
-            .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
         let armings = Armings::from_config(seam.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
         let sections = &seam.config.sections;
         Ok(Self {
             armings: Arc::new(armings),
+            pre_routing,
             turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
             enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
             services: route_services,
@@ -202,11 +208,16 @@ impl Inputs {
 fn started_services(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
+    pre_routing: Option<&Arc<ProxyPreRouting>>,
 ) -> Result<RouterServices, RouterPortError> {
     let mut started = startup_services(state, seam.config, seam.runtime, &seam.cache)
         .map_err(|source| RouterPortError::Services(Box::new(source)))?;
     if seam.budgets {
         started = started.with_routing_budgets(state);
+    }
+    if let Some(hook) = pre_routing {
+        let shared: Arc<dyn PreRoutingHook> = Arc::<ProxyPreRouting>::clone(hook);
+        started = started.with_pre_routing(shared);
     }
     let Some(runtime) = seam.runtime else {
         return Ok(started);
@@ -214,6 +225,28 @@ fn started_services(
     Ok(started
         .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&seam.router))
         .with_health(Arc::clone(&runtime.health), seam.config))
+}
+
+// the strategy registration is the proxy's, so only the proxy router's selection runs its hook, and only once it started
+fn proxy_pre_routing(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    timeouts: &timeouts::TimeoutSettings,
+) -> Result<Option<Arc<ProxyPreRouting>>, RouterPortError> {
+    if !Arc::ptr_eq(&seam.router, &state.shared.router) || state.shared.strategies.get().is_none() {
+        return Ok(None);
+    }
+    let timeout = timeouts
+        .global
+        .seconds
+        .duration("litellm_settings.request_timeout")
+        .map_err(|source| RouterPortError::Timeouts(Box::new(RoutingTimeoutError::from(source))))?;
+    Ok(Some(Arc::new(ProxyPreRouting {
+        state: Arc::downgrade(state),
+        router: Arc::clone(&seam.router),
+        eligibility: OnceLock::new(),
+        timeout,
+    })))
 }
 
 fn fallback_groups(entries: &[FallbackChainEntry]) -> Vec<String> {

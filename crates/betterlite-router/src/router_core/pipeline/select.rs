@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 
-use super::pre_routing::PreRoutingHook;
+use super::pre_routing::{CallContext, PreRoutingHook};
 use crate::automatic_router_pipeline::HookCall;
 use crate::automatic_router_pipeline::error::HookError;
 use crate::automatic_router_pipeline::seams::CompactionArm;
@@ -25,11 +25,12 @@ pub struct SelectionCall<'call> {
     pub request: &'call Request<'call>,
 }
 
-// the router's hook, absent on a router that registers none, and the call's compaction arm the hook hands on
+// the router's hook, absent on a router that registers none, the call's compaction arm the hook hands on and the call it serves
 #[derive(Clone, Copy)]
 pub struct Hooked<'call> {
     pub hook: Option<&'call dyn PreRoutingHook>,
     pub arm: Option<&'call dyn CompactionArm>,
+    pub context: CallContext<'call>,
 }
 
 // the messages the healthy-deployment filters read: the caller's own, or what the hook answered in their place
@@ -135,5 +136,5 @@ async fn run_hook(
         specific_deployment: call.specific_deployment,
         request: call.request,
     };
-    hook.pre_route(hook_call, hooked.arm).await
+    hook.pre_route(hook_call, hooked.arm, hooked.context).await
 }

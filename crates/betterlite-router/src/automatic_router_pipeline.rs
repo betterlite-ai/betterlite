@@ -7,7 +7,7 @@ use crate::cache_cost_routing::PreRoutingResponse;
 use crate::pre_routing_registry::attempt::{record, stamp};
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::{Choice, Request, Snapshot};
-use crate::router_core::pipeline::pre_routing::PreRoutingHook;
+use crate::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
@@ -133,10 +133,12 @@ impl<E> PreRoutingHook for PreRouting<'_, E>
 where
     E: RouteEmbedder + 'static,
 {
+    // the ports one service is built over already hold the call's caller and compaction handle
     async fn pre_route(
         &self,
         call: HookCall<'_>,
         arm: Option<&dyn CompactionArm>,
+        _context: CallContext<'_>,
     ) -> Result<Option<PreRoutingResponse>, HookError> {
         self.hook(call, arm).await
     }

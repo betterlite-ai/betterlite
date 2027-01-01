@@ -65,7 +65,7 @@ pub(super) fn routing_adapter(
     runtime: &RoutingRuntime,
     inputs: &Inputs,
 ) -> Result<Arc<RoutingAdapter>, RouterPortError> {
-    Ok(Arc::new(RoutingAdapter {
+    let adapter = Arc::new(RoutingAdapter {
         // the selection reads the router through its optional checks, reconciled before each pick
         source: Arc::new(CheckedSource {
             handle: Arc::clone(&seam.router),
@@ -74,7 +74,11 @@ pub(super) fn routing_adapter(
             runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(seam.config, runtime)?),
-    }))
+    });
+    if let Some(hook) = &inputs.pre_routing {
+        hook.eligibility.get_or_init(|| Arc::downgrade(&adapter));
+    }
+    Ok(adapter)
 }
 
 fn base_adapters(

@@ -4,6 +4,7 @@ mod check_loggers;
 mod deadlines;
 mod identity;
 mod inputs;
+mod pre_routing;
 mod settings;
 mod source;
 pub(crate) mod tests;
