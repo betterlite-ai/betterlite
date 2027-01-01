@@ -19,7 +19,7 @@ use crate::router_views::RouterViews;
 
 pub(crate) fn audio_routing(
     route_type: &'static str,
-    handle: &Arc<RouterHandle>,
+    handle: Arc<RouterHandle>,
     single: Arc<RouterSingleCalls>,
     caller: Option<Arc<UserAPIKeyAuth>>,
     replan: bool,
@@ -29,9 +29,7 @@ pub(crate) fn audio_routing(
     }
     Some(Arc::new(RouterRouting {
         route_type,
-        views: RouterViews {
-            handle: Arc::clone(handle),
-        },
+        views: RouterViews { handle },
         target: RouterTarget::Audio(Audio { single, caller }),
         completion: None,
         agents: None,

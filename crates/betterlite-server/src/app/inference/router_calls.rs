@@ -24,7 +24,8 @@ mod vector;
 use self::assistants::AssistantAdapter;
 use crate::api::responses_routes::attempt::policy::Walks;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
+use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
+use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
@@ -152,7 +153,7 @@ fn assemble(
     unwrapped.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
-    let (embedding, picker) = cache_executor(state, seam);
+    let picker = Arc::new(chat_target(state, seam));
     let (audio, media) = audio_executors(state, seam, picker)?;
     unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
@@ -163,6 +164,7 @@ fn assemble(
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
+    let embedding = cache_executor(state, seam);
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
@@ -218,10 +220,7 @@ fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     }
 }
 
-fn cache_executor(
-    state: &ServerState,
-    seam: &RouterSeam<'_>,
-) -> (Arc<dyn GenericCallExecutor>, Arc<ChatTarget>) {
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
     let deployments = Arc::new(chat_target(state, seam));
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
@@ -229,13 +228,12 @@ fn cache_executor(
         state.shared.cache_reinit.deps.vertex.clone(),
         state.embedding_runtimes(),
     );
-    let cache = Arc::new(CacheEmbedding {
+    Arc::new(CacheEmbedding {
         gateway: calls,
-        deployments: Arc::<ChatTarget>::clone(&deployments),
+        deployments,
         direct,
         redactor: Arc::clone(&state.redactor),
-    });
-    (cache, deployments)
+    })
 }
 
 fn single_calls(
