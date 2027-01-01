@@ -24,10 +24,13 @@ pub(crate) fn image_routing(
     caller: &UserAPIKeyAuth,
 ) -> Option<Arc<dyn MessagesRouting>> {
     router.get()?;
+    let caller = Arc::new(caller.clone());
     let target = if route_type == GENERATE {
-        RouterTarget::Generation(Arc::clone(&calls.single))
+        let single = Arc::clone(&calls.single);
+        RouterTarget::Generation { single, caller }
     } else {
-        RouterTarget::Generic(Arc::clone(&calls.generic))
+        let generic = Arc::clone(&calls.generic);
+        RouterTarget::Edit { generic, caller }
     };
     Some(Arc::new(RouterRouting {
         route_type,
@@ -35,7 +38,8 @@ pub(crate) fn image_routing(
             handle: Arc::clone(router),
         },
         target,
-        caller: Some(Arc::new(caller.clone())),
+        completion: None,
+        agents: None,
     }))
 }
 

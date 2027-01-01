@@ -22,18 +22,17 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{
     CallMode, SessionWire, create_input, create_payload, parse, read_input, read_payload,
     section_settings,
 };
 use super::error::{BatchError, SessionError, batch_error};
+use crate::user_secret_manager::session_secrets;
 
 // One Python batch session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct BatchCore {
@@ -67,11 +66,7 @@ impl BatchCore {
                 max_items: limits.max_items,
             },
             limits,
-            // the SDK without a configured manager reads get_secret from the session's environment
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
-            },
+            secrets: session_secrets(&environment),
             environment,
             client,
         })

@@ -275,6 +275,7 @@ fn input(model: Option<&str>, has_model: bool) -> MessagesRouteInput {
         skips_model_routing: RouteFlag(false),
         direct_without_model: RouteFlag(false),
         model_optional: RouteFlag(false),
+        agent_model: RouteFlag(false),
         user_model: None,
     }
 }
