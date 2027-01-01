@@ -23,7 +23,7 @@ use url::Url;
 
 use super::{Supported, checked_request};
 use crate::anthropic_dispatch::gateway::logging::{self, TracingSink};
-use crate::compatible_embedding_call::{SharedEmbedding, send_shared};
+use crate::compatible_embedding_call::{SharedEmbedding, shared_plan};
 use crate::openai_dispatch::headers::{is_row_option, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
@@ -783,13 +783,17 @@ async fn shared_headers_reach_the_post_but_neither_logging_callback() {
     let (mut state, mut env) =
         logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
     env.logger_fn = Some(&record);
-    send_shared(call, &client, &mut state, &env).await.unwrap();
+    let ready = shared_plan(call, &mut state, &env).unwrap();
+    let printed = format!("{ready:?}");
+    assert!(printed.contains("EmbeddingPlan"));
+    assert!(!printed.contains("hidden-value"));
+    ready.send(&client, &mut state, &env).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert!(
         sent.body
-            .contains(r#""extra_headers":{"x-trace":"hidden-value"}"#)
+            .contains(r#""extra_headers":{"x-api-key":"hidden-value"}"#)
     );
-    assert!(!sent.head.to_lowercase().contains("x-trace"));
+    assert!(!sent.head.to_lowercase().contains("x-api-key"));
     let logs = records.lock().unwrap();
     assert_eq!(logs.len(), 2);
     let text = logs.join("");
@@ -800,7 +804,7 @@ async fn shared_headers_reach_the_post_but_neither_logging_callback() {
 }
 
 fn shared_call(base: &str) -> EmbeddingCall {
-    let headers = Headers::from([(String::from("x-trace"), String::from("hidden-value"))]);
+    let headers = Headers::from([(String::from("x-api-key"), String::from("hidden-value"))]);
     SharedEmbedding {
         model: "embed",
         input: &Json::Text(String::from("abc")),
