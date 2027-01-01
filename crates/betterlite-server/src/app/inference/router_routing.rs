@@ -1,14 +1,13 @@
 pub mod failure;
+pub(crate) mod images;
+mod target;
 mod tests;
 
 use std::sync::{Arc, Mutex};
 
-use crate::api::image_routes::provider::{GENERATE, RAW_PROMPT};
-use crate::app::inference::router_calls::RouterCalls;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
@@ -17,17 +16,17 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
+use self::target::RouterTarget;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -41,15 +40,28 @@ const A2A_PREFIX: &str = "a2a/";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 
-struct RouterRouting {
-    views: RouterViews,
-    call: RouteCall,
-    caller: Option<Arc<UserAPIKeyAuth>>,
+// the route types route_request hands the router's call type table, each under the call type router.py registers for it
+const TABLE_CALL_TYPES: [(&str, &str); 5] = [
+    ("aget_responses", "aget_responses"),
+    ("adelete_responses", "adelete_responses"),
+    ("acancel_responses", "acancel_responses"),
+    ("alist_input_items", "alist_input_items"),
+    ("amoderation", "moderation"),
+];
+
+#[must_use]
+pub fn table_call_type(route_type: &str) -> Option<&'static str> {
+    TABLE_CALL_TYPES
+        .into_iter()
+        .find(|(route, _call_type)| *route == route_type)
+        .map(|(_route, call_type)| call_type)
 }
 
-enum RouteCall {
-    Generic(&'static str, Arc<RouterGeneric>),
-    ImageGeneration(Arc<RouterSingleCalls>),
+struct RouterRouting {
+    route_type: &'static str,
+    views: RouterViews,
+    target: RouterTarget,
+    caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -60,56 +72,35 @@ pub fn router_routing(
     generic: Arc<RouterGeneric>,
 ) -> Arc<dyn MessagesRouting> {
     Arc::new(RouterRouting {
+        route_type,
         views: RouterViews { handle: router },
-        call: RouteCall::Generic(route_type, generic),
+        target: RouterTarget::Generic(generic),
         caller: None,
     })
 }
 
-pub(crate) fn image_routing(
+// router_routing over all of a router's calls: a route type the call type table owns goes there, any other to the generic call
+#[must_use]
+pub fn calls_routing(
     route_type: &'static str,
-    router: &Arc<RouterHandle>,
+    router: Arc<RouterHandle>,
     calls: &RouterCalls,
-    caller: &UserAPIKeyAuth,
-) -> Option<Arc<dyn MessagesRouting>> {
-    router.get()?;
-    let call = if route_type == GENERATE {
-        RouteCall::ImageGeneration(Arc::clone(&calls.single))
-    } else {
-        RouteCall::Generic(route_type, Arc::clone(&calls.generic))
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
     };
-    Some(Arc::new(RouterRouting {
-        views: RouterViews {
-            handle: Arc::clone(router),
-        },
-        call,
-        caller: Some(Arc::new(caller.clone())),
-    }))
-}
-
-async fn generation(
-    single: &RouterSingleCalls,
-    mut request: RequestMap,
-    scope: &AttemptScope,
-) -> Result<GenericOutcome, GenericError> {
-    let model = text_of(&request, "model").unwrap_or_default();
-    if let Some(Json::Bool(true)) = request.get(SPECIFIC_DEPLOYMENT) {
-        request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Text(model.clone()));
-    }
-    // RouterSingleCalls binds a string. Keep an explicit null for the SDK body that overrides it.
-    let prompt = text_of(&request, "prompt").unwrap_or_default();
-    if let Some(value) = request.shift_remove("prompt")
-        && !matches!(value, Json::Text(_))
-    {
-        request.insert(RAW_PROMPT.to_owned(), value);
-    }
-    let call = AsyncCall::ImageGeneration(&prompt);
-    match single.async_call(&model, call, request, scope).await? {
-        AsyncAnswer::Response(body) => Ok(GenericOutcome::Json(*body)),
-        AsyncAnswer::Stream(_) => Err(GenericError::from(plain_error(
-            "image generation returned a stream",
-        ))),
-    }
+    let call_types = Arc::clone(&calls.call_types);
+    let views = RouterViews { handle: router };
+    let target = RouterTarget::Table {
+        call_type,
+        call_types,
+    };
+    Arc::new(RouterRouting {
+        route_type,
+        views,
+        target,
+        caller: None,
+    })
 }
 
 impl DeploymentLookup for RouterRouting {
@@ -203,16 +194,8 @@ impl MessagesRouting for RouterRouting {
             }),
             caller: self.caller.clone(),
         };
-        let outcome = match &self.call {
-            RouteCall::ImageGeneration(single) => generation(single, request, &scope).await,
-            RouteCall::Generic(route_type, generic) => {
-                generic
-                    .dispatch_generic_call_type(route_type, request, &scope)
-                    .await
-            }
-        }
-        .map_err(generic_failure)?;
-        routed(outcome)
+        let outcome = self.dispatch(request, &scope).await;
+        routed(outcome.map_err(generic_failure)?)
     }
 
     // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router

@@ -13,7 +13,7 @@ use crate::app::inference::router_calls::image_executors::image_executors;
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
 use crate::app::inference::router_calls::{call_ports, single_calls};
 use crate::app::inference::router_completion::proxy_seam;
-use crate::app::inference::router_routing::image_routing;
+use crate::app::inference::router_routing::images::image_routing;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::state::ServerState;
 use async_trait::async_trait;

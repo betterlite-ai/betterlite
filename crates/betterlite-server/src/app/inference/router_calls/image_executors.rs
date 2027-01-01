@@ -28,7 +28,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
 use serde_json::Number;
 
 use super::upload_handoff::UploadHandoff;
-use super::{CallExecutors, RouterCallsError, deployment_picker};
+use super::{CallExecutors, RouterCallsError, chat_target};
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::edit::Uploads;
 use crate::api::image_routes::operations::GenerationSetup;
@@ -60,7 +60,7 @@ pub(super) fn image_executors(
         start: Instant::now(),
     });
     let images = Arc::new(ImageExecutor {
-        picker: deployment_picker(state, seam),
+        picker: chat_target(state, seam),
         metadata: router_metadata(state)?,
         clock: Arc::clone(&clock),
         failure: FailureExit::for_server(state)

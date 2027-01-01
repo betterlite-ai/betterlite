@@ -12,6 +12,7 @@ pub mod error;
 pub(crate) mod executors;
 pub mod image_executors;
 mod ports;
+pub(crate) mod responses_read_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
@@ -53,6 +54,7 @@ use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
+use self::responses_read_executors::responses_read_executors;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
@@ -131,6 +133,7 @@ pub(crate) fn calls_over(
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
+    executors.extend(responses_read_executors(state, seam)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
 
@@ -190,22 +193,23 @@ fn generic_and_agents(
     Ok((generic, agents))
 }
 
-fn deployment_picker(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
-    let rows = Arc::new(RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&seam.calls.executor.model_cost),
-        Arc::clone(&state.azure_runtime.composition),
-    ));
+// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
+fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
+    let runtimes = state.embedding_runtimes();
     ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows,
+        rows: Arc::new(RowInputs::new(
+            seam.config,
+            state.shared.environment.clone(),
+            Arc::clone(&seam.calls.executor.model_cost),
+            Arc::clone(runtimes.azure),
+        )),
         leg: Leg::Async,
     }
 }
 
 fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
-    let deployments = Arc::new(deployment_picker(state, seam));
+    let deployments = Arc::new(chat_target(state, seam));
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
         Arc::clone(&seam.calls.executor),

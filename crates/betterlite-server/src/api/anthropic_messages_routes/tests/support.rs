@@ -30,6 +30,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use tokio::sync::{Notify, OnceCell};
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -37,7 +38,7 @@ use super::success_log::Recorder;
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::hooks::{
-    DuringCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+    DuringCall, FailedCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
@@ -517,6 +518,7 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
         FailureException::ModifyResponse(_) => "modify",
         FailureException::Proxy(_) => "proxy",
         FailureException::Http { .. } => "http",
+        FailureException::Stream { .. } => "stream",
         FailureException::Other { .. } => "other",
     }
 }
@@ -527,7 +529,10 @@ pub(crate) struct FakeHooks {
     pub(crate) reject_success: AtomicBool,
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
+    pub(crate) wait_for_headers: OnceCell<Arc<Notify>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each failure hook got, None for one that got no state
+    pub(crate) failure_states: Mutex<Vec<Option<String>>>,
     pub(crate) headers_body: Mutex<Option<bool>>,
 }
 
@@ -543,13 +548,22 @@ impl FakeHooks {
             reject_success: AtomicBool::new(false),
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
+            wait_for_headers: OnceCell::new(),
             failures: Mutex::new(Vec::new()),
+            failure_states: Mutex::new(Vec::new()),
             headers_body: Mutex::new(None),
         })
     }
 
     pub(crate) fn failures(&self) -> Vec<JsonMap> {
         self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn failure_states(&self) -> Vec<Option<String>> {
+        self.failure_states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -617,6 +631,9 @@ impl MessagesHooks for FakeHooks {
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {
         record(&self.events, format!("headers:{}", body.is_some()));
+        if let Some(ready) = self.wait_for_headers.get() {
+            ready.notified().await;
+        }
         *self
             .headers_body
             .lock()
@@ -629,20 +646,23 @@ impl MessagesHooks for FakeHooks {
         Ok(headers)
     }
 
-    async fn post_call_failure_hook(
-        &self,
-        _key: &MessagesKey,
-        data: &JsonMap,
-        exception: FailureException<'_>,
-    ) -> Result<(), HookError> {
+    async fn post_call_failure_hook(&self, call: FailedCall<'_>) -> Result<(), HookError> {
         record(
             &self.events,
-            format!("failure:{}", exception_name(&exception)),
+            format!("failure:{}", exception_name(&call.exception)),
         );
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(data.clone());
+            .push(call.data.clone());
+        let state = call.logging.map(|shared| {
+            let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.litellm_call_id.clone()
+        });
+        self.failure_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(state);
         Ok(())
     }
 }
