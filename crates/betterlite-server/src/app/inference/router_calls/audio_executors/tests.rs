@@ -77,22 +77,16 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
     model_info: {id: only}
     litellm_params: {model: openai/tts-1, api_key: row-key}",
     );
-    let live = format!("http://{}/v1", upstream.address);
-    let variable = "OPENAI_BASE_URL".to_owned();
-    state
-        .shared
-        .live_secrets
-        .environment
-        .lock()
-        .await
-        .insert(variable, live);
+    let base = format!("http://{}/v1", upstream.address);
+    let live = &state.shared.live_secrets.environment;
+    live.lock().await.insert("OPENAI_BASE_URL".to_owned(), base);
     let seam = proxy_seam(&state).unwrap();
     let (_, picker) = cache_executor(&state, &seam);
     let (audio, _entries) = audio_executors(&state, &seam, picker).unwrap();
     let request = GenericRequest {
         call_type: "aspeech".to_owned(),
         args: json_request(
-            r#"{"model_info":{"id":"only"},"model":"openai/tts-1","input":"hello","voice":"alloy","_betterlite_startup_index":null}"#,
+            r#"{"model_info":{"id":"only"},"model":"openai/tts-1","input":"hello","voice":"alloy","api_key":"row-key","_betterlite_startup_index":null}"#,
         ),
         logging: None,
         caller: None,
@@ -102,11 +96,7 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
     };
     assert_eq!(bytes, b"ID3");
     let sent = upstream.finish().unwrap();
-    assert!(
-        sent.line.starts_with("POST /v1/audio/speech "),
-        "{}",
-        sent.line
-    );
+    assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
 }
 

@@ -232,9 +232,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            let mut served = serve_transcription(self, deployment, model, call, key).await?;
-            served.api_base = self.reported_base(deployment);
-            return Ok(served);
+            return serve_transcription(self, deployment, model, call, key).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));

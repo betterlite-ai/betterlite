@@ -102,9 +102,18 @@ impl GenericCallExecutor for AudioExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the audio server stopped"))?;
-        let (deployment, shared_base) = self.resolve(&mut request).await?;
+        let (mut deployment, shared_base) = self.resolve(&mut request).await?;
+        let index = startup_index(&state, &deployment.model_id, &request.args);
+        // a row outside the startup list drops the chain's OpenAI default, so the transport reads OPENAI_BASE_URL first
+        if index.is_none()
+            && matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
+            && deployment.api_base == SYNTHESIZED_BASE
+            && text_field(&request.args, "api_base").is_none_or(str::is_empty)
+        {
+            deployment.api_base.clear();
+        }
         let provider = ProviderCall {
-            index: startup_index(&state, &deployment.model_id, &request.args),
+            index,
             shared_base,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
@@ -156,13 +165,6 @@ impl AudioExecutor {
                 args.insert("_betterlite_startup_index".to_owned(), Json::Null);
                 deployment = self.pick(args).await?;
             }
-        }
-        // the chain's own OpenAI default goes, so the transport reads OPENAI_BASE_URL and OPENAI_API_BASE first
-        if matches!(deployment.provider, DeploymentProvider::OpenAi { .. })
-            && deployment.api_base == SYNTHESIZED_BASE
-            && text_field(args, "api_base").is_none_or(str::is_empty)
-        {
-            deployment.api_base.clear();
         }
         if matches!(Provider::slug(&deployment), "vertex_ai" | "vertex_ai_beta") {
             let mut pins = VertexPins::default();
