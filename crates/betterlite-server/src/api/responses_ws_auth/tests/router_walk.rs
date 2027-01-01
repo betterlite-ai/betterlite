@@ -47,14 +47,14 @@ use crate::api::realtime_websocket_route::attempt::tests::completed;
 use crate::api::realtime_websocket_route::tests::CaptureRequest;
 use crate::app::callbacks::hooks::booted;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::router_completion::tests::install_router;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::routes::tests::{executor_and_shared, router, state_in};
+use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -404,24 +404,68 @@ model_list:
   - model_name: primary
     litellm_params: {{model: azure/gpt-4o, api_base: http://{address}{params}}}"
     );
-    let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    let reader = Arc::new(RecordingReader::default());
-    if global.is_empty() {
-        reader
-            .answers
-            .lock()
-            .unwrap()
-            .insert("AZURE_AD_TOKEN".to_owned(), "live-token".to_owned());
-    }
-    shared.live_secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
-    let state = Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(shared),
-    ));
+    let state = state_from(&source, &BTreeMap::new());
+    let reader = install_secret(&state, "AZURE_AD_TOKEN", "live-token");
     (state, reader)
+}
+
+fn install_secret(state: &ServerState, key: &str, value: &str) -> Arc<RecordingReader> {
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), value.to_owned());
+    let live = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
+    reader
+}
+
+#[rstest]
+#[case::live("", "", "Bearer managed-key")]
+#[case::global("api_key: global-key", "", "Bearer global-key")]
+#[case::explicit(
+    "api_key: global-key",
+    ", api_key: configured-key",
+    "Bearer configured-key"
+)]
+#[tokio::test]
+async fn walk_openai_credentials(
+    #[case] global: &str,
+    #[case] params: &str,
+    #[case] expected: &str,
+) {
+    let mut tasks = JoinSet::new();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-fixed}}
+litellm_settings: {{{global}}}
+model_list:
+  - model_name: primary
+    litellm_params: {{model: openai/gpt-4o, api_base: http://{address}/v1{params}}}"
+    );
+    let lookup = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "stale-key".to_owned())]);
+    let state = state_from(&source, &lookup);
+    let first = state.executor.deployments.first().unwrap();
+    assert!(first.api_key.is_some());
+    let _reader = install_secret(&state, "OPENAI_API_KEY", "managed-key");
+    assert!(install_router(&state, false));
+    let app = router(state, Router::new(), Router::new());
+    let mut client = connect("/v1/responses?model=primary", app, &mut tasks, "beta").await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    let (stream, _) = timeout(LIMIT, upstream.accept()).await.unwrap().unwrap();
+    let mut captured = None;
+    let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
+        .await
+        .unwrap();
+    assert_eq!(
+        captured.unwrap().headers().get("authorization").unwrap(),
+        expected
+    );
+    let _first = receive(&mut backend).await;
+    client.close(None).await.unwrap();
+    tasks.shutdown().await;
 }
 
 #[tokio::test]

@@ -54,7 +54,10 @@ pub(crate) async fn prepare(
     let defaults = request_defaults(args, chat.reasoning_auto_summary)?;
     let headers = validate(state, row, args, provider).await?;
     let url = target_url(row, &name, provider)?;
-    let residency = infer_openai_data_residency(Some(provider), Some(&row.api_base));
+    // The transport row already includes startup environment defaults, which do not set residency.
+    let globals = &state.config.sections.resource_sdk_settings;
+    let base = text(args, "api_base").or(globals.api_base.as_deref());
+    let residency = infer_openai_data_residency(Some(provider), base);
     let data = RequestMap::from([
         ("litellm_metadata".to_owned(), Json::Object(metadata)),
         ("data_residency".to_owned(), converted(residency)?),
@@ -77,8 +80,9 @@ async fn validate(
     provider: &str,
 ) -> Result<Vec<(HeaderName, HeaderValue)>, ErrorClass> {
     let globals = &state.config.sections.resource_sdk_settings;
+    let explicit = text(args, "api_key").map(SecretString::from);
     let keys = [
-        row.api_key.as_ref(),
+        explicit.as_ref(),
         globals.api_key.as_ref(),
         globals.openai_key.as_ref(),
     ];

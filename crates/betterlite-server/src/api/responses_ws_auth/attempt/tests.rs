@@ -10,13 +10,11 @@ use super::{ResponsesAttempt, logging::Native, plan::prepare};
 use crate::api::realtime_websocket_route::attempt::tests::{missing, test_log};
 use crate::app::inference::completion_target::{Client, targets::DeploymentPick};
 use crate::app::inference::router_calls::websocket_executors::{WebsocketAttempt, take_state};
-use crate::app::inference::router_completion::tests::install_router;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::pre_call::route_type::RouteType;
-use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use axum::Router;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::responses_ws_native::logging::WsNativeLogging as _;
 use betterlite_core::cost::realtime::responses_ws::billing;
 use betterlite_error::error::class_message;
@@ -114,26 +112,31 @@ async fn state_back_after_raise() {
 }
 
 #[rstest]
-#[case::eu_success("eu.api.openai.com", Some("eu"), false, 77)]
-#[case::eu_partial("eu.api.openai.com", Some("eu"), true, 77)]
-#[case::us_success("us.api.openai.com", Some("us"), false, 77)]
-#[case::us_partial("us.api.openai.com", Some("us"), true, 77)]
-#[case::standard_success("api.openai.com", None, false, 70)]
-#[case::standard_partial("api.openai.com", None, true, 70)]
+#[case::eu_success("eu.api.openai.com", Some("eu"), false, 77, None)]
+#[case::eu_partial("eu.api.openai.com", Some("eu"), true, 77, None)]
+#[case::us_success("us.api.openai.com", Some("us"), false, 77, None)]
+#[case::us_partial("us.api.openai.com", Some("us"), true, 77, None)]
+#[case::standard_success("api.openai.com", None, false, 70, None)]
+#[case::standard_partial("api.openai.com", None, true, 70, None)]
+#[case::env_success("eu.api.openai.com", None, false, 70, Some("OPENAI_BASE_URL"))]
+#[case::env_partial("eu.api.openai.com", None, true, 70, Some("OPENAI_BASE_URL"))]
+#[case::legacy_success("eu.api.openai.com", None, false, 70, Some("OPENAI_API_BASE"))]
+#[case::legacy_partial("eu.api.openai.com", None, true, 70, Some("OPENAI_API_BASE"))]
 #[tokio::test]
 async fn regional_cost(
     #[case] host: &str,
     #[case] region: Option<&str>,
     #[case] partial: bool,
     #[case] expected: i64,
+    #[case] variable: Option<&str>,
 ) {
     let name = "gpt-6-astra";
-    let state = regional_server(host, name);
+    let (state, args) = regional_server(host, name, variable);
     let row = state.executor.deployments.first().unwrap();
-    let args = RequestMap::new();
     let plan = prepare(&state, row, &args, "openai", name.to_owned())
         .await
         .unwrap();
+    assert_eq!(plan.url.host_str(), Some(host));
     let attempt = billable(&state, name);
     let object = &attempt.call.logging;
     let native = Native::start(&attempt, &plan, &args).unwrap();
@@ -175,15 +178,27 @@ fn billable(state: &Arc<ServerState>, name: &str) -> ResponsesAttempt {
     attempt
 }
 
-fn regional_server(host: &str, name: &str) -> Arc<ServerState> {
+fn regional_server(
+    host: &str,
+    name: &str,
+    variable: Option<&str>,
+) -> (Arc<ServerState>, RequestMap) {
+    let base = format!("https://{host}/v1");
+    let mut args = RequestMap::new();
+    let mut lookup = BTreeMap::new();
+    let configured = if let Some(key) = variable {
+        lookup.insert(key.to_owned(), base);
+        String::new()
+    } else {
+        args.insert("api_base".to_owned(), Json::Text(base.clone()));
+        format!(", api_base: {base}")
+    };
     let source = format!(
         "model_list:
   - model_name: primary
-    litellm_params: {{model: openai/{name}, api_base: https://{host}/v1, api_key: sk-provider}}"
+    litellm_params: {{model: openai/{name}, api_key: sk-provider{configured}}}"
     );
-    let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    let state = state_for(&config);
+    let state = state_from(&source, &lookup);
     assert!(install_router(&state, false));
-    state
+    (state, args)
 }
