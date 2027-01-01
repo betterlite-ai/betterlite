@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,8 +20,10 @@ use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::{BoxFuture, Either, select};
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::sync::Notify;
 
 use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, MemoryCache, managed_response_id, master_config,
@@ -36,8 +39,18 @@ use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::proxy_logging::adapters::LimiterHookSet;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
+use crate::proxy_logging::hooks_service::install_hooks;
+use crate::proxy_logging::ports::{
+    DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall as HookSuccessCall,
+};
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
@@ -398,13 +411,12 @@ async fn read_hooks_delete_hands_callbacks_its_result_without_a_standard_payload
 }
 
 #[rstest]
-#[case::delete(FakeReply::Delete, Method::DELETE, 0)]
-#[case::cancel(FakeReply::Cancel, Method::POST, 1)]
+#[case::delete(FakeReply::Delete, Method::DELETE)]
+#[case::cancel(FakeReply::Cancel, Method::POST)]
 #[tokio::test]
-async fn read_hooks_payload_loggers_get_no_event_for_a_delete(
+async fn read_hooks_payload_loggers_get_one_event_for_a_mutation(
     #[case] reply: FakeReply,
     #[case] method: Method,
-    #[case] logged: usize,
 ) {
     let rig = rig(reply, no_cache_store());
     let seen = Arc::new(SeenSuccesses::default());
@@ -418,7 +430,137 @@ async fn read_hooks_payload_loggers_get_no_event_for_a_delete(
     let answer = read(&rig, method, &format!("/v1/responses/{managed}{suffix}")).await;
     assert_eq!(answer.status, StatusCode::OK);
     drain_tasks(&rig.server).await;
-    // a logger that reads only the standard payload finds none for a delete, as LiteLLM's kwargs carry none
+    // a payload logger still gets a delete's event, since the limiter settles its request stash from that payload
+    assert_eq!(seen.logged().len(), 1);
+}
+
+#[tokio::test]
+async fn read_hooks_delete_settles_the_limiter_stash_of_its_call() {
+    let server = state_for(&master_config());
+    let fake = fake_limiter();
+    let factory = V3LimiterCallbacks {
+        batch_store: fake.batch_store,
+        window_size: 60,
+    };
+    let stashes = Arc::new(RequestStashes::default());
+    let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
+    server.shared.proxy_logging.install_limiter(set).unwrap();
+    install_hooks(&server).await.unwrap();
+    // fill_registry appends the limiter's loggers to the one registry at startup
+    let mut registry = server.shared.callbacks.write().unwrap();
+    server
+        .shared
+        .proxy_logging
+        .register_limiter_loggers(&mut registry);
+    drop(registry);
+    let limiter = server.shared.proxy_logging.limiter.get().unwrap();
+    let _claimed = limiter.stashes.claim(Some("read-call"));
+    let processor: Arc<dyn ResponsesProcessor> = FakeProcessor::new(FakeReply::Delete);
+    let polling = no_cache_store();
+    let (state, _recorder) = read_state(&server, ModelDefaults::default(), processor, polling);
+    let managed = managed_response_id(&server, &master_caller().principal, "resp_ok");
+    let path = format!("/v1/responses/{managed}");
+    let caller = master_caller();
+    let request = provider_request(Method::DELETE, &path, MODEL_BODY, &caller, "read-call");
+    let answer = send(&router_for(state), request).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    drain_tasks(&server).await;
+    // the post-call hook and the success logger each settle their half of the call's stash
+    assert!(limiter.stashes.is_empty());
+}
+
+// the recording hooks with the post-call or the headers hook stalled for good, and a signal once the route reached it
+struct StalledHooks {
+    inner: Arc<RecordingProxyHooks>,
+    stall_post_call: bool,
+    reached: Arc<Notify>,
+}
+
+impl ProxyHooks for StalledHooks {
+    fn pre_call_hook<'call>(
+        &'call self,
+        call: PreCall<'call>,
+    ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
+        self.inner.pre_call_hook(call)
+    }
+
+    fn during_call_hook<'call>(
+        &'call self,
+        call: DuringCall<'call>,
+    ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+        self.inner.during_call_hook(call)
+    }
+
+    fn post_call_success_hook<'call>(
+        &'call self,
+        call: HookSuccessCall<'call>,
+    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+        if !self.stall_post_call {
+            return self.inner.post_call_success_hook(call);
+        }
+        self.reached.notify_one();
+        Box::pin(pending::<Result<JsonValue, ProxyHookError>>())
+    }
+
+    fn post_call_failure_hook<'call>(
+        &'call self,
+        input: FailureHookInput<'call>,
+    ) -> BoxFuture<'call, Option<HttpException>> {
+        self.inner.post_call_failure_hook(input)
+    }
+
+    fn post_call_response_headers_hook<'call>(
+        &'call self,
+        call: HeadersCall<'call>,
+    ) -> BoxFuture<'call, BTreeMap<String, String>> {
+        let headers = self.inner.post_call_response_headers_hook(call);
+        let stalls = !self.stall_post_call;
+        Box::pin(async move {
+            if stalls {
+                self.reached.notify_one();
+                pending::<()>().await;
+            }
+            headers.await
+        })
+    }
+
+    fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
+        self.inner.set_prompt_templates(templates);
+    }
+}
+
+// a client that goes away keeps an answer wrapper_async already logged, and a deferred one once the post-call hook returned Ok
+#[rstest]
+#[case::unguarded_in_post_call(false, true, 1)]
+#[case::unguarded_in_headers(false, false, 1)]
+#[case::guarded_in_post_call(true, true, 0)]
+#[case::guarded_in_headers(true, false, 1)]
+#[tokio::test]
+async fn read_hooks_a_dropped_request_still_logs_the_answer_it_was_owed(
+    #[case] guarded: bool,
+    #[case] stall_post_call: bool,
+    #[case] logged: usize,
+) {
+    let rig = rig(FakeReply::Get, no_cache_store());
+    guard_post_call(&rig.server.shared.proxy_logging, guarded);
+    let reached = Arc::new(Notify::new());
+    let stalled = StalledHooks {
+        inner: Arc::clone(&rig.test.hooks),
+        stall_post_call,
+        reached: Arc::clone(&reached),
+    };
+    install_hooks_service(&rig.test.logging, Arc::new(stalled));
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&rig.server, &seen);
+    let request = Box::pin(get(&rig));
+    let Either::Right(((), stalled_request)) = select(request, Box::pin(reached.notified())).await
+    else {
+        panic!("the stalled hook let the read answer");
+    };
+    // the route still holds the log while its hook runs
+    assert!(seen.logged().is_empty());
+    drop(stalled_request);
+    drain_tasks(&rig.server).await;
     assert_eq!(seen.logged().len(), logged);
 }
 
