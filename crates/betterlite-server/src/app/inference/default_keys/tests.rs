@@ -23,7 +23,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
-use super::managed_environment::{ManagedEnvironment, read_default};
+use super::managed_environment::{ManagedEnvironment, Withheld, read_default};
 use super::{AttemptCall, attempt_deployment};
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -265,9 +265,9 @@ async fn default_key_lookup_discards_empty_and_boolean_secrets() {
 #[tokio::test]
 async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
     let lookup = ManagedEnvironment {
-        secrets: environment_only(&[("KEY", "text")]),
+        secrets: environment_only(&[("KEY", "text"), ("OPENAI_ORGANIZATION", "team")]),
         runtime: Handle::current(),
-        withheld: Some(&["LATER"]),
+        withheld: Some(Withheld::Organization),
         asked: AtomicBool::new(false),
     };
     let mut jobs = JoinSet::new();
@@ -275,7 +275,7 @@ async fn default_key_pass_answers_its_reads_and_records_only_the_first_miss() {
         assert_eq!(lookup.lookup("KEY").as_deref(), Some("text"));
         assert!(lookup.lookup("UNSET").is_none());
         assert!(!lookup.asked.load(Ordering::Relaxed));
-        assert!(lookup.secret("LATER").is_none());
+        assert!(lookup.secret("OPENAI_ORGANIZATION").is_none());
         lookup.asked.into_inner()
     });
     assert!(jobs.join_next().await.unwrap().unwrap());

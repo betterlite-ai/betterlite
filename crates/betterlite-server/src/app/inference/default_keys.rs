@@ -20,7 +20,7 @@ use secrecy::ExposeSecret as _;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
-use self::managed_environment::{ManagedEnvironment, read_default};
+use self::managed_environment::{ManagedEnvironment, Withheld, read_default};
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::router_completion::chat_target::attempt_row::azure_override;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
@@ -29,20 +29,6 @@ pub(crate) type AttemptContext<'call> = ResolutionContext<'call, dyn Environment
 
 type Prepared = Result<ChatDeployment, CallError>;
 type Resolved = (ChatTarget, RequestMap, bool);
-type Flags<'call> = (
-    bool,
-    Option<&'static [&'static str]>,
-    bool,
-    Option<&'call CompletionExecutor>,
-);
-
-// the OpenAI audio transport reads these once itself, in its own route's order
-const AUDIO_READS: &[&str] = &[
-    "OPENAI_BASE_URL",
-    "OPENAI_API_BASE",
-    "OPENAI_API_KEY",
-    OPENAI_ORGANIZATION,
-];
 
 // the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion() or the audio calls
 pub(crate) enum AttemptCall<'call> {
@@ -61,21 +47,20 @@ pub(crate) async fn attempt_deployment(
     request: RequestMap,
     call: AttemptCall<'_>,
 ) -> Result<(ChatTarget, RequestMap), CallError> {
-    let audio = matches!(call, AttemptCall::Audio);
+    let mut picker = target.clone();
     // embedding() reads litellm.organization and then OPENAI_ORGANIZATION, never the call's own
-    let (own_organization, withheld, bridged, deferred): Flags<'_> = match call {
+    let (own_organization, withheld, bridged, deferred) = match call {
         AttemptCall::Completion => (true, None, true, None),
         AttemptCall::Embedding => (false, None, false, None),
-        AttemptCall::Audio => (false, Some(AUDIO_READS), false, None),
+        AttemptCall::Audio => {
+            // The audio transport reads litellm.api_base itself, so only the row's own base counts as declared.
+            Arc::make_mut(&mut picker.rows).defaults.api_bases.clear();
+            (false, Some(Withheld::Audio), false, None)
+        }
         AttemptCall::TextCompletion { execution } => {
-            (true, Some(&[OPENAI_ORGANIZATION]), false, Some(execution))
+            (true, Some(Withheld::Organization), false, Some(execution))
         }
     };
-    let mut picker = target.clone();
-    // transcription() and speech() read litellm.api_base themselves, so only the row's own base counts as declared
-    if audio {
-        Arc::make_mut(&mut picker.rows).defaults.api_bases.clear();
-    }
     if own_organization && let Some(Json::Text(org)) = request.get("organization") {
         Arc::make_mut(&mut picker.rows).defaults.organization = Some(org.clone());
     }

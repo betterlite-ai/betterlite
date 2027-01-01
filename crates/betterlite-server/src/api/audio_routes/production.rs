@@ -68,6 +68,18 @@ pub(crate) struct ProviderCall<'call, Context> {
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
+    fn audio<'call>(&'call self, row: &'call ChatDeployment) -> Result<Audio<'call>, AudioFailure> {
+        let (executor, state) = self.executor.resources();
+        let server = state.ok_or_else(|| unsupported(row))?;
+        Ok(Audio::bind(
+            &executor.client,
+            &executor.redactor,
+            &server.config,
+            row,
+            &server.shared.live_secrets,
+        ))
+    }
+
     fn audio_failure(&self, audio: &Audio<'_>, error: &AudioError) -> AudioFailure {
         if let AudioError::Operation(OperationError::Provider { response }) = error {
             let _previous = self.headers.set(ResponseHeaders::from(&response.headers));
@@ -78,12 +90,11 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
     // get_api_base, which a cache hit runs again, reports an OpenAI row's own base or the public host
     fn reported_base(&self, deployment: &ChatDeployment) -> String {
         let (_, state) = self.executor.resources();
-        let openai = matches!(deployment.provider, Provider::OpenAi { .. });
-        let Some(server) = state.filter(|_| openai) else {
+        let (Provider::OpenAi { .. }, Some(server)) = (&deployment.provider, state) else {
             return deployment.api_base.clone();
         };
         let (url, _) = declared(deployment, server, self.index, None);
-        url.map_or_else(|| String::from("https://api.openai.com"), str::to_owned)
+        url.unwrap_or("https://api.openai.com").to_owned()
     }
 
     pub(crate) async fn speech(
@@ -133,29 +144,19 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             voice: call.named_voice()?,
             options: &call.options,
         };
-        let (response, api_base) = if voxtral {
-            let (executor, state) = self.executor.resources();
-            let server = state.ok_or_else(|| unsupported(deployment))?;
-            let audio = Audio::bind(
-                &executor.client,
-                &executor.redactor,
-                &server.config,
-                deployment,
-                &server.shared.live_secrets,
-            );
+        let response = if voxtral {
+            let audio = self.audio(deployment)?;
             let reply = audio.speak(request).await;
-            let served = reply.map_err(|error| self.audio_failure(&audio, &error))?;
-            (served, deployment.api_base.clone())
+            reply.map_err(|error| self.audio_failure(&audio, &error))?
         } else {
-            let served = run_speech(self, request, deployment, self.index, call).await?;
-            (served, self.reported_base(deployment))
+            run_speech(self, request, deployment, self.index, call).await?
         };
         Ok(ServedSpeech {
             response_cost: None,
             content_type: response.content_type,
             body: response.body,
             model_id: deployment.model_id.clone(),
-            api_base,
+            api_base: self.reported_base(deployment),
         })
     }
 
@@ -178,11 +179,8 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             }
         };
         let (_, state) = self.executor.resources();
-        let attempt = match cached::lookup(self.cache, state, deployment, &call).await {
-            Lookup::Hit(mut cached_response) => {
-                cached_response.api_base = self.reported_base(deployment);
-                return Ok(*cached_response);
-            }
+        let attempt = match cached::lookup(self, state, deployment, &call).await {
+            Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };
         let data = call.data;
@@ -213,14 +211,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
-            let server = state.ok_or_else(|| unsupported(deployment))?;
-            let audio = Audio::bind(
-                &executor.client,
-                &executor.redactor,
-                &server.config,
-                deployment,
-                &server.shared.live_secrets,
-            );
+            let audio = self.audio(deployment)?;
             let result = audio.transcribe(call.data, call.upload).await;
             let reply = result.map_err(|error| self.audio_failure(&audio, &error))?;
             return transcription::served(reply, deployment);

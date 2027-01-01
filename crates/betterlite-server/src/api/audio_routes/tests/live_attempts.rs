@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -245,7 +244,7 @@ async fn live_attempt_live_base_is_sent_but_not_reported(#[case] model: &str, #[
 }
 
 // the caching handler runs update_response_metadata again on a hit, so the cached answer reports get_api_base's value too
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_attempt_cache_hit_reports_the_public_host() {
     let mock = serve_each(vec![reply("200 OK", &JSON, TEXT)]).unwrap();
     let reader = Arc::new(RecordingReader::default());
@@ -256,12 +255,7 @@ async fn live_attempt_cache_hit_reports_the_public_host() {
     live.lock().await.insert("OPENAI_BASE_URL".to_owned(), base);
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     state.shared.cache_reinit.init_cache(&params).unwrap();
-    let construction = RouterConstruction::default();
-    let installed = state
-        .shared
-        .router
-        .install_from_config(&state.config, true, construction);
-    assert!(installed.unwrap());
+    state.shared.cache_reinit.switch_on_response_caching();
     let missed = reported(&state, &routes).await;
     let hit = reported(&state, &routes).await;
     assert_eq!(missed, ("https://api.openai.com".to_owned(), false));
