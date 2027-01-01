@@ -102,3 +102,13 @@ async fn router_answers_not_found_for_a_model_no_deployment_names() {
     assert!(body["error"]["message"].as_str().unwrap().contains("/ocr"));
     assert!(finished(serving).await.is_err());
 }
+
+#[tokio::test]
+async fn router_answers_bad_request_for_an_unregistered_agent_model() {
+    let serving = serve(reply("200 OK", &[], OK), Duration::ZERO).unwrap();
+    let app = retrying(&format!("http://{}", serving.address));
+    let data = DOCUMENT.replace("scan", "a2a/missing");
+    let request = input("/v1/ocr", "application/json", &data);
+    send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(finished(serving).await.is_err());
+}

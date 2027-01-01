@@ -315,3 +315,15 @@ async fn a_routed_failure_carries_the_deployment_id() {
     finished(routed).await.unwrap();
     untouched(direct).await;
 }
+
+#[tokio::test]
+async fn an_unregistered_agent_model_answers_bad_request_and_reaches_no_mock() {
+    let direct = mock("200 OK", LIST);
+    let routed = mock("200 OK", LIST);
+    let harness = harness(&direct, &account(&routed), 0);
+    let request = call("GET", "/v1/skills?model=a2a/missing", ("x-none", "1"), "");
+    let (status, _, text) = send(&harness.app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    untouched(direct).await;
+    untouched(routed).await;
+}
