@@ -13,7 +13,7 @@ use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink, VerboseHooks};
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::Payload;
 use betterlite_tokenizer::count::Counter;
@@ -333,7 +333,7 @@ pub(super) fn real_counter() -> Counter {
         None,
         Arc::clone(&service),
     ));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let hub = hub_settings();
     let downloader = Arc::new(HubDownloader::new(
         Arc::new(hub.clone()),
@@ -343,11 +343,11 @@ pub(super) fn real_counter() -> Counter {
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, settings)
+    Counter::new(selector, service, model_cost, settings)
 }
 
 fn hub_settings() -> HubSettings {

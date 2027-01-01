@@ -3,6 +3,7 @@
 mod handoff_cleanup_scheduler_slot;
 mod handoff_roi_slot;
 
+use crate::lifespan::tests::handoff_support::WITH_TRACING;
 use std::fs;
 
 use crate::lifespan::error::LifespanError;
@@ -13,6 +14,13 @@ use crate::lifespan::tests::position;
 use crate::proxy_state::ProxyStateVariable;
 
 const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
+
+#[tokio::test]
+async fn handoff_trace_receiver() {
+    let run = start_handoff(WITH_TRACING).await;
+    run.assert_trace_handoff();
+    assert_eq!(count(&run.stop().await, "tracing_close"), 1);
+}
 
 #[tokio::test]
 async fn handoff_serves_between_halves() {

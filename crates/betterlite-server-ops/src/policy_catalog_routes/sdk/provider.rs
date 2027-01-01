@@ -7,6 +7,9 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -19,7 +22,35 @@ use betterlite_provider::provider::Provider;
 pub(super) struct ProviderChat {
     pub(super) client: ProxiedClient,
     pub(super) composition: Arc<Composition>,
-    pub(super) capabilities: CatalogCapabilities,
+    pub(super) model_cost: Arc<CatalogStore>,
+    // the store's append-only chat and text sets in the shape the OpenAI config reads, copied once per snapshot
+    pub(super) sets: CatalogDerived<CatalogCapabilities>,
+}
+
+impl ProviderChat {
+    pub(super) fn capabilities(&self, snapshot: &Arc<CatalogSnapshot>) -> Arc<CatalogCapabilities> {
+        let grown = self.model_cost.model_sets(snapshot);
+        self.sets.get(snapshot, |_, _| CatalogCapabilities {
+            chat_models: grown.openai_chat.clone(),
+            text_models: grown.openai_text_completion.clone(),
+        })
+    }
+}
+
+// Explicit prefixes precede both completion sets in get_llm_provider.
+pub(super) fn completion_provider(sets: &CatalogCapabilities, model: &str) -> Option<&'static str> {
+    if let Some((prefix, _)) = model.split_once('/')
+        && prefix.parse::<ProviderId>().is_ok()
+    {
+        return None;
+    }
+    if sets.chat_models.contains(model) {
+        return Some("openai");
+    }
+    if sets.text_models.contains(model) {
+        return Some("text-completion-openai");
+    }
+    None
 }
 
 fn failure(error: OperationError) -> ChatFailure {
@@ -55,8 +86,9 @@ impl ChatCall for ProviderChat {
             control,
         };
         let request = OperationRequest::Chat(Box::new(chat));
+        let capabilities = self.capabilities(&self.model_cost.load());
         let prepared = adapter
-            .prepare(&request, &target, &self.capabilities)
+            .prepare(&request, &target, &capabilities)
             .map_err(failure)?;
         let start = Instant::now();
         let raw = adapter

@@ -972,3 +972,24 @@ fn a_fireworks_model_without_function_calling_refuses_tools() {
     };
     assert_eq!(names, vec![String::from("tools")]);
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::HostedAnswer;
+    let model = "llama-3.1-8b-instant";
+    let (provider, entry) =
+        routed_deployment(HostedPlatform::Groq, model, "https://groq.example/v1");
+    let mut operation = chat(model, false, "");
+    fixture::supply(&mut operation);
+    let prepared = provider.prepare(&operation, &entry, &catalog()).unwrap();
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("expected hosted chat")
+    };
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
+    let HostedAnswer::Chat { request, .. } = sent.answer else {
+        panic!("expected chat")
+    };
+    fixture::private(&request);
+}

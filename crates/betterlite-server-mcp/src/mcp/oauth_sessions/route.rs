@@ -99,7 +99,7 @@ where
         let record = build_temporary_record(&payload, Some(created_by.as_str()), &server_id, now)?;
         cache_session(self, &record, &payload, &server_id, &created_by).await?;
         let registry = self.registry.read().await;
-        let redacted = redact_mcp_credentials(&record, &registry, registry.public_mcp_servers())?;
+        let redacted = redact_mcp_credentials(&record, &registry, &registry.public_mcp_servers())?;
         drop(registry);
         Ok(redacted)
     }

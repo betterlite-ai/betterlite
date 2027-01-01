@@ -22,6 +22,7 @@ use betterlite_provider::api::image_contracts::error::ImageContractError;
 use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
+use super::super::transport::RecordingClient;
 use super::OpenAiOptions;
 use super::handler::{OwnedEdit, handled};
 use super::openai::{HeldForm, kept_reply, sdk_form};
@@ -29,6 +30,7 @@ use super::openai::{HeldForm, kept_reply, sdk_form};
 // HostedVLLMImageEditConfig through B2451's handler: OpenAI's form and reply, B8151's supported names, Authorization and URL
 pub(super) struct HostedVllmEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
 }
 
@@ -70,7 +72,7 @@ impl ImageEditProvider for HostedVllmEdits<'_> {
                 environment: self.environment(&edit).await?,
                 kept: self.kept,
             };
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.client, &config, &edit).await
         })))
     }
 }

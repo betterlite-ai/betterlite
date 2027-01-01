@@ -191,11 +191,11 @@ where
     let registry = views.registry.read().await;
     let public_ids = registry.public_mcp_servers();
     let redacted =
-        redact_mcp_credentials(row, &registry, public_ids).map_err(CatalogError::Redaction)?;
+        redact_mcp_credentials(row, &registry, &public_ids).map_err(CatalogError::Redaction)?;
     let visible = if restricted {
-        sanitize_virtual_key(&redacted, &registry, public_ids)
+        sanitize_virtual_key(&redacted, &registry, &public_ids)
     } else if !user_is_full_admin(auth) {
-        sanitize_non_admin(&redacted, &registry, public_ids)
+        sanitize_non_admin(&redacted, &registry, &public_ids)
     } else {
         Ok(redacted)
     };

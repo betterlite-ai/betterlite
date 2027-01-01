@@ -317,7 +317,7 @@ fn fallback_error_routing_markers() {
             message: String::from("reserved now"),
         },
     ))));
-    assert_eq!(class_name(&reserved.class), "Exception");
+    assert_eq!(class_name(&reserved.class), "BadRequestError");
     assert_eq!(class_message(&reserved.class), "reserved now");
     let not_built = fallback_error(FallbackError::Routing(Box::new(RoutingError::NotBuilt {
         entry: "strategy",
