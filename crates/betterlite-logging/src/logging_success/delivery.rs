@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_http::proxy::UpstreamResponse;
@@ -11,6 +11,7 @@ use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::dynamic_callbacks::DynamicCallback;
+use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
 use crate::registry::CallbackRegistry;
@@ -21,6 +22,8 @@ pub(super) struct DeliveryPlan {
     pub(super) callbacks: Vec<DynamicCallback>,
     pub(super) stream_event: bool,
     pub(super) redaction: Redaction,
+    // the payload a dispatch without a stored one builds once for every logger it reaches
+    pub(super) built: OnceLock<Option<StandardLoggingPayload>>,
 }
 
 // The one redaction decision: logger opt-outs redact the stored payload, a redacted request redacts both
@@ -57,7 +60,7 @@ pub(super) fn global_loggers(registry: &CallbackRegistry) -> Vec<DynamicCallback
         .collect()
 }
 
-const PROXY_CALLBACK_MARKER: &str = "_PROXY_";
+pub(super) const PROXY_CALLBACK_MARKER: &str = "_PROXY_";
 
 pub(super) fn may_run_callback(state: &LoggingState, logger: &dyn CallbackLogger) -> bool {
     let kind = if logger.callback_name().contains(PROXY_CALLBACK_MARKER) {

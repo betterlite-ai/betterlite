@@ -7,8 +7,8 @@ use futures_util::FutureExt as _;
 use super::assembled::{ASYNC_STREAM_RESPONSE_KEY, COMPLETE_STREAMING_RESPONSE};
 use super::callback_failure::handle_callback_failure;
 use super::delivery::{
-    DeliveryPlan, callback_logger, deliver_async, deliver_sync, may_run_callback,
-    shared_success_call,
+    DeliveryPlan, PROXY_CALLBACK_MARKER, callback_logger, deliver_async, deliver_sync,
+    may_run_callback, shared_success_call,
 };
 use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
@@ -161,22 +161,7 @@ fn callback_event(
     let stored = event_payload(handler, state, plan)?;
     let payload = match mode {
         SuccessMode::Sync => stored,
-        SuccessMode::Async => match redacted_payload(
-            &stored,
-            logger.as_ref(),
-            handler.excluded_fields,
-            handler.clock.now(),
-        ) {
-            Ok(redacted) => redacted,
-            Err(error) => {
-                tracing::warn!(
-                    callback = logger.callback_name(),
-                    %error,
-                    "the standard logging payload could not be redacted"
-                );
-                return None;
-            }
-        },
+        SuccessMode::Async => logger_payload(handler, logger.as_ref(), &stored)?,
     };
     Some(Arc::new(LoggerEvent {
         payload: Arc::new(payload),
@@ -185,6 +170,30 @@ fn callback_event(
         stream: state.stream == Some(true),
         guardrail_snapshot: plan.prepared.guardrail_snapshot.clone(),
     }))
+}
+
+// the logger's own redaction of the payload; LiteLLM's limiters read the call id from kwargs, where the excluded fields never reach
+fn logger_payload(
+    handler: &SuccessHandler<'_>,
+    logger: &dyn CallbackLogger,
+    stored: &StandardLoggingPayload,
+) -> Option<StandardLoggingPayload> {
+    let now = handler.clock.now();
+    match redacted_payload(stored, logger, handler.excluded_fields, now) {
+        Ok(mut redacted) if logger.callback_name().contains(PROXY_CALLBACK_MARKER) => {
+            redacted.litellm_call_id.clone_from(&stored.litellm_call_id);
+            Some(redacted)
+        }
+        Ok(redacted) => Some(redacted),
+        Err(error) => {
+            tracing::warn!(
+                callback = logger.callback_name(),
+                %error,
+                "the standard logging payload could not be redacted"
+            );
+            None
+        }
+    }
 }
 
 pub(super) async fn complete_stream(
@@ -247,7 +256,7 @@ fn store_built_payload(
     store_payload(state, payload.as_ref());
 }
 
-// The event's payload is the standard logging object; a chunk without one asks B190 for a fresh build
+// The event's payload is the standard logging object; a chunk or a delete without one asks B190 for one build the whole dispatch shares
 fn event_payload(
     handler: &SuccessHandler<'_>,
     state: &LoggingState,
@@ -255,18 +264,21 @@ fn event_payload(
 ) -> Option<StandardLoggingPayload> {
     match standard_logging_object(state) {
         Ok(Some(payload)) => Some(payload),
-        Ok(None) => {
-            let mut built = handler.payload_builder.build(
-                state,
-                plan.prepared.result.response(),
-                plan.prepared.start_time,
-                plan.prepared.end_time,
-            )?;
-            if plan.redaction.stored_payload_is_redacted() {
-                redact_payload(&mut built);
-            }
-            Some(built)
-        }
+        Ok(None) => plan
+            .built
+            .get_or_init(|| {
+                let mut built = handler.payload_builder.build(
+                    state,
+                    plan.prepared.result.response(),
+                    plan.prepared.start_time,
+                    plan.prepared.end_time,
+                )?;
+                if plan.redaction.stored_payload_is_redacted() {
+                    redact_payload(&mut built);
+                }
+                Some(built)
+            })
+            .clone(),
         Err(error) => {
             tracing::warn!(%error, "the standard logging payload could not be read");
             None

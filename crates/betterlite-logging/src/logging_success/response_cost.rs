@@ -1,5 +1,5 @@
 use std::str::FromStr as _;
-use std::sync::PoisonError;
+use std::sync::{OnceLock, PoisonError};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -254,5 +254,6 @@ pub(super) async fn finish_begin(
         prepared,
         callbacks,
         redaction,
+        built: OnceLock::new(),
     })
 }
