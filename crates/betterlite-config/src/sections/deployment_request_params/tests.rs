@@ -523,6 +523,8 @@ model_list:
       user: null
       size: null
       quality: null
+      style: null
+      imageConfig: null
       response_format: null
       seed: null
       guardrails: null
@@ -556,11 +558,7 @@ model_list:
     let loaded = settings(source, &[]).unwrap();
     assert_eq!(
         loaded.deployments,
-        [
-            DeploymentRequestParams::default(),
-            DeploymentRequestParams::default(),
-            DeploymentRequestParams::default()
-        ]
+        vec![DeploymentRequestParams::default(); 3]
     );
 }
 
@@ -590,52 +588,26 @@ fn a_config_without_deployments_has_an_empty_list(#[case] source: &str) {
 
 #[test]
 fn an_empty_string_is_kept_as_configured() {
-    let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      reasoning_effort: \"\"\n      user: \"\"\n";
+    let source = "
+model_list:
+  - model_name: probe
+    litellm_params:
+      model: openai/probe
+      reasoning_effort: ''
+      user: ''
+      size: ''
+      quality: ''
+      style: ''
+";
     let loaded = settings(source, &[]).unwrap();
     assert_eq!(
         loaded.deployments,
         [DeploymentRequestParams {
-            reasoning_effort: Some(String::new()),
-            temperature: None,
-            top_p: None,
-            choice_count: None,
-            stop: None,
-            max_tokens: None,
-            max_completion_tokens: None,
-            presence_penalty: None,
-            frequency_penalty: None,
-            logit_bias: None,
             user: Some(String::new()),
-            size: None,
-            quality: None,
-            style: None,
-            image_config: None,
-            response_format: None,
-            seed: None,
-            guardrails: None,
-            tools: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            logprobs: None,
-            top_logprobs: None,
-            modalities: None,
-            prediction: None,
-            audio: None,
-            functions: None,
-            function_call: None,
-            thinking: None,
-            web_search_options: None,
-            service_tier: None,
-            prompt_cache_key: None,
-            prompt_cache_retention: None,
-            safety_identifier: None,
-            verbosity: None,
-            store: None,
-            metadata: None,
-            reasoning: None,
-            output_config: None,
-            extra_body: None,
-            text: TextDefaults::default(),
+            size: Some(String::new()),
+            quality: Some(String::new()),
+            style: Some(String::new()),
+            ..effort("")
         }]
     );
 }
@@ -910,14 +882,7 @@ fn replays_the_config_yaml_corpus(
             assert_eq!(loaded, [effort("low"), effort("none"), effort("high")]);
         }
         Some("deployment-request-params-null.yaml") => {
-            assert_eq!(
-                loaded,
-                [
-                    DeploymentRequestParams::default(),
-                    DeploymentRequestParams::default(),
-                    DeploymentRequestParams::default()
-                ]
-            );
+            assert_eq!(loaded, vec![DeploymentRequestParams::default(); 3]);
         }
         Some("deployment-request-params-all-openai.yaml") => {
             assert_eq!(loaded, [full_params()]);
