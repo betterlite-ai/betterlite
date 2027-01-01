@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::{
     DEFAULT_BATCH_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_MAX_BATCH_BYTES,
     DEFAULT_MAX_UPLOAD_RETRIES, PointFiveInitParams,
@@ -14,10 +13,14 @@ use betterlite_config::sections::pointfive_params::{
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::Method;
+use http::header::AUTHORIZATION;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio::task::yield_now;
 use tokio::time::timeout;
@@ -75,6 +78,7 @@ pub(super) struct Seen {
 pub(super) struct FakeHttp {
     replies: Arc<Mutex<VecDeque<Reply>>>,
     requests: Arc<Mutex<Vec<Seen>>>,
+    authorizations: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeHttp {
@@ -82,7 +86,16 @@ impl FakeHttp {
         Self {
             replies: Arc::new(Mutex::new(VecDeque::from(replies))),
             requests: Arc::default(),
+            authorizations: Arc::default(),
         }
+    }
+
+    // the Authorization header of every request that carried one, in order
+    pub(super) fn authorizations(&self) -> Vec<String> {
+        self.authorizations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(super) fn uploading(uploads: usize) -> Self {
@@ -125,6 +138,17 @@ impl UploadHttp for FakeHttp {
     async fn send(&self, request: UploadRequest) -> Result<UploadResponse, TransportError> {
         let url = request.url.to_string();
         let is_ping = url.ends_with("/ping");
+        if let Some(authorization) = request.headers.get(AUTHORIZATION) {
+            self.authorizations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(
+                    authorization
+                        .to_str()
+                        .expect("the header is text")
+                        .to_owned(),
+                );
+        }
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -234,8 +258,9 @@ impl UploadClientSource for LapsingSource {
     }
 }
 
+// the live environment map a LiveSecrets over SecretLookup::environment_only() reads on every lookup
 #[derive(Clone, Default)]
-pub(super) struct MutableEnvironment(pub(super) Arc<Mutex<BTreeMap<String, String>>>);
+pub(super) struct MutableEnvironment(pub(super) Arc<AsyncMutex<BTreeMap<String, String>>>);
 
 impl MutableEnvironment {
     pub(super) fn with(pairs: &[(&str, &str)]) -> Self {
@@ -248,26 +273,23 @@ impl MutableEnvironment {
 
     pub(super) fn set(&self, name: &str, value: &str) {
         self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .try_lock()
+            .expect("no lookup holds the live map")
             .insert(name.to_owned(), value.to_owned());
     }
 
     pub(super) fn unset(&self, name: &str) {
         self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .try_lock()
+            .expect("no lookup holds the live map")
             .remove(name);
     }
-}
 
-impl EnvironmentLookup for MutableEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
+    pub(super) fn secrets(&self) -> LiveSecrets {
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::clone(&self.0),
+        }
     }
 }
 
@@ -327,12 +349,9 @@ pub(super) fn client(http: &FakeHttp, max_retries: usize) -> PointFiveUploadClie
     client_with(http, max_retries, RecordingSleeper::default())
 }
 
-pub(super) fn service(
-    http: &FakeHttp,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-) -> PointFiveService {
+pub(super) fn service(http: &FakeHttp, secrets: LiveSecrets) -> PointFiveService {
     let mut service =
-        PointFiveService::new(Arc::new(http.clone()), Arc::new(FakeUrlCheck), environment);
+        PointFiveService::new(Arc::new(http.clone()), Arc::new(FakeUrlCheck), secrets);
     service.sleeper = Arc::new(RecordingSleeper::default());
     service.request_timeout = Duration::from_secs(5);
     service

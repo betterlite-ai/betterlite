@@ -13,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::task::{JoinHandle, block_in_place};
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -23,6 +23,7 @@ use crate::batch::logger::{BatchQueue, BatchSettings, DEFAULT_MAX_QUEUE_SIZE};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
+use crate::registry::catalog::connected::block_on_init;
 use crate::zerobus::client::Clock;
 use crate::zerobus::client::init_params::ZerobusInitParams;
 use crate::zerobus::row::{TraceRow, trace_row};
@@ -172,13 +173,12 @@ fn batch_settings(params: &ZerobusInitParams, max_queue_size: Option<usize>) -> 
     }
 }
 
-// LiteLLM's __init__ reads the connection once; the catalog builds synchronously and block_in_place panics on a current-thread runtime
+// LiteLLM's __init__ reads the connection once, through the runtime seam every connected arm shares
 fn init_read(params: &ZerobusInitParams, secrets: &LiveSecrets) -> Result<(), InitError> {
-    let handle = Handle::try_current()
-        .ok()
-        .filter(|current| current.runtime_flavor() == RuntimeFlavor::MultiThread)
-        .ok_or(InitError::Runtime)?;
-    block_in_place(|| handle.block_on(connection_for(params, secrets)))?;
+    let Ok(read) = block_on_init(connection_for(params, secrets)) else {
+        return Err(InitError::Runtime);
+    };
+    read?;
     Ok(())
 }
 

@@ -12,7 +12,7 @@ use super::support::{FakeHttp, FixedSource, MutableEnvironment, client, service}
 async fn each_access_rebuilds_the_client_from_the_current_environment() {
     let environment = MutableEnvironment::with(&[("POINTFIVE_API_KEY", "first-key")]);
     let http = FakeHttp::default();
-    let source = Arc::new(service(&http, Arc::new(environment.clone())));
+    let source = Arc::new(service(&http, environment.secrets()));
     let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
     let first = core
         .upload_client()
@@ -40,7 +40,7 @@ async fn a_url_edit_takes_effect_on_the_next_access() {
         ("POINTFIVE_API_URL", "https://first.example/ingest"),
     ]);
     let http = FakeHttp::default();
-    let source = Arc::new(service(&http, Arc::new(environment.clone())));
+    let source = Arc::new(service(&http, environment.secrets()));
     let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
     let first = core
         .upload_client()

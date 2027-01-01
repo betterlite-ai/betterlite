@@ -1,9 +1,8 @@
-use std::sync::Arc;
 use std::time::Instant;
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::ports::OidcRequest;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -12,13 +11,13 @@ use crate::finops::pointfive::logger::error::PointFiveError;
 
 use super::support::{FakeHttp, MutableEnvironment, default_params, service};
 
-fn environment(pairs: &[(&str, &str)]) -> Arc<dyn EnvironmentLookup + Send + Sync> {
-    Arc::new(MutableEnvironment::with(pairs))
+fn environment(pairs: &[(&str, &str)]) -> LiveSecrets {
+    MutableEnvironment::with(pairs).secrets()
 }
 
 async fn resolved_key(
     params: &PointFiveInitParams,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    environment: LiveSecrets,
 ) -> Result<String, PointFiveError> {
     let http = FakeHttp::default();
     service(&http, environment)
@@ -122,7 +121,7 @@ async fn a_missing_key_reports_the_value_error_message() {
 async fn an_environment_key_that_disappears_is_missing_again() {
     let environment = MutableEnvironment::with(&[("POINTFIVE_API_KEY", "environment-key")]);
     let http = FakeHttp::default();
-    let service = service(&http, Arc::new(environment.clone()));
+    let service = service(&http, environment.secrets());
     let client = service
         .upload_client(&PointFiveInitParams::default())
         .await
@@ -154,6 +153,7 @@ async fn the_secret_reader_carries_no_oidc_provider() {
     assert!(
         service
             .secrets
+            .lookup
             .azure_tokens
             .token("api://pointfive")
             .await
@@ -162,6 +162,7 @@ async fn the_secret_reader_carries_no_oidc_provider() {
     );
     let error = service
         .secrets
+        .lookup
         .oidc_http
         .get(OidcRequest {
             url: "https://oidc.example/token".to_owned(),
@@ -177,6 +178,6 @@ async fn the_secret_reader_carries_no_oidc_provider() {
             .to_string()
             .contains("this secret lookup has no OIDC provider")
     );
-    assert!(service.secrets.clock.now() <= Instant::now());
-    assert!(service.secrets.clock.unix_seconds() > 1_600_000_000);
+    assert!(service.secrets.lookup.clock.now() <= Instant::now());
+    assert!(service.secrets.lookup.clock.unix_seconds() > 1_600_000_000);
 }
