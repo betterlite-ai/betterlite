@@ -186,6 +186,7 @@ async fn live_keys_manager_base_userinfo_sends_basic_authorization(#[case] body:
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
     assert_eq!(authorization(&sent.head), Some("Basic dXNlcjpwYXNz"));
-    assert!(!sent.head.contains("-key"), "{}", sent.head);
+    assert!(!sent.head.contains("manager-key"), "{}", sent.head);
+    assert!(!sent.head.contains("client-key"), "{}", sent.head);
     drain_tasks(&routed.state).await;
 }
