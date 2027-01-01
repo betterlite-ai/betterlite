@@ -14,12 +14,14 @@ use futures_util::{Stream, StreamExt as _, stream};
 use rmcp::model::{CallToolResult, InitializeResult, JsonRpcResponse, ProtocolVersion, RequestId};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id};
 use tracing::subscriber::set_default;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt as _};
-use tracing_subscriber::registry;
+use tracing_subscriber::{Registry, registry};
 
 use super::support::{
     INITIALIZE, INITIALIZED, MASTER_KEY, Reply, Upstream, alpha, boot, mcp_post, send,
@@ -349,7 +351,26 @@ async fn refused(app: &Router, target: &str) -> String {
     timeout(WAIT, polling).await.unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// rmcp 3.9 instruments the spawned service loop with serve_inner through transport.close().
+// Its last span handle outlives removal of the session from the SSE transport's map.
+struct SseLifetime(TaskTracker);
+
+impl Layer<Registry> for SseLifetime {
+    fn on_new_span(
+        &self,
+        attributes: &Attributes<'_>,
+        id: &Id,
+        context: LayerContext<'_, Registry>,
+    ) {
+        let metadata = attributes.metadata();
+        if metadata.target() == "rmcp::service" && metadata.name() == "serve_inner" {
+            let span = context.span(id).unwrap();
+            span.extensions_mut().insert(self.0.token());
+        }
+    }
+}
+
+#[tokio::test]
 async fn sse_session_lifetime() {
     let upstream = Arc::new(Upstream::default());
     let mut tasks = JoinSet::new();
@@ -357,8 +378,11 @@ async fn sse_session_lifetime() {
     let booted = boot(&alpha(address, ""), BTreeMap::new(), "").await;
     booted.warmed().await;
     let (mut events, target) = connect_sse(&booted.app).await;
+    // Observe just this handshake on the single-thread runtime, before tools/call opens a peer.
+    let guard = set_default(registry().with(SseLifetime(booted.sse_services.clone())));
     accepted(&booted.app, &target, INITIALIZE).await;
     let initialized = timeout(WAIT, events.next()).await.unwrap().unwrap();
+    drop(guard);
     let init: JsonRpcResponse<InitializeResult> = serde_json::from_slice(&initialized).unwrap();
     assert_eq!(init.id, RequestId::Number(1));
     assert_eq!(init.result.protocol_version, ProtocolVersion::V_2025_06_18);
@@ -370,6 +394,7 @@ async fn sse_session_lifetime() {
     assert_ne!(call.result.is_error, Some(true));
     assert_eq!(call.result.content.len(), 1);
     assert_eq!(call.result.content[0].as_text().unwrap().text, "orchid");
+    assert_eq!(booted.sse_services.len(), 1);
     drop(events);
     let drained = refused(&booted.app, &target).await;
     assert_eq!(drained, "Could not find session");

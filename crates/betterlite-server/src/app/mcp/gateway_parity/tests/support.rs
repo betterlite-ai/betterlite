@@ -169,6 +169,7 @@ pub(super) fn alpha(address: SocketAddr, extra: &str) -> String {
 pub(super) struct Booted {
     pub(super) app: Router,
     pub(super) state: Arc<ServerState>,
+    pub(super) sse_services: TaskTracker,
     tracker: TaskTracker,
 }
 
@@ -209,6 +210,7 @@ pub(super) async fn boot(
     Booted {
         app,
         state,
+        sse_services: TaskTracker::new(),
         tracker,
     }
 }
@@ -229,6 +231,8 @@ impl Booted {
     pub(super) async fn stop(self, tasks: &mut JoinSet<()>) {
         self.state.shared.shutdown.start_shutdown();
         McpState::shared(&self.state).transport.stop();
+        self.sse_services.close();
+        timeout(PATIENCE, self.sse_services.wait()).await.unwrap();
         self.tracker.close();
         timeout(PATIENCE, self.tracker.wait()).await.unwrap();
         let discovery = &self.state.shared.mcp_registry.parts.tasks;
