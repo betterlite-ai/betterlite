@@ -40,6 +40,10 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10655.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs"
+    - "crates/betterlite-provider/src/xai_mistral.rs"
+    - "crates/betterlite-provider/src/xai_mistral/tests.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/request.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/embedding.rs"
@@ -154,5 +158,5 @@ pitfalls:
   - Test Vertex setup from model_list. A test that supplies the same constant id to the pin map and the call cannot catch a generated id collision.
 review_level: standard
 budget:
-  max_changed_lines: 1100
+  max_changed_lines: 1200
   max_new_expects: 0
