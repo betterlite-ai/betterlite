@@ -210,7 +210,7 @@ pub(crate) async fn routed_app(
     (app, state, hooks)
 }
 
-pub(super) fn ensure_router(state: &ServerState) {
+pub(crate) fn ensure_router(state: &ServerState) {
     if state.shared.router.get().is_none() {
         let settings = RouterConstruction::default();
         assert!(

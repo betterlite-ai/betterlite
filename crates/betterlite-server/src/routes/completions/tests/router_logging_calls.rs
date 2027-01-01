@@ -4,6 +4,7 @@ use axum::body::to_bytes;
 use betterlite_auth::{agent_policy::AgentResponse, agent_registry::AgentRegistryApi as _};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use rstest::rstest;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -116,8 +117,11 @@ async fn router_disabled_mock_has_missing_attributes() {
     drain_tasks(&state).await;
 }
 
+#[rstest]
+#[case::missing("missing", StatusCode::BAD_REQUEST)]
+#[case::forbidden("support", StatusCode::FORBIDDEN)]
 #[tokio::test]
-async fn router_agent_authorization() {
+async fn router_agent_authorization(#[case] name: &str, #[case] expected: StatusCode) {
     let (_full, state, _) = routed_app(TEXT.model, "127.0.0.1:1".parse().unwrap(), "").await;
     let card = r#"{"agent_id":"one","agent_name":"support","agent_card_params":{"url":"http://agent.example/a2a","name":"support","description":"answers"}}"#;
     let agent: AgentResponse = serde_json::from_str(card).unwrap();
@@ -128,13 +132,8 @@ async fn router_agent_authorization() {
     let app = routes(&state)
         .layer(Extension(Arc::clone(&state)))
         .layer(Extension(auth));
-    for (name, expected) in [
-        ("missing", StatusCode::BAD_REQUEST),
-        ("support", StatusCode::FORBIDDEN),
-    ] {
-        let body = TEXT.request.replace("routed", &format!("a2a/{name}"));
-        let response = app.clone().oneshot(posted(TEXT.path, &body)).await.unwrap();
-        assert_eq!(response.status(), expected);
-    }
+    let body = TEXT.request.replace("routed", &format!("a2a/{name}"));
+    let response = app.oneshot(posted(TEXT.path, &body)).await.unwrap();
+    assert_eq!(response.status(), expected);
     drain_tasks(&state).await;
 }

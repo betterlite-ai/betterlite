@@ -132,9 +132,9 @@ async fn generation_options_reach_text_provider() {
     assert_eq!(body["max_tokens"], 20_i64);
     assert_eq!(body["temperature"], 0.5_f64);
     assert_eq!(body["stop"][0], "done");
-    for key in ["api_key", "model_info", "num_retries"] {
-        assert!(!body.contains_key(key));
-    }
+    assert!(!body.contains_key("api_key"));
+    assert!(!body.contains_key("model_info"));
+    assert!(!body.contains_key("num_retries"));
 }
 
 #[tokio::test]
