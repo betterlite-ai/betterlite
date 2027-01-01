@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{AgenticCall, AgenticCallback, AgenticLoopCall};
-use betterlite_context::agentic_loop_plan::{AgenticLoopRequestPatch, JsonMap};
+use betterlite_context::agentic_loop_plan::JsonMap;
 use betterlite_websearch::native_blocks::ResponseJson;
 use rstest::rstest;
 use serde_json::json;
@@ -13,6 +14,9 @@ use super::{
 
 const OPTIONAL: &str = r#"{"max_tokens": 12, "tool_choice": {"type": "function", "function": {"name": "litellm_web_search"}}, "tools": [{"type": "function", "function": {"name": "litellm_web_search"}}]}"#;
 const HOOK_KWARGS: &str = r#"{"custom_llm_provider": "openai", "_websearch_interception_converted_stream": true, "metadata": {"user": "u1"}}"#;
+const PARIS_CALLS: &str = r#"[{"id": "call_1", "type": "function", "name": "litellm_web_search", "input": {"query": "weather in paris"}, "function": {"name": "litellm_web_search", "arguments": {"query": "weather in paris"}}}]"#;
+// the gate picked a call the response does not hold, so only the dict can name it
+const ROME_GATE: &str = r#"{"tool_calls": [{"id": "call_rome", "type": "function", "name": "litellm_web_search", "input": {"query": "weather in rome"}, "function": {"name": "litellm_web_search", "arguments": {"query": "weather in rome"}}}], "tool_type": "websearch", "provider": "openai", "response_format": "openai"}"#;
 
 async fn chat_gate(
     callback: &dyn AgenticCallback,
@@ -36,6 +40,15 @@ async fn chat_gate(
         .await
         .unwrap();
     (gate.run, gate.tools)
+}
+
+fn paris_gate(format: Option<&str>) -> String {
+    let mut dict =
+        json!({"tool_calls": serde_json::from_str::<ResponseJson>(PARIS_CALLS).unwrap()});
+    if let Some(name) = format {
+        dict["response_format"] = json!(name);
+    }
+    dict.to_string()
 }
 
 #[tokio::test]
@@ -68,9 +81,11 @@ async fn chat_gate_reads_the_chat_surface(
     assert_eq!(ran, run);
     let value = serde_json::to_value(&dict).unwrap();
     if run {
-        assert_eq!(value["response_format"], json!("openai"));
-        assert_eq!(value["provider"], json!("openai"));
-        assert_eq!(value["tool_type"], json!("websearch"));
+        let calls: ResponseJson = serde_json::from_str(PARIS_CALLS).unwrap();
+        assert_eq!(
+            value,
+            json!({"tool_calls": calls, "tool_type": "websearch", "provider": "openai", "response_format": "openai"})
+        );
     } else {
         assert_eq!(value, json!({}));
     }
@@ -96,7 +111,11 @@ async fn chat_generic_gate_keeps_its_surface() {
     assert!(!gate.run);
 }
 
-async fn chat_patch(searches: &Arc<RecordedSearches>, tools: &str, plan: bool) -> ResponseJson {
+async fn chat_patch(
+    searches: &Arc<RecordedSearches>,
+    tools: &str,
+    plan: bool,
+) -> Result<ResponseJson, AgenticHookError> {
     let callback = recording(searches);
     let response = raw(CHAT_CALL);
     let messages = listed(ONE_MESSAGE);
@@ -114,59 +133,51 @@ async fn chat_patch(searches: &Arc<RecordedSearches>, tools: &str, plan: bool) -
         kwargs: &kwargs,
     };
     if plan {
-        let loop_plan = callback.build_chat_agentic_loop_plan(&call).await.unwrap();
+        let loop_plan = callback.build_chat_agentic_loop_plan(&call).await?;
         assert!(loop_plan.run_agentic_loop);
         assert_eq!(
             serde_json::to_value(&loop_plan.metadata).unwrap(),
             json!({"tool_type": "websearch", "response_format": "openai"})
         );
-        return serde_json::to_value(loop_plan.request_patch.unwrap()).unwrap();
+        return Ok(serde_json::to_value(loop_plan.request_patch.unwrap()).unwrap());
     }
-    let patch: AgenticLoopRequestPatch = callback
-        .run_chat_agentic_loop(&call)
-        .await
-        .unwrap()
-        .unwrap();
-    serde_json::to_value(patch).unwrap()
+    let patch = callback.run_chat_agentic_loop(&call).await?.unwrap();
+    Ok(serde_json::to_value(patch).unwrap())
 }
 
-fn assert_followup_messages(patch: &ResponseJson) {
+fn assert_followup_messages(patch: &ResponseJson, call_id: &str) {
     assert_eq!(patch["model"], json!("openai/gpt-4o-mini"));
     let messages = patch["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0], json!({"role": "user", "content": QUERY}));
     assert_eq!(messages[1]["role"], json!("assistant"));
-    assert_eq!(messages[1]["tool_calls"][0]["id"], json!("call_1"));
+    assert_eq!(messages[1]["tool_calls"][0]["id"], json!(call_id));
     assert_eq!(messages[2]["role"], json!("tool"));
-    assert_eq!(messages[2]["tool_call_id"], json!("call_1"));
+    assert_eq!(messages[2]["tool_call_id"], json!(call_id));
     assert!(messages[2].to_string().contains("Paris: sunny, 21C"));
     assert_eq!(patch["kwargs"], json!({"metadata": {"user": "u1"}}));
     assert_eq!(patch["tools"], json!(null));
     assert_eq!(patch["max_tokens"], json!(null));
+    assert_eq!(
+        patch["optional_params"],
+        json!({"max_tokens": 12, "tools": [{"type": "function", "function": {"name": "litellm_web_search"}}]})
+    );
 }
 
 #[tokio::test]
 async fn chat_run_returns_the_legacy_followup_without_tool_choice() {
     let searches = Arc::new(RecordedSearches::default());
-    let patch = chat_patch(&searches, r#"{"response_format": "openai"}"#, false).await;
+    let patch = chat_patch(&searches, &paris_gate(Some("openai")), false).await;
     assert_eq!(searches.recorded(), [QUERY]);
-    assert_followup_messages(&patch);
-    assert_eq!(
-        patch["optional_params"],
-        json!({"max_tokens": 12, "tools": [{"type": "function", "function": {"name": "litellm_web_search"}}]})
-    );
+    assert_followup_messages(&patch.unwrap(), "call_1");
 }
 
 #[tokio::test]
 async fn chat_plan_patches_the_messages_through_the_chat_builder() {
     let searches = Arc::new(RecordedSearches::default());
-    let patch = chat_patch(&searches, r#"{"response_format": "openai"}"#, true).await;
+    let patch = chat_patch(&searches, &paris_gate(Some("openai")), true).await;
     assert_eq!(searches.recorded(), [QUERY]);
-    assert_followup_messages(&patch);
-    assert_eq!(
-        patch["optional_params"],
-        json!({"max_tokens": 12, "tools": [{"type": "function", "function": {"name": "litellm_web_search"}}]})
-    );
+    assert_followup_messages(&patch.unwrap(), "call_1");
 }
 
 #[rstest]
@@ -175,7 +186,35 @@ async fn chat_plan_patches_the_messages_through_the_chat_builder() {
 #[tokio::test]
 async fn chat_hooks_default_the_response_format_to_openai(#[case] plan: bool) {
     let searches = Arc::new(RecordedSearches::default());
-    let patch = chat_patch(&searches, "{}", plan).await;
+    let patch = chat_patch(&searches, &paris_gate(None), plan).await;
     assert_eq!(searches.recorded(), [QUERY]);
-    assert_followup_messages(&patch);
+    assert_followup_messages(&patch.unwrap(), "call_1");
+}
+
+#[rstest]
+#[case::run(false)]
+#[case::plan(true)]
+#[tokio::test]
+async fn chat_hooks_search_the_calls_the_gate_picked(#[case] plan: bool) {
+    let searches = Arc::new(RecordedSearches::default());
+    let patch = chat_patch(&searches, ROME_GATE, plan).await;
+    assert_eq!(searches.recorded(), ["weather in rome"]);
+    assert_followup_messages(&patch.unwrap(), "call_rome");
+}
+
+#[rstest]
+#[case::run(false)]
+#[case::plan(true)]
+#[tokio::test]
+async fn chat_hooks_without_tool_calls_fail(#[case] plan: bool) {
+    let searches = Arc::new(RecordedSearches::default());
+    let failed = chat_patch(&searches, r#"{"response_format": "openai"}"#, plan).await;
+    let Err(AgenticHookError::Failed { message, .. }) = failed else {
+        panic!("a tools dict without tool_calls must fail");
+    };
+    assert_eq!(
+        message,
+        "the chat agentic loop's tools dict has no tool_calls"
+    );
+    assert!(searches.recorded().is_empty());
 }

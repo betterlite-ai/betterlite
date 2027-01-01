@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -35,6 +34,9 @@ const FORCED: &str = r#"{"model":"routed","messages":[{"role":"user","content":"
 const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"litellm_web_search","arguments":"{\"query\":\"paris\"}"}}]},"finish_reason":"tool_calls"}]}"#;
 const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}]}"#;
 const CEILING: &str = "      max_agentic_loops: 1\n";
+const DROP_TOOLS: &str = "      additional_drop_params: [tools]\n";
+const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "litellm_web_search", "arguments": "{\"query\":\"paris\"}"}}]}, "finish_reason": "tool_calls"}]}
+"#;
 
 #[derive(Clone, Copy)]
 enum Run {
@@ -45,7 +47,8 @@ enum Run {
 
 struct Rerun {
     run: Run,
-    gates: AtomicUsize,
+    // the request tools each provider gate saw, one entry per call
+    gate_tools: Mutex<Vec<usize>>,
     runs: Mutex<Vec<JsonMap>>,
     loop_gates: Mutex<Vec<Box<RawValue>>>,
 }
@@ -68,7 +71,8 @@ impl Rerun {
                 AgenticGate::default()
             }
             Gate::Chat => {
-                self.gates.fetch_add(1, Ordering::SeqCst);
+                let seen = call.tools.map_or(0, <[_]>::len);
+                self.gate_tools.lock().unwrap().push(seen);
                 assert!(!call.stream);
                 assert_eq!(call.custom_llm_provider, "openai");
                 AgenticGate {
@@ -169,7 +173,7 @@ async fn upstream(answers: &'static [&'static str]) -> Upstream {
 fn install(state: &ServerState, run: Run) -> Arc<Rerun> {
     let callback = Arc::new(Rerun {
         run,
-        gates: AtomicUsize::new(0),
+        gate_tools: Mutex::default(),
         runs: Mutex::default(),
         loop_gates: Mutex::default(),
     });
@@ -214,7 +218,8 @@ async fn openai_run_patch_sends_the_followup_before_the_main_loop() {
     );
     assert!(sent[1].contains(r#""max_tokens":7"#), "{}", sent[1]);
     let hook = callback.unwrap();
-    assert_eq!(hook.gates.load(Ordering::SeqCst), 2);
+    // the patched follow-up carries no tools, so its own provider gate sees none
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [1, 0]);
     let runs = hook.runs.lock().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["custom_llm_provider"].get(), r#""openai""#);
@@ -230,7 +235,7 @@ async fn openai_followup_has_no_ceiling() {
     assert!(answer.contains("sunny"), "{answer}");
     assert_eq!(sent.len(), 3);
     let hook = callback.unwrap();
-    assert_eq!(hook.gates.load(Ordering::SeqCst), 3);
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [1, 0, 0]);
     let runs = hook.runs.lock().unwrap();
     assert_eq!(runs.len(), 2);
     assert!(
@@ -249,7 +254,7 @@ async fn run_none_leaves_one_upstream_call() {
     assert!(answer.contains("litellm_web_search"), "{answer}");
     assert_eq!(sent.len(), 1);
     let hook = callback.unwrap();
-    assert_eq!(hook.gates.load(Ordering::SeqCst), 1);
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [1]);
     assert_eq!(hook.runs.lock().unwrap().len(), 1);
 }
 
@@ -276,8 +281,35 @@ async fn openai_followup_drops_the_tool_choice_the_patch_left_out() {
     assert!(sent[1].contains("patched"), "{}", sent[1]);
     assert!(sent[1].contains("litellm_web_search"), "{}", sent[1]);
     assert!(!sent[1].contains("tool_choice"), "{}", sent[1]);
-    let runs = callback.unwrap().runs.lock().unwrap().clone();
-    assert_eq!(runs[0]["tool_choice"].get(), r#""required""#);
+    let hook = callback.unwrap();
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [1, 1]);
+    let runs = hook.runs.lock().unwrap();
+    assert_eq!(runs.len(), 1);
+    // the provider's litellm_params never hold a request param, so the rerun copies no tool_choice back
+    assert!(!runs[0].contains_key("tool_choice"));
+    assert!(!runs[0].contains_key("tools"));
+}
+
+#[tokio::test]
+async fn openai_mock_answers_skip_the_provider_hooks() {
+    let (answer, sent, callback) = chat(ASK, &[], MOCKED, Some(Run::Nothing)).await;
+    assert!(answer.contains("litellm_web_search"), "{answer}");
+    assert!(sent.is_empty());
+    let hook = callback.unwrap();
+    assert!(hook.gate_tools.lock().unwrap().is_empty());
+    assert!(hook.runs.lock().unwrap().is_empty());
+    let loop_gates = hook.loop_gates.lock().unwrap();
+    assert_eq!(loop_gates.len(), 1);
+    assert!(loop_gates[0].get().contains("litellm_web_search"));
+}
+
+#[tokio::test]
+async fn openai_dropped_tools_never_reach_the_provider_gate() {
+    let (_answer, sent, callback) =
+        chat(ASK, &[SEARCH, ANSWER], DROP_TOOLS, Some(Run::Nothing)).await;
+    assert_eq!(sent.len(), 1);
+    let hook = callback.unwrap();
+    assert_eq!(*hook.gate_tools.lock().unwrap(), [0]);
 }
 
 #[derive(Default)]
@@ -313,7 +345,7 @@ async fn openai_adapter_alone_runs_the_provider_loop(
 ) {
     let callback = Arc::new(Rerun {
         run: Run::Patch,
-        gates: AtomicUsize::new(0),
+        gate_tools: Mutex::default(),
         runs: Mutex::default(),
         loop_gates: Mutex::default(),
     });

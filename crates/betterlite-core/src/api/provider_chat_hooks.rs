@@ -16,7 +16,6 @@ use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
 use serde_json::value::to_raw_value;
 
 use crate::api::chat_agentic_loop::error::ChatCallError;
-use crate::api::chat_agentic_loop::followup::projection::filtered_kwargs;
 use crate::api::chat_agentic_loop::{
     CUSTOM_LLM_PROVIDER_KEY, ChatContinuation, ChatLoopCall, ChatLoopResult,
 };
@@ -73,15 +72,8 @@ where
         return Err(ChatCallError::MissingMessages);
     };
     let model = patch.model.as_deref().unwrap_or(loop_call.model);
-    // the gateway's kwargs are the whole request, while LiteLLM's litellm_params never repeat a request param
-    let request_params: Vec<&str> = loop_call
-        .optional_params
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let kwargs = filtered_kwargs(&patch.kwargs, &[], &request_params);
     let answer = continuation
-        .complete(model, messages, &patch.optional_params, &kwargs)
+        .complete(model, messages, &patch.optional_params, &patch.kwargs)
         .await
         .map_err(ChatCallError::Completion)?;
     Ok(Some(answer))

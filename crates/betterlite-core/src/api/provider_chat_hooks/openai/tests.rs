@@ -79,14 +79,14 @@ async fn a_running_gate_sends_the_run_patch_and_returns_its_answer() {
 }
 
 #[tokio::test]
-async fn request_params_in_the_patch_kwargs_are_not_sent_again() {
+async fn a_patch_kwarg_that_repeats_a_request_param_is_sent_as_given() {
     let mut fixture = fixture();
-    fixture.optional_params = json_map(&[("tools", TWO_TOOLS), ("tool_choice", r#""required""#)]);
+    fixture.optional_params = json_map(&[("temperature", "0.2"), ("tools", TWO_TOOLS)]);
     let mut patch = followup_patch(None);
+    patch.optional_params = json_map(&[("max_tokens", "64")]);
     patch.kwargs = json_map(&[
-        ("tool_choice", r#""required""#),
+        ("temperature", "0.9"),
         ("metadata", r#"{"tag":"followup"}"#),
-        ("tools", TWO_TOOLS),
     ]);
     let callback = run_callback(Some(patch));
     let continuation = answering();
@@ -94,8 +94,12 @@ async fn request_params_in_the_patch_kwargs_are_not_sent_again() {
         .await
         .unwrap();
     let sent = first_call(&continuation);
-    assert_eq!(keys(&sent.params), ["temperature"]);
-    assert_eq!(keys(&sent.kwargs), ["metadata"]);
+    assert_eq!(keys(&sent.params), ["max_tokens"]);
+    assert_eq!(keys(&sent.kwargs), ["temperature", "metadata"]);
+    assert_eq!(
+        raw_text(&sent.kwargs, "temperature").as_deref(),
+        Some("0.9")
+    );
 }
 
 #[tokio::test]

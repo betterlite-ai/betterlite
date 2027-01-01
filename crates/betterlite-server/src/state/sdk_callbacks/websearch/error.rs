@@ -32,6 +32,8 @@ pub enum CallbackError {
     Transformation(#[from] TransformationError),
     #[error(transparent)]
     Followup(#[from] FollowupError),
+    #[error("the chat agentic loop's tools dict has no tool_calls")]
+    MissingToolCalls,
     #[error("invalid search parameter {path}")]
     Parameter { path: String },
     #[error("the search tool's timeout is not a valid duration")]

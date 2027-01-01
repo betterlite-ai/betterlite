@@ -11,7 +11,9 @@ use betterlite_context::agentic_loop_plan::{
 use betterlite_websearch::anthropic_followup::patch::FollowupLogging;
 use betterlite_websearch::anthropic_followup::plan::{AnthropicFollowup, AnthropicPlanRequest};
 use betterlite_websearch::call_transformation::WebSearchTransformation;
-use betterlite_websearch::call_transformation::wire::{Call, Response};
+use betterlite_websearch::call_transformation::wire::{
+    Call, CallFunction, CallKind, Input, Response,
+};
 use betterlite_websearch::chat_responses_followup::ChatResponsesFollowup;
 use betterlite_websearch::chat_responses_followup::chat::FollowupRequest;
 use betterlite_websearch::loop_eligibility::{
@@ -19,6 +21,7 @@ use betterlite_websearch::loop_eligibility::{
 };
 use betterlite_websearch::native_blocks::{ResponseJson, post_agentic_response_hook};
 use betterlite_websearch::tools::Tool;
+use serde::Deserialize;
 use serde_json::value::{RawValue, to_raw_value};
 
 use super::error::CallbackError;
@@ -29,6 +32,7 @@ const LOOP_PARAMS_KEY: &str = "agentic_loop_params";
 const WEBSEARCH_TOOL_TYPE: &str = "websearch";
 // handler.py reads tools.get("response_format", "openai") in both chat hooks
 const CHAT_RESPONSE_FORMAT: &str = "openai";
+const TOOL_CALLS_KEY: &str = "tool_calls";
 
 #[async_trait]
 impl AgenticCallback for WebSearchCallback {
@@ -214,6 +218,43 @@ async fn chat_plan(
     Ok(plan.await?)
 }
 
+// one entry of the gate's tool_calls as loop_gate serialized B4112's Call, which has no Deserialize
+#[derive(Deserialize)]
+struct GateCall {
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: CallKind,
+    name: String,
+    input: Input,
+    function: Option<GateFunction>,
+    arguments: Option<String>,
+    call_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GateFunction {
+    name: String,
+    arguments: Input,
+}
+
+impl From<GateCall> for Call {
+    fn from(gate: GateCall) -> Self {
+        Self {
+            id: gate.id,
+            kind: gate.kind,
+            name: gate.name,
+            input: gate.input,
+            function: gate.function.map(|function| CallFunction {
+                name: function.name,
+                arguments: function.arguments,
+            }),
+            arguments: gate.arguments,
+            // detection gives a Responses function_call a call_id entry even when the block had none
+            call_id: matches!(gate.kind, CallKind::FunctionCall).then_some(gate.call_id),
+        }
+    }
+}
+
 // what both chat hooks hand to B4119's chat builders
 struct ChatFollowup<'call> {
     tool_calls: Vec<Call>,
@@ -221,17 +262,19 @@ struct ChatFollowup<'call> {
     request: FollowupRequest<'call>,
 }
 
-// the chat hooks get the gate's dict, and Call has no Deserialize, so they detect its calls again in the same response
+// handler.py reads tools["tool_calls"], so the calls the gate picked are the ones searched
 fn chat_followup<'call>(
     call: &AgenticLoopCall<'call>,
 ) -> Result<ChatFollowup<'call>, CallbackError> {
     let format =
         get_text(call.tools, "response_format").unwrap_or_else(|| CHAT_RESPONSE_FORMAT.to_owned());
-    let response: Response = serde_json::from_str(call.response.get())?;
-    let (_, tool_calls) =
-        WebSearchTransformation::transform_request(&response, call.stream, &format)?;
+    let listed = call
+        .tools
+        .get(TOOL_CALLS_KEY)
+        .ok_or(CallbackError::MissingToolCalls)?;
+    let gate_calls: Vec<GateCall> = serde_json::from_str(listed.get())?;
     Ok(ChatFollowup {
-        tool_calls,
+        tool_calls: gate_calls.into_iter().map(Call::from).collect(),
         format,
         request: FollowupRequest {
             model: call.model,
