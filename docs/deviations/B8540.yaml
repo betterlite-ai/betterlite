@@ -1,0 +1,6 @@
+task: B8540
+deviations:
+  - what: Health checks report embedding and text completion deployments as unhealthy.
+    why: B10448 supplies the direct provider operations for these modes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L216-L223
+kept_bugs: []

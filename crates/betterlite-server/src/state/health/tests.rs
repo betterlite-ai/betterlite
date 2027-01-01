@@ -106,7 +106,7 @@ async fn readiness_reconnect_validates_both_timeouts(
         Some(SecretString::from("postgresql://localhost:1/unused"));
     let serving = ServingDatabase::configured(&config, None).unwrap();
     let (_executor, shared) = executor_and_shared(&config, BTreeMap::new(), serving);
-    let database = super::readiness::Database::from(&shared);
+    let database = super::readiness::database::Database::from(&shared);
     let error = database
         .attempt_reconnect("health_readiness_check", timeout, lock_timeout)
         .await
@@ -117,7 +117,7 @@ async fn readiness_reconnect_validates_both_timeouts(
 #[tokio::test]
 async fn readiness_skips_reconnect_without_a_serving_client() {
     let state = state_for(&empty_config());
-    let database = super::readiness::Database::from(state.shared.as_ref());
+    let database = super::readiness::database::Database::from(state.shared.as_ref());
     assert!(
         !database
             .attempt_reconnect("health_readiness_check", 2.0_f64, 0.1_f64)
@@ -130,7 +130,7 @@ async fn readiness_skips_reconnect_without_a_serving_client() {
 async fn readiness_reconnect_uses_the_serving_policy() {
     let fixture = CatalogDatabase::open(2).await;
     let state = fixture.state(&empty_config());
-    let database = super::readiness::Database::from(state.shared.as_ref());
+    let database = super::readiness::database::Database::from(state.shared.as_ref());
     let (logs, guard) = capture_logs();
     assert!(
         database
@@ -157,7 +157,7 @@ async fn readiness_reconnect_uses_the_serving_policy() {
 async fn readiness_reads_the_writer_pool() {
     let fixture = CatalogDatabase::open(2).await;
     let state = fixture.state(&empty_config());
-    let database = super::readiness::Database::from(state.shared.as_ref());
+    let database = super::readiness::database::Database::from(state.shared.as_ref());
     assert!(database.configured());
     database.health_check().await.unwrap();
     let store = state.shared.db.as_ref().unwrap();
