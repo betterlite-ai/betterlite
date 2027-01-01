@@ -7,11 +7,13 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json as LogValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
+use betterlite_openai::files::stream::flatten_headers;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::CallTimes;
@@ -20,7 +22,6 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::api::responses_routes::handler::deployment_hidden;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::chat_stream::hidden_params;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::call_hooks::{Hooked, RouteCall};
@@ -157,10 +158,7 @@ async fn own_reply(
     let mut logged: LogValue = serde_json::from_slice(own.body)?;
     let carried = own.hidden.map(serde_json::from_value::<Option<JsonObject>>);
     let mut hidden = carried.transpose()?.flatten().unwrap_or_default();
-    // convert_to_model_response_object copies the chat answer's hidden params, its provider headers among them, onto the text answer
-    for (key, value) in hidden_params(deployment, own.upstream) {
-        hidden.entry(key).or_insert(value);
-    }
+    provider_hidden(&mut hidden, own.upstream);
     deployment_hidden(&mut hidden, deployment);
     if let LogValue::Object(fields) = &mut logged {
         // the wrapper logs the provider's answer, before the proxy names the client's model on it
@@ -179,6 +177,26 @@ async fn own_reply(
         result: SuccessResult::Typed(logged),
         answered_at: step.answered_at,
     })
+}
+
+// the text answer takes the chat answer's hidden params, its raw and projected provider headers among them; a text endpoint repeats none
+fn provider_hidden(hidden: &mut JsonObject, upstream: &HeaderMap) {
+    if upstream.is_empty() {
+        return;
+    }
+    let raw = flatten_headers(upstream);
+    let provider = set_provider_response_headers(&AdditionalHeaders::default(), &raw);
+    let pairs = provider.headers.into_iter();
+    let headers = pairs
+        .map(|(name, value)| (name, LogValue::Text(value)))
+        .collect();
+    hidden
+        .entry("headers".to_owned())
+        .or_insert(LogValue::Object(headers));
+    let additional = LogValue::Object(provider.additional_headers);
+    hidden
+        .entry("additional_headers".to_owned())
+        .or_insert(additional);
 }
 
 // update_response_metadata over the logged copy; a server whose chat calls failed to build stamps nothing

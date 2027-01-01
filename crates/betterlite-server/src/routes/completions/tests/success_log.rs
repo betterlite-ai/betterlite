@@ -162,14 +162,16 @@ async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_err
 
 const DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\n";
 const ASKED: &str = r#"{"model":"routed","prompt":"hi"}"#;
-// the text answer with hidden params that already carry a cost, far from the catalog's price
-const PRICED_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},"_hidden_params":{"response_cost":0.42}}"#;
+// the text answer with hidden params that already carry a cost far from the catalog's price, a null model_id and a credential-bearing base
+const PRICED_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},"_hidden_params":{"response_cost":0.42,"model_id":null,"api_base":"https://user:secret1234@upstream.test/v1?key=secret5678"}}"#;
+const MASKED_BASE: &str = "https://upstream.test/v1?key=*****";
 
 // what one success log carried: the payload's response, hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
 #[derive(Debug)]
 struct TextLogged {
     response: Option<Json>,
     model_id: Option<String>,
+    api_base: Option<String>,
     hidden_cost: Option<Json>,
     response_cost: Decimal,
     cache_hit: Option<bool>,
@@ -190,6 +192,7 @@ impl CallbackLogger for TextLogs {
         let logged = TextLogged {
             response: payload.response.clone(),
             model_id: payload.hidden_params.model_id.clone(),
+            api_base: payload.hidden_params.api_base.clone(),
             hidden_cost: payload.hidden_params.response_cost.clone(),
             response_cost: payload.response_cost,
             cache_hit: payload.cache_hit,
@@ -251,6 +254,8 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
         panic!("the hidden params should carry the deployment's base: {merged:?}");
     };
     assert!(api_base.ends_with("/v1"), "{api_base}");
+    // a text endpoint's answer carries no provider headers to log
+    assert_eq!(merged.get("headers"), None);
     // the router hands the wrapper the deployment's model, never the client's alias
     let deployed = exchange.headers["x-litellm-model-name"].to_str().unwrap();
     assert_eq!(deployed, TEXT_MODEL);
@@ -259,7 +264,7 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
 }
 
 #[tokio::test]
-async fn completions_typed_log_carried_hidden_cost_beats_the_catalog_price() {
+async fn completions_typed_log_carried_hidden_params_keep_their_cost_and_lose_their_secrets() {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -293,8 +298,14 @@ async fn completions_typed_log_carried_hidden_cost_beats_the_catalog_price() {
         parse_decimal_lexeme(&answered.to_string()).unwrap(),
         carried
     );
+    // a null model_id is missing, so the router's deployment id fills it
+    assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
     let deployment = Json::Text(String::from("text-deployment"));
     assert_eq!(merged.get("model_id"), Some(&deployment));
+    // the answer's own base reaches neither the payload nor the metadata with its credentials
+    assert_eq!(logged.api_base.as_deref(), Some(MASKED_BASE));
+    let masked = Json::Text(MASKED_BASE.to_owned());
+    assert_eq!(merged.get("api_base"), Some(&masked));
 }
 
 #[tokio::test]
@@ -323,6 +334,11 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
     };
     let trace = Json::Text(String::from("trace-7"));
     assert_eq!(additional.get("llm_provider-x-demo-trace"), Some(&trace));
+    // the raw headers ride beside the projection, as the success logger's response_headers reads them
+    let Some(Json::Object(raw)) = merged.get("headers") else {
+        panic!("the hidden params should carry the raw provider headers: {merged:?}");
+    };
+    assert_eq!(raw.get("x-demo-trace"), Some(&trace));
 }
 
 // an Anthropic or aiohttp deployment keeps its configured base, so both routes mask it before the callbacks see it
@@ -330,10 +346,21 @@ async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
 fn completions_typed_log_masks_a_credential_bearing_base() {
     let mut configured = deployment();
     configured.api_base = String::from("https://user:secret1234@upstream.test/v1?key=secret5678");
-    let mut hidden = JsonObject::new();
+    let answered = Json::Text(String::from("answered-id"));
+    let mut hidden = JsonObject::from([
+        (String::from("api_base"), Json::Null),
+        (String::from("model_id"), answered.clone()),
+    ]);
     deployment_hidden(&mut hidden, &configured);
-    let masked = Json::Text(String::from("https://upstream.test/v1?key=*****"));
+    let masked = Json::Text(MASKED_BASE.to_owned());
     assert_eq!(hidden.get("api_base"), Some(&masked));
+    // an id the answer already names stays
+    assert_eq!(hidden.get("model_id"), Some(&answered));
+    // a regional deployment has no base to stamp
+    configured.api_base = String::new();
+    let mut regional = JsonObject::new();
+    deployment_hidden(&mut regional, &configured);
+    assert_eq!(regional.get("api_base"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
