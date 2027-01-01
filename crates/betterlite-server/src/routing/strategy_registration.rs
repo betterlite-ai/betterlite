@@ -27,7 +27,8 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
-use self::gateway_classifiers::{SecretReader, ServerClassifiers, live_lookup};
+use self::gateway_classifiers::ServerClassifiers;
+use self::gateway_classifiers::secret_reader::{SecretReader, live_lookup};
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;

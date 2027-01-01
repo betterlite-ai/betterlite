@@ -1,7 +1,6 @@
-use std::io;
-use std::sync::mpsc::sync_channel;
+pub mod secret_reader;
+
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
 
 use betterlite_config::sections::jev_classifier::Config as JevConfig;
 use betterlite_router::complexity_scoring::classify::Scorer;
@@ -20,17 +19,10 @@ use betterlite_router::two_solver_classifier::settings::SolverSettings;
 use betterlite_router::two_solver_classifier::validation::{RouterInputs, validate_router};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use futures_util::FutureExt as _;
-use futures_util::future::BoxFuture;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::runtime::{Builder, Handle, RuntimeFlavor};
-use tokio::task::unconstrained;
-use tokio::time::timeout;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
+use self::secret_reader::SecretReader;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::jev_log::ProxyJevObserver;
 use crate::app::pass_through::routes::deps::handler::Collaborators;
@@ -42,17 +34,6 @@ use crate::state::ServerState;
 pub struct ServerClassifiers {
     pub state: Weak<ServerState>,
     pub secrets: SecretReader,
-}
-
-pub type SecretRead = Result<Option<SecretString>, SecretLookupError>;
-pub type SecretLookupFn = Arc<dyn Fn(&'static str) -> BoxFuture<'static, SecretRead> + Send + Sync>;
-
-// get_secret_str for the sync registration: the lookup runs on the server runtime while registration waits up to `wait`
-pub struct SecretReader {
-    pub lookup: SecretLookupFn,
-    pub runtime: Handle,
-    pub tasks: TaskTracker,
-    pub wait: Duration,
 }
 
 struct TypesafeSecrets {
@@ -186,81 +167,6 @@ fn typesafe_secrets(
         secrets.api_base = reader.read("TYPESAFE_API_BASE")?;
     }
     Ok(secrets)
-}
-
-impl SecretReader {
-    pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
-        let _context = self.runtime.enter();
-        let mut lookup = (self.lookup)(name);
-        // the environment answers at once, so only a lookup that yields goes on
-        let inline = unconstrained(&mut lookup).now_or_never();
-        let answer = match inline {
-            Some(found) => found,
-            None => self.read_elsewhere(name, lookup)?,
-        };
-        answer.map_err(|source| GatewayError::Secret { name, source })
-    }
-
-    fn read_elsewhere(
-        &self,
-        name: &'static str,
-        lookup: BoxFuture<'static, SecretRead>,
-    ) -> Result<SecretRead, GatewayError> {
-        let (sender, receiver) = sync_channel(1);
-        // registration can hold a current_thread runtime's only thread, and that runtime can't drive the lookup then
-        let reading = if self.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
-            let started = Instant::now();
-            let wait = self.wait;
-            let driven = move || {
-                let left = wait.saturating_sub(started.elapsed());
-                if let Some(answer) = drive_on_own_runtime(left, lookup) {
-                    let _answered = sender.send(answer);
-                }
-            };
-            self.tasks.spawn_blocking_on(driven, &self.runtime)
-        } else {
-            // the deadline starts here, not at the task's first poll
-            let bounded = timeout(self.wait, lookup);
-            let driven = async move {
-                if let Ok(found) = bounded.await {
-                    let _answered = sender.send(Ok(found));
-                }
-            };
-            self.tasks.spawn_on(driven, &self.runtime)
-        };
-        match receiver.recv_timeout(self.wait) {
-            Ok(Ok(found)) => Ok(found),
-            Ok(Err(source)) => Err(GatewayError::SecretRuntime { name, source }),
-            Err(source) => {
-                reading.abort();
-                Err(GatewayError::SecretWait { name, source })
-            }
-        }
-    }
-}
-
-// past its deadline the lookup answers nothing, and the caller's wait sees the sender gone
-fn drive_on_own_runtime(
-    left: Duration,
-    lookup: BoxFuture<'static, SecretRead>,
-) -> Option<Result<SecretRead, io::Error>> {
-    Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map(|own| {
-            // the deadline's timer has to belong to the runtime that drives it
-            let _inside = own.enter();
-            own.block_on(timeout(left, lookup)).ok()
-        })
-        .transpose()
-}
-
-// get_secret_str over the live environment and the configured secret manager
-pub fn live_lookup(secrets: LiveSecrets) -> SecretLookupFn {
-    Arc::new(move |name: &'static str| {
-        let reading = secrets.clone();
-        async move { reading.secret_str(name).await }.boxed()
-    })
 }
 
 // _log_response runs for the direct client only; a log that cannot be set up only warns, as LiteLLM's log failures do

@@ -1,5 +1,7 @@
 use std::future::pending;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 
 use betterlite_models::model_registration::JsonObject;
@@ -17,6 +19,9 @@ use betterlite_secret_managers::custom_interface::{
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::{
+    ManagerSecretReader, ReaderFuture,
+};
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
@@ -24,15 +29,19 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::yield_now;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::classifier_registration::{classified_router, installed, startup_log};
 use crate::app::inference::evals::tests::capture;
 use crate::routing::strategy_registration::catalog::Admission;
-use crate::routing::strategy_registration::gateway_classifiers::{SecretRead, SecretReader};
+use crate::routing::strategy_registration::gateway_classifiers::secret_reader::{
+    Pending, SecretLookupFn, SecretRead, SecretReader,
+};
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
+use crate::state::ServerState;
 
 const SYSTEMONE: &str = r#"{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"MEDIUM","confidence":0.9,"probabilities":{"MEDIUM":0.9}}},"usage":{"input_tokens":3,"output_tokens":1}}"#;
 const TYPESAFE_DEPLOYMENT: &str = "  - model_name: typesafe-jev
@@ -206,6 +215,31 @@ async fn jev_secret_reader_past_its_wait_drains_on_a_multi_thread_runtime() {
     secret_reader_past_its_wait_drains().await;
 }
 
+// a worker that starts once the registration deadline has passed drops its lookup unpolled, though nothing stopped it
+#[test]
+fn jev_secret_worker_started_past_its_deadline_polls_nothing() {
+    let polled = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&polled);
+    let lookup: SecretLookupFn = Arc::new(move |_name: &'static str| {
+        let mark = Arc::clone(&seen);
+        async move {
+            mark.store(true, Ordering::SeqCst);
+            Ok::<_, SecretLookupError>(Some(SecretString::from("late-key")))
+        }
+        .boxed()
+    });
+    let (sender, receiver) = sync_channel(1);
+    let worker = Pending {
+        name: "TYPESAFE_API_KEY",
+        deadline: Instant::now(),
+        stop: CancellationToken::new(),
+        sender,
+    };
+    worker.drive_on_own_runtime(&lookup);
+    assert!(!polled.load(Ordering::SeqCst));
+    assert!(receiver.try_recv().is_err());
+}
+
 // a custom manager whose read runs on a blocking worker, so its lookup yields before it answers
 struct TypesafeManager {
     base: String,
@@ -238,16 +272,61 @@ impl CustomSecretManager for TypesafeManager {
     }
 }
 
+// a Vault reader that awaits a Tokio timer before it answers, so only a runtime that keeps running finishes its lookup
+struct TimedVault {
+    manager: TypesafeManager,
+}
+
+impl ManagerSecretReader for TimedVault {
+    fn read_secret<'call>(&'call self, secret_name: &'call str) -> ReaderFuture<'call> {
+        Box::pin(async move {
+            sleep(Duration::from_millis(20_u64)).await;
+            self.manager.sync_read_secret(secret_name, None).unwrap()
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TypesafeSource {
     Environment,
-    Manager,
+    YieldingManager,
+    TimedManager,
+}
+
+// the TYPESAFE_ secrets the admission reads, in the environment or behind a secret manager
+async fn install_typesafe_secrets(state: &ServerState, source: TypesafeSource, base: String) {
+    let manager = TypesafeManager { base };
+    let (client, system) = match source {
+        TypesafeSource::Environment => {
+            let mut environment = state.shared.live_secrets.environment.lock().await;
+            environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
+            environment.insert("TYPESAFE_API_BASE".to_owned(), manager.base);
+            return;
+        }
+        TypesafeSource::YieldingManager => (
+            SecretManagerClient::Custom(Arc::new(manager)),
+            KeyManagementSystem::Custom,
+        ),
+        TypesafeSource::TimedManager => (
+            SecretManagerClient::Vault(Arc::new(TimedVault { manager })),
+            KeyManagementSystem::HashicorpVault,
+        ),
+    };
+    *state.shared.live_secrets.lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client,
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(system),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
 }
 
 // the database sync admits on the runtime thread itself when the runtime is current_thread
 #[rstest]
 #[case::environment(TypesafeSource::Environment)]
-#[case::yielding_secret_manager(TypesafeSource::Manager)]
+#[case::yielding_secret_manager(TypesafeSource::YieldingManager)]
+#[case::secret_manager_on_a_timer(TypesafeSource::TimedManager)]
 #[tokio::test]
 async fn jev_deployment_update_on_a_current_thread_runtime_registers(
     #[case] source: TypesafeSource,
@@ -256,26 +335,7 @@ async fn jev_deployment_update_on_a_current_thread_runtime_registers(
         format!("model_list:\n{TYPESAFE_DEPLOYMENT}").replace("ADDRESS", &address.to_string())
     });
     start(&state).await.unwrap();
-    let base = format!("http://{}", provider.address);
-    match source {
-        TypesafeSource::Environment => {
-            let mut environment = state.shared.live_secrets.environment.lock().await;
-            environment.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
-            environment.insert("TYPESAFE_API_BASE".to_owned(), base);
-        }
-        TypesafeSource::Manager => {
-            let client: Arc<dyn CustomSecretManager> = Arc::new(TypesafeManager { base });
-            *state.shared.live_secrets.lookup.manager.write().unwrap() =
-                Some(Arc::new(ManagerState {
-                    client: SecretManagerClient::Custom(client),
-                    settings: Some(SecretManagerSettings::default()),
-                    system: Some(KeyManagementSystem::Custom),
-                    access_mode: SecretAccessMode::ReadOnly,
-                    hosted_keys: None,
-                    writer: None,
-                }));
-        }
-    }
+    install_typesafe_secrets(&state, source, format!("http://{}", provider.address)).await;
     let spec = DeploymentSpec::new(
         "jev-db".to_owned(),
         serde_json::from_str(

@@ -553,28 +553,26 @@ const DECISIONS_KEYS: [&str; 11] = [
 #[case::chat(
     None,
     CHAT_BODY,
-    "acompletion",
+    ("acompletion", VERDICT),
     &["messages", "response_format", "max_tokens"],
-    &[("max_tokens", "1024"), ("response_format", SOLVER_FORMAT), ("num_retries", "0"), ("disable_fallbacks", "true")],
-    VERDICT
+    &[("max_tokens", "1024"), ("response_format", SOLVER_FORMAT), ("num_retries", "0"), ("disable_fallbacks", "true")]
 )]
 #[case::encrypted(
     Some(native()),
     RESPONSES_BODY,
-    "aresponses",
+    ("aresponses", "{\"tier\": \"COMPLEX\"}"),
     &["input", "instructions", "text", "store", "_require_encrypted_task_support", "reasoning", "max_output_tokens"],
-    &[("max_output_tokens", "1024")],
-    "{\"tier\": \"COMPLEX\"}"
+    &[("max_output_tokens", "1024")]
 )]
 #[tokio::test]
 async fn solver_dispatch_sends_the_llm_v2_output_limit(
     #[case] payload: Option<NativePayload>,
     #[case] body: &'static str,
-    #[case] expected_leg: &str,
+    #[case] answered: (&str, &str),
     #[case] sent: &[&'static str],
     #[case] values: &[(&str, &str)],
-    #[case] content: &str,
 ) {
+    let (expected_leg, content) = answered;
     let base = classifier_call(payload, None);
     let call = SolverCall {
         model: base.model,
@@ -726,22 +724,9 @@ fn deployment_service(router: &Arc<DecisionsRecording>) -> JevClassifierService 
         circuit_breaker_enabled: false,
         cooldown_seconds: 30.0,
     };
-    let tiers = TierSet {
-        definitions: None,
-        pools: IndexMap::from([(
-            "SIMPLE".to_owned(),
-            TierPool::Single(TierModelEntry {
-                model_name: "gpt-4o-mini".to_owned(),
-                params: IndexMap::new(),
-            }),
-        )]),
-        labels: BTreeMap::new(),
-        non_reasoning: false,
-        fallback: None,
-    };
     let settings = Settings::resolve(&SettingsInputs {
         classifier: &classifier,
-        tiers: &tiers,
+        tiers: &simple_tier(),
         classifier_fallback: ClassifierFallback::Heuristic,
         context: ContextSettings::default(),
         typesafe_api_key: None,
@@ -758,6 +743,22 @@ fn deployment_service(router: &Arc<DecisionsRecording>) -> JevClassifierService 
             clock: Arc::new(|| 0.0_f64),
         },
     )
+}
+
+fn simple_tier() -> TierSet {
+    TierSet {
+        definitions: None,
+        pools: IndexMap::from([(
+            "SIMPLE".to_owned(),
+            TierPool::Single(TierModelEntry {
+                model_name: "gpt-4o-mini".to_owned(),
+                params: IndexMap::new(),
+            }),
+        )]),
+        labels: BTreeMap::new(),
+        non_reasoning: false,
+        fallback: None,
+    }
 }
 
 const fn scoring() -> scoring_section::Config {
