@@ -171,8 +171,7 @@ fn assert_row_private(texts: &[String], sent: &[Request], row: (&str, &str, &str
     );
 }
 
-// The stream handoff for one row, built from the router's own attempt calls: the merged kwargs carry the row's keys,
-// the client body does not, and only the provider deployment may hold them, as typed secrets.
+// The real stream handoff for one row: only the provider deployment may hold its keys, as typed secrets.
 async fn assert_handoff_private(state: &ServerState, index: usize, row: (&str, &str, &str, &str)) {
     let (group, access, secret, token) = row;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
