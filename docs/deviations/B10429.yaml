@@ -1,0 +1,12 @@
+task: B10429
+deviations:
+  - what: Speech returns the router's retry and fallback counters as HTTP headers.
+    why: The pinned speech handler builds its headers without expanding additional_headers, and B10429 requires callers to see how many times the router retried.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12591-L12603
+  - what: Audio provider failures include filtered provider and rate-limit headers alongside the call id.
+    why: B10429 requires the provider's error headers when available, while the pinned audio handlers pass only the call id on the generic error path. Router cooldowns still have no retry-after.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12796-L12803
+  - what: An audio request cannot set the outbound base URL or select a startup row by internal metadata.
+    why: Only configured destinations and deployment identities may receive server credentials. Callers can still supply an API key or address a deployment by name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+kept_bugs: []

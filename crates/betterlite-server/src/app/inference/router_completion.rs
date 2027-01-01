@@ -159,6 +159,7 @@ pub(crate) fn assemble_completion(
     ));
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
+            callbacks: state.sdk_callbacks.clone(),
             picker: ChatTarget {
                 client: Arc::clone(&client),
                 rows: Arc::clone(&rows),
