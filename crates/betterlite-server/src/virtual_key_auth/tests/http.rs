@@ -7,22 +7,26 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::{get, post};
-use betterlite_auth::auth_errors::request_state::BodySource as _;
+use betterlite_auth::auth_errors::request_state::{BodyReadError, BodySource as _, DeferredBody};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::failures::stage_failure_response;
 use crate::routes;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::virtual_key_auth::intake::Received;
 use crate::virtual_key_auth::intake::Source;
 use crate::virtual_key_auth::lifecycle;
+use crate::virtual_key_auth::pipeline::deny;
 use crate::virtual_key_auth::ports::{
     AuthScopes, CustomAuth, IdentitySeal, PostCustomAuth, Telemetry,
 };
@@ -707,6 +711,84 @@ fn body_source_preserves_path_parameters() {
     let body: JsonObject =
         serde_json::from_str(r#"{"model":"gpt-test"}"#).expect("the source body is valid JSON");
     assert_eq!(source.populate_path_params(body.clone()).unwrap(), body);
+}
+
+// a text route refuses an oversized collection before the reader meets the broken tail it decodes; chat reads on
+#[rstest]
+#[case::text_at_limit("/v1/completions", 256, false)]
+#[case::text_over("/v1/completions", 257, true)]
+#[case::bare_over("/completions", 257, true)]
+#[case::engine_over("/engines/m/completions", 257, true)]
+#[case::engine_named_chat("/engines/chat/completions", 257, true)]
+#[case::deployment_named_chat("/openai/deployments/chat/completions", 257, true)]
+#[case::chat_over("/v1/chat/completions", 257, false)]
+#[case::chat_engine_over("/engines/m/chat/completions", 257, false)]
+#[tokio::test]
+async fn text_collections_counted_before_the_body(
+    #[case] path: &str,
+    #[case] count: usize,
+    #[case] refused: bool,
+) {
+    let state = state_yaml("");
+    let names = vec![r#""x""#; count].join(",");
+    let text = format!(r#"{{"model":"m","prompt":"hi","allowed_openai_params":[{names}],"#);
+    let incoming = request("POST", path, &[("content-type", "application/json")], &text);
+    let (parts, _) = incoming.into_parts();
+    let bytes = Bytes::from(text);
+    let mut source = Source {
+        parts: &parts,
+        bytes: &bytes,
+        state: &state,
+    };
+    let Err(BodyReadError::Proxy(exception)) = source.read_body().await else {
+        panic!("{path} read a broken body");
+    };
+    let counted = exception.message == "allowed_openai_params exceeds 256 entries or 64 KiB";
+    assert_eq!(
+        counted, refused,
+        "{path} with {count} names: {}",
+        exception.message
+    );
+    if refused {
+        let fields = (exception.code.as_str(), exception.param.as_deref());
+        assert_eq!(fields, ("400", None));
+        assert_eq!(exception.error_type, "invalid_request_error");
+    }
+}
+
+// a stage failure hands its hooks the decoded body, unless the reader deferred a parse failure and kept an empty one
+#[rstest]
+#[case::readable(None, 3)]
+#[case::deferred(Some(no_db_exception()), 0)]
+#[tokio::test]
+async fn overflow_keeps_the_failure_body_unread(
+    #[case] parse_failure: Option<ProxyException>,
+    #[case] fields: usize,
+) {
+    let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let hook = Arc::new(RecordingHook::default());
+    let hook_port: Arc<dyn AuthFailureHook> = Arc::<RecordingHook>::clone(&hook);
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .auth_errors
+        .hook = Mutex::new(Some(hook_port));
+    let text = r#"{"model":"m","prompt":"hi","allowed_openai_params":["x"]}"#;
+    let headers = [("content-type", "application/json")];
+    let mut incoming = request("POST", "/v1/completions", &headers, text);
+    incoming.extensions_mut().insert(Arc::clone(&state));
+    let (parts, _) = incoming.into_parts();
+    let parsed = DeferredBody {
+        body: JsonObject::new(),
+        parse_failure,
+    };
+    let failure = StageFailure::AuthRequestPolicy(Box::new(no_db_exception()));
+    let bytes = Bytes::from(text);
+    let denied = deny(parts, &bytes, parsed, failure, stage_failure_response).await;
+    assert!(denied.failure.is_some());
+    let seen = hook.seen.lock().expect("the hook log locks");
+    let counted: Vec<usize> = seen.iter().map(|identity| identity.body_fields).collect();
+    drop(seen);
+    assert_eq!(counted, vec![fields]);
 }
 
 // the trace body stays unread for the auth path, so only the method and route reach the decision
