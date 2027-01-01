@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
+use crate::voyage_embedding::voyage_api_key;
 use crate::voyage_multimodal::{VoyageMultimodalError, credentials as multimodal_key};
-use betterlite_config::loader::{ConfigError, ConfigLoader, EnvironmentLookup as _};
+use betterlite_config::loader::EnvironmentLookup as _;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
 fn environment(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
     environment
@@ -12,15 +12,9 @@ fn environment(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn credentials(environment: &[(&str, &str)]) -> Result<Option<String>, ConfigError> {
-    Ok(ConfigLoader {
-        lookup: self::environment(environment),
-    }
-    .load("")?
-    .sections
-    .voyage_credentials
-    .api_key
-    .map(|secret| secret.expose_secret().to_owned()))
+fn credentials(environment: &[(&str, &str)]) -> Option<String> {
+    let lookup = self::environment(environment);
+    voyage_api_key(None, |name| lookup.lookup(name))
 }
 
 #[rstest]
@@ -34,10 +28,7 @@ fn credentials(environment: &[(&str, &str)]) -> Result<Option<String>, ConfigErr
 #[case::empty_second(&[("VOYAGE_API_KEY", ""), ("VOYAGE_AI_API_KEY", ""), ("VOYAGE_AI_TOKEN", "third")], Some("third"))]
 #[case::empty_third(&[("VOYAGE_AI_TOKEN", "")], None)]
 fn voyage_credential_aliases(#[case] env: &[(&str, &str)], #[case] expected: Option<&str>) {
-    assert_eq!(
-        credentials(env).expect("empty config loads").as_deref(),
-        expected
-    );
+    assert_eq!(credentials(env).as_deref(), expected);
 }
 
 #[test]
