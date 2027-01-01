@@ -183,13 +183,20 @@ fn ensure_success(
         return Ok(());
     }
     let body = body_text(&response.body);
-    let headers: BTreeMap<String, String> = response
-        .headers
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-        })
-        .collect();
+    // httpx joins a repeated header's values with a comma, and a value that is not text keeps its characters
+    let mut headers = BTreeMap::<String, String>::new();
+    for (name, value) in &response.headers {
+        let text = String::from_utf8_lossy(value.as_bytes());
+        match headers.get_mut(name.as_str()) {
+            Some(joined) => {
+                joined.push_str(", ");
+                joined.push_str(&text);
+            }
+            None => {
+                headers.insert(name.as_str().to_owned(), text.into_owned());
+            }
+        }
+    }
     let class = config.get_error_class(&body, response.status, &headers);
     let error = SkillsHandlerError::from(class);
     if headers.is_empty() {
