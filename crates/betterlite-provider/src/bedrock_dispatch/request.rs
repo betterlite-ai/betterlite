@@ -19,17 +19,19 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 // The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
-#[rustfmt::skip]
-fn plan_request( chat: &ChatOperation, deployment: &Deployment, ) -> Result<(BedrockPlanRequest, ParamMap), OperationError> {
+fn plan_request(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+) -> Result<BedrockPlanRequest, OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
     let optional: ParamMap = convert(fields)?;
     let plan = BedrockPlanRequest {
         model: deployment.model.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
-        request_params: optional.clone(),
-        additional_drop_params: policy.additional_drop_params,
         model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
+        request_params: optional,
+        additional_drop_params: policy.additional_drop_params,
         aws_region_name: None,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
@@ -37,12 +39,13 @@ fn plan_request( chat: &ChatOperation, deployment: &Deployment, ) -> Result<(Bed
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
-    Ok((plan, optional))
+    Ok(plan)
 }
 
 #[rustfmt::skip]
 pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
-    let (plan, mut optional) = plan_request(chat, deployment)?;
+    let plan = plan_request(chat, deployment)?;
+    let mut optional = plan.request_params.clone();
     let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
         .shift_remove("custom_prompt_dict")
@@ -150,33 +153,53 @@ pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogC
     Ok(completion)
 }
 
+pub(super) struct RegionFacts {
+    pub(super) route: BedrockRoute,
+    pub(super) path_region: Option<String>,
+    pub(super) model_id: Option<String>,
+    pub(super) dropped: Vec<String>,
+}
+
 pub(super) fn region_facts(
     request: &OperationRequest,
     deployment: &Deployment,
-) -> Option<(Option<String>, Option<String>)> {
+) -> Option<RegionFacts> {
     let (shared, runtime, _) = deployment.bedrock().ok()?;
     let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
         return None;
     };
-    let (mut plan, _) = plan_request(chat, deployment).ok()?;
+    let mut plan = plan_request(chat, deployment).ok()?;
     selection::catalog_entries(&shared.map.entries, &mut plan).ok()?;
     let owned = runtime.policy.is_some();
     let selector = ModelRouteSelector::new(&plan.price_map, &plan.converse_models, owned).ok()?;
     let drops = plan.additional_drop_params.as_slice();
-    let route = selector
+    let mut route = selector
         .route_for_request(&plan.model, &plan.request_params, Some(drops))
         .ok()?;
-    let converse = route == BedrockRoute::Converse;
-    let kept = !drops.iter().any(|name| name == "model_id");
-    let model_id = plan.model_id.filter(|_| kept && converse);
-    if route == BedrockRoute::ChatCompletions {
-        return Some((split_bedrock_region_path(&plan.model).0, None));
+    // get_llm_provider re-routes a converse_like model on its stripped name alone, as resolve does
+    if route == BedrockRoute::ConverseLike {
+        plan.model = plan.model.replace("converse_like/", "");
+        route = selector.route(&plan.model, Some(&ParamMap::new())).ok()?;
     }
-    let normalized = without_bedrock_route_prefix(&plan.model);
-    let (region, _) =
-        split_region_prefix(normalized.strip_prefix("bedrock/").unwrap_or(&normalized));
-    let moved = region.filter(|_| converse && model_id.is_none());
-    Some((moved.map(str::to_owned), model_id))
+    let kept = !drops.iter().any(|name| name == "model_id");
+    let converse = route == BedrockRoute::Converse;
+    let model_id = plan.model_id.filter(|_| kept && converse);
+    let path_region = if route == BedrockRoute::ChatCompletions {
+        split_bedrock_region_path(&plan.model).0
+    } else {
+        let normalized = without_bedrock_route_prefix(&plan.model);
+        let (region, _) =
+            split_region_prefix(normalized.strip_prefix("bedrock/").unwrap_or(&normalized));
+        region
+            .filter(|_| converse && model_id.is_none())
+            .map(str::to_owned)
+    };
+    Some(RegionFacts {
+        route,
+        path_region,
+        model_id,
+        dropped: plan.additional_drop_params,
+    })
 }
 
 pub(super) fn attempt_settings<'call>(
@@ -212,7 +235,7 @@ pub(super) fn attempt_settings<'call>(
     Some(Cow::Owned(settings))
 }
 
-fn drop_field(settings: &mut AwsSettings, name: &str) {
+pub(super) fn drop_field(settings: &mut AwsSettings, name: &str) {
     match name {
         "aws_access_key_id" => settings.access_key_id = None,
         "aws_secret_access_key" => settings.secret_access_key = None,

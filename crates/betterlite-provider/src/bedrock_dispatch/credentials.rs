@@ -1,6 +1,6 @@
 use super::BedrockChat;
 use super::gateway::provider_error;
-use super::request::{attempt_settings, region_facts};
+use super::request::{RegionFacts, attempt_settings, drop_field, region_facts};
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Resolved};
@@ -11,7 +11,7 @@ use betterlite_bedrock::aws_endpoints::region::{LlmRegion, llm_region_name};
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
-use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, named_route};
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap};
 use betterlite_bedrock::nova_chat::direct::{
     API_BASE_VARIABLE, API_KEY_VARIABLE, DEFAULT_API_BASE,
 };
@@ -33,8 +33,7 @@ pub(super) async fn stage(
         return Ok(());
     };
     let mut environment = read_in_order(&plan, &deployment.model).await?;
-    let mantle_base = named_route(&deployment.model) == Some(BedrockRoute::Mantle)
-        && deployment.api_base.is_empty();
+    let mantle_base = plan.facts.route == BedrockRoute::Mantle && deployment.api_base.is_empty();
     match plan.trusted {
         Some(endpoint) if mantle_base => deployment.api_base = endpoint,
         Some(endpoint) => environment.runtime_endpoint = Some(endpoint),
@@ -90,9 +89,9 @@ fn region_valid(plan: &StagePlan, model: &str, environment: &AwsEnvironment) -> 
         chat_endpoint_inputs(params, &globals, &ParamMap::new()).is_ok()
     } else {
         llm_region_name(LlmRegion {
-            explicit: explicit.or(plan.path_region.as_deref()),
+            explicit: explicit.or(plan.facts.path_region.as_deref()),
             model: Some(model),
-            model_id: plan.model_id.as_deref(),
+            model_id: plan.facts.model_id.as_deref(),
             environment_region_name: environment.region_name.as_deref(),
             environment_region: environment.region.as_deref(),
             session_region: plan.session_region.as_deref(),
@@ -106,8 +105,7 @@ struct StagePlan {
     reads: Vec<AwsRead>,
     trusted: Option<String>,
     settings: AwsSettings,
-    model_id: Option<String>,
-    path_region: Option<String>,
+    facts: RegionFacts,
     mantle: bool,
     session_region: Option<String>,
 }
@@ -118,11 +116,16 @@ fn stage_plan(
     deployment: &Deployment,
 ) -> Option<StagePlan> {
     let (shared, runtime, index) = deployment.bedrock().ok()?;
-    let settings = attempt_settings(runtime, index, deployment)?.into_owned();
-    let (path_region, model_id) = region_facts(request, deployment)?;
+    let mut settings = attempt_settings(runtime, index, deployment)?.into_owned();
+    let facts = region_facts(request, deployment)?;
+    for name in &facts.dropped {
+        drop_field(&mut settings, name);
+    }
     let staged = deployment.aws_environment.as_ref();
     let keys = staged.and_then(|read| read.attempt_keys.as_ref());
-    let dropped = keys.is_some_and(|attempt| attempt.dropped.iter().any(|name| name == ENDPOINT));
+    let seeded = keys.iter().flat_map(|attempt| &attempt.dropped);
+    let mut names = facts.dropped.iter().chain(seeded);
+    let dropped = names.any(|name| name == ENDPOINT);
     let routed = keys.and_then(|attempt| attempt.runtime_endpoint.clone());
     let targets = runtime.settings.embedding_targets.get(index);
     let configured = routed.or_else(|| targets?.1.clone());
@@ -131,7 +134,7 @@ fn stage_plan(
     let mut reads = if mantle {
         mantle_reads(&settings, deployment)
     } else {
-        runtime_reads(&settings, deployment, path_region.is_some())
+        runtime_reads(&settings, deployment, &facts)
     };
     reads.retain(|read| trusted.is_none() || *read != AwsRead::MantleApiBase);
     Some(StagePlan {
@@ -139,19 +142,18 @@ fn stage_plan(
         reads,
         trusted,
         settings,
-        model_id,
-        path_region,
+        facts,
         mantle,
         session_region: runtime.endpoints.session_region.clone(),
     })
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint
-fn runtime_reads(aws: &AwsSettings, deployment: &Deployment, prefixed: bool) -> Vec<AwsRead> {
+fn runtime_reads(aws: &AwsSettings, deployment: &Deployment, facts: &RegionFacts) -> Vec<AwsRead> {
     // the bedrock/mantle/ URL reads BEDROCK_MANTLE_API_BASE and never calls get_runtime_endpoint
-    let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
+    let mantle_route = facts.route == BedrockRoute::Mantle;
     let mut reads = Vec::new();
-    if aws.region_name.is_none() && !prefixed {
+    if aws.region_name.is_none() && facts.path_region.is_none() {
         reads.push(AwsRead::RegionNames);
     }
     if mantle_route && deployment.api_base.is_empty() {

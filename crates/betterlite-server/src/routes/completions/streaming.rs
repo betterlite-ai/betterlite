@@ -68,8 +68,8 @@ pub(crate) struct StreamRoute<'runtime> {
 }
 
 // the credentials stage keeps these keys and fills every live read around them
-pub(crate) fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvironment> {
-    keys.map(|attempt| AwsEnvironment {
+pub(crate) fn attempt_environment(keys: &AttemptKeys) -> AwsEnvironment {
+    AwsEnvironment {
         region_name: None,
         region: None,
         runtime_endpoint: None,
@@ -77,8 +77,8 @@ pub(crate) fn attempt_environment(keys: Option<&AttemptKeys>) -> Option<AwsEnvir
         mantle_region: None,
         mantle_api_base: None,
         mantle_api_key: None,
-        attempt_keys: Some(attempt.clone()),
-    })
+        attempt_keys: Some(keys.clone()),
+    }
 }
 
 // What a stream hands its provider: the call's deployment, which alone carries the attempt's keys, and the merged request

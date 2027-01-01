@@ -48,7 +48,7 @@ impl Runtimes<'_> {
             return inputs;
         };
         inputs.additional_drop_params.clone_from(&signing.dropped);
-        inputs.aws_environment = attempt_environment(Some(signing));
+        inputs.aws_environment = Some(attempt_environment(signing));
         inputs
     }
 }

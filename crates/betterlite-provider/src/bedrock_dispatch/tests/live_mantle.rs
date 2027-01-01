@@ -9,6 +9,7 @@ use betterlite_bedrock::aws_endpoints::live_reads::{
 use betterlite_bedrock::nova_chat::direct::{API_BASE_VARIABLE, API_KEY_VARIABLE};
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
+use rstest::rstest;
 
 use super::super::BedrockChat;
 use super::catalog;
@@ -259,9 +260,12 @@ async fn mantle_route_dropped_endpoint_reads_the_base() {
 }
 
 // the row's endpoint stands in for an unset api_base, so it keeps the /v1 that BEDROCK_MANTLE_API_BASE would lose
+// converse_like/ is stripped before the route is chosen, so the stripped Mantle model takes the endpoint the same way
+#[rstest]
+#[case::mantle("mantle/anthropic.claude-mythos-preview")]
+#[case::converse_like("converse_like/mantle/anthropic.claude-mythos-preview")]
 #[tokio::test]
-async fn mantle_route_keeps_the_endpoint_path() {
-    let model = "mantle/anthropic.claude-mythos-preview";
+async fn mantle_route_keeps_the_endpoint_path(#[case] model: &str) {
     let mut live = live_deployment(model, NAMED_REGION, None, &[]);
     live.answer(AWS_BEARER_TOKEN_BEDROCK, "vault-aws-bearer");
     live.route(None, Some("https://row-mantle.example/v1"), &[]);

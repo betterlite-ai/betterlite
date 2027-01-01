@@ -498,3 +498,38 @@ async fn startup_stage_keeps_settings() {
         Some("us-east-1")
     );
 }
+
+// get_llm_provider strips converse_like/ and routes the rest, so the native path's region stands and an invalid AWS_REGION_NAME stops no read
+#[tokio::test]
+async fn converse_like_chat_completions_region() {
+    let model = "converse_like/chat_completions/eu-west-1/openai.gpt-oss-20b-1:0";
+    let mut live = live_deployment(model, "", None, &[]);
+    live.answer(AWS_REGION_NAME, "EU_WEST_1");
+    live.inputs.api_base = String::new();
+    assert_eq!(
+        stage_fields(&mut live, r#""max_tokens":5"#).await,
+        [AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+}
+
+// the effective drop list leaves the startup row's session token out of the keys a call without router keys signs with
+#[rstest]
+#[case::dropped(r#""additional_drop_params":["aws_session_token"]"#, None)]
+#[case::kept(r#""max_tokens":5"#, Some("row-token"))]
+#[tokio::test]
+async fn startup_drop_skips_session_token(#[case] fields: &str, #[case] token: Option<&str>) {
+    let keys = "      aws_access_key_id: row-access\n      aws_secret_access_key: row-key\n      aws_session_token: row-token\n";
+    let params = format!("{NAMED_REGION}{keys}");
+    let mut live = live_deployment("converse/test", &params, None, &[]);
+    live.inputs.api_base = String::new();
+    stage_fields(&mut live, fields).await;
+    let prepared = prepare(&live.inputs, false);
+    let (_, headers, _) = signed_call(&live.inputs, prepared).await;
+    let authorization = headers.get("authorization").unwrap().to_str().unwrap();
+    assert!(
+        authorization.contains("Credential=row-access/"),
+        "{authorization}"
+    );
+    let sent = headers.get("x-amz-security-token");
+    assert_eq!(sent.map(|value| value.to_str().unwrap()), token);
+}
