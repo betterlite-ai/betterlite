@@ -65,13 +65,17 @@ pub(crate) fn embedding_routes(
     router = router.route("/v1/embeddings", post(embeddings));
     router = router.route("/engines/{model}/embeddings", post(embeddings));
     router = router.route("/openai/deployments/{model}/embeddings", post(embeddings));
-    router.with_state(embedding_state(executor, vertex, read_through, runtimes))
+    router.with_state(setup(executor, Ports(vertex, read_through), runtimes))
 }
 
-fn embedding_state(
+struct Ports(
+    Option<Arc<dyn EmbeddingCall>>,
+    Option<Arc<dyn ModelReadThrough>>,
+);
+
+fn setup(
     executor: Arc<ChatExecutor>,
-    vertex: Option<Arc<dyn EmbeddingCall>>,
-    read_through: Option<Arc<dyn ModelReadThrough>>,
+    Ports(vertex, read_through): Ports,
     runtimes: Runtimes<'_>,
 ) -> EmbeddingState {
     let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
