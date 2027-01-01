@@ -24,7 +24,7 @@ use crate::api::interaction_routes::processing::{
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::router_calls::RouterCalls;
-use crate::app::inference::router_routing::caller_routing;
+use crate::app::inference::router_routing::{RouterRouting, table_call_type};
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -139,11 +139,12 @@ impl InteractionProcessor {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared.router_views.current().is_some().then(|| {
-            caller_routing(
+            RouterRouting::table(
                 route_type,
+                table_call_type(route_type).unwrap_or(route_type),
                 Arc::clone(&shared.router),
                 &self.calls,
-                Arc::clone(&caller),
+                Some(Arc::clone(&caller)),
             )
         });
         MessagesCallSteps::new(

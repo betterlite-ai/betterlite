@@ -13,7 +13,6 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
@@ -84,7 +83,7 @@ pub fn table_call_type(route_type: &str) -> Option<&'static str> {
         .map(|(_route, call_type)| call_type)
 }
 
-struct RouterRouting {
+pub(crate) struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     target: RouterTarget,
@@ -121,18 +120,6 @@ pub fn calls_routing(
         return router_routing(route_type, router, Arc::clone(&calls.generic));
     };
     RouterRouting::table(route_type, call_type, router, calls, None)
-}
-
-// the table routing of a route type the table always owns, with the authenticated caller handed to the executor
-#[must_use]
-pub fn caller_routing(
-    route_type: &'static str,
-    router: Arc<RouterHandle>,
-    calls: &RouterCalls,
-    caller: Arc<UserAPIKeyAuth>,
-) -> Arc<dyn MessagesRouting> {
-    let call_type = table_call_type(route_type).unwrap_or(route_type);
-    RouterRouting::table(route_type, call_type, router, calls, Some(caller))
 }
 
 #[async_trait]

@@ -41,7 +41,8 @@ impl DeploymentLookup for RouterRouting {
 }
 
 impl RouterRouting {
-    pub(super) fn table(
+    // the table routing of a route type, with the authenticated caller handed to the executor when there is one
+    pub(crate) fn table(
         route_type: &'static str,
         call_type: &'static str,
         router: Arc<RouterHandle>,
