@@ -1,4 +1,3 @@
-use std::ptr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,7 +11,6 @@ use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::app::inference::chat_stream::{DeploymentSlot, stream_caller};
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::routing::simple_shuffle::pick_matching;
 use crate::server::render::{FailureShape, plain_failure};
 
 use super::{CallContext, ChatRouteState, PreparedChat};
@@ -70,6 +68,7 @@ impl PreparedChat {
     }
 }
 
+// the bare test router has no Router to ask, so it serves the group's first startup row in model_list order
 pub(super) async fn startup_row(
     state: &ChatRouteState,
     model: Option<&str>,
@@ -88,20 +87,11 @@ pub(super) async fn startup_row(
         async move {
             let text = shared_model.as_deref().unwrap_or("None");
             let route = route_endpoint("acompletion").unwrap_or("acompletion");
-            let group: Vec<&ChatDeployment> = shared_executor
-                .deployments
-                .iter()
-                .filter(|row| row.model_group == text)
-                .collect();
-            let deployment = pick_matching(&shared_executor, text, &group, "a model group")
-                .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
-            // The generated id omits prices, so keep the selected row before cloning the deployment.
-            let rows = &shared_executor.deployments;
-            let index = rows
-                .iter()
-                .position(|row| ptr::addr_eq(row, deployment))
+            let mut rows = shared_executor.deployments.iter().enumerate();
+            let (index, row) = rows
+                .find(|(_, row)| row.model_group == text)
                 .ok_or_else(|| ProxyModelNotFoundError::new(route, text, true))?;
-            Ok((deployment.clone(), DeploymentSlot(index)))
+            Ok((row.clone(), DeploymentSlot(index)))
         }
     };
     route_with_read_through(model, read_through.as_deref(), attempt).await
