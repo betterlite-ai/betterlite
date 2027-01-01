@@ -32,6 +32,7 @@ fn open(litellm_params: Option<BTreeMap<String, AgentJson>>) -> StreamOpen {
 
 #[rstest]
 #[case::direct("openai")]
+#[case::bedrock_chat("bedrock")]
 #[case::langflow("langflow")]
 #[tokio::test]
 async fn mounted_bridge_preserves_sdk_history_parts(#[case] provider: &str) {
@@ -67,6 +68,7 @@ impl MessageStream for ProviderTask {
 #[rstest]
 #[case::native("null")]
 #[case::unset("{}")]
+#[case::null_provider(r#"{"custom_llm_provider":null}"#)]
 #[case::empty(r#"{"custom_llm_provider":""}"#)]
 #[case::pydantic(r#"{"custom_llm_provider":"pydantic_ai_agents"}"#)]
 #[case::watsonx(r#"{"custom_llm_provider":"watsonx_orchestrate"}"#)]

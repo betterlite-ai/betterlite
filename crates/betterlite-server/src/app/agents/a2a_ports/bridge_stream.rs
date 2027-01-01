@@ -26,13 +26,17 @@ fn bridge_history(open: &StreamOpen) -> bool {
     let Ok(route) = Route::deserialize(MapDeserializer::<_, serde_json::Error>::new(fields)) else {
         return false;
     };
-    route
-        .custom_llm_provider
-        .is_some_and(|name| !name.is_empty())
-        && matches!(
-            get_provider_config(route.custom_llm_provider, route.model),
-            None | Some(A2AProviderConfig::LangFlow)
-        )
+    if route.custom_llm_provider.is_none_or(str::is_empty) {
+        return false;
+    }
+    match get_provider_config(route.custom_llm_provider, route.model) {
+        None | Some(A2AProviderConfig::LangFlow) => true,
+        Some(
+            A2AProviderConfig::PydanticAI
+            | A2AProviderConfig::BedrockAgentCore
+            | A2AProviderConfig::WatsonxOrchestrate,
+        ) => false,
+    }
 }
 
 impl<S> MessageStream for BridgeMessages<S>
