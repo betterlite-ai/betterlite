@@ -25,7 +25,6 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -37,6 +36,7 @@ use super::convert::{
     API_ERROR, BAD_REQUEST, BAD_REQUEST_STATUS, ConvertError, ErrorPayload, SYNTHESIZED_STATUS,
     parse,
 };
+use crate::user_secret_manager::session_lookup;
 
 mod tests;
 
@@ -96,7 +96,7 @@ impl SessionCore {
         let chain = AwsCredentialChain::from_environment(
             environment.clone(),
             &client,
-            Arc::new(SecretLookup::environment_only()),
+            Arc::new(session_lookup()),
         )
         .map_err(|source| SessionError::AwsCredentials { source })?;
         let aws = BedrockSdkCall::from_environment(&environment, chain, SystemTime::now)
