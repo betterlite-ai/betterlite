@@ -21,4 +21,7 @@ deviations:
   - what: On the Google generation routes, an A2A stream whose event carries a JSON-RPC error ends at that event, after the chunks already sent and without a stop chunk, and logs a fixed warning with the error's status and none of the agent's text. LiteLLM raises A2AError with status 500 there.
     why: The GenAI adapter's completion stream (betterlite-core genai chat_call CompletionOutput::Stream) carries chunks only, so a mid-stream error cannot reach the Google stream from this executor, and that interface is outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/streaming_iterator.py#L59-L61
+  - what: On the Google generation routes (agenerate_content and its stream), an a2a/ model always goes to route_a2a_agent_request first, with the caller's agent access check, even when the request carries its own api_key, api_base or router override, when the router has a wildcard row, or when the proxy has no router; with no router the call is refused. LiteLLM sends those requests straight to litellm.agenerate_content or the router.
+    why: Security. Betterlite's A2A provider resolves the agent's registry URL, key and headers by name inside the SDK call, so any path that skips route_a2a_agent_request would hand a caller without access to that agent its registry credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
 kept_bugs: []
