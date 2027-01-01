@@ -141,6 +141,11 @@ fn validate_model(
     declared: &ComplexityDeclaration,
     resolved: &Resolved,
 ) -> Result<(), RegistrationError> {
+    if kind != ClassifierKind::LlmV2 && declared.two_solver.is_some() {
+        return Err(RegistrationError::TwoSolver(
+            TwoSolverError::ConfigWithoutType,
+        ));
+    }
     if !kind.uses_llm() {
         return Ok(());
     }

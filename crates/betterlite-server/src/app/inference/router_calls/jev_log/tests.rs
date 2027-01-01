@@ -17,6 +17,7 @@ use betterlite_server_ops::pass_through_lifecycle::request_prep::logging::{
     LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject,
 };
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use super::{ProxyJevObserver, log_params};
 use crate::app::inference::router_completion::tests::state_from;
@@ -111,6 +112,7 @@ fn logged() -> Logged {
     let observer = ProxyJevObserver {
         runtime: Arc::clone(&runtime),
         logs: factory,
+        call_id: || "jev-call-id".to_owned(),
     };
     Logged {
         observer,
@@ -184,6 +186,10 @@ async fn jev_log_queues_one_pass_through_success() {
         text(call.call_details.get("litellm_trace_id")),
         Some("trace-1")
     );
+    assert_eq!(
+        text(call.call_details.get("litellm_call_id")),
+        Some("jev-call-id")
+    );
     let seen = logs.specs.seen.lock().unwrap().clone();
     assert_eq!(
         seen,
@@ -256,6 +262,43 @@ async fn jev_log_a_body_without_usage_still_logs() {
     };
     assert_eq!(event.payload.call_type, "pass_through_endpoint");
     assert_eq!(event.payload.model, "typesafe/jev-latest");
+}
+
+#[rstest]
+#[case::credentials_in_the_base(
+    "https://user:token@proxy.example/v1/systemone?key=jev-signed-secret",
+    "https://proxy.example/v1/systemone?key=*****"
+)]
+#[case::langfuse_in_the_base(
+    "https://proxy.example/langfuse/jev/v1/systemone",
+    "https://proxy.example/langfuse/jev/v1/systemone"
+)]
+#[tokio::test]
+async fn jev_log_a_custom_base_logs_one_typesafe_success_at_its_masked_url(
+    #[case] base: &str,
+    #[case] logged_url: &str,
+) {
+    let logs = logged();
+    let mut custom = record();
+    custom.url_route = base.to_owned();
+    logs.observer.observe(&custom).unwrap();
+    logs.runtime.stop_workers().await;
+    let calls = logs.successes.all();
+    let [(event, call)] = calls.as_slice() else {
+        panic!("one success must be logged, got {}", calls.len());
+    };
+    assert_eq!(
+        event.payload.custom_llm_provider.as_deref(),
+        Some("typesafe")
+    );
+    assert_eq!(event.payload.total_tokens, 7_i64);
+    let Some(Json::Object(payload)) = call.call_details.get("passthrough_logging_payload") else {
+        panic!("the logged call has no passthrough_logging_payload");
+    };
+    assert_eq!(text(payload.get("url")), Some(logged_url));
+    let details = serde_json::to_string(&call.call_details).unwrap();
+    assert!(!details.contains("user:token"), "{details}");
+    assert!(!details.contains("jev-signed-secret"), "{details}");
 }
 
 #[tokio::test]

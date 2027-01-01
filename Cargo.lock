@@ -4784,6 +4784,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-sdk",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "betterlite-tokenizer",
  "caseless",

@@ -12,6 +12,7 @@ use crate::jev_classifier::settings::SettingsError as JevSettingsError;
 use crate::llm_classifier::error::ClassifierError;
 use crate::quality_router::error::QualityRouterError;
 use crate::semantic_router::index::RouteIndexError;
+use crate::strategy_registration::complexity::gateway::GatewayError;
 use crate::tier_artifact_predictor::error::PredictorError;
 use crate::tier_definitions::checks::ClassifierKind;
 use crate::two_solver_classifier::error::TwoSolverError;
@@ -69,11 +70,11 @@ pub enum RegistrationError {
     SolverSettings(#[from] SolverSettingsError),
     #[error(transparent)]
     JevSettings(#[from] JevSettingsError),
-    // a gateway part the classifier needs could not be read, such as a secret or the response log
-    #[error("classifier_type {} cannot be built: {message}", .kind.name())]
+    #[error("classifier_type {} cannot be built: {source}", .kind.name())]
     Gateway {
         kind: ClassifierKind,
-        message: String,
+        #[source]
+        source: GatewayError,
     },
     #[error(transparent)]
     Capability(#[from] CapabilityError),

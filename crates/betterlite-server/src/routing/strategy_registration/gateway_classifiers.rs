@@ -1,4 +1,6 @@
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use betterlite_config::sections::jev_classifier::Config as JevConfig;
 use betterlite_router::complexity_scoring::classify::Scorer;
@@ -6,7 +8,7 @@ use betterlite_router::jev_classifier::logging::JevResponseObserver;
 use betterlite_router::jev_classifier::service::{JevClassifierService, JevServiceDeps};
 use betterlite_router::jev_classifier::settings::{Settings, SettingsInputs, Transport};
 use betterlite_router::strategy_registration::complexity::gateway::{
-    GatewayClassifiers, GatewayInputs, SolverClassifier,
+    GatewayClassifiers, GatewayError, GatewayInputs, SolverClassifier,
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
@@ -17,9 +19,11 @@ use betterlite_router::two_solver_classifier::settings::SolverSettings;
 use betterlite_router::two_solver_classifier::validation::{RouterInputs, validate_router};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use betterlite_router_ports::classifier_ports::jev::JevClient;
-use futures_util::FutureExt as _;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::task::unconstrained;
+use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::jev_log::ProxyJevObserver;
@@ -28,12 +32,18 @@ use crate::app::pass_through::routes::deps::runtime::shared_runtime;
 use crate::routing::two_solver_classifier::router_config;
 use crate::state::ServerState;
 
-const STATE_GONE: &str = "the server state is gone";
-const MISSING_JEV_CONFIG: &str = "jev_classifier_config is required when classifier_type is 'jev'";
-
 // the llm_v2 completion and _build_jev_client over this server's router; weak since the registration lives in its state
 pub struct ServerClassifiers {
     pub state: Weak<ServerState>,
+    pub secrets: SecretReader,
+}
+
+// get_secret_str for the sync registration: the lookup runs on the server runtime while registration waits up to `wait`
+pub struct SecretReader {
+    pub secrets: LiveSecrets,
+    pub runtime: Handle,
+    pub tasks: TaskTracker,
+    pub wait: Duration,
 }
 
 struct TypesafeSecrets {
@@ -46,7 +56,7 @@ impl GatewayClassifiers for ServerClassifiers {
         let Some(state) = self.state.upgrade() else {
             return Err(RegistrationError::Gateway {
                 kind: ClassifierKind::LlmV2,
-                message: STATE_GONE.to_owned(),
+                source: GatewayError::StateGone,
             });
         };
         let privacy = &state.config.sections.logging_privacy;
@@ -71,10 +81,10 @@ impl GatewayClassifiers for ServerClassifiers {
         let Some(state) = self.state.upgrade() else {
             return Err(RegistrationError::Gateway {
                 kind: ClassifierKind::Jev,
-                message: STATE_GONE.to_owned(),
+                source: GatewayError::StateGone,
             });
         };
-        let settings = jev_settings(&state, &inputs)?;
+        let settings = jev_settings(&self.secrets, &inputs)?;
         let router = Arc::new(SlotClassifierRouter {
             state: Arc::downgrade(&state),
         });
@@ -124,16 +134,19 @@ fn solver_config(inputs: &GatewayInputs<'_>) -> Result<Config, RegistrationError
 
 // ComplexityRouter.__init__ builds the client only for a jev router with its config, and a Settings error fails it
 fn jev_settings(
-    state: &ServerState,
+    reader: &SecretReader,
     inputs: &GatewayInputs<'_>,
 ) -> Result<Settings, RegistrationError> {
-    let Some(classifier) = inputs.declared.jev.as_ref() else {
-        return Err(RegistrationError::Gateway {
-            kind: ClassifierKind::Jev,
-            message: MISSING_JEV_CONFIG.to_owned(),
-        });
+    let gateway = |source| RegistrationError::Gateway {
+        kind: ClassifierKind::Jev,
+        source,
     };
-    let secrets = typesafe_secrets(state, classifier)?;
+    let classifier = inputs
+        .declared
+        .jev
+        .as_ref()
+        .ok_or_else(|| gateway(GatewayError::MissingJevConfig))?;
+    let secrets = typesafe_secrets(reader, classifier).map_err(gateway)?;
     let settings = Settings::resolve(&SettingsInputs {
         classifier,
         tiers: &inputs.resolved.tiers,
@@ -149,38 +162,37 @@ fn jev_settings(
 
 // get_secret_str for the TYPESAFE_ names the config leaves out, the base only once a key is known
 fn typesafe_secrets(
-    state: &ServerState,
+    reader: &SecretReader,
     classifier: &JevConfig,
-) -> Result<TypesafeSecrets, RegistrationError> {
+) -> Result<TypesafeSecrets, GatewayError> {
     let mut secrets = TypesafeSecrets {
         api_key: None,
         api_base: None,
     };
     let direct = classifier.deployment_name.is_none() && classifier.api_base.is_none();
     if direct && classifier.api_key.is_none() {
-        secrets.api_key = typesafe_secret(state, "TYPESAFE_API_KEY")?;
+        secrets.api_key = reader.read("TYPESAFE_API_KEY")?;
     }
     if direct && (classifier.api_key.is_some() || secrets.api_key.is_some()) {
-        secrets.api_base = typesafe_secret(state, "TYPESAFE_API_BASE")?;
+        secrets.api_base = reader.read("TYPESAFE_API_BASE")?;
     }
     Ok(secrets)
 }
 
-// registration is sync, so a lookup that has to wait is refused, and unconstrained keeps a spent task budget out of it
-fn typesafe_secret(
-    state: &ServerState,
-    name: &str,
-) -> Result<Option<SecretString>, RegistrationError> {
-    let lookup = unconstrained(state.shared.live_secrets.secret_str(name));
-    let message = match lookup.now_or_never() {
-        Some(Ok(secret)) => return Ok(secret),
-        Some(Err(error)) => format!("{name} could not be read: {error}"),
-        None => format!("{name} could not be read without waiting on the secret manager"),
-    };
-    Err(RegistrationError::Gateway {
-        kind: ClassifierKind::Jev,
-        message,
-    })
+impl SecretReader {
+    pub fn read(&self, name: &'static str) -> Result<Option<SecretString>, GatewayError> {
+        let (sender, receiver) = sync_channel(1);
+        let secrets = self.secrets.clone();
+        let lookup = async move {
+            // a read that outlived the wait finds the receiver gone and has nobody to answer
+            let _answered = sender.send(secrets.secret_str(name).await);
+        };
+        let _reading = self.tasks.spawn_on(lookup, &self.runtime);
+        match receiver.recv_timeout(self.wait) {
+            Ok(read) => read.map_err(|source| GatewayError::Secret { name, source }),
+            Err(source) => Err(GatewayError::SecretWait { name, source }),
+        }
+    }
 }
 
 // _log_response runs for the direct client only; a log that cannot be set up only warns, as LiteLLM's log failures do
@@ -189,6 +201,7 @@ fn observer(state: &Arc<ServerState>) -> Option<Arc<dyn JevResponseObserver>> {
         Ok(ProxyJevObserver {
             runtime,
             logs: Collaborators::new(state)?.logs,
+            call_id: || Uuid::new_v4().to_string(),
         })
     });
     match built {

@@ -1,4 +1,8 @@
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use thiserror::Error;
 
 use super::ComplexityDeclaration;
 use crate::classifier_context::images::VisionSettings;
@@ -29,4 +33,24 @@ pub struct SolverClassifier {
 pub trait GatewayClassifiers: Send + Sync {
     fn llm_v2(&self, inputs: GatewayInputs<'_>) -> Result<SolverClassifier, RegistrationError>;
     fn jev(&self, inputs: GatewayInputs<'_>) -> Result<JevClassifierService, RegistrationError>;
+}
+
+#[derive(Debug, Error)]
+pub enum GatewayError {
+    #[error("the server state is gone")]
+    StateGone,
+    #[error("jev_classifier_config is required when classifier_type is 'jev'")]
+    MissingJevConfig,
+    #[error("{name} could not be read: {source}")]
+    Secret {
+        name: &'static str,
+        #[source]
+        source: SecretLookupError,
+    },
+    #[error("{name} was not read within the secret wait: {source}")]
+    SecretWait {
+        name: &'static str,
+        #[source]
+        source: RecvTimeoutError,
+    },
 }

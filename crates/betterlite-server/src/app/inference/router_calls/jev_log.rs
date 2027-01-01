@@ -2,6 +2,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::usage::PassThroughCallState;
 use betterlite_models::decisions::Json;
@@ -25,7 +26,6 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use thiserror::Error;
 use url::Url;
-use uuid::Uuid;
 
 use crate::passthrough_runtime::PassThroughRuntime;
 
@@ -33,7 +33,12 @@ use crate::passthrough_runtime::PassThroughRuntime;
 pub struct ProxyJevObserver {
     pub runtime: Arc<PassThroughRuntime>,
     pub logs: Arc<dyn LoggingObjectFactory>,
+    // the litellm_call_id source, uuid4 in production
+    pub call_id: fn() -> String,
 }
+
+// _log_response calls the typesafe normalizer itself, so the job routes on the default base no other branch or early exit claims
+const TYPESAFE_ROUTE: &str = "https://api.typesafe.ai/v1/systemone";
 
 #[derive(Debug, Error)]
 enum ObserveError {
@@ -69,7 +74,7 @@ impl JevResponseObserver for ProxyJevObserver {
 impl ProxyJevObserver {
     fn log(&self, record: &JevLogRecord) -> Result<(), ObserveError> {
         let params = log_params(record);
-        let call_id = Uuid::new_v4().to_string();
+        let call_id = (self.call_id)();
         // Logging(kwargs=params) reads its session id and callback params from these kwargs
         let team = TeamCallbackWiring {
             success_callbacks: None,
@@ -122,6 +127,8 @@ impl ProxyJevObserver {
         let model = serde_json::to_vec(&ModelBody {
             model: &record.request_body_model,
         })?;
+        // a base may carry userinfo or a signed query, and every logged copy of the url is masked
+        let endpoint = mask_api_base(&record.url_route);
         Ok(SuccessJob {
             completion: Arc::clone(&self.runtime.completion),
             logging_obj: Arc::clone(&logging.object),
@@ -131,11 +138,11 @@ impl ProxyJevObserver {
                 status_code: record.status,
                 response_headers: HeaderMap::new(),
                 request_method: Method::POST,
-                request_url: Url::parse(&record.url_route)?,
+                request_url: Url::parse(&endpoint)?,
                 request_headers: HeaderMap::new(),
                 body: ExchangeBody::Bytes(Bytes::from(body)),
             },
-            url_route: record.url_route.clone(),
+            url_route: TYPESAFE_ROUTE.to_owned(),
             start_time: DateTime::<Utc>::from(record.started_at).fixed_offset(),
             end_time: DateTime::<Utc>::from(record.finished_at).fixed_offset(),
             request_body: serde_json::from_slice(&model)?,
@@ -143,7 +150,7 @@ impl ProxyJevObserver {
             state: PassThroughRequestState {
                 call: PassThroughCallState::default(),
                 payload: PassthroughLogPayload {
-                    url: record.url_route.clone(),
+                    url: endpoint,
                     request_method: Some(Method::POST.as_str().to_owned()),
                     request_body: None,
                     response_body: None,

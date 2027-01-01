@@ -1,13 +1,22 @@
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
+
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::jev_classifier::settings::SettingsError;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
 use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
+use betterlite_router::strategy_registration::complexity::gateway::GatewayError;
 use betterlite_router::strategy_registration::error::RegistrationError;
+use futures_util::future::join;
 use rstest::rstest;
+use tokio::runtime::Handle;
+use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
 
 use super::classifier_registration::{classified_router, installed, startup_log};
 use crate::app::inference::evals::tests::capture;
+use crate::routing::strategy_registration::gateway_classifiers::SecretReader;
 use crate::routing::strategy_registration::start;
 use crate::server::ServerError;
 
@@ -117,19 +126,57 @@ async fn jev_without_a_key_fails_its_registration() {
     );
 }
 
-// registration cannot wait on a lookup, so a held environment answers the refusal instead of a stall
+// the lookup runs on the server runtime, so a secret manager that yields still answers the registration
 #[tokio::test]
-async fn jev_secret_read_that_must_wait_fails_the_registration() {
+async fn jev_secret_read_that_yields_still_registers() {
+    let router = classified_router("jev", "jev_classifier_config: {}\n");
+    let (state, provider) = installed(SYSTEMONE, &|_address| router.clone());
+    let mut held = state.shared.live_secrets.environment.lock().await;
+    held.insert("TYPESAFE_API_KEY".to_owned(), "secret-key".to_owned());
+    held.insert(
+        "TYPESAFE_API_BASE".to_owned(),
+        format!("http://{}", provider.address),
+    );
+    let release = async move {
+        sleep(Duration::from_millis(50_u64)).await;
+        drop(held);
+    };
+    let (result, ()) = join(start(&state), release).await;
+    result.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let strategy = &published.complexity.entries["judged"][0].strategy;
+    assert!(
+        matches!(strategy.classifier, Classifier::Jev(_)),
+        "expected the jev classifier"
+    );
+}
+
+#[tokio::test]
+async fn jev_secret_reader_past_its_wait_answers_secret_wait() {
     let router = classified_router("jev", "jev_classifier_config: {}\n");
     let (state, _provider) = installed(SYSTEMONE, &|_address| router.clone());
-    let held = state.shared.live_secrets.environment.lock().await;
-    let result = start(&state).await;
-    drop(held);
-    let ServerError::StrategyRegistration(source) = result.unwrap_err() else {
-        panic!("expected the registration error");
+    let reader = SecretReader {
+        secrets: state.shared.live_secrets.clone(),
+        runtime: Handle::current(),
+        tasks: TaskTracker::new(),
+        wait: Duration::from_millis(10_u64),
     };
+    let held = state.shared.live_secrets.environment.lock().await;
+    let error = reader.read("TYPESAFE_API_KEY").unwrap_err();
+    drop(held);
+    assert!(
+        matches!(
+            error,
+            GatewayError::SecretWait {
+                name: "TYPESAFE_API_KEY",
+                source: RecvTimeoutError::Timeout
+            }
+        ),
+        "{error}"
+    );
     assert_eq!(
-        source.to_string(),
-        "classifier_type jev cannot be built: TYPESAFE_API_KEY could not be read without waiting on the secret manager"
+        error.to_string(),
+        "TYPESAFE_API_KEY was not read within the secret wait: timed out waiting on channel"
     );
 }

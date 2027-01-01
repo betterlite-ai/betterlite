@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::strategy_registration::registry::Retired;
 use betterlite_config::sections::semantic_router as semantic_section;
@@ -11,7 +11,7 @@ use super::{complexity, declared, key, load, quality_default, register, registra
 use crate::jev_classifier::service::JevClassifierService;
 use crate::strategy_registration::Release;
 use crate::strategy_registration::complexity::gateway::{
-    GatewayClassifiers, GatewayInputs, SolverClassifier,
+    GatewayClassifiers, GatewayError, GatewayInputs, SolverClassifier,
 };
 use crate::strategy_registration::declarations::{Marker, MarkerDeployment, QualityDeclaration};
 use crate::strategy_registration::error::RegistrationError;
@@ -306,13 +306,29 @@ async fn retirement_waits_for_tasks() {
     drain.await;
 }
 
-// a gateway that answers with the section its kind reads, so the test sees which builder ran over which config
-struct NamingGateway;
+// a gateway that records the section its kind reads, so the test sees which builder ran over which config
+#[derive(Default)]
+struct NamingGateway {
+    seen: Mutex<Vec<String>>,
+}
+
+impl NamingGateway {
+    fn record(&self, kind: ClassifierKind, section: Option<&str>) -> RegistrationError {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(section.unwrap_or_default().to_owned());
+        RegistrationError::Gateway {
+            kind,
+            source: GatewayError::StateGone,
+        }
+    }
+}
 
 impl GatewayClassifiers for NamingGateway {
     fn llm_v2(&self, inputs: GatewayInputs<'_>) -> Result<SolverClassifier, RegistrationError> {
         let solver = inputs.declared.two_solver.as_ref();
-        Err(named(
+        Err(self.record(
             ClassifierKind::LlmV2,
             solver.map(|config| config.capable_tier.as_str()),
         ))
@@ -320,33 +336,38 @@ impl GatewayClassifiers for NamingGateway {
 
     fn jev(&self, inputs: GatewayInputs<'_>) -> Result<JevClassifierService, RegistrationError> {
         let jev = inputs.declared.jev.as_ref();
-        Err(named(
-            ClassifierKind::Jev,
-            jev.map(|config| config.model.as_str()),
-        ))
+        Err(self.record(ClassifierKind::Jev, jev.map(|config| config.model.as_str())))
     }
 }
 
-fn named(kind: ClassifierKind, section: Option<&str>) -> RegistrationError {
-    RegistrationError::Gateway {
-        kind,
-        message: section.unwrap_or_default().to_owned(),
-    }
-}
-
+// _validate_llm_v2 refuses llm_v2_config on any other classifier_type before a client is built
 #[rstest]
 #[case::llm_v2(
     "        classifier_type: llm_v2\n        classifier_llm_config: {model: judge}\n        llm_v2_config: {max_quality_gap: 0.25}\n        tiers: {SIMPLE: small, REASONING: large}\n",
-    "classifier_type llm_v2 cannot be built: REASONING"
+    "classifier_type llm_v2 cannot be built: the server state is gone",
+    &["REASONING"]
 )]
 #[case::jev(
     "        classifier_type: jev\n        jev_classifier_config: {model: jev-next, api_key: typesafe-key}\n",
-    "classifier_type jev cannot be built: jev-next"
+    "classifier_type jev cannot be built: the server state is gone",
+    &["jev-next"]
 )]
-fn gateway_builds_each_kind_over_its_section(#[case] config: &str, #[case] expected: &str) {
+#[case::jev_with_llm_v2_config(
+    "        classifier_type: jev\n        jev_classifier_config: {model: jev-next, api_key: typesafe-key}\n        llm_v2_config: {max_quality_gap: 0.25}\n",
+    "llm_v2_config requires classifier_type llm_v2",
+    &[]
+)]
+fn gateway_builds_each_kind_over_its_section(
+    #[case] config: &str,
+    #[case] expected: &str,
+    #[case] seen: &[&str],
+) {
     let (deployment, facts) = complexity(config);
+    let gateway = Arc::new(NamingGateway::default());
     let mut gated = registration(false);
-    gated.ports.gateway = Some(Arc::new(NamingGateway));
+    let port: Arc<dyn GatewayClassifiers> = Arc::<NamingGateway>::clone(&gateway);
+    gated.ports.gateway = Some(port);
     let error = register(&gated, &deployment, &facts).unwrap_err();
     assert_eq!(error.to_string(), expected);
+    assert_eq!(*gateway.seen.lock().unwrap(), seen);
 }

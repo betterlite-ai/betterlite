@@ -3,17 +3,20 @@ deviations:
   - what: The JEV response log runs through the proxy's pass-through success job, so its logging object also carries passthrough_logging_payload with the systemone url and method POST.
     why: _log_response calls the typesafe normalizer and dispatch_success_handlers by hand; betterlite reuses the one pass-through success path that already runs that normalizer, and the payload write is the first step of that path.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L226-L253
-  - what: The JEV log picks its normalizer through the pass-through provider order, so a JEV api_base whose url matches an earlier route (Gemini, Vertex, Anthropic, Cohere, OpenAI, or the TinyFish, AssemblyAI and Langfuse early exits) is logged by that provider's handler instead of the typesafe one.
-    why: LiteLLM calls typesafe_passthrough_handler directly; betterlite's one success path dispatches by route and custom_llm_provider typesafe, and the default https://api.typesafe.ai base and any plain host reach the typesafe branch.
+  - what: The JEV log's success job always routes on the default https://api.typesafe.ai/v1/systemone route, so a custom JEV api_base (one with /langfuse/ in its path included) is still logged once by the typesafe normalizer; the configured base stays in passthrough_logging_payload.url and the exchange url.
+    why: LiteLLM calls typesafe_passthrough_handler directly; betterlite's one success path dispatches by route first, and the fixed route keeps every earlier branch and early exit from claiming the JEV log.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L226-L238
+  - what: The JEV base in passthrough_logging_payload.url and in the exchange url is masked, with userinfo stripped and sensitive query values replaced by *****.
+    why: LiteLLM logs no url for the JEV call; betterlite's payload carries one, and a base with credentials must not reach a callback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L226-L253
   - what: The upstream exchange handed to the typesafe normalizer has empty request and response headers.
     why: The JEV log record keeps the status, url and parsed body only, and the typesafe normalizer reads no header.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/typesafe_passthrough_logging_handler.py#L59-L121
   - what: A failure inside the queued normalizer or success handlers is logged by the logging worker instead of by the "JEV response logging failed" warning, and the warning carries the error's message instead of its class name.
     why: The normalizer runs on the logging worker after observe returns, so only the build and queue failures reach observe; betterlite has no Python exception class name to print.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L180-L183
-  - what: TYPESAFE_API_KEY and TYPESAFE_API_BASE are read through the live secret lookup only when it answers at once; a secret manager that has to wait for its answer fails the jev router's registration with a message naming the variable.
-    why: Registration runs synchronously, also from the database deployment sync, so it cannot wait on an async lookup there; the environment lookup answers at once, so a plain TYPESAFE_ variable is read as LiteLLM reads it in __init__.
+  - what: TYPESAFE_API_KEY and TYPESAFE_API_BASE are read through the live secret lookup on the server runtime, and registration waits at most 30 seconds for each; a lookup past that fails the jev router's registration with a message naming the variable, and a lookup error fails it with that error as its source.
+    why: get_secret_str has no bound in LiteLLM, but betterlite's registration runs synchronously under the reconcile lock, so an unbounded wait would stall every deployment update; a registration run on a current_thread runtime thread cannot drive the lookup and times out.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1311-L1322
   - what: When the pass-through logging runtime cannot be built, a direct JEV router still registers and classifies, without its response log, and the server warns "JEV response logging is off".
     why: LiteLLM's _log_response only warns when logging fails and never fails the classifier call; betterlite builds the logging pieces once at registration, so the same failure shows there.

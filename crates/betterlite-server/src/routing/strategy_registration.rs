@@ -9,6 +9,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
@@ -26,7 +27,7 @@ use tokio_util::task::TaskTracker;
 use tracing::dispatcher;
 
 use self::catalog::CatalogError;
-use self::gateway_classifiers::ServerClassifiers;
+use self::gateway_classifiers::{SecretReader, ServerClassifiers};
 use self::persistence::{Installed, Persistence};
 use super::automatic_router_pipeline::resources::Slots;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
@@ -38,6 +39,9 @@ use crate::state::ServerState;
 use betterlite_router::affinity_claims::AffinityClaims;
 use betterlite_router::llm_classifier::call::ClassifierCompletion;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, local_store};
+
+// get_secret_str has no bound in LiteLLM; here registration holds the reconcile lock while it waits
+const SECRET_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) struct AdaptiveObservations {
     pub feedback: Arc<Mutex<AdaptiveFeedback>>,
@@ -79,9 +83,7 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
                 }),
                 classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
                 capability: Some(classifier),
-                gateway: Some(Arc::new(ServerClassifiers {
-                    state: Arc::downgrade(state),
-                })),
+                gateway: Some(Arc::new(server_classifiers(state, &tasks))),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),
@@ -97,6 +99,18 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
         resources: Mutex::default(),
         bindings: local_store(&state.config.sections.local_ttl_cache, wall_clock()),
         claims: router_inputs(&state.config).map(|inputs| inputs.claims),
+    }
+}
+
+fn server_classifiers(state: &Arc<ServerState>, tasks: &TaskTracker) -> ServerClassifiers {
+    ServerClassifiers {
+        state: Arc::downgrade(state),
+        secrets: SecretReader {
+            secrets: state.shared.live_secrets.clone(),
+            runtime: Handle::current(),
+            tasks: tasks.clone(),
+            wait: SECRET_WAIT,
+        },
     }
 }
 
