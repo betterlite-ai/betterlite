@@ -23,6 +23,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink, VerboseHooks};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
@@ -502,14 +503,16 @@ fn counter(catalog: &Arc<ModelCatalog>) -> Counter {
         tokens,
         Arc::new(Instant::now),
     ));
+    let snapshot = CatalogSnapshot::from(Arc::clone(catalog));
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(snapshot)));
     let selector = Arc::new(Selector::new(
         fetcher,
         downloader,
-        Arc::clone(catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         true,
     ));
-    Counter::new(selector, service, Arc::clone(catalog), settings)
+    Counter::new(selector, service, model_cost, settings)
 }
 
 #[derive(Clone, Copy)]

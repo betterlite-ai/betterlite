@@ -30,20 +30,21 @@ use betterlite_provider::api::image_contracts::error::ImageContractError;
 use betterlite_provider::api::image_edit_http::error::{
     ImageEditHttpError as HttpError, RequestError,
 };
-use betterlite_provider::api::image_edit_http::service::ImageEditCall;
 use betterlite_provider::gateway_provider_dispatch::images::{
     ImageConfig, ImageTag, openrouter_config,
 };
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::super::edit_outbound::edit_http;
 use super::super::operations::seam::openrouter_secrets;
-use super::super::{ImageCalls, edit_outbound::edit_http, error, success::ImageMetadata};
-use super::handler::{OwnedEdit, duration};
+use super::super::{ImageCalls, error, success::ImageMetadata, transport::RecordingClient};
+use super::handler::OwnedEdit;
 use super::openai::upstream;
 
 pub(super) struct OpenRouterEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) client: &'call RecordingClient,
     pub(super) outcome: Mutex<Result<ImageMetadata, EditFailure>>,
 }
 
@@ -94,20 +95,9 @@ impl OpenRouterEdits<'_> {
             .environment(&edit, body)
             .await
             .map_err(|source| self.handler_failure(HttpError::Config(source)))?;
-        let seconds = edit.timeout.ok_or_else(|| {
-            ImageEditError::Invalid(String::from("the image edit handler needs a timeout"))
-        })?;
-        let call = ImageEditCall {
-            model: &edit.model,
-            prompt: edit.prompt.as_deref(),
-            image: None,
-            optional_params: &edit.optional_params,
-            litellm_params: &edit.litellm_params,
-            extra_headers: edit.extra_headers.as_ref(),
-            timeout: duration(seconds)?,
-        };
+        let call = edit.handler_call()?;
         let mut state = edit.logging(self.calls)?;
-        let answer = edit_http(self.calls, &config, &call, &mut state)
+        let answer = edit_http((self.calls, self.client), &config, &call, &mut state)
             .await
             .map_err(|source| self.handler_failure(source))?;
         let mut hidden = config

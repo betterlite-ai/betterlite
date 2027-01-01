@@ -13,7 +13,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings;
 use betterlite_tokenizer::engine::Engine;
@@ -49,10 +49,6 @@ fn client() -> Arc<ProxiedClient> {
             .expect("the upstream policy resolves"),
     );
     Arc::new(ProxiedClient::outbound(&policy).expect("the client builds"))
-}
-
-fn catalog() -> Arc<ModelCatalog> {
-    BundledCatalog::default().get()
 }
 
 fn hub_settings(directory: &Path) -> HubSettings {
@@ -114,13 +110,13 @@ pub(super) fn counter() -> Counter {
         resolver(&hub, &client),
         Arc::new(Instant::now),
     ));
-    let catalog = catalog();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, settings)
+    Counter::new(selector, service, model_cost, settings)
 }

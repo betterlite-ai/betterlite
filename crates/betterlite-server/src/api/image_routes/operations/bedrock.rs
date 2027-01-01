@@ -75,7 +75,7 @@ async fn dispatched(
         BedrockImageOperation::Generate(operation),
         &operations.calls.generation.aws_credentials,
         Transport {
-            factory: &operations.calls.executor.client,
+            factory: operations.client,
             supplied: None,
         },
         &mut log,

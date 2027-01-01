@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::huggingface_hub::Settings as HubSettings;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -15,7 +16,8 @@ use crate::engine::tests::support::{
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const CATALOG: &str = r#"{
-  "command-r": {"litellm_provider": "cohere"},
+  "command-r": {"litellm_provider": "cohere", "aliases": ["command-r-alias"]},
+  "other-cohere": {"litellm_provider": "cohere"},
   "command-r-plus-other": {"litellm_provider": "mistral"},
   "claude-2.1": {"litellm_provider": "anthropic"},
   "claude-3-opus-20240229": {"litellm_provider": "anthropic"},
@@ -43,19 +45,28 @@ fn tokenizer_reply(request: &Request) -> Reply {
     }
 }
 
-fn selector(settings: &HubSettings, disable: bool) -> Selector {
+fn snapshot() -> Arc<CatalogSnapshot> {
+    let catalog = Arc::new(ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Reject).unwrap());
+    Arc::new(CatalogSnapshot::from(catalog))
+}
+
+fn store_selector(settings: &HubSettings, store: Arc<CatalogStore>, disable: bool) -> Selector {
     let hub = Arc::new(HubDownloader::new(
         Arc::new(settings.clone()),
         resolver(settings),
         system_clock(),
     ));
     let fetcher = Arc::new(TiktokenFetcher::new(client(), None, counter()));
-    let catalog = Arc::new(ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Reject).unwrap());
-    Selector::new(fetcher, hub, catalog, counter(), disable)
+    Selector::new(fetcher, hub, store, counter(), disable)
+}
+
+fn selector(settings: &HubSettings, disable: bool) -> Selector {
+    store_selector(settings, Arc::new(CatalogStore::from(snapshot())), disable)
 }
 
 #[rstest]
 #[case::cohere("command-r", TokenizerType::HuggingFace, "Xenova/c4ai-command-r-v01-tokenizer", &[1, 2])]
+#[case::cohere_without_command_r("other-cohere", TokenizerType::OpenAi, "", &[15339, 1917])]
 #[case::command_r_other_provider_is_cl100k("command-r-plus-other", TokenizerType::OpenAi, "", &[15339, 1917])]
 #[case::anthropic("claude-2.1", TokenizerType::HuggingFace, "", &[9381, 2253])]
 #[case::llama2("meta-llama/llama-2-70b-chat", TokenizerType::HuggingFace, "hf-internal-testing/llama-tokenizer", &[1, 2])]
@@ -172,9 +183,11 @@ async fn a_custom_tokenizer_is_downloaded_once_with_its_token() {
         revision: "rev-9".to_owned(),
         auth_token: Some(SecretString::from("secret")),
     };
-    let selector = selector(&settings, false);
+    let store = Arc::new(CatalogStore::default());
+    let selector = store_selector(&settings, Arc::clone(&store), false);
     let first = selector.select("command-r", Some(&custom)).await.unwrap();
     assert_eq!(first.0.encode("hello world").unwrap(), [1, 2]);
+    store.store(snapshot());
     let second = selector.select("command-r", Some(&custom)).await.unwrap();
     assert_eq!(second.0.encode("hello world").unwrap(), [1, 2]);
     assert_eq!(server.request_count(), 2);
@@ -197,4 +210,72 @@ async fn default_encoding_is_the_bundled_cl100k() {
         .unwrap();
     assert!(matches!(selected, Engine::Tiktoken(_)));
     assert_eq!(selected.encode("hello world").unwrap(), [15339, 1917]);
+}
+
+#[tokio::test]
+async fn selector_follows_a_swapped_cost_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings("http://127.0.0.1:1", directory.path());
+    let store = Arc::new(CatalogStore::default());
+    let selector = store_selector(&settings, Arc::clone(&store), false);
+    let unlisted = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(unlisted.1, TokenizerType::OpenAi);
+    store.store(snapshot());
+    let listed = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(listed.1, TokenizerType::HuggingFace);
+    assert_eq!(listed.0.encode("hello world").unwrap(), [9381, 2253]);
+    store.store(Arc::default());
+    let dropped = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(dropped.1, TokenizerType::HuggingFace);
+    let (Engine::HuggingFace(first), Engine::HuggingFace(second)) = (listed.0, dropped.0) else {
+        panic!("both calls must use the Anthropic engine");
+    };
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[tokio::test]
+async fn cohere_follows_a_swapped_cost_map() {
+    let server = Server::start(tokenizer_reply).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings(&server.endpoint, directory.path());
+    let store = Arc::new(CatalogStore::default());
+    let selector = store_selector(&settings, Arc::clone(&store), false);
+    let unlisted = selector.select("command-r", None).await.unwrap();
+    assert_eq!(unlisted.1, TokenizerType::OpenAi);
+    store.store(snapshot());
+    let listed = selector.select("command-r", None).await.unwrap();
+    assert_eq!(listed.0.encode("hello world").unwrap(), [1, 2]);
+    store.store(Arc::default());
+    let alias = selector.select("command-r-alias", None).await.unwrap();
+    assert_eq!(alias.0.encode("hello world").unwrap(), [1, 2]);
+    assert_eq!(server.request_count(), 2);
+}
+
+#[tokio::test]
+async fn selector_created_after_removal_follows_a_swapped_cost_map() {
+    let server = Server::start(tokenizer_reply).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings(&server.endpoint, directory.path());
+    let store = Arc::new(CatalogStore::from(snapshot()));
+    store.store(Arc::default());
+    let selector = store_selector(&settings, store, false);
+    let anthropic = selector.select("claude-2.1", None).await.unwrap();
+    assert_eq!(anthropic.0.encode("hello world").unwrap(), [9381, 2253]);
+    let alias = selector.select("command-r-alias", None).await.unwrap();
+    assert_eq!(alias.0.encode("hello world").unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn cohere_precedes_anthropic_when_a_reload_lists_both() {
+    let server = Server::start(tokenizer_reply).await;
+    let directory = tempfile::tempdir().unwrap();
+    let settings = hub_settings(&server.endpoint, directory.path());
+    let store = Arc::new(CatalogStore::from(snapshot()));
+    let selector = store_selector(&settings, Arc::clone(&store), false);
+    let data = br#"{"command-r":{"litellm_provider":"anthropic"}}"#;
+    let catalog = ModelCatalog::parse(data, UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let selected = selector.select("command-r", None).await.unwrap();
+    assert_eq!(selected.0.encode("hello world").unwrap(), [1, 2]);
+    assert_eq!(server.request_count(), 2);
 }

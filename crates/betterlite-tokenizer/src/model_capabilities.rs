@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::endpoints::{EndpointRegistry, EndpointSupport};
 use betterlite_models::lookup::info::{
     ModelId, ModelInfo, ModelInfoError, ModelQuery, PtuBounds, resolved_id, validated_ptu,
 };
 use betterlite_models::lookup::resolve::{BedrockNames, find_info};
+use betterlite_models::source::CatalogStore;
 
 use crate::count::Counter;
 use crate::count::error::CountError;
@@ -40,7 +40,7 @@ pub struct RouteStatus {
 }
 
 pub struct ModelCapabilities {
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     counter: Arc<Counter>,
     registry: Arc<EndpointRegistry>,
 }
@@ -48,12 +48,12 @@ pub struct ModelCapabilities {
 impl ModelCapabilities {
     #[must_use]
     pub const fn new(
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         counter: Arc<Counter>,
         registry: Arc<EndpointRegistry>,
     ) -> Self {
         Self {
-            catalog,
+            model_cost,
             counter,
             registry,
         }
@@ -65,7 +65,8 @@ impl ModelCapabilities {
         id: Option<ModelId<'_>>,
         ptu: &PtuBounds,
     ) -> Result<ModelInfo, ModelInfoError> {
-        let Some(resolved) = find_info(&self.catalog, &BEDROCK_NAMES, query)? else {
+        let Some(resolved) = find_info(&self.model_cost.load().catalog, &BEDROCK_NAMES, query)?
+        else {
             return Err(ModelInfoError::unmapped(query));
         };
         let validated = validated_ptu(ptu)?;
@@ -88,7 +89,8 @@ impl ModelCapabilities {
         &self,
         query: &ModelQuery<'_>,
     ) -> Result<Vec<RouteStatus>, ModelInfoError> {
-        let Some(resolved) = find_info(&self.catalog, &BEDROCK_NAMES, query)? else {
+        let Some(resolved) = find_info(&self.model_cost.load().catalog, &BEDROCK_NAMES, query)?
+        else {
             return Err(ModelInfoError::unmapped(query));
         };
         let Some(provider) = resolved.provider else {

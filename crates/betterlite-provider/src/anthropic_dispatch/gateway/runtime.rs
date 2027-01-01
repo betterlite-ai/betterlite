@@ -170,7 +170,7 @@ impl AnthropicRuntime {
         let options = &config.sections.anthropic_option_primitives;
         let built = sources.model_cost.load();
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &built.catalog)?,
+            counter: runtime_counter(config, &media.client, &sources.model_cost)?,
             map: Arc::clone(&sources.capabilities.model_cost(&built).map),
             bedrock: None,
             bases: AnthropicBases::new(config),
