@@ -13,6 +13,7 @@ use betterlite_oracle_runner::case::{BodyKind, RequestBody, validate_ignores};
 use betterlite_oracle_runner::multipart_oracle::request::decode_request_body;
 
 pub mod form;
+pub(crate) mod until;
 
 pub(crate) const MAX_STEPS: usize = 64;
 pub(crate) const MAX_CAPTURES: usize = 128;
@@ -29,6 +30,8 @@ pub(crate) struct Step {
     pub(crate) form: bool,
     #[serde(default)]
     pub(crate) saml_assertion: Option<SamlAssertion>,
+    #[serde(default)]
+    pub(crate) until: Option<until::Until>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -97,6 +100,9 @@ pub(crate) fn validate_steps(path: &Path, steps: &[Step]) -> Result<(), OracleEr
     let mut total_captures = 0_usize;
     for (index, step) in steps.iter().enumerate() {
         validate_step(path, index, step, &known_names)?;
+        if let Some(condition) = &step.until {
+            condition.validate(path, index)?;
+        }
         for capture in &step.captures {
             if capture.name.is_empty() {
                 return Err(invalid(format!(

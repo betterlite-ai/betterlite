@@ -1,6 +1,5 @@
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_ocr::ocr_error::OcrError;
 use betterlite_openai::openai_base_config::Object;
 
 use super::{Call, VERSION};
@@ -21,8 +20,6 @@ pub(super) enum RouteError {
     Payload(#[from] serde_json::Error),
     #[error(transparent)]
     Headers(#[from] CustomHeadersError),
-    #[error(transparent)]
-    Dispatch(#[from] OcrError),
 }
 
 impl From<RouteError> for LlmApiFailure {
@@ -32,17 +29,10 @@ impl From<RouteError> for LlmApiFailure {
             detail.insert("error".to_owned(), JsonValue::String(error.to_string()));
             return Self::from((400, JsonValue::Object(detail)));
         }
-        let mut failure = PlainFailure::from(Raised {
+        Self::Other(Box::new(PlainFailure::from(Raised {
             status: None,
             message: error.to_string(),
-        });
-        if let RouteError::Dispatch(source) = error {
-            failure.status = source.http_status_code();
-            if let OcrError::Provider { headers, .. } = source {
-                failure.response_headers = headers.into_iter().collect();
-            }
-        }
-        Self::Other(Box::new(failure))
+        })))
     }
 }
 

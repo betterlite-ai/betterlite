@@ -24,7 +24,7 @@ use rstest::rstest;
 use super::support::{
     FakeDispatcher, PlannedAttempt, ScriptedStream, bad_request, chat_request, fallback_run,
     fallbacks_config, fallbacks_with_retries, json, lock, message, messages_attempt,
-    messages_config, native_input, ordered_deployments, server_error, two_deployments,
+    messages_config, native_input, ordered_deployments, server_error, two_deployments, with_backup,
 };
 use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::errors::router_from_generic;
@@ -88,7 +88,7 @@ async fn fallback_case() -> (
     Arc<AtomicBool>,
 ) {
     let adapter = MessagesAttemptAdapter {
-        source: Arc::new(two_deployments()),
+        source: Arc::new(with_backup()),
         config: policy_messages(),
     };
     let (primary, primary_closed) = fallback_primary();
@@ -106,7 +106,8 @@ async fn fallback_case() -> (
     ]);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -124,7 +125,8 @@ async fn messages_attempt_raw_stream() {
     let request = chat_request("chat");
     let outcome = MessagesAttempt::attempt(&adapter, request, plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a stream outcome");
     };
@@ -184,7 +186,8 @@ async fn messages_attempt_wraps_stream() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -215,7 +218,8 @@ async fn messages_wrapper_defaults() {
     ]);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -237,7 +241,8 @@ async fn messages_attempt_passes_json() {
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Json(body.clone())));
     let outcome = MessagesAttempt::attempt(&adapter, chat_request("chat"), plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Json(answer) = outcome else {
         panic!("expected a json outcome");
     };
@@ -259,7 +264,8 @@ async fn messages_attempt_no_fallback() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -286,7 +292,8 @@ async fn messages_attempt_ordered() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -329,6 +336,7 @@ async fn messages_fallback_controls() {
     assert_eq!(seen[0].get("model"), Some(&json("\"chat\"")));
     assert!(!seen[0].contains_key(CONTROLS_KEY));
     assert!(!seen[0].contains_key("trace_marker"));
+    assert_eq!(seen[1].get("model"), Some(&json("\"backup\"")));
     assert_eq!(seen[1].get("trace_marker"), Some(&json("\"kept\"")));
     assert!(!seen[1].contains_key(CONTROLS_KEY));
 }
@@ -365,15 +373,15 @@ async fn messages_launcher_answers() {
     let body = json(r#"{"ok":true}"#);
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Json(body.clone())));
     let mut launcher = MessagesLauncher {
-        source: Arc::new(two_deployments()),
+        source: Arc::new(with_backup()),
         config: messages_config(),
-        plain,
+        plain: Arc::<PlannedAttempt>::clone(&plain),
     };
     let launch = Launch {
         failure: server_error("launch failed"),
         kwargs: RequestMap::from([(String::from("model"), json("\"chat\""))]),
         model_group: String::from("chat"),
-        fallbacks: Json::Null,
+        fallbacks: json(r#"[{"chat":["backup"]}]"#),
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
@@ -385,10 +393,11 @@ async fn messages_launcher_answers() {
     let FallbackResponse::NonStreaming(answer_body) = answer else {
         panic!("expected a non-streaming answer");
     };
+    assert_eq!(lock(&plain.seen)[0]["model"], json("\"backup\""));
     assert_eq!(
         *answer_body,
         json(
-            r#"{"ok":true,"_hidden_params":{"additional_headers":{"x-litellm-attempted-retries":0,"x-litellm-attempted-fallbacks":0}}}"#
+            r#"{"ok":true,"_hidden_params":{"additional_headers":{"x-litellm-attempted-retries":0,"x-litellm-attempted-fallbacks":1}}}"#
         )
     );
 }
