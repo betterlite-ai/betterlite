@@ -1,0 +1,6 @@
+task: B10510
+deviations:
+  - what: A Responses create attempt on an OpenAI row with no key and no base asks the manager for OPENAI_BASE_URL (then OPENAI_API_BASE) before OPENAI_API_KEY; LiteLLM's create handler calls validate_environment, which reads OPENAI_API_KEY, before get_complete_url reads the bases.
+    why: The attempt resolves its row through the one OpenAI chain every call type shares (betterlite-openai chat/deployment/openai_chain.rs apply), which follows completion()'s base, organization, key order; the values sent are the same and only the order of manager reads differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2717-L2770
+kept_bugs: []

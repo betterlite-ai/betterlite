@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
@@ -20,6 +22,8 @@ use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
 
 const KEY: &str = "OPENAI_API_KEY";
+const BASE_URL: &str = "OPENAI_BASE_URL";
+const API_BASE: &str = "OPENAI_API_BASE";
 
 // the Responses application over one routed row, with the recording reader as the Vault manager in Shared.secrets
 struct Served {
@@ -73,7 +77,9 @@ fn authorization(head: &str) -> Option<&str> {
 
 async fn create(routed: &Served) {
     let response = answer_for(routed.app.clone(), "resp-model").await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", from_utf8(&bytes).unwrap());
 }
 
 #[rstest]
@@ -116,5 +122,21 @@ async fn live_keys_row_key_reads_no_default_key() {
     assert_eq!(authorization(&sent.head), Some("Bearer row-key"));
     let reads = routed.reader.reads.lock().unwrap().clone();
     assert!(!reads.iter().any(|read| read == KEY), "{reads:?}");
+    drain_tasks(&routed.state).await;
+}
+
+#[tokio::test]
+async fn live_keys_manager_base_sets_the_destination() {
+    let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
+    let base = format!("http://{}/managed", upstream.address);
+    let routed = served("model: openai/gpt-4o", &[], &[KEY, BASE_URL, API_BASE]);
+    answer(&routed.reader, KEY, "manager-key");
+    answer(&routed.reader, BASE_URL, &base);
+    create(&routed).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /managed/responses HTTP/1.1");
+    assert_eq!(authorization(&sent.head), Some("Bearer manager-key"));
+    // the shared OpenAI chain reads the base first; docs/deviations/B10510.yaml
+    assert_eq!(*routed.reader.reads.lock().unwrap(), [BASE_URL, KEY]);
     drain_tasks(&routed.state).await;
 }

@@ -9,6 +9,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::provider_defaults_a::environment::EnvironmentLookup as _;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::openai_chain::OPENAI_ORGANIZATION;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::class_name;
@@ -518,11 +519,9 @@ async fn default_key_picked_provider_and_redaction(
     assert!(!debug.contains("managed-key"));
 }
 
-const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
-
 #[rstest]
 #[case::responses(AttemptCall::Responses, None, &["OPENAI_API_KEY"])]
-#[case::chat_chain(AttemptCall::Completion, Some("managed-org"), &["OPENAI_API_KEY", ORGANIZATION])]
+#[case::chat_chain(AttemptCall::Completion, Some("managed-org"), &["OPENAI_API_KEY", OPENAI_ORGANIZATION])]
 #[tokio::test]
 async fn default_key_responses_withholds_the_organization(
     #[case] call: AttemptCall<'static>,
@@ -532,9 +531,13 @@ async fn default_key_responses_withholds_the_organization(
     let state = server("model: openai/gpt-4o", &[]);
     let answers = [
         ("OPENAI_API_KEY", "managed-key"),
-        (ORGANIZATION, "managed-org"),
+        (OPENAI_ORGANIZATION, "managed-org"),
     ];
-    let reader = install(&state, Some(&["OPENAI_API_KEY", ORGANIZATION]), &answers);
+    let reader = install(
+        &state,
+        Some(&["OPENAI_API_KEY", OPENAI_ORGANIZATION]),
+        &answers,
+    );
     let picked = pick(&state, attempt("openai/gpt-4o", ""), call).await;
     let key = picked.api_key.as_ref().unwrap();
     assert_eq!(key.expose_secret(), "managed-key");
