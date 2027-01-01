@@ -5,6 +5,7 @@ use super::answer::{AnswerRequest, CalledRequest};
 use super::{blocked, hooked, processing, provider::Provider};
 use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::{sdk_hooks::SdkHooks, success_logging::SuccessExit};
 use crate::app::mcp::transport::responses::Caller;
@@ -75,6 +76,7 @@ pub(super) struct CreateCaller {
     pub(super) headers: HeaderMap,
     // the polling worker runs this create, so a failed call runs no failure hook
     pub(super) polled: bool,
+    pub(super) compaction: GatewayCompaction,
 }
 
 pub(super) struct Planned {
@@ -124,7 +126,7 @@ pub(super) async fn execute(
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
     };
-    let outcome = Box::pin(hooked::call(planned, prepared, state)).await;
+    let outcome = Box::pin(hooked::call(planned, prepared, state, caller.compaction)).await;
     Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 

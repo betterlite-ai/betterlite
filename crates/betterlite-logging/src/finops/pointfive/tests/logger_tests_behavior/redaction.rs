@@ -1,15 +1,52 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_models::decisions::Json;
 
 use crate::fields::payload::StandardLoggingPayload;
+use crate::finops::pointfive::logger::PointFiveLogger;
+use crate::logging_privacy::PrivacySource;
 
 use super::support::{
-    FakeHttp, client, core_with, default_params, event, event_with, fields, payload,
+    FakeHttp, client, core_with, default_params, deps, event, event_with, fields, payload,
     payload_with_messages,
 };
 use crate::finops::pointfive::logger::record::record_for;
 
 const MARKER: &str = "redacted-by-litellm";
+
+struct LivePrivacy(AtomicBool);
+
+impl PrivacySource for LivePrivacy {
+    fn current(&self) -> Settings {
+        Settings {
+            turn_off_message_logging: self.0.load(Ordering::SeqCst),
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+#[test]
+fn global_redaction_is_read_when_each_record_is_queued() {
+    let privacy = Arc::new(LivePrivacy(AtomicBool::new(true)));
+    let mut dependencies = deps(client(&FakeHttp::default(), 1));
+    dependencies.privacy = Arc::<LivePrivacy>::clone(&privacy);
+    let logger = PointFiveLogger::new(default_params(), dependencies);
+    logger.enqueue(&event(payload_with_messages("private")));
+    privacy.0.store(false, Ordering::SeqCst);
+    logger.enqueue(&event(payload_with_messages("restored")));
+
+    let records = logger.core.queue.snapshot();
+    let [private, restored] = records.as_slice() else {
+        panic!("both events should be queued");
+    };
+    assert_eq!(message_content(private), MARKER);
+    assert_eq!(choice_content(private), MARKER);
+    assert_eq!(message_content(restored), "the secret prompt");
+    assert_eq!(choice_content(restored), "the secret answer");
+}
 
 fn flagged(turn_off_message_logging: bool) -> PointFiveInitParams {
     let mut params = default_params();

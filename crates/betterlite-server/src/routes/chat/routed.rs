@@ -7,9 +7,11 @@ use std::sync::Arc;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use chrono::Utc;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use self::stream::routed_answer;
 use crate::app::inference::completion_target::CompletionError;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::agents::AgentRoute;
@@ -22,7 +24,7 @@ use crate::server::error::ChatCallsError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
 use super::blocked::Asked;
-use super::call_hooks::{CallFailure, Hooked};
+use super::call_hooks::CallFailure;
 use super::failed_call::{hook_failed, routed_failure};
 use super::failure::internal_failure;
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
@@ -62,7 +64,7 @@ pub(super) async fn router_chat(
         .defer_for_guardrails(&step.hooked.logging, streaming)
         .await;
     step.hooked.prepare_chat_log();
-    match Box::pin(hooked_call(&steps, &mut step.hooked, call.id)).await {
+    match Box::pin(hooked_call(&steps, step, call.id)).await {
         Ok(outcome) => Box::pin(routed_answer(outcome, call, state, prepared))
             .await
             .unwrap_or_else(|error| internal_failure(&error.to_string(), call, None)),
@@ -106,9 +108,11 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
 
 async fn hooked_call(
     steps: &MessagesCallSteps,
-    hooked: &mut Hooked,
+    step: &mut Stepped,
     call_id: &str,
 ) -> Result<MessagesOutcome, CallFailure<MessagesCallError>> {
+    let hooked = &mut step.hooked;
+    let compaction = GatewayCompaction::from(&step.parts);
     let admin = auth_is_proxy_admin(&hooked.hooks.key);
     let logging = Arc::clone(&hooked.logging);
     let data = hooked.data.clone();
@@ -116,7 +120,8 @@ async fn hooked_call(
         let answer = Box::pin(steps.call(data, admin, Some(&logging))).await;
         hooked.answered_at = Utc::now().fixed_offset();
         answer
-    };
+    }
+    .with_context(Context::current_with_value(compaction));
     hooked
         .hooks
         .during(&mut hooked.data, call_id, stamped)
