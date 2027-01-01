@@ -2,6 +2,13 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::admin::prompts::mount_prompts;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::tests::{config, database};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::{Extension, Router};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
@@ -9,14 +16,15 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_server_base::auth_context::testing::master_caller;
 use chrono::{DateTime, Utc};
 use futures_util::future::join;
 use indexmap::IndexMap;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
+use tower::ServiceExt as _;
 
 use super::{NO_PROMPTS, add_callback, configured, greeting, register, render, serve_prompt, spec};
 use crate::app::inference::chat_stream::tests::logging_state;
@@ -96,36 +104,54 @@ async fn registered_inline_keeps_directory_versions() {
     assert!(base.contains("Inline Ada"));
 }
 
+async fn write_prompt(app: &Router, method: Method, path: &str, body: String) {
+    let request = Request::builder()
+        .uri(path)
+        .method(method)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+async fn fetch_greeting(state: &ServerState, listener: &TcpListener, expected: &str) {
+    let runtime = PromptRuntime::for_server(state);
+    let mut log = logging_state();
+    let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    let prepare = process_prompt_template(&mut data, &mut log, call_type, runtime.as_ref());
+    let backend = serve_prompt(listener, state, expected);
+    let ((), result) = timeout(Duration::from_secs(5), join(backend, prepare))
+        .await
+        .unwrap();
+    result.unwrap();
+    let messages = serde_json::to_string(&data["messages"]).unwrap();
+    assert!(messages.contains(&format!("{expected} Lin")), "{messages}");
+}
+
 #[tokio::test]
 async fn metadata_only_patch_refetches_the_generic_template() {
+    let fixture = database().await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let app = mount_prompts(Router::new(), &state).layer(Extension(master_caller()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
-    let mut prompt: PromptSpec = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
-    let mut log = logging_state();
-    register(&state, &prompt).await;
-    let first = render(runtime, &mut log, &prompt, "Ada");
-    let ((), before) = timeout(
-        Duration::from_secs(5),
-        join(serve_prompt(&listener, &state, "Before"), first),
-    )
-    .await
-    .unwrap();
-    assert!(before.unwrap().contains("Before Ada"));
-    prompt
-        .prompt_info
-        .extra
-        .insert("owner".to_owned(), Json::Text("docs".to_owned()));
-    register(&state, &prompt).await;
-    let second = render(runtime, &mut log, &prompt, "Lin");
-    let ((), after) = timeout(
-        Duration::from_secs(5),
-        join(serve_prompt(&listener, &state, "After"), second),
-    )
-    .await
-    .unwrap();
-    assert!(after.unwrap().contains("After Lin"));
+    let body = format!(
+        r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#
+    );
+    let path = "/prompts/greeting";
+    write_prompt(&app, Method::POST, "/prompts", body.clone()).await;
+    fetch_greeting(&state, &listener, "Before").await;
+    let patch = r#"{"prompt_info":{"prompt_type":"db","owner":"docs"}}"#;
+    write_prompt(&app, Method::PATCH, path, patch.to_owned()).await;
+    fetch_greeting(&state, &listener, "After").await;
+    write_prompt(&app, Method::DELETE, path, String::new()).await;
+    write_prompt(&app, Method::POST, "/prompts", body).await;
+    fetch_greeting(&state, &listener, "Recreated").await;
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
