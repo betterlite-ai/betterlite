@@ -21,6 +21,7 @@ use betterlite_router::{
     cache_cost_routing::PreRoutingResponse, strategy_registration::error::RegistrationError,
 };
 use betterlite_server_management::model_management::error::DependencyError;
+use betterlite_server_management::team_info::access::MembershipError;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -64,6 +65,8 @@ pub enum DecisionError {
     NoDecision,
     #[error(transparent)]
     Listing(#[from] Box<DependencyError>),
+    #[error(transparent)]
+    Membership(#[from] MembershipError),
 }
 
 pub async fn preview<Route, Run, Visible>(
@@ -75,7 +78,7 @@ pub async fn preview<Route, Run, Visible>(
 where
     Route: FnOnce(JsonObject) -> Run,
     Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
-    Visible: Future<Output = Result<Vec<String>, DependencyError>>,
+    Visible: Future<Output = Result<Vec<String>, DecisionError>>,
 {
     let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
     let mut kwargs = request.body.clone();
@@ -84,7 +87,7 @@ where
     let response = route(kwargs).await?.ok_or(DecisionError::NoDecision)?;
     let decision = response.routing_decision.ok_or(DecisionError::NoDecision)?;
     Ok(Response {
-        routed_model_configured: visible.await.map_err(Box::new)?.contains(&response.model),
+        routed_model_configured: visible.await?.contains(&response.model),
         routed_model: response.model,
         routing_decision: decision,
     })

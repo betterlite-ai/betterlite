@@ -12,11 +12,12 @@ use betterlite_server_management::model_listing::access::{
 use betterlite_server_management::team_fields::tables::team_table;
 use serde::Deserialize;
 
-use super::{Arc, ServerState, state::RouteState};
+use super::{Arc, DecisionError, DependencyError, ServerState, state::RouteState};
 use crate::agent_rows::listing::get_all_agents_from_db;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::model_team_scope::reads::TeamScopeReads as _;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_inference::router_preview_validation::error::PreviewError;
 use betterlite_server_management::{
     member_router_writes::caller::MemberRouterCaller, model_listing::ModelListingError,
     team_info::access::validate_membership, team_logging_controls::access::team_access,
@@ -218,28 +219,26 @@ pub(super) async fn preview_key(
     state: &RouteState,
     key: &UserAPIKeyAuth,
     requested: Option<&str>,
-) -> Result<Option<UserAPIKeyAuth>, ModelListingError> {
+) -> Result<Option<UserAPIKeyAuth>, DecisionError> {
     let (Some(stores), Some(id)) = (&state.stores, requested) else {
         return Ok(None);
     };
-    let missing = || TeamMissing {
-        team_id: id.to_owned(),
-    };
-    let denied = || NotAMember {
-        team_id: id.to_owned(),
+    let missing = || {
+        let row = TeamMissing {
+            team_id: id.to_owned(),
+        };
+        Box::new(DependencyError::from(ModelListingError::from(row)))
     };
     let table = team_table(Some(stores.client())).map_err(|_error| missing())?;
     let row = table.find_by_id(id).await.map_err(|_error| missing())?;
     let team = row.ok_or_else(missing)?;
     let access = team_access(server.auth_key_validation.user_lookup(server, None));
-    let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
-    validate_membership(&caller, &team, &access)
-        .await
-        .map_err(|_error| denied())?;
-    let mut grants = MemberRouterCaller::read(key).map_err(|_error| denied())?;
+    let caller = TeamCaller::try_from(key).map_err(|_error| PreviewError::NoAccess)?;
+    validate_membership(&caller, &team, &access).await?;
+    let mut grants = MemberRouterCaller::read(key).map_err(PreviewError::Member)?;
     grants.fields.remove("models");
     let scoped = grants
         .scoped(&team, &BTreeMap::new())
-        .map_err(|_error| denied())?;
+        .map_err(PreviewError::Member)?;
     Ok(Some(scoped))
 }

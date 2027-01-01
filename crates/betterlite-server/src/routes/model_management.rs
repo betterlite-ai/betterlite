@@ -16,6 +16,7 @@ use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_inference::auto_router_preview::decision::DecisionError;
 use betterlite_server_management::model_listing::available::AvailableModelsRequest;
 use betterlite_server_management::model_management::deprecation::deprecations;
 use betterlite_server_management::model_management::error::DependencyError;
@@ -44,7 +45,7 @@ pub(super) async fn available_models_for_user(
     router: Arc<ProxyRouter>,
     key: &UserAPIKeyAuth,
     team_id: Option<&str>,
-) -> Result<Vec<String>, DependencyError> {
+) -> Result<Vec<String>, DecisionError> {
     let state = RouteState::from_state(server);
     let scoped = access::preview_key(server, &state, key, team_id).await?;
     let ports = RoutePorts {
@@ -57,7 +58,8 @@ pub(super) async fn available_models_for_user(
     };
     request.flags.infer_model_from_keys = state.infer_model_from_keys;
     let caller = scoped.as_ref().unwrap_or(key);
-    ports.available_models(caller, &request).await
+    let names = ports.available_models(caller, &request).await;
+    names.map_err(Box::new).map_err(DecisionError::Listing)
 }
 
 #[cfg_attr(test, mutants::skip)]

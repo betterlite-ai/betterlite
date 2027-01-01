@@ -135,6 +135,7 @@ fn failure(error: Error) -> Response {
             return denial_response(as_proxy_exception(&failure).exception());
         }
         Error::Central(CentralChecksError::Proxy(source)) => return denial_response(&source),
+        Error::Membership(source) => (StatusCode::FORBIDDEN, Detail::Error(source.to_string())),
         Error::Foreign => (StatusCode::FORBIDDEN, Detail::Message(error.to_string())),
         Error::WrongKind => (StatusCode::BAD_REQUEST, Detail::Message(error.to_string())),
         Error::Missing => (
