@@ -1,0 +1,380 @@
+id: B10721
+title: The realtime and Responses websockets run as the router's generic calls, with its retries, fallbacks and cooldowns
+description: >-
+  LiteLLM runs both websocket sessions through the router. The realtime route (proxy_server.py L12911-L13045) and the
+  Responses websocket route (response_api_endpoints/endpoints.py L1476-L1617) put the websocket object into the data
+  and hand it to route_request. The router answers with Router._arealtime and Router._aresponses_websocket, both made by
+  factory_function (router.py L1928, L1936-L1938), so both run _ageneric_api_call_with_fallbacks (router.py
+  L5272-L5304). Each session gets the router's retries (num_retries defaults to 2, router.py L1076-L1080), its
+  fallbacks and its cooldowns. The helper (router.py L5334-L5419) selects a deployment, merges its litellm_params into
+  the kwargs and awaits litellm._arealtime or litellm._aresponses_websocket inside the deployment slot. After B10422
+  betterlite selects through the router for both websockets (router_routing/selection.rs routed_row) and then opens one
+  upstream session on that row. There is no generic executor for either call type, so nothing retries, falls back or
+  cools. This task registers the two executors and moves both routes onto the generic call. Paths without a crate are
+  under crates/betterlite-server/src/.
+
+
+  What the router retries. The walk only sees what the session function raises. The realtime handlers answer a refused
+  handshake and every failure inside their connection try on the client socket, then return normally
+  (openai/realtime/handler.py L109-L190, azure/realtime/handler.py L133-L205, llm_http_handler.py L6180-L6296,
+  close_after_upstream_handshake_refusal in realtime_errors.py L62-L71). The Responses handler does the same
+  (llm_http_handler.py L6596-L6698) and returns the relay's ending failure as a value. So a refused or failed handshake
+  is answered once and never retried. These do raise: get_llm_provider and the plan steps before each try (a missing
+  api_key, Azure's api_base and api_version checks, get_complete_url, validate_environment, get_websocket_url), the
+  "Unsupported model" ValueError at the end of _arealtime (realtime_api/main.py L349-L587), Bedrock's credential error,
+  its committed-session error and the provider failure it re-raises after the session (bedrock/realtime/handler.py
+  L176-L198), and a client close that fails for an unexpected reason (openai/realtime/handler.py L190). Then
+  should_retry_this_error (router.py L7915-L7978) and the cooldown rules (cooldown_handlers.py L218-L425) read the
+  exception's status. An error with no status retries and never cools. A 400 skips the retries and goes to the
+  fallbacks and never cools. With the default settings a 401 or 404 cools the deployment at once, since
+  litellm._should_retry (utils.py L7168-L7194) is False for them (cooldown_handlers.py L399-L415), even in a group of
+  one. A 429 cools only a deployment whose group has an alternative, and 408 and 5xx cool only past the failure-rate
+  thresholds. The wrapper logs a failed attempt on the request's one
+  logging object before the router retries (utils.py L2207-L2224), once per object (litellm_logging.py L2247-L2258),
+  and logs no success for either call type (utils.py L2142-L2143, router.py L8068-L8070).
+
+
+  betterlite's realtime session already draws the same line. betterlite-provider's handlers answer a refusal and every
+  failure inside the try on the client and return Ok (realtime_websocket_session/direct.rs settle, failure.rs, and
+  betterlite-core's async_realtime for the provider-config and Vertex branches). So every Err that run_realtime_session
+  or the connect step returns is one LiteLLM raises, and the realtime executor raises every one of them. No realtime
+  branch returns a Dial InvalidStatus, so session.rs forward's Refused arm goes away with the old match. If the worker
+  finds a branch that does return one, report it instead of keeping the arm. The Responses websocket does not draw the
+  line yet. transport.rs dispatch turns a refused or failed dial into Err(Failure), and the route answers it with the
+  failure frame, the failure hook and close 1011. That would now retry, so this task fixes it (below).
+
+
+  Registration. Add app/inference/router_calls/websocket_executors.rs with `WebsocketHandoffs { realtime:
+  UploadHandoff<RealtimeAttempt>, responses: UploadHandoff<ResponsesAttempt> }` and one function that returns the
+  executors named "_arealtime" and "_aresponses_websocket" together with the handoffs. RouterCalls gains `websockets:
+  Arc<WebsocketHandoffs>`. assemble adds the two executors next to realtime_executors, outside attempt_executors, since
+  each one stamps and logs its own attempt the way B10577's RealtimeExecutor does. The executors live beside their
+  routes, as api/vector_search_routes/router_port.rs does for the vector store executors:
+  api/realtime_websocket_route/attempt.rs and api/responses_ws_auth/attempt.rs. The route types they read stay private
+  to their route modules. Both call types reach the walk with no table change. Neither is in router_routing.rs
+  TABLE_CALL_TYPES, so calls_routing sends them to calls.generic, and the direct branch finds them by name in
+  call_types.executors.
+
+
+  The handoff. In LiteLLM the websocket is a kwarg, but a socket cannot cross a RequestMap. Each route inserts its
+  attempt inputs into its UploadHandoff (router_calls/upload_handoff.rs), as the image edit route does in
+  api/image_routes/success.rs L106-L115. It writes the guard's key as the "websocket" argument after every caller field,
+  so a caller's own field never names an entry, and it holds the guard until the walk returns. RealtimeAttempt holds an
+  Arc of what session.rs reads today (the server state and the Provider), the ClientHandle, the query map, the key
+  record, client_sent_beta and the Bedrock scope. ResponsesAttempt holds the socket as `Arc<dyn Socket>`, the key, the
+  AuthContext, the rule, the Arc<StreamLoggingObject>, the ApiLimits and the router the managed path reads. Call.socket
+  and the live handler move from `&dyn Socket` to that Arc. Each entry also has a slot for what the route reads after
+  the walk: the returned failure for Responses, and the client-gone mark for realtime (below). An unknown key fails the
+  attempt with UploadHandoff::get's error and dials nothing.
+
+
+  One logging state. LiteLLM's attempts all write to the logging object the route built. The route keeps its pre-call
+  state as the `Arc<Mutex<LoggingState>>` a LoggingHandle holds and passes it to MessagesCallSteps::call, as the image
+  edit route does. Each attempt runs AttemptLogging::stamp on the handle, swaps the real state out for a fresh
+  placeholder, runs the session on the real state and swaps it back before it returns, served or failed. Only then does
+  a raise call AttemptLogging::failed, so the once-per-object guard and B10404's cooldown listener read the real
+  state. responses_read_executors.rs has this swap as its private `swapped`. Move it to `pub fn replace_state(&self,
+  state: LoggingState) -> Result<LoggingState, ErrorClass>` on LoggingHandle in betterlite-sdk call_wrapper/state.rs
+  (a poisoned lock becomes plain_error) and call it from all three executors. For realtime, provider.rs run today
+  moves the state into a RealtimeLoggingObject and drops it on a connect error. Make run hand the state back on every
+  path: a connect error returns it with the error, and after the session it comes back out of the object. For that,
+  add `pub fn take_state(&self) -> Option<LoggingState>` to betterlite-core's RealtimeLoggingObject
+  (api/realtime_session_logging.rs and its slot.rs). It applies the queued detail writes as slot::restore does and
+  answers None while a dispatch holds the state. Call it only after worker.stop() returned. A None there fails the
+  attempt with an internal error, so a lost state is never hidden behind a placeholder. For Responses, the managed turns
+  log on the StreamLoggingObject, so the attempt moves the real state from the handle into that object's slot for the
+  run and back into the handle after it.
+
+
+  Realtime route. session.rs dispatch stops selecting and dialing. It inserts RealtimeAttempt and sends the pre-call
+  data with the "websocket" key through MessagesCallSteps for route type "_arealtime". Build the steps with the steps
+  function router_routing/realtime.rs send already uses: give that file one pub(crate) entry both callers share, with
+  route_with_read_through kept, so there is no second copy. route_request's plan then gives LiteLLM's blocked,
+  not-found and team-model answers. B10422's new RelayError variant for a failed selection goes if nothing raises it
+  any more. The walk's selection must still get the caller's key, as B10422's routed_row passes it and LiteLLM's
+  selection reads user_api_key_dict from the kwargs. Today router_routing.rs route_call fills GenericRequest.caller only
+  for image generate and edit, from AgentRoute.key. Add the two websocket route types to that arm and build their
+  routing with the key through AgentRoute::routing (router_routing/agents.rs), as router_routing/images.rs does; the
+  shared steps entry takes the key for that. On success an executor returns `GenericOutcome::Json` of an empty object,
+  since routed() refuses Null. Per attempt the executor runs load_credentials on the args, as RealtimeExecutor
+  does, and builds RealtimeConnectParams and the RealtimeConnectCall from the attempt's args. That code is B10422's
+  post-selection half of session.rs (parameters, connection_options and the row_deployment call), moved into attempt.rs,
+  not copied. RealtimeConnectParams denies unknown fields, so pick its keys from the args and never deserialize the
+  merged args whole. Then it runs provider.run. After the walk the route reads SUCCESS_LOGGED_KEY and FAILURE_LOGGED_KEY
+  from the handle's state for Cleanup::logged, as proxy_server.py's finally reads them off the shared object
+  (L13041-L13045). A failed walk answers Failure::Internal with the walk's error, redacted as today
+  (proxy_server.py L13024-L13039).
+
+
+  Realtime error classes. The executor maps a raise to a GenericError the way realtime_executors.rs maps its own. A
+  RealtimeConnectError::Resolution (get_llm_provider) is ErrorClass::BadRequest. The "Unsupported model" branch and the
+  other plan errors with no status are plain_error, so they retry and never cool. An error with a status keeps it as
+  ErrorClass::Api. bedrock.rs boxes RealtimeTransportError into RealtimeSessionError::Session and loses its
+  status_code(). Add a variant to realtime_websocket_session/error.rs that carries that status next to the boxed
+  source, fill it in bedrock.rs, and read the status from the variant. Do not downcast. betterlite-python
+  realtime_calls/native.rs session_failure matches every variant, so give the new one the Session arm there.
+
+
+  Bedrock scope. bedrock.rs builds `EventScope::default()` for every run. LiteLLM keeps the scope on websocket.scope
+  across attempts: a retry replays the session.update the failed attempt never got acked, and a committed session
+  answers BedrockError 400 with the committed failure's text (bedrock/realtime/handler.py L176-L198). Add `bedrock_scope:
+  Arc<tokio::sync::Mutex<EventScope>>` to RealtimeSessionDeps, and lock it in bedrock::run for the session (a tokio
+  guard may cross the awaits, a std one may not). RealtimeAttempt holds the Arc for the whole socket. The two other
+  builders of RealtimeSessionDeps, betterlite-python realtime_calls/native/deps.rs and the provider tests' support.rs,
+  pass a fresh one. betterlite-provider and betterlite-python already depend on betterlite-bedrock, so no crate edge
+  changes.
+
+
+  Client gone (a LiteLLM bug fixed here). When the client close fails, LiteLLM's handler raises "Unexpected error while
+  closing WebSocket", and the router dials the provider again for each retry and fallback of a client that is gone.
+  When a realtime attempt raises a client close failure (RealtimeSessionError::Close, UnexpectedClose, or Contract
+  carrying RealtimeContractError::Socket), the executor marks the entry. A later attempt on a marked entry raises the
+  same class at once and dials nothing. The retries, the failure log and the client answer stay LiteLLM's.
+  docs/deviations/B10721.yaml gets the row below. The Responses Socket::close already swallows its failure, so nothing
+  changes there.
+
+
+  Responses route. live.rs route_request inserts ResponsesAttempt and sends Call.data with the "websocket" key through
+  the same steps for "_aresponses_websocket". Per attempt the executor builds the ChatDeployment with row_deployment
+  from the attempt's args and runs what transport.rs dispatch runs after its pick: managed::serve for a provider that
+  is neither openai nor azure, and open plus relay otherwise. Each of dispatch's errors goes where
+  async_responses_websocket puts it (llm_http_handler.py L6513-L6698). get_llm_provider, validate_environment and
+  get_websocket_url raise before the try, so a target_url error raises. The TLS context, the connect and the relay run
+  inside the try. A refused dial answers close_after_handshake_refusal (betterlite-core realtime_contracts/close.rs) on
+  the socket. That function takes core's ClientWebSocket, so give the Arc<dyn Socket> a small adapter that implements
+  it (ScopedWebSocket with an empty scope) and call the function as it is; never copy its body. Any other dial or TLS failure closes 1011 with the redacted "Internal server error: {error}" reason and
+  sends no frame. Both return Ok. Socket::close takes a `&'static str` reason today; widen it to `&str` for the
+  refusal's reason. The relay's returned failure stays a value: the executor stores it in the entry and returns Ok, and
+  after the walk the route runs services.failed with it. A failed walk answers as today's Err arm (endpoints.py
+  L1596-L1617): the failure frame from the walk's error with its status and text, the failure hook, and close 1011
+  "Internal server error". ProxyModelNotFoundError keeps the 400 text failure-frame-statuses.yaml pins.
+
+
+  Tests. The unit tests per seam: betterlite-sdk call_wrapper/tests/handle_state.rs (replace_state returns the old state
+  and keeps the new one, and a poisoned lock is an error); betterlite-core realtime_session_logging tests named
+  state_back_ (take_state returns the state with the queued writes applied, and None while a dispatch holds it);
+  betterlite-provider realtime_websocket_session/tests/bedrock_scope.rs, mounted from tests.rs (953 lines) with one mod
+  line (two Bedrock runs on one scope replay the first run's pending session.update, a committed scope answers the 400
+  with the committed failure's text, and a run with no credentials keeps status 401 on the session error); and attempt/tests.rs beside each
+  executor, with tests named handoff_, classify_, state_back_ and, for realtime, client_gone_. The route tests go in
+  api/realtime_websocket_route/tests/router_walk.rs and api/responses_ws_auth/tests/router_walk.rs, all named walk_.
+  walk_fallback_after_raise, on both routes: groups primary and backup, router_settings num_retries 0 and fallbacks
+  [{primary: [backup]}]. The primary's attempt raises before any dial (realtime: anthropic/claude-3-haiku-20240307,
+  "Unsupported model"; Responses: an azure/gpt-4o row with no api_base, whose get_websocket_url raises "api_base is
+  required for Azure WebSocket"). The backup's handshake reaches the provider listener with its key, and the session
+  relays. walk_refusal_not_retried, on both routes: the provider refuses with 429, router_settings sets num_retries 2
+  and a fallback group on the same listener, the client gets LiteLLM's refusal event and close 1013, and the listener
+  sees exactly one connection. walk_status_cools, realtime: the primary is one bedrock/amazon.nova-sonic-v1:0 row with
+  model_info.id set and no AWS credentials, num_retries 0 and a fallback to backup. The session falls back and
+  connects, and the primary's id is in the Runtime's cooldown with a minute failure count of 1. The existing
+  upstream_internal_failure test now answers route_request's ProxyModelNotFoundError text for its unknown model; take
+  the text from the unknown-model oracle case below.
+
+
+  Oracle. The websocket harness (tools/oracle/src/websocket_oracle.rs, websocket_driver/provider.rs) drives both routes,
+  and its provider fixture asserts exactly one upstream connection per case. That is the proof that a refusal is not
+  retried. A case cannot show a failed handshake followed by a good one, and LiteLLM would not retry it anyway. New
+  cases: realtime-websocket-route/router-fallback-after-raise.yaml (shaped like realtime-connect.yaml, with the config of
+  walk_fallback_after_raise), realtime-websocket-route/router-refusal-not-retried.yaml (upstream-handshake-refusal.yaml
+  plus router_settings num_retries 2 and a fallback group at __WEBSOCKET_PROVIDER__), realtime-websocket-route/unknown-model.yaml
+  (no_upstream, a model no row names), responses-ws-auth/router-fallback-after-raise.yaml (shaped like
+  returned-failure-drop.yaml, with the Responses config of walk_fallback_after_raise) and
+  responses-ws-auth/upstream-handshake-refusal.yaml (upstream_status 429 on /v1/responses). Take every expected frame
+  and close from the pinned LiteLLM source (the refusal text from realtime_errors.py, json.dumps spacing as in
+  upstream-handshake-refusal.yaml), never from betterlite's output. CI's oracle run checks them against LiteLLM, and a
+  red run comes back with the difference. The existing cases that pin the exact strings after a failed walk stay in
+  oracle_cases.
+
+
+  Deviations. B10422 writes no websocket row, since this task fixes the gap. If docs/deviations/B10422.yaml names B10721
+  anyway, delete that row. Create docs/deviations/B10721.yaml with the client-gone row below.
+
+
+  Overlaps. B10422 is the dependency and rewrites most of the same route files first: realtime_websocket_route
+  session.rs, session/**, provider.rs and tests.rs; responses_ws_auth transport.rs, live.rs, managed.rs, tests.rs and
+  tests/**; router_calls.rs, router_calls/responses_read_executors.rs, router_routing.rs and router_routing/selection.rs. Work on its
+  merged code, not on today's main. B10449 (open PR https://github.com/betterlite-ai/betterlite/pull/5117) also changes
+  router_calls.rs and responses_read_executors.rs: here that is one field and one extend line in router_calls.rs and
+  the `swapped` move in responses_read_executors.rs. B10449 is a dependency too, so its code is on main when this starts. None of B10423's
+  scope.paths is touched.
+scope:
+  paths:
+  - crates/betterlite-sdk/src/call_wrapper/state.rs
+  - crates/betterlite-sdk/src/call_wrapper/tests.rs
+  - crates/betterlite-sdk/src/call_wrapper/tests/handle_state.rs
+  - crates/betterlite-core/src/api/realtime_session_logging.rs
+  - crates/betterlite-core/src/api/realtime_session_logging/slot.rs
+  - crates/betterlite-core/src/api/realtime_session_logging/tests.rs
+  - crates/betterlite-provider/src/api/realtime_websocket_session.rs
+  - crates/betterlite-provider/src/api/realtime_websocket_session/bedrock.rs
+  - crates/betterlite-provider/src/api/realtime_websocket_session/error.rs
+  - crates/betterlite-provider/src/api/realtime_websocket_session/tests.rs
+  - crates/betterlite-provider/src/api/realtime_websocket_session/tests/**
+  - crates/betterlite-python/src/realtime_calls/native.rs
+  - crates/betterlite-python/src/realtime_calls/native/deps.rs
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/websocket_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/realtime.rs
+  - crates/betterlite-server/src/app/inference/router_routing/selection.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/session.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/session/**
+  - crates/betterlite-server/src/api/realtime_websocket_route/provider.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/provider/**
+  - crates/betterlite-server/src/api/realtime_websocket_route/attempt.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/attempt/**
+  - crates/betterlite-server/src/api/realtime_websocket_route/tests.rs
+  - crates/betterlite-server/src/api/realtime_websocket_route/tests/**
+  - crates/betterlite-server/src/api/responses_ws_auth.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/admission.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/transport.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/live.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/managed.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/relay.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/attempt.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/attempt/**
+  - crates/betterlite-server/src/api/responses_ws_auth/tests.rs
+  - crates/betterlite-server/src/api/responses_ws_auth/tests/**
+  - docs/deviations/B10422.yaml
+  - docs/deviations/B10721.yaml
+  - tools/oracle/cases/websocket/realtime-websocket-route/router-fallback-after-raise.yaml
+  - tools/oracle/cases/websocket/realtime-websocket-route/router-refusal-not-retried.yaml
+  - tools/oracle/cases/websocket/realtime-websocket-route/unknown-model.yaml
+  - tools/oracle/cases/websocket/responses-ws-auth/router-fallback-after-raise.yaml
+  - tools/oracle/cases/websocket/responses-ws-auth/upstream-handshake-refusal.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5272-L5304
+  why: _ageneric_api_call_with_fallbacks runs every generic call type through async_function_with_fallbacks and its retries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5334-L5419
+  why: The helper selects, merges the row's litellm_params, awaits the function in the deployment slot and stamps the failed deployment id.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1924-L1938
+  why: Router._arealtime and Router._aresponses_websocket are factory functions over the generic call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1076-L1080
+  why: num_retries falls back to openai.DEFAULT_MAX_RETRIES, 2.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7915-L7978
+  why: should_retry_this_error reads the raised exception's status.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L218-L425
+  why: Which statuses cool a deployment, a single-deployment group included.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2142-L2143
+  why: The wrapper logs no success for _arealtime and _aresponses_websocket.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2207-L2224
+  why: A failed attempt runs failure_handler and async_failure_handler on the one logging object before the router retries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2247-L2258
+  why: should_run_logging keeps the failure log to one per object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L349-L587
+  why: _arealtime resolves the provider first and raises "Unsupported model" at the end.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/realtime/handler.py#L109-L190
+  why: The OpenAI handler answers a refusal and every failure inside its try; only a plan error before the try or a failed client close escapes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/realtime/handler.py#L176-L198
+  why: The Bedrock scope replays a pending session.update on the next attempt and refuses a committed session with a 400.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_errors.py#L62-L71
+  why: The refusal answer both websockets send.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6513-L6698
+  why: async_responses_websocket raises before its try and answers the refusal and the other dial failures inside it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12911-L13045
+  why: The realtime route answers a raised walk error and releases the budget and slot from the two logged keys.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1476-L1617
+  why: The Responses websocket route puts the websocket in the data, runs the failure hook on a returned failure and answers a raised one.
+dod:
+- text: Both websocket routes send their data through route_request's plan to the router's generic call, and the _arealtime and _aresponses_websocket executors run every attempt on the route's socket.
+  proof: [executors, realtime-walk, responses-walk, oracle]
+- text: A raise before any client write retries and falls back, a refused handshake is answered once and never retried, and a raise with a cooling status cools the deployment.
+  proof: [realtime-walk, responses-walk, cases, oracle]
+- text: Every attempt logs on the request's one state, the realtime cleanup reads that state after the walk, and Bedrock keeps one event scope per socket.
+  proof: [realtime-walk, sdk-seam, core-seam, provider-seam]
+- text: The Responses websocket answers a refused or failed dial on the socket as LiteLLM's handler does, and a realtime retry after a failed client close dials nothing.
+  proof: [responses-walk, realtime-walk, oracle]
+- text: The other websocket, realtime, Responses read, router and Python binding tests still pass.
+  proof: [regressions, python-deps]
+checks:
+  optional: []
+  commands:
+  - id: executors
+    why: An executor is not registered, a websocket route still selects on its own, Bedrock still builds a scope per run, the private swap is left, or B10422's websocket row is left.
+    run: >-
+      grep -rqF '"_arealtime"' crates/betterlite-server/src/api/realtime_websocket_route crates/betterlite-server/src/app/inference/router_calls/websocket_executors.rs
+      && grep -rqF '"_aresponses_websocket"' crates/betterlite-server/src/api/responses_ws_auth crates/betterlite-server/src/app/inference/router_calls/websocket_executors.rs
+      && test -z "$(grep -rn 'routed_row' crates/betterlite-server/src/api/realtime_websocket_route crates/betterlite-server/src/api/responses_ws_auth)"
+      && test -z "$(grep -n 'EventScope::default' crates/betterlite-provider/src/api/realtime_websocket_session/bedrock.rs)"
+      && test -z "$(grep -n 'fn swapped' crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs)"
+      && test -z "$(grep -n 'B10721' docs/deviations/B10422.yaml)"
+      && test -s docs/deviations/B10721.yaml
+  - id: cases
+    why: A new websocket oracle case is missing.
+    run: >-
+      test -s tools/oracle/cases/websocket/realtime-websocket-route/router-fallback-after-raise.yaml
+      && test -s tools/oracle/cases/websocket/realtime-websocket-route/router-refusal-not-retried.yaml
+      && test -s tools/oracle/cases/websocket/realtime-websocket-route/unknown-model.yaml
+      && test -s tools/oracle/cases/websocket/responses-ws-auth/router-fallback-after-raise.yaml
+      && test -s tools/oracle/cases/websocket/responses-ws-auth/upstream-handshake-refusal.yaml
+  - id: realtime-walk
+    why: A realtime attempt does not retry, fall back, cool, hand the state back or stop dialing for a gone client as the generic call does, or a refusal is retried.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::realtime_websocket_route::tests::router_walk::walk_/) | test(/^api::realtime_websocket_route::attempt::tests::/)'
+  - id: responses-walk
+    why: A Responses websocket attempt does not retry or fall back, a refused or failed dial is not answered on the socket, or the returned failure skips the hook.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_ws_auth::tests::router_walk::walk_/) | test(/^api::responses_ws_auth::attempt::tests::/)'
+  - id: sdk-seam
+    why: LoggingHandle::replace_state does not swap the state or hides a poisoned lock.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^call_wrapper::tests::handle_state::/)'
+  - id: core-seam
+    why: The realtime logging object does not hand its state back with the queued writes, or hands it back while a dispatch holds it.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_session_logging::tests::.*state_back_/)'
+  - id: provider-seam
+    why: The Bedrock branch does not keep one scope across runs or drops the transport error's status.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::realtime_websocket_session::tests::bedrock_scope::/)'
+  - id: python-deps
+    why: The Python binding's realtime deps or its session_failure match no longer build with the new scope field and error variant.
+    run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::native::tests::/)'
+  - id: regressions
+    why: The move broke a websocket, realtime HTTP, Responses read, router calls or router routing test, or an existing realtime session or logging test.
+    run: >-
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::realtime_/) | test(/^api::responses_ws_auth::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+      && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::realtime_websocket_session::/) | test(/^bedrock_interactive_dispatch::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_session_logging::/)'
+oracle_cases:
+- tools/oracle/cases/websocket/realtime-websocket-route/router-fallback-after-raise.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/router-refusal-not-retried.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/unknown-model.yaml
+- tools/oracle/cases/websocket/responses-ws-auth/router-fallback-after-raise.yaml
+- tools/oracle/cases/websocket/responses-ws-auth/upstream-handshake-refusal.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/realtime-connect.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/upstream-handshake-refusal.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/upstream-internal-failure.yaml
+- tools/oracle/cases/websocket/realtime-websocket-route/slot-release.yaml
+- tools/oracle/cases/websocket/responses-ws-auth/failure-frame-statuses.yaml
+- tools/oracle/cases/websocket/responses-ws-auth/returned-failure-drop.yaml
+- tools/oracle/cases/websocket/responses-ws-auth/route-hints-retained.yaml
+deviations:
+- what: 'After a realtime attempt fails on the client close (the close raised for a reason other than an already closed socket), every later attempt of that session raises the same error class at once and dials no provider. LiteLLM''s router retries _arealtime and falls back on the same websocket, so each retry and fallback opens a provider session for a client that is gone.'
+  why: 'A retry cannot reach a closed client, so the extra provider sessions only cost upstream connections. The retry count, the failure log and the answer the client gets stay LiteLLM''s.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/realtime/handler.py#L179-L190
+out_of_scope:
+- "The selection both websockets run before this task, the ChatTarget picker and row_deployment: B10422."
+- "Cooling a failed fallback target in the generic walk (run_async_fallback): B10449. Once it lands, these walks get it with no change here."
+- "The pre-routing hook in the router's selection: B10423."
+- "The realtime HTTP calls, client secrets and transcription sessions: B10577's executors, unchanged."
+- "The Python binding's own _arealtime: it passes a fresh Bedrock scope per call and gets no router walk here."
+- "The managed Responses turns, their per-turn logging and costs: unchanged, the executor only calls managed::serve."
+pitfalls:
+- 'router_calls.rs sits at the 300-line limit (mod lines do not count). Add the field and the extend line and take as many lines out, for example by letting the websocket_executors.rs function return the realtime executors too, so assemble keeps one call.'
+- 'realtime_websocket_route/tests.rs has 736 lines and responses_ws_auth/tests.rs 622. New route tests go in tests/router_walk.rs under each, mounted with one mod line, so the filters keep their tests::router_walk:: segment.'
+- 'transport.rs is near its limit. What moves into attempt.rs leaves transport.rs; keep one open, target_url and relay that both the executor and its tests call.'
+- 'RealtimeConnectParams is deny_unknown_fields. The attempt''s args carry the whole row and the router''s keys, so pick the params'' keys from them.'
+- 'Never hold a std MutexGuard across an await: not the handle''s lock (replace_state returns at once) and not the Bedrock scope (a tokio Mutex).'
+- 'Call take_state only after worker.stop() returned in provider.rs run. Earlier a queued job may still need the state.'
+- 'The route tests need a state with the router installed (router_views.current() is Some), as B10422''s websocket tests build it. Without one, MessagesCallSteps takes the direct branch and no walk runs.'
+- 'walk_status_cools must not reach the network for AWS credentials. Build its state with an empty credential chain, never one that reads a profile file or the instance metadata service.'
+- 'A 401 cools even a group of one (cooldown_handlers.py L399-L415, _should_retry(401) is False), so walk_status_cools needs no second primary row. A 429 would not cool there, so do not swap the status for a 429.'
+- 'router_routing.rs also sits at the 300-line limit. The caller change is two more route types in the existing match arm, no new lines.'
+- 'The Responses primary row (azure/gpt-4o, api_key set, no api_base) must load on both sides. LiteLLM''s Router accepts it, since _add_deployment only runs get_llm_provider and builds no client. If betterlite refuses the row at config load, pick another raise from before async_responses_websocket''s try that both sides load, and name it in the report.'
+- 'The Responses cases run against __HTTPS_PROVIDER__. Check in websocket_driver/provider.rs that upstream_status applies on that listener too before relying on it in responses-ws-auth/upstream-handshake-refusal.yaml.'
+- 'Write the "websocket" key after every other field of the data, and drop the handoff guard only after MessagesCallSteps::call returned.'
+- 'Call request_calls once per session, not once per attempt: it may build RouterCalls on a blocking thread.'
+- 'A dispatched run builds nothing, so the oracle cannot run here. Write each expected frame from the pinned LiteLLM source and let CI''s oracle run check it; never copy betterlite''s own output into a case.'
+review_level: standard
+budget:
+  max_changed_lines: 2000
+  max_new_expects: 0
