@@ -8,12 +8,15 @@ use crate::server::shared_state::shared_from_startup;
 use crate::server::shared_state::tests::{DatabaseFixture, shared_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::sdk_callbacks::code_interpreter::sandbox::ToolRegistry;
 use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::agentic_callback::AgenticLoopCall;
+use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::serving::{
     ReaderRecreate, ReaderRecreateFailure, ServingEngine, ServingReconnect,
@@ -31,7 +34,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::sandbox_lifecycle::resolution::resolve_sandbox_tool;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::access_group_read::types::AccessGroupResource;
 use clap::Parser;
@@ -41,6 +46,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -68,13 +74,21 @@ pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
-    state_over(config, None)
+    // Route tests supply literal database URLs without running the binary's startup.
+    let stores = config
+        .sections
+        .database_urls
+        .config_url
+        .as_ref()
+        .and_then(|url| NativePoolProvider.build(url, None).ok())
+        .map(|pool| RoutedStores::writer_only(Arc::new(pool.store())));
+    state_over(config, stores)
 }
 
 #[must_use]
 pub(crate) fn auth_state(config: &Config) -> Arc<ServerState> {
     ServingDatabase::configured(config, None).map_or_else(
-        || state_for(config),
+        || state_over(config, None),
         |database| state_over(config, database),
     )
 }
@@ -283,10 +297,14 @@ async fn a_url_alone_does_not_replace_an_in_memory_fixture_with_a_serving_pool()
     let mut config = empty_config();
     config.sections.database_urls.config_url =
         Some(SecretString::from("postgresql://localhost:1/unused"));
-    let state = state_for(&config);
+    let state = state_over(&config, None);
     assert!(state.shared.db.is_none());
     assert!(state.shared.routed_db.is_none());
     assert!(state.shared.db_reconnect.is_none());
+    let writer_only = state_for(&config);
+    assert!(writer_only.shared.db.is_some());
+    assert!(writer_only.shared.db_reconnect.is_none());
+    assert!(Slot::install(&writer_only).await.is_none());
 }
 
 #[derive(Parser)]
@@ -627,5 +645,119 @@ async fn the_state_builds_its_chat_calls_once() {
     assert!(Arc::ptr_eq(
         &first.subscription,
         &state.subscription_runtime
+    ));
+}
+
+fn sandbox_state() -> (Arc<ServerState>, Arc<RecordingReader>) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  callbacks: [code_interpreter_interception]\nsandbox_tools:\n  - sandbox_tool_name: local\n    litellm_params: {sandbox_provider: test, api_key: os.environ/TOOL_KEY}\n")
+    .unwrap();
+    let state = state_for(&config);
+    let reader = Arc::new(RecordingReader::default());
+    let live = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.write().unwrap().take();
+    state.sdk_callbacks.install(&config, &state.shared).unwrap();
+    (state, reader)
+}
+
+#[tokio::test]
+async fn the_server_reads_rotated_sandbox_credentials_after_installation() {
+    let (state, reader) = sandbox_state();
+    let registry = ToolRegistry {
+        entries: state.config.sections.sandbox_dispatch.sandbox_tools.clone(),
+        secrets: Arc::clone(&state.shared.secrets),
+        environment: state.shared.environment.clone(),
+    };
+    let assert_read = async |key: &str| {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert("TOOL_KEY".to_owned(), key.to_owned());
+        let tools = registry.resolved().await;
+        let found = resolve_sandbox_tool(Some("local"), &tools).unwrap();
+        assert_eq!(found.api_key.unwrap().expose_secret(), key);
+        assert!(resolve_sandbox_tool(Some("unknown"), &tools).is_none());
+    };
+    assert_read("original").await;
+    assert_read("rotated").await;
+}
+
+#[tokio::test]
+async fn installed_sandbox_hooks_consult_the_manager_at_each_phase() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let empty = JsonMap::new();
+    let response = RawValue::from_string("{}".to_owned()).unwrap();
+    let call = AgenticLoopCall {
+        tools: &empty,
+        model: "test",
+        messages: &[],
+        response: &response,
+        optional_params: &empty,
+        logging: None,
+        stream: false,
+        kwargs: &empty,
+    };
+    // Without a selected provider the plan fails before any container is created.
+    hook.build_agentic_loop_plan(&call).await.unwrap_err();
+    let plan = AgenticLoopPlan::default();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &empty)
+        .await
+        .unwrap();
+    assert_eq!(reply.get(), "{}");
+    hook.agentic_loop_cleanup(&plan, &empty).await.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"; 3]);
+}
+
+#[tokio::test]
+async fn sandbox_response_inserts_the_execution_before_the_message() {
+    let (state, reader) = sandbox_state();
+    let callbacks = state.sdk_callbacks.snapshot().unwrap();
+    let hook = callbacks.agentic_callbacks().pop().unwrap();
+    let response = RawValue::from_string(r#"{"output":[{"type":"message"}]}"#.to_owned()).unwrap();
+    let plan: AgenticLoopPlan = serde_json::from_str(
+        r#"{"metadata":{"code_interpreter_calls":[{"type":"code_interpreter_call"}]}}"#,
+    )
+    .unwrap();
+    let reply = hook
+        .post_agentic_loop_response(response, &plan, &JsonMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.get(),
+        r#"{"output":[{"type":"code_interpreter_call"},{"type":"message"}]}"#
+    );
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["TOOL_KEY"]);
+}
+
+#[tokio::test]
+async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
+    use crate::state::sdk_callbacks::code_interpreter::sandbox::{
+        DispatchRegistry, InterceptionSandboxError,
+    };
+    use betterlite_openai::sandbox_lifecycle::lifecycle::{Container, SandboxRegistry as _};
+    use betterlite_openai::sandbox_lifecycle::resolution::SandboxToolParams;
+
+    let (state, _reader) = sandbox_state();
+    let registry = DispatchRegistry::new(&state.shared.http, &state.shared.environment);
+    let cleanup = registry.defer_delete();
+    let params = SandboxToolParams {
+        sandbox_provider: "test".to_owned(),
+        api_base: None,
+        api_key: None,
+    };
+    let container = Container::String("uncached".to_owned());
+    cleanup.delete(&params, &container).await.unwrap();
+    let (owned, handle) = cleanup.deletion.unwrap().into_inner().unwrap();
+    assert_eq!(owned.sandbox_provider, "test");
+    assert_eq!(handle, container);
+    assert!(matches!(
+        registry.delete(&owned, &handle).await,
+        Err(InterceptionSandboxError::UnknownContainer)
     ));
 }

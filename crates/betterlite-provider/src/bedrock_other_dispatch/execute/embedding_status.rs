@@ -34,7 +34,6 @@ where
     let status_services = StatusServices {
         source: services.source,
         secrets: services.secrets,
-        region_worker: services.region_worker,
         factory: services.factory,
         signing: services.signing,
     };

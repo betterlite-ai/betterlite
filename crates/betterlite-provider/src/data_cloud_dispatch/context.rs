@@ -28,30 +28,32 @@ pub struct EnvironmentSource<'request> {
 }
 
 impl EnvironmentSource<'_> {
-    pub fn secret(&self, name: &'static str) -> Result<Option<SecretString>, DispatchError> {
+    pub async fn secret(&self, name: &'static str) -> Result<Option<SecretString>, DispatchError> {
         let value = self
             .secrets
             .get_secret_str(self.environment, name, None)
+            .await
             .map_err(|source| DispatchError::Environment { name, source })?;
         Ok(value.filter(|text| !text.expose_secret().is_empty()))
     }
 
-    pub fn text(&self, name: &'static str) -> Result<Option<String>, DispatchError> {
+    pub async fn text(&self, name: &'static str) -> Result<Option<String>, DispatchError> {
         Ok(self
-            .secret(name)?
+            .secret(name)
+            .await?
             .map(|secret| secret.expose_secret().to_owned()))
     }
 
     // LiteLLM's resolve_oci_credentials reads the OCI_* variables when the caller passes none
-    pub fn oci(&self) -> Result<OciEnvValues, DispatchError> {
+    pub async fn oci(&self) -> Result<OciEnvValues, DispatchError> {
         Ok(OciEnvValues {
-            oci_region: self.text("OCI_REGION")?,
-            oci_user: self.text("OCI_USER")?,
-            oci_fingerprint: self.text("OCI_FINGERPRINT")?,
-            oci_tenancy: self.text("OCI_TENANCY")?,
-            oci_key: self.secret("OCI_KEY")?,
-            oci_key_file: self.text("OCI_KEY_FILE")?,
-            oci_compartment_id: self.text("OCI_COMPARTMENT_ID")?,
+            oci_region: self.text("OCI_REGION").await?,
+            oci_user: self.text("OCI_USER").await?,
+            oci_fingerprint: self.text("OCI_FINGERPRINT").await?,
+            oci_tenancy: self.text("OCI_TENANCY").await?,
+            oci_key: self.secret("OCI_KEY").await?,
+            oci_key_file: self.text("OCI_KEY_FILE").await?,
+            oci_compartment_id: self.text("OCI_COMPARTMENT_ID").await?,
         })
     }
 }

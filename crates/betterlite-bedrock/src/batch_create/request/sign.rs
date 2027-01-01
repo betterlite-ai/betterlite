@@ -90,7 +90,7 @@ where
     F: FnOnce(&AwsSettings, &str) -> Fut,
     Fut: Future<Output = Result<Credentials, CredentialError>>,
 {
-    let request = build_create_request(&input)?;
+    let request = build_create_request(&input).await?;
     let signed = SignedCreateInput {
         model: input.model,
         request: &request,

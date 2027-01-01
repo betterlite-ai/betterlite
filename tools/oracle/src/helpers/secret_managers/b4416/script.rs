@@ -113,8 +113,4 @@ impl VaultTransport for Script {
     ) -> impl Future<Output = Result<VaultResponse, Refused>> + Send {
         ready(self.answer(&request))
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, Refused> {
-        self.answer(&request)
-    }
 }

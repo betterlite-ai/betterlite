@@ -24,7 +24,7 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::{
-    auto_router_access::AutoRouterServices,
+    auto_router_access::{AutoRouterServices, authorize_member_router},
     router_preview_validation::{
         Access, MAX_BYTES, Request, authorize, availability, calls::authorize_member,
         error::PreviewError, parse, validate,
@@ -194,17 +194,35 @@ async fn validation(
     if verdict.valid
         && let Access::Member(team) = access
     {
-        check(state, key, &team, &config).await?;
+        check(state, Check::Preview(key, &team, &config)).await?;
     }
     Ok(Json(verdict).into_response())
 }
 
-async fn check(
-    state: &Arc<ServerState>,
-    key: &UserAPIKeyAuth,
-    team: &LiteLLMTeamTable,
-    config: &JsonObject,
-) -> Result<(), PreviewError> {
+pub(crate) enum Check<'call> {
+    Preview(
+        &'call UserAPIKeyAuth,
+        &'call LiteLLMTeamTable,
+        &'call JsonObject,
+    ),
+    Inference(&'call JsonObject, &'call JsonObject),
+}
+
+impl Check<'_> {
+    async fn authorize(self, services: &AutoRouterServices<'_>) -> Result<(), PreviewError> {
+        match self {
+            Check::Preview(key, team, config) => {
+                Box::pin(authorize_member(config, None, key, team, services)).await?;
+            }
+            Check::Inference(marker, kwargs) => {
+                Box::pin(authorize_member_router(Some(marker), kwargs, services)).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn check(state: &Arc<ServerState>, check: Check<'_>) -> Result<(), PreviewError> {
     let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
     let indexes = router.indexes_snapshot();
     let ports = build(state).map_err(|_source| PreviewError::NoAccess)?;
@@ -235,7 +253,6 @@ async fn check(
         dependencies: &dependencies,
         now: now(),
     };
-    Box::pin(authorize_member(config, None, key, team, &services)).await?;
-    Ok(())
+    check.authorize(&services).await
 }
 mod tests;

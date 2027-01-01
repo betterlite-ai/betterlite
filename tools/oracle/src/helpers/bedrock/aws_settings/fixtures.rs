@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -23,6 +24,7 @@ use betterlite_context::local_ttl_cache::{
 };
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -101,16 +103,16 @@ fn refused(message: &'static str) -> HttpConnectorFuture {
 struct NoPorts;
 
 impl OidcHttp for NoPorts {
-    fn get(&self, _: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
+    fn get(&self, _: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(ready(Err(OidcHttpError::Request {
             message: "the fixture has no OIDC transport".to_owned(),
-        })
+        })))
     }
 }
 
 impl AzureOidcTokens for NoPorts {
-    fn token(&self, _: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
+    fn token(&self, _: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Ok(None)))
     }
 }
 

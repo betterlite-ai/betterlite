@@ -296,20 +296,20 @@ async fn environment_attribution_reads_the_flag_through_the_lookup() {
     assert!(attribution.enabled().await);
 }
 
-#[test]
-fn the_null_oidc_ports_answer_absent_and_read_the_system_clock() {
+#[tokio::test]
+async fn the_null_oidc_ports_answer_absent_and_read_the_system_clock() {
     let lookup = SecretLookup::environment_only();
     let before = Instant::now();
     assert!(lookup.clock.now() >= before);
     assert!(lookup.clock.unix_seconds() > 1_000_000_000_i64);
-    assert!(lookup.azure_tokens.token("scope").unwrap().is_none());
+    assert!(lookup.azure_tokens.token("scope").await.unwrap().is_none());
     let request = OidcRequest {
         url: "https://example.invalid/token".to_owned(),
         query: Vec::new(),
         headers: Vec::new(),
         timeouts: OidcHttpTimeouts::DEFAULT,
     };
-    assert!(lookup.oidc_http.get(request).is_err());
+    assert!(lookup.oidc_http.get(request).await.is_err());
 }
 
 #[derive(Default)]

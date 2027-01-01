@@ -14,7 +14,7 @@ use super::{FILE_ID_FIELD, MANUS_API_BASE, MANUS_API_BASE_ENV};
 
 const V1_SUFFIX: &str = "/v1";
 
-pub(super) fn files_url(
+pub(super) async fn files_url(
     explicit: Option<&str>,
     globals: &GlobalCredentials,
     secrets: &SecretLookup,
@@ -32,10 +32,12 @@ pub(super) fn files_url(
         });
     let base = match chosen {
         Some(base) => base,
-        None => secret_text(secrets, environment, MANUS_API_BASE_ENV)?.map_or_else(
-            || String::from(MANUS_API_BASE),
-            |text| text.expose_secret().to_owned(),
-        ),
+        None => secret_text(secrets, environment, MANUS_API_BASE_ENV)
+            .await?
+            .map_or_else(
+                || String::from(MANUS_API_BASE),
+                |text| text.expose_secret().to_owned(),
+            ),
     };
     let trimmed = base.trim_end_matches('/');
     if trimmed.ends_with(V1_SUFFIX) {
@@ -45,7 +47,7 @@ pub(super) fn files_url(
     }
 }
 
-pub(super) fn litellm_files_url(
+pub(super) async fn litellm_files_url(
     litellm_params: &FileParams,
     globals: &GlobalCredentials,
     secrets: &SecretLookup,
@@ -57,6 +59,7 @@ pub(super) fn litellm_files_url(
         secrets,
         environment,
     )
+    .await
 }
 
 pub(super) fn encoded_file_id(file_id: &str) -> Result<String, ManusFilesError> {

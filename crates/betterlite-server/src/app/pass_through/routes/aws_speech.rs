@@ -65,7 +65,6 @@ pub fn mount(router_in: Router, ps: &PassThroughState) -> Router {
         .bedrock_agent_runtime_disabled;
     let regions = Arc::new(LiveRegions {
         secrets: shared.live_secrets.clone(),
-        tasks: shared.http.tracker.clone(),
         slots: Arc::new(Semaphore::new(AWS_SIGNING_MAX_THREADS)),
     });
     // run_aws_signing's one bounded pool, shared by every signing route of this mount

@@ -3,11 +3,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
-use betterlite_db::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use deadpool_postgres::{Manager, Pool};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio::time::timeout;
+
+use crate::spend::runtime::canceller::{ConnectorError, connection_options};
 
 // LiteLLM opens the refresh client with http_client={"timeout": 6000}
 pub const REFRESH_TIMEOUT: Duration = Duration::from_mins(100);
@@ -16,10 +17,12 @@ const REFRESH_SQL: &str = r#"REFRESH MATERIALIZED VIEW "MonthlyGlobalSpend""#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RefreshError {
+    #[error("the refresh database URL could not be resolved")]
+    Unavailable,
     #[error("the refresh database URL has no usable connection options: {source}")]
     ConnectionOptions {
         #[source]
-        source: ConnectionOptionsError,
+        source: ConnectorError,
     },
     #[error("the refresh connection pool could not be built: {source}")]
     Pool {
@@ -51,13 +54,12 @@ pub struct PostgresViewRefresh {
 
 impl PostgresViewRefresh {
     // the refresh connection resolves the same URL the CLI wrote; a missing or unresolvable one leaves no refresh
-    #[must_use]
-    pub fn from_settings(
+    pub async fn from_settings(
         settings: &DatabaseUrlSettings,
         environment: &BTreeMap<String, String>,
         secrets: &SecretLookup,
     ) -> Option<Self> {
-        match settings.cli_writer_url(environment, secrets) {
+        match settings.cli_writer_url(environment, secrets).await {
             Ok(Some(url)) => Some(Self { url }),
             Ok(None) => None,
             Err(error) => {
@@ -69,7 +71,8 @@ impl PostgresViewRefresh {
 
     // the connection is a pool of one that closes when the refresh ends, as LiteLLM opens a client per call
     async fn open_and_refresh(&self) -> Result<(), RefreshError> {
-        let options = native_connection_options(self.url.expose_secret())
+        let options = connection_options(self.url.clone())
+            .await
             .map_err(|source| RefreshError::ConnectionOptions { source })?;
         let pool = Pool::builder(Manager::new(options.config, options.tls))
             .max_size(1)

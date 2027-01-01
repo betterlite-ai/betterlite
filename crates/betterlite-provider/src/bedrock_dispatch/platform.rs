@@ -16,6 +16,7 @@ use betterlite_bedrock::claude_platform_inputs::{
 use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
@@ -83,8 +84,9 @@ fn workspace<'call>(input: &Inputs<'call>) -> Result<WorkspaceSources<'call>, Op
 fn platform_template<'call>(
     input: &'call Inputs<'_>,
     shared: &'call AnthropicRuntime,
+    catalog: &'call ModelCatalog,
 ) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
-    let mut template = claude(input, shared)?;
+    let mut template = claude(input, shared, catalog)?;
     let platform = &input.runtime.platform;
     let configured = platform
         .deployments
@@ -135,7 +137,7 @@ pub(super) async fn platform<'env>(
     catalogs: &CatalogSources<'env>,
     fake_stream: bool,
 ) -> Result<Body, OperationError> {
-    let template = platform_template(input, shared)?;
+    let template = platform_template(input, shared, env.metadata.resolution.catalog)?;
     let (data, headers, warnings, json_mode) = if let Some(validate) = input.call.native {
         let mut sources = native::PlatformSources {
             environment: env,
