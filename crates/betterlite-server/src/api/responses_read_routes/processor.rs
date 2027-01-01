@@ -1,11 +1,9 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::env_integer::timeout::RequestTimeout;
-use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -18,6 +16,7 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
@@ -25,12 +24,15 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use chrono::Utc;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
+pub(crate) mod calls;
 mod read;
+mod routed;
 mod write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +43,29 @@ pub(crate) enum ProviderOperation {
     InputItems,
 }
 
-pub(crate) struct ProviderRequest {
+impl ProviderOperation {
+    pub(crate) const ALL: [Self; 4] = [Self::Get, Self::Delete, Self::Cancel, Self::InputItems];
+
+    pub(crate) const fn route_type(self) -> RouteType {
+        match self {
+            Self::Get => RouteType::GetResponses,
+            Self::Delete => RouteType::DeleteResponses,
+            Self::Cancel => RouteType::CancelResponses,
+            Self::InputItems => RouteType::ListInputItems,
+        }
+    }
+}
+
+pub(crate) struct ProviderRequest<'call> {
     pub(crate) operation: ProviderOperation,
     pub(crate) data: JsonMap,
-    pub(crate) logging: LoggingState,
+    pub(crate) logging: &'call mut LoggingState,
+    // the router's litellm_metadata, whose model_info.id the retrieved response's id is re-encoded with
+    pub(crate) litellm_metadata: Option<IndexMap<String, Json>>,
 }
+
+// the provider's answer with the processed headers LiteLLM keeps as _hidden_params.additional_headers
+pub(crate) type ProviderReply = (ProviderBody, AdditionalHeaders);
 
 pub(crate) enum ProviderBody {
     Response(Box<ResponsesApiResponse>),
@@ -57,6 +77,7 @@ pub(crate) struct ProviderOutcome {
     pub(crate) body: ProviderBody,
     pub(crate) model_id: String,
     pub(crate) api_base: String,
+    pub(crate) hidden: JsonMap,
 }
 
 pub(crate) struct ProviderFailure {
@@ -68,16 +89,6 @@ pub(crate) struct ProviderFailure {
 }
 
 impl ProviderFailure {
-    pub(crate) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
-        Self {
-            message: failure.message.clone(),
-            status: failure.status,
-            error_type: failure.kind.clone(),
-            param: failure.param.clone(),
-            code: failure.code.clone(),
-        }
-    }
-
     pub(crate) fn from_class(class: &ErrorClass) -> Self {
         let metadata = class.metadata();
         Self {
@@ -121,8 +132,11 @@ impl ProviderFailure {
 pub(crate) trait ResponsesProcessor: Send + Sync {
     async fn invoke(
         &self,
-        request: ProviderRequest,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>>;
+        operation: ProviderOperation,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: LoggingState,
+    ) -> Result<ProviderOutcome, Box<Response>>;
 }
 
 pub(crate) struct ProxiedSource {
@@ -150,39 +164,10 @@ impl WriteClientSource for ProxiedSource {
 }
 
 pub(crate) struct ServerProcessor {
-    state: Arc<ServerState>,
-    credentials: OpenAiCredentialsSettings,
-    request_timeout: RequestTimeout,
-    default_timeout: Duration,
+    pub(crate) state: Arc<ServerState>,
 }
 
 impl ServerProcessor {
-    pub(crate) fn new(state: &Arc<ServerState>) -> Self {
-        let configured = state.config.litellm_settings.request_timeout;
-        let request_timeout = RequestTimeout {
-            seconds: configured.unwrap_or(RequestTimeout::DEFAULT_SECONDS),
-            explicitly_set: configured.is_some(),
-        };
-        Self {
-            state: Arc::clone(state),
-            credentials: state.config.sections.openai_credentials.clone(),
-            request_timeout,
-            default_timeout: Duration::try_from_secs_f64(request_timeout.seconds)
-                .unwrap_or_default(),
-        }
-    }
-
-    fn deployment(&self, model: &str) -> Result<&ChatDeployment, Box<ProviderFailure>> {
-        pick_deployment(self.state.executor.as_ref(), model)
-            .map_err(|_error| Box::new(ProviderFailure::deployment(Some(model))))
-    }
-
-    fn proxied(&self) -> ProxiedSource {
-        ProxiedSource {
-            client: self.state.shared.client.clone(),
-        }
-    }
-
     pub(crate) fn env(redactor: &Redactor) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
@@ -197,28 +182,6 @@ impl ServerProcessor {
             sentry: None,
             logger_fn: None,
             now: Utc::now().fixed_offset(),
-        }
-    }
-}
-
-#[async_trait]
-impl ResponsesProcessor for ServerProcessor {
-    async fn invoke(
-        &self,
-        request: ProviderRequest,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let requested = text(&request.data, "model");
-        let Some(model) = requested else {
-            return Err(Box::new(ProviderFailure::deployment(None)));
-        };
-        let deployment = self.deployment(&model)?;
-        match request.operation {
-            ProviderOperation::Get | ProviderOperation::InputItems => {
-                read::read(self, request, deployment).await
-            }
-            ProviderOperation::Delete | ProviderOperation::Cancel => {
-                write::write(self, request, deployment).await
-            }
         }
     }
 }
@@ -261,13 +224,5 @@ pub(super) fn provider_label(deployment: &ChatDeployment) -> String {
             || String::from("openai"),
             |(label, _model)| label.to_owned(),
         ),
-    }
-}
-
-pub(super) fn answered(deployment: &ChatDeployment, body: ProviderBody) -> ProviderOutcome {
-    ProviderOutcome {
-        body,
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
     }
 }

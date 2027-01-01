@@ -23,7 +23,9 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
+use betterlite_openai::completion_chat_bridge::reasoning::KeyCache;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -76,6 +78,9 @@ pub struct AnthropicRuntime {
     pub bases: AnthropicBases,
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
+    // Azure's case-insensitive lookup needs the declaration order of the active catalog.
+    pub catalog_store: Arc<CatalogStore>,
+    pub catalog_keys: KeyCache,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
     pub source: RawCatalog,
@@ -126,6 +131,23 @@ impl AnthropicRuntime {
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
+        Self::with_catalog_store(
+            config,
+            media_source,
+            Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)))),
+            beta,
+            secrets,
+        )
+    }
+
+    pub fn with_catalog_store(
+        config: &Config,
+        media_source: &dyn MediaSource,
+        catalog_store: Arc<CatalogStore>,
+        beta: Arc<BetaConfigLoader>,
+        secrets: LiveSecrets,
+    ) -> Result<Self, RuntimeError> {
+        let catalog = Arc::clone(&catalog_store.load().catalog);
         let media = media_source.media_client(config);
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
@@ -136,6 +158,8 @@ impl AnthropicRuntime {
             bases: AnthropicBases::new(config),
             beta,
             catalog,
+            catalog_store,
+            catalog_keys: KeyCache::default(),
             map,
             patterns,
             source,

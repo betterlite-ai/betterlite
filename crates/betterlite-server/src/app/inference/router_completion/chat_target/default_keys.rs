@@ -113,22 +113,7 @@ impl ChatTarget {
             |provider| provider == "azure_ai",
         );
         if explicit.is_none() && matches!(self.leg, Leg::Async) {
-            let original = ResolutionRequest {
-                model: text(request, "model").unwrap_or_default(),
-                custom_llm_provider: None,
-                api_base: text(request, "api_base")
-                    .filter(|base| !base.is_empty())
-                    .or_else(|| text(request, "base_url")),
-                api_key: picked.api_key.as_ref(),
-            };
-            // The same qualified Azure AI model already resolved its managed defaults in this context.
-            let same = azure_ai && original.model == picked.litellm_model;
-            if !same || original.api_base.is_some() {
-                resolve(&original, context).map_err(|error| {
-                    self.client
-                        .deployment_error(original.model, CompletionError::Resolve(error))
-                })?;
-            }
+            self.resolve_original(request, picked, context, azure_ai)?;
         }
         if explicit != Some(slug) {
             let provider = Json::Text(slug.to_owned());
@@ -148,6 +133,33 @@ impl ChatTarget {
         Ok(())
     }
 
+    // The async SDK resolves the caller's original model before the provider is overridden.
+    fn resolve_original(
+        &self,
+        request: &RequestMap,
+        picked: &ChatDeployment,
+        context: &ManagedContext<'_>,
+        azure_ai: bool,
+    ) -> Result<(), CallError> {
+        let original = ResolutionRequest {
+            model: text(request, "model").unwrap_or_default(),
+            custom_llm_provider: None,
+            api_base: text(request, "api_base")
+                .filter(|base| !base.is_empty())
+                .or_else(|| text(request, "base_url")),
+            api_key: picked.api_key.as_ref(),
+        };
+        // The same qualified Azure AI model already resolved its managed defaults in this context.
+        let same = azure_ai && original.model == picked.litellm_model;
+        if !same || original.api_base.is_some() {
+            resolve(&original, context).map_err(|error| {
+                self.client
+                    .deployment_error(original.model, CompletionError::Resolve(error))
+            })?;
+        }
+        Ok(())
+    }
+
     // Only the original row distinguishes configured credentials from the environment defaults filled at startup.
     pub(super) fn startup_attempt(
         &self,
@@ -161,10 +173,13 @@ impl ChatTarget {
             return Ok(picked);
         };
         let (mut row, mut sections) = inputs.clone();
-        if azure_override(request) {
-            sections.custom_llm_provider = Some("azure".to_owned());
-        } else if let Some(provider) = text(request, "custom_llm_provider") {
-            provider.clone_into(sections.custom_llm_provider.get_or_insert_default());
+        let provider = if azure_override(request) {
+            Some("azure")
+        } else {
+            text(request, "custom_llm_provider")
+        };
+        if let Some(name) = provider {
+            name.clone_into(sections.custom_llm_provider.get_or_insert_default());
         }
         if let Some(Json::Bool(given)) = request.get("use_xai_oauth") {
             sections.use_xai_oauth = *given;
