@@ -5,6 +5,7 @@ mod failure_cases;
 mod harness;
 mod polling_cases;
 mod provider_cases;
+mod read_log_cases;
 mod routed_cases;
 mod router_cases;
 

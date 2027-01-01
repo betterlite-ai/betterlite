@@ -15,6 +15,7 @@ use super::harness::{
 };
 use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::state::ServerState;
 
 // what a by-id request answers and what reached the second deployment
 pub(super) struct ByIdAnswer {
@@ -38,7 +39,7 @@ async fn listener() -> (TcpListener, String) {
 }
 
 // the route with an installed router over both deployments, the second one's listener and the id that names it
-async fn by_id_rig() -> (Router, TcpListener, String) {
+pub(super) async fn by_id_rig() -> (Router, TcpListener, String, Arc<ServerState>) {
     let (_first, first_base) = listener().await;
     let (second, second_base) = listener().await;
     let server = routed_state(&config(&two_groups(&first_base, &second_base)));
@@ -53,12 +54,12 @@ async fn by_id_rig() -> (Router, TcpListener, String) {
         no_cache_store(),
     );
     let encoded = build_response_id(Some("openai"), Some("dep-b"), "resp_upstream");
-    (router_for(state), second, encoded)
+    (router_for(state), second, encoded, server)
 }
 
 // a body without a model, so only the response id can route the call
 pub(super) async fn by_id(method: Method, suffix: &str, status: u16, reply: &str) -> ByIdAnswer {
-    let (router, second, encoded) = by_id_rig().await;
+    let (router, second, encoded, _server) = by_id_rig().await;
     let path = format!("/v1/responses/{encoded}{suffix}");
     let request = provider_request(method, &path, "{}", &master_caller(), "router-call");
     let (answer, call) = exchange(&router, request, &second, status, reply).await;
