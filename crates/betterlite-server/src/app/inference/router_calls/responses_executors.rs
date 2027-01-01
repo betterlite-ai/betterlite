@@ -8,16 +8,14 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_call_types::ports::Answer as Outcome;
 use chrono::{DateTime, Utc};
 
-use super::{CallExecutors, RouterCallsError};
+use super::{CallExecutors, RouterCallsError, chat_target};
 use crate::api::responses_routes::attempt::{self, Answer};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
-use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterSeam;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
+use crate::app::inference::router_completion::chat_target::ChatTarget;
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
-use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 struct Create {
@@ -32,19 +30,9 @@ pub(super) fn responses_executors(
     seam: &RouterSeam<'_>,
     clock: fn() -> DateTime<Utc>,
 ) -> Result<CallExecutors, RouterCallsError> {
-    let rows = RowInputs::new(
-        seam.config,
-        state.shared.environment.clone(),
-        Arc::clone(&seam.calls.executor.model_cost),
-        Arc::clone(&state.azure_runtime.composition),
-    );
     let executor = Create {
         server: Arc::downgrade(state),
-        target: ChatTarget {
-            client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-            rows: Arc::new(rows),
-            leg: Leg::Async,
-        },
+        target: chat_target(state, seam),
         metadata: router_metadata(state)?,
         clock,
     };

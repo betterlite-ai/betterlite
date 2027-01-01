@@ -886,18 +886,27 @@ fn capture_attempt(state: &Arc<ServerState>) -> Arc<Mutex<AttemptScope>> {
     observed
 }
 
+#[rstest]
+#[case::authenticated(Some(r#"{"user_id":"user-a","team_id":"team-a"}"#))]
+#[case::anonymous(None)]
 #[tokio::test]
-async fn router_create_passes_the_caller() {
+async fn router_create_passes_the_caller(#[case] caller: Option<&str>) {
     let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
-    let state = routed_server(upstream.address, None);
+    let mut config = router_config(upstream.address, None, "num_retries: 0");
+    if caller.is_none() {
+        config.general_settings.master_key = None;
+    }
+    let state = state_for(&config);
     let observed = capture_attempt(&state);
-    let caller = caller_through_key_stage(r#"{"user_id":"user-a","team_id":"team-a"}"#);
+    let mut request = Request::post("/openai/v1/responses")
+        .header("content-type", "application/json")
+        .header("x-litellm-call-id", "observed-create");
+    if let Some(key) = caller {
+        request = request.extension(caller_through_key_stage(key));
+    }
     let response = router(state, Router::new(), Router::new())
         .oneshot(
-            Request::post("/openai/v1/responses")
-                .extension(caller)
-                .header("content-type", "application/json")
-                .header("x-litellm-call-id", "observed-create")
+            request
                 .body(Body::from(r#"{"model":"primary","input":"hello"}"#))
                 .unwrap(),
         )
@@ -906,7 +915,11 @@ async fn router_create_passes_the_caller() {
     assert_eq!(response.status(), StatusCode::OK);
     upstream.finish().unwrap();
     let scope = observed.lock().unwrap().clone();
-    assert_eq!(team_id(scope.caller.as_deref().unwrap()), Some("team-a"));
+    assert_eq!(scope.caller.is_some(), caller.is_some());
+    assert_eq!(
+        scope.caller.as_deref().and_then(team_id),
+        caller.map(|_| "team-a")
+    );
     let handle = scope.logging.unwrap();
     let log = handle.state.lock().unwrap();
     assert_eq!(log.litellm_call_id, "observed-create");

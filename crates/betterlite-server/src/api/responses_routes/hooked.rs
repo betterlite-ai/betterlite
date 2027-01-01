@@ -91,7 +91,7 @@ async fn invoke(
     streaming: bool,
 ) -> Result<MessagesOutcome, Box<Response>> {
     let id = &attempts.call_id;
-    let (route, scope) = steps(&failure.server, ended, &attempts.logging)?;
+    let (route, scope) = steps(&failure.server, ended, attempts)?;
     let admin = auth_is_proxy_admin(&ended.hooks.key);
     let context = Context::current_with_value(Arc::clone(attempts));
     let data = ended.data.clone();
@@ -193,12 +193,15 @@ impl MessagesDispatch for Direct {
 fn steps(
     server: &Arc<ServerState>,
     hooked: &Hooked,
-    logging: &LoggingHandle,
+    attempts: &Attempts,
 ) -> Result<(MessagesCallSteps, AttemptScope), Box<Response>> {
     let calls = router_calls(server).map_err(|error| Box::new(internal(&error.to_string())))?;
     let scope = AttemptScope {
-        caller: Some(Arc::new(hooked.hooks.key.clone())),
-        logging: Some(logging.clone()),
+        caller: attempts
+            .caller
+            .as_ref()
+            .map(|caller| Arc::clone(&caller.auth)),
+        logging: Some(attempts.logging.clone()),
     };
     let shared = &server.shared;
     let read_through = server.model_read_through.read_through.clone();
