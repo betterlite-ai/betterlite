@@ -139,7 +139,7 @@ fn publish(
     } else {
         Mode::Wrapped
     };
-    Some((mode, selected.callback))
+    Some((mode, Arc::clone(&selected.callback)))
 }
 
 pub(crate) fn start(state: &ServerState) {

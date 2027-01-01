@@ -1,6 +1,5 @@
 use super::auth::RequestState;
-use crate::state::ServerState;
-use crate::virtual_key_auth::request_route;
+use crate::{state::ServerState, virtual_key_auth::request_route};
 use axum::body::{Body, Bytes};
 use axum::{extract::Request, http::HeaderMap, response::Response};
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -58,9 +57,8 @@ where
     let (_, response) = request_slot_scope(poll_fn(|cx| {
         let _base = active.sealed.get().unwrap_or(&context).clone().attach();
         let _scope = guard(ATTACHED.take(), |previous| ATTACHED.set(previous));
-        if let Some(phase) = active.phase.get().and_then(Weak::upgrade) {
-            ATTACHED.set(Some(phase.attach()));
-        }
+        let phase = active.phase.get().and_then(Weak::upgrade);
+        ATTACHED.set(phase.map(|opened| opened.attach()));
         serving.as_mut().poll(cx)
     }))
     .await;

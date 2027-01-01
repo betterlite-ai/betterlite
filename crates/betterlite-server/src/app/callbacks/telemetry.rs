@@ -38,7 +38,8 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
 use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
-use betterlite_logging::otel::plumbing::exporters::{ExporterFactories, HttpClients};
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
+use betterlite_logging::otel::plumbing::exporters::HttpClients;
 use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;

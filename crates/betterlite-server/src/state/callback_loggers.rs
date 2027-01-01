@@ -11,7 +11,8 @@ use crate::app::callbacks::catalog::ResolvedLogger::{
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
-use crate::app::callbacks::telemetry::{self, ManagementTelemetry, TelemetryError};
+use crate::app::callbacks::telemetry::TelemetryError;
+use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
@@ -76,10 +77,10 @@ impl LoggerResolver for Slot {
         if let Some(resolved) = self.server.callbacks.resolve(name, params) {
             let logger: Arc<dyn CallbackLogger> = match resolved {
                 ResolvedLogger::Prometheus(hooks) => hooks,
-                ResolvedLogger::Datadog(datadog) => datadog,
-                ResolvedLogger::NewRelicMetrics(metrics) => metrics,
-                ResolvedLogger::LitellmAgent(_) => Arc::clone(&self.server.agent),
-                ResolvedLogger::GenericApi(generic) => generic,
+                Datadog(datadog) => datadog,
+                NewRelicMetrics(metrics) => metrics,
+                LitellmAgent(_) => Arc::clone(&self.server.agent),
+                GenericApi(generic) => generic,
             };
             return Ok(Some(logger));
         }
