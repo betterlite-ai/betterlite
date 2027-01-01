@@ -129,14 +129,6 @@ impl Capturing {
         })
     }
 
-    // records the state the handler hands over and passes the same state on
-    fn keep(&self, logging: Shared) -> Shared {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        states.push(Arc::clone(&logging));
-        drop(states);
-        logging
-    }
-
     fn only(&self) -> Shared {
         let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(states.len(), 1, "one request state per read");
@@ -153,8 +145,15 @@ impl ResponsesProcessor for Capturing {
         auth: &UserAPIKeyAuth,
         logging: Shared,
     ) -> Result<ProviderOutcome, Box<Response>> {
-        let kept = self.keep(logging);
-        self.inner.invoke(operation, data, auth, kept).await
+        let outcome = self
+            .inner
+            .invoke(operation, data, auth, Arc::clone(&logging))
+            .await;
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(logging);
+        outcome
     }
 
     async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
@@ -168,8 +167,14 @@ impl ResponsesProcessor for Capturing {
         auth: &UserAPIKeyAuth,
         logging: Shared,
     ) -> Response {
-        let kept = self.keep(logging);
-        self.inner.denied(error, data, auth, kept).await
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            states.is_empty(),
+            "a denied read never reached the provider"
+        );
+        states.push(Arc::clone(&logging));
+        drop(states);
+        self.inner.denied(error, data, auth, logging).await
     }
 }
 
