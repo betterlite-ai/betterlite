@@ -147,6 +147,7 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
+        self.notify_handoff(&request);
         let response = self.client.execute(request).await;
         response.map_err(HttpError::Request)
     }

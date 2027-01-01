@@ -14,6 +14,12 @@ pub trait Handoff: Debug + Send + Sync {
 }
 
 impl ProxiedClient {
+    pub(super) fn notify_handoff(&self, request: &Request) {
+        if let Some(handoff) = &self.handoff {
+            handoff.before_send(request.method(), request.url().path());
+        }
+    }
+
     pub(super) async fn exchange(
         &self,
         built: Request,
@@ -21,9 +27,7 @@ impl ProxiedClient {
         follow: Follow,
         cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
-        if let Some(handoff) = &self.handoff {
-            handoff.before_send(built.method(), built.url().path());
-        }
+        self.notify_handoff(&built);
         let response = match (self.network_mock, follow) {
             (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
             // boxed so the hop state machine does not ride inside every caller's future

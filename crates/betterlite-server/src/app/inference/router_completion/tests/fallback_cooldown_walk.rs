@@ -911,6 +911,19 @@ async fn prepared_backup(
     sent.pop().unwrap()
 }
 
+#[rstest]
+#[case::generate("ollama/llama3.1", "/api/generate")]
+#[case::chat("ollama_chat/llama3.1", "/api/chat")]
+#[tokio::test]
+async fn fallback_cooldown_counts_an_early_buffered_ollama_408(
+    #[case] model: &str,
+    #[case] path: &str,
+) {
+    let sent = prepared_backup(model, ", api_key: ollama-key", None).await;
+    assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
+    assert_eq!(json_request(&sent.body)["stream"], Json::Bool(false));
+}
+
 #[tokio::test]
 async fn fallback_cooldown_anthropic_credentials_precede_the_timeout_window() {
     let reader = Arc::new(RecordingReader::default());
