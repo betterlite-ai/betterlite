@@ -10,7 +10,10 @@ use super::{Action, Arguments};
 use crate::api::vector_search_routes::registry::Stores;
 use crate::routes::tests::{empty_config, state_for};
 
-fn assert_same<E: Error + 'static>(error: &(dyn Error + 'static), expected: &E) {
+fn assert_same<E>(error: &(dyn Error + 'static), expected: &E)
+where
+    E: Error + 'static,
+{
     let kept = error.downcast_ref::<E>().unwrap();
     assert_eq!(discriminant(kept), discriminant(expected));
     assert_eq!(kept.to_string(), expected.to_string());
