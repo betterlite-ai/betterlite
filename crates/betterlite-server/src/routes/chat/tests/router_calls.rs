@@ -341,6 +341,41 @@ async fn a_user_config_request_skips_the_proxy_rows_cache() {
     let _served = upstream.finish().unwrap();
 }
 
+// the user router passes caching=self.cache_responses to every call, so only a router built with it on answers the repeat from the proxy's cache
+#[rstest]
+#[case::cached(true, 1_usize)]
+#[case::uncached(false, 2_usize)]
+#[tokio::test]
+async fn a_user_config_request_caches_as_its_router_says(
+    #[case] cache_responses: bool,
+    #[case] calls: usize,
+) {
+    let upstream = serve_each(vec![reply("200 OK", &[JSON_TYPE], ANSWER); calls]).unwrap();
+    let row = deployment("primary", "primary-id", "127.0.0.1:9");
+    let (app, state) = booted(&config(&format!("{CLIENT_SIDE}model_list:\n{row}"))).await;
+    *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {
+        cache: memory_cache(),
+        redis: RedisOverrides::default(),
+    });
+    let body = format!(
+        r#"{{"model":"client-model","messages":[{{"role":"user","content":"hi"}}],"user_config":{{"cache_responses":{cache_responses},"model_list":[{{"model_name":"client-model","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","timeout":5}}}}]}}}}"#,
+        upstream.address
+    );
+    let first = ask(app.clone(), &body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    let second = ask(app, &body).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    let keyed = header(&second.headers, "x-litellm-cache-key").is_some();
+    assert_eq!(keyed, cache_responses, "{}", second.body);
+    assert!(
+        second.body.contains("\"content\":\"hi\""),
+        "{}",
+        second.body
+    );
+    assert_eq!(upstream.finish().unwrap().len(), calls);
+}
+
 // the client decorator answers a stored answer before route_request, keyed on the group's startup row
 #[tokio::test]
 async fn router_cached_answer_skips_the_upstream_call() {
