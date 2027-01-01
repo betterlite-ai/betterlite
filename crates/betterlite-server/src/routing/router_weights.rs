@@ -20,7 +20,6 @@ use serde_json::value::RawValue;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::cost_estimate_route::deployments::{DeploymentSet, DeploymentSetError};
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
@@ -143,9 +142,6 @@ impl Scope {
         &self,
         executor: &'executor ChatExecutor,
     ) -> Result<&'executor ChatDeployment, ChatError> {
-        if self.weights.is_empty() {
-            return pick_deployment(executor, &self.model);
-        }
         let matching: Vec<_> = executor
             .deployments
             .iter()

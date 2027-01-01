@@ -30,7 +30,6 @@ use crate::api::audio_routes::router as audio_router;
 use crate::api::audio_routes::tests::support::{BodyPreparation, NoHooks};
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::offline_setup;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::vertex_operation;
 use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
@@ -135,7 +134,11 @@ fn studio_chat_marks_the_beta_call_with_the_gemini_prefix() {
         "model_list:\n  - model_name: flash\n    litellm_params:\n      model: gemini/gemini-2.5-flash\n      api_key: studio-key\n",
     );
     let chat = executor(&loaded);
-    let deployment = pick_deployment(&chat, "flash").unwrap();
+    let deployment = chat
+        .deployments
+        .iter()
+        .find(|row| row.model_group == "flash")
+        .unwrap();
     let request: ChatRequest = serde_json::from_str(r#"{"model":"flash","messages":[]}"#).unwrap();
     let inputs = Deployment::from_chat(deployment);
     let Some(OperationRequest::VertexAi(operation)) =
@@ -154,7 +157,11 @@ async fn the_studio_image_generation_call_posts_generate_content() {
     let serving = answering(GEMINI_IMAGE_REPLY);
     let base = format!("http://{}", serving.address);
     let calls = image_calls(&image_config(&base));
-    let deployment = pick_deployment(&calls.executor, "studio-image")
+    let deployment = calls
+        .executor
+        .deployments
+        .iter()
+        .find(|row| row.model_group == "studio-image")
         .expect("the deployment")
         .clone();
     let generated = GenerationPort::generate(&calls, deployment, "a lighthouse", &IndexMap::new())
@@ -179,7 +186,11 @@ async fn the_studio_image_edit_call_posts_generate_content() {
     let serving = answering(GEMINI_IMAGE_REPLY);
     let base = format!("http://{}", serving.address);
     let calls = image_calls(&image_config(&base));
-    let deployment = pick_deployment(&calls.executor, "studio-image")
+    let deployment = calls
+        .executor
+        .deployments
+        .iter()
+        .find(|row| row.model_group == "studio-image")
         .expect("the deployment")
         .clone();
     let images = [ImageEditFile {
@@ -220,7 +231,11 @@ async fn the_studio_image_edit_call_drops_a_mask() {
     let serving = answering(GEMINI_IMAGE_REPLY);
     let base = format!("http://{}", serving.address);
     let calls = image_calls(&image_config(&base));
-    let deployment = pick_deployment(&calls.executor, "studio-image")
+    let deployment = calls
+        .executor
+        .deployments
+        .iter()
+        .find(|row| row.model_group == "studio-image")
         .expect("the deployment")
         .clone();
     let images = [ImageEditFile {
