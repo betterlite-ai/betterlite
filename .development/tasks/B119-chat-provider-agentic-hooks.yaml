@@ -138,6 +138,7 @@ scope:
     - crates/betterlite-server/src/app/inference/provider_chat_step.rs
     - crates/betterlite-server/src/app/inference/provider_chat_step/**
     - crates/betterlite-server/src/app/inference/sdk_hooks.rs
+    - crates/betterlite-server/src/app/inference/sdk_hooks/chat.rs
     - tools/oracle/cases/interception/chat-provider/**
     - tools/oracle/fuzz/corpus/http_case/interception-chat-provider-*
   lint_tables: false
@@ -206,7 +207,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::provider_chat_step::tests::/)'
     - id: touched-module-tests
       why: the edits to the trait, the web search callback or the chat step broke their existing tests
-      run: test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-core/src/api/provider_chat_hooks.rs crates/betterlite-core/src/api/provider_chat_hooks)" && cargo nextest run --locked -p betterlite-context -p betterlite-server --no-tests=fail -E 'test(/^agentic_callback::tests::/) | test(/^state::sdk_callbacks::websearch::tests::/) | test(/^app::inference::sdk_hooks::tests::/)'
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-core/src/api/provider_chat_hooks.rs crates/betterlite-core/src/api/provider_chat_hooks crates/betterlite-server/src/state/sdk_callbacks/websearch.rs crates/betterlite-server/src/state/sdk_callbacks/websearch crates/betterlite-server/src/app/inference/provider_chat_step.rs crates/betterlite-server/src/app/inference/provider_chat_step)" && cargo nextest run --locked -p betterlite-context -p betterlite-server --no-tests=fail -E 'test(/^agentic_callback::tests::/) | test(/^state::sdk_callbacks::websearch::tests::/) | test(/^app::inference::sdk_hooks::tests::/)'
     - id: case-files
       why: no provider-level chat interception case exists on this branch
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/interception/chat-provider)"
