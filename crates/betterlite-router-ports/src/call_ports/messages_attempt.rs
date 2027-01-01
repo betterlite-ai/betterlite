@@ -5,6 +5,7 @@ use super::messages_stream::{LivePrimary, MessagesLauncher, NativeMessagesStream
 use super::support::{object_of, text_of};
 use super::timeouts::is_effective;
 use crate::completion_ports::fallbacks::FallbacksConfig;
+use crate::completion_ports::stamps::stamp_snapshot;
 use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -20,7 +21,9 @@ use betterlite_router::native_stream_fallback::NativeStreamFallback;
 use betterlite_router::native_stream_fallback::ports::{Arguments, WrapperState};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
-use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, MessagesAttempt};
+use betterlite_sdk::router_generic::ports::{
+    AttemptFailure, AttemptSuccess, GenericAttempt, MessagesAttempt,
+};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 const CONTROLS_KEY: &str = "_mid_stream_fallback_controls";
@@ -144,24 +147,19 @@ impl MessagesAttempt for MessagesAttemptAdapter {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, AttemptFailure> {
+    ) -> Result<AttemptSuccess, AttemptFailure> {
         let router = self.source.current().map_err(GenericError::from)?;
         let stream_requested = is_effective(request.get("stream"));
         let model_group = text_of(&request, "model").unwrap_or_default().to_owned();
         let mut plain_request = request;
         let controls = take_controls(&mut plain_request);
-        let hop = build_hop(&plain_request, &controls, &model_group);
-        let outcome = plain.call_for_retry(plain_request).await?;
-        let stream = match outcome {
-            GenericOutcome::Stream(stream) => stream,
-            other @ (GenericOutcome::Json(_)
-            | GenericOutcome::Bytes(_)
-            | GenericOutcome::Http(_)) => return Ok(other),
-        };
-        if !stream_requested {
-            return Ok(GenericOutcome::Stream(stream));
+        let mut hop = build_hop(&plain_request, &controls, &model_group);
+        let mut answer = plain.call_for_retry(plain_request).await?;
+        if stream_requested && let GenericOutcome::Stream(stream) = answer.outcome {
+            stamp_snapshot(&mut hop, &answer.stamps);
+            let arguments = fallback_arguments(&router, &self.config, model_group, hop);
+            answer.outcome = self.wrap_stream(arguments, stream, plain);
         }
-        let arguments = fallback_arguments(&router, &self.config, model_group, hop);
-        Ok(self.wrap_stream(arguments, stream, plain))
+        Ok(answer)
     }
 }

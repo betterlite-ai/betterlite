@@ -101,7 +101,7 @@ async fn responses_resume_uses_window_chain(#[case] startup: &str, #[case] live:
 async fn assert_recovery(adapter: &ResponsesAdapter, request: RequestMap, models: [&str; 3]) {
     let calls = Arc::new(StreamAttempts::default());
     let attempt = Arc::clone(&calls);
-    let result = adapter.attempt(request, attempt).await.unwrap();
+    let result = adapter.attempt(request, attempt).await.unwrap().outcome;
     let GenericOutcome::Stream(mut stream) = result else {
         panic!("missing response stream")
     };
@@ -121,7 +121,7 @@ async fn responses_propagate_bare_window_error() {
     let request = serde_json::from_str(r#"{"model":"bare","stream":true}"#).unwrap();
     let calls = Arc::new(StreamAttempts::default());
     let attempt = Arc::clone(&calls);
-    let result = adapter.attempt(request, attempt).await.unwrap();
+    let result = adapter.attempt(request, attempt).await.unwrap().outcome;
     let GenericOutcome::Stream(mut stream) = result else {
         panic!("missing response stream")
     };

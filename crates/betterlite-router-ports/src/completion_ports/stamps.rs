@@ -2,8 +2,10 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
+use betterlite_router::fallback_attempts::metadata::{request_metadata, write_metadata_state};
+use betterlite_router::fallback_plans::groups::{
+    clear_pre_routing_selection, get_pre_routing_selection, record_pre_routing_selection,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{ErrorStamps, HookStamps};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
@@ -14,6 +16,16 @@ use crate::router_source::RouterSource;
 // B017's deployment num_retries and failed deployment id stamps on a router error.
 pub struct StampsAdapter {
     pub source: Arc<dyn RouterSource>,
+}
+
+// Recovery restarts with the pre-selection kwargs and only the live attempt's tier selection.
+pub fn stamp_snapshot(snapshot: &mut RequestMap, stamps: &HookStamps) {
+    let mut state = request_metadata(snapshot);
+    clear_pre_routing_selection(&mut state);
+    if let Some(selected) = &stamps.selection {
+        record_pre_routing_selection(&mut state, selected);
+    }
+    write_metadata_state(snapshot, &state);
 }
 
 impl StampsAdapter {

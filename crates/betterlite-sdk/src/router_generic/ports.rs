@@ -45,9 +45,18 @@ pub trait GenericAttempt: Send + Sync {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
 
     // LiteLLM's attempt shares its metadata dict with the fallback walk, so a failure hands the walk the hook's stamps
-    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
-        self.call(request).await.map_err(AttemptFailure::from)
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
+        Ok(AttemptSuccess {
+            outcome: self.call(request).await?,
+            stamps: HookStamps::default(),
+        })
     }
+}
+
+// A stream can fail after opening, when its caller needs the selection for the recovery snapshot.
+pub struct AttemptSuccess {
+    pub outcome: GenericOutcome,
+    pub stamps: HookStamps,
 }
 
 // a failed attempt and the pre-routing stamps its request held
@@ -168,7 +177,7 @@ pub trait MessagesAttempt: Send + Sync {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, AttemptFailure>;
+    ) -> Result<AttemptSuccess, AttemptFailure>;
 }
 
 // B312's _aanthropic_messages_with_streaming_fallbacks: the entry every anthropic_messages dispatch reaches.

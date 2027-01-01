@@ -106,7 +106,8 @@ async fn fallback_case() -> (
     ]);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -124,7 +125,8 @@ async fn messages_attempt_raw_stream() {
     let request = chat_request("chat");
     let outcome = MessagesAttempt::attempt(&adapter, request, plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a stream outcome");
     };
@@ -184,7 +186,8 @@ async fn messages_attempt_wraps_stream() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -215,7 +218,8 @@ async fn messages_wrapper_defaults() {
     ]);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -237,7 +241,8 @@ async fn messages_attempt_passes_json() {
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Json(body.clone())));
     let outcome = MessagesAttempt::attempt(&adapter, chat_request("chat"), plain)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Json(answer) = outcome else {
         panic!("expected a json outcome");
     };
@@ -259,7 +264,8 @@ async fn messages_attempt_no_fallback() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };
@@ -286,7 +292,8 @@ async fn messages_attempt_ordered() {
     let plain_attempt: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("expected a wrapped stream");
     };

@@ -499,6 +499,10 @@ struct Feed(Option<Vec<u8>>);
 impl GenericStream for Feed {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let frame = self.0.take();
+        if frame.as_deref() == Some(b"pre-output".as_slice()) {
+            let failure = mid_stream_failure(server_error(), String::new(), true, "tier", None);
+            return Err(GenericError::from(failure.class));
+        }
         if frame.as_deref() == Some(b"window".as_slice()) {
             return Err(GenericError::from(category_failure(
                 "context_window_fallbacks",

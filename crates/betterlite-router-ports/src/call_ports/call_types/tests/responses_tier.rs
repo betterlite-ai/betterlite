@@ -1,16 +1,20 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::{fallback_plans, weighted_failover};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Executor, Responses as _};
-use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_generic::ports::MessagesAttempt;
+use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
+use rstest::rstest;
 use serde_json::from_str;
 
-use super::{Fake, ResponsesAdapter, services};
+use super::{EVENT, Fake, Feed, ResponsesAdapter, services};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
+use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::completion_ports::tests::applied::install_applied;
 use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::routes::pre_routing_hook::{Hooked, TierHook, tier_hook};
@@ -31,6 +35,16 @@ impl GenericCallExecutor for TierModelFails {
             panic!("the attempt sends the deployment's model");
         };
         lock(&self.0).push(model.clone());
+        if request.args.get("stream") == Some(&Json::Bool(true)) {
+            let frame = if model == "openai/gpt-4o-mini" {
+                b"pre-output".as_slice()
+            } else if request.call_type == "anthropic_messages" {
+                PING
+            } else {
+                EVENT
+            };
+            return Ok(GenericOutcome::Stream(Box::new(Feed(Some(frame.to_vec())))));
+        }
         if model == "openai/gpt-4o-mini" {
             return Err(GenericError::from(server_error()));
         }
@@ -38,7 +52,7 @@ impl GenericCallExecutor for TierModelFails {
     }
 }
 
-fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
+fn tier_ports(hook: &Arc<TierHook>) -> (Arc<ProxyRouter>, RouterGenericParts) {
     let mut tier = entry("tier", "dep-tier", "openai/gpt-4o-mini");
     tier.litellm_params
         .insert(String::from("timeout"), from_str("30").unwrap());
@@ -59,6 +73,12 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
     let mut ports = services(Arc::clone(&router), &source);
     let hooked = routed(Arc::clone(&router), Hooked(Arc::clone(hook)));
     Arc::get_mut(&mut ports.completion.parts).unwrap().routing = Arc::new(hooked);
+    (router, ports)
+}
+
+fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
+    let (router, ports) = tier_ports(hook);
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     ResponsesAdapter {
         source: Arc::clone(&source),
         generic: Arc::new(RouterGeneric::new(ports.clone(), Vec::new()).unwrap()),
@@ -68,6 +88,77 @@ fn hooked_responses(hook: &Arc<TierHook>) -> ResponsesAdapter {
             config: fallbacks_adapter(router).config,
         }),
     }
+}
+
+const PING: &[u8] = b"event: ping\ndata: {\"type\":\"ping\"}\n\n";
+
+fn messages_wrapper(router: Arc<ProxyRouter>) -> Arc<dyn MessagesAttempt> {
+    let config = MessagesConfig {
+        fallbacks: fallbacks_adapter(Arc::clone(&router)).config,
+        plans: fallback_plans::Settings {
+            fallbacks: from_str(r#"[{"tier":["backup"]}]"#).unwrap(),
+            context_window_fallbacks: Vec::new(),
+            content_policy_fallbacks: Vec::new(),
+            max_fallbacks: 5,
+            expose_router_debug_in_errors: false,
+        },
+        weighted_failover: weighted_failover::Settings::default(),
+    };
+    Arc::new(MessagesAttemptAdapter {
+        source: Arc::new(router),
+        config: Arc::new(config),
+    })
+}
+
+#[rstest]
+#[case::responses("aresponses", EVENT)]
+#[case::messages("anthropic_messages", PING)]
+#[tokio::test]
+async fn opened_stream_uses_only_the_selected_tiers_backup(
+    #[case] name: &str,
+    #[case] expected: &[u8],
+) {
+    let hook = tier_hook(None, None);
+    let executor = Arc::new(TierModelFails::default());
+    let target: Executor = Arc::<TierModelFails>::clone(&executor);
+    let mut args: RequestMap =
+        from_str(r#"{"model":"chat","stream":true,"litellm_metadata":{}}"#).unwrap();
+    let messages = name == "anthropic_messages";
+    if messages {
+        args.insert(
+            String::from("messages"),
+            from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap(),
+        );
+    } else {
+        args.insert(String::from("input"), text("hi"));
+    }
+    let request = GenericRequest {
+        call_type: name.to_owned(),
+        args,
+        caller: None,
+        logging: None,
+    };
+    let result = if messages {
+        let (router, ports) = tier_ports(&hook);
+        let generic = RouterGeneric::new(ports, Vec::new()).unwrap();
+        generic
+            .generic_call_with_fallbacks(target, Some(messages_wrapper(router)), request)
+            .await
+    } else {
+        hooked_responses(&hook).responses(request, target).await
+    };
+    let GenericOutcome::Stream(mut stream) = result.unwrap() else {
+        panic!("the tier should open a stream");
+    };
+    assert_eq!(lock(&executor.0).as_slice(), ["openai/gpt-4o-mini"]);
+    assert_eq!(
+        stream.next_chunk().await.unwrap().as_deref(),
+        Some(expected)
+    );
+    assert_eq!(
+        lock(&executor.0).as_slice(),
+        ["openai/gpt-4o-mini", "openai/gpt-4.1"]
+    );
 }
 
 #[tokio::test]

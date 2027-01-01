@@ -7,8 +7,11 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_router::responses_stream_fallback::continuation::continuation_input;
 use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter as Fallbacks;
+use betterlite_router_ports::completion_ports::stamps::stamp_snapshot;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
-use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, GenericFallbacks};
+use betterlite_sdk::router_generic::ports::{
+    AttemptFailure, AttemptSuccess, GenericAttempt, GenericFallbacks,
+};
 use betterlite_sdk::{call_setup::RequestMap, call_wrapper::error::plain_error};
 use betterlite_sdk::{router_call_contract::GenericOutcome, router_call_types::ports::Answer};
 use bytes::Bytes;
@@ -29,24 +32,29 @@ impl GenericAttempt for Hop {
     async fn call(&self, request: RequestMap) -> Answer {
         self.call_for_retry(request)
             .await
+            .map(|answer| answer.outcome)
             .map_err(|failure| failure.error)
     }
 
-    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
         // Keep the hop overrides and target history before the executor merges in a deployment.
         if let Some((_, run, _)) = &mut self.1.state.lock().await.walk {
             run.request.extend(request.clone());
         }
         let group = request.get("model").cloned();
         let mut reply = self.0.call_for_retry(request).await?;
-        if let GenericOutcome::Stream(reader) = reply {
+        if let GenericOutcome::Stream(reader) = reply.outcome {
             let params = Json::Object(reader.hidden_params());
-            self.1.state.lock().await.reader = Some(reader);
+            let mut state = self.1.state.lock().await;
+            if let Some((_, run, _)) = &mut state.walk {
+                stamp_snapshot(&mut run.request, &reply.stamps);
+            }
+            state.reader = Some(reader);
             let marker = RequestMap::from([("_hidden_params".to_owned(), params)]);
-            reply = GenericOutcome::Json(Json::Object(marker));
+            reply.outcome = GenericOutcome::Json(Json::Object(marker));
         }
         if let Some(model) = group
-            && let GenericOutcome::Json(Json::Object(body)) = &mut reply
+            && let GenericOutcome::Json(Json::Object(body)) = &mut reply.outcome
             && let Some(Json::Object(hidden)) = body.get_mut("_hidden_params")
             && let Some(Json::Object(headers)) = hidden.get_mut("additional_headers")
         {

@@ -187,7 +187,7 @@ impl AsyncAttempt for BridgeAttempt {
             request.shift_remove(key);
         }
         let outcome = match self.attempt.call_for_retry(request).await {
-            Ok(answer) => answer,
+            Ok(answer) => answer.outcome,
             Err(failure) => {
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
                 let error = failures.record(failure.error);

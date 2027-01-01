@@ -2,6 +2,7 @@ use super::active_chains;
 use crate::call_ports::errors::{fallback_error, router_from_generic};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::support::text_of;
+use crate::completion_ports::stamps::stamp_snapshot;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_models::decisions::{HiddenParams, Json};
@@ -23,7 +24,9 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor, Responses};
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_completion::types::FallbackRun;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_generic::ports::{AttemptFailure, GenericAttempt, MessagesAttempt};
+use betterlite_sdk::router_generic::ports::{
+    AttemptFailure, AttemptSuccess, GenericAttempt, MessagesAttempt,
+};
 use std::sync::Arc;
 
 const CONTROLS: &str = "_mid_stream_fallback_controls";
@@ -51,20 +54,21 @@ impl MessagesAttempt for ResponsesAdapter {
         &self,
         mut request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, AttemptFailure> {
+    ) -> Result<AttemptSuccess, AttemptFailure> {
         let router = self.source.current().map_err(GenericError::from)?;
         let controls = request.shift_remove(CONTROLS);
         if !matches!(request.get("stream"), Some(Json::Bool(true))) {
             return plain.call_for_retry(request).await;
         }
-        let outcome = plain.call_for_retry(request.clone()).await?;
-        let GenericOutcome::Stream(stream) = outcome else {
-            return Ok(outcome);
+        let mut answer = plain.call_for_retry(request.clone()).await?;
+        let GenericOutcome::Stream(stream) = answer.outcome else {
+            return Ok(answer);
         };
         if let Some(Json::Object(fields)) = controls {
             request.extend(fields.clone());
             request.insert(CONTROLS.to_owned(), Json::Object(fields));
         }
+        stamp_snapshot(&mut request, &answer.stamps);
         let model_group = text_of(&request, "model").unwrap_or_default().to_owned();
         let state = WrapperState {
             model: stream.model().unwrap_or_else(|| model_group.clone()),
@@ -87,7 +91,8 @@ impl MessagesAttempt for ResponsesAdapter {
         };
         let source = Box::new(Source(stream));
         let wrapped = ResponsesStreamFallback::new(source, Box::new(launcher), state, arguments);
-        Ok(GenericOutcome::Stream(Box::new(Events(wrapped))))
+        answer.outcome = GenericOutcome::Stream(Box::new(Events(wrapped)));
+        Ok(answer)
     }
 }
 
@@ -156,9 +161,10 @@ impl GenericAttempt for Launcher {
     async fn call(&self, request: RequestMap) -> Answer {
         self.call_for_retry(request)
             .await
+            .map(|answer| answer.outcome)
             .map_err(|failure| failure.error)
     }
-    async fn call_for_retry(&self, request: RequestMap) -> Result<GenericOutcome, AttemptFailure> {
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
         self.adapter.attempt(request, Arc::clone(&self.plain)).await
     }
 }

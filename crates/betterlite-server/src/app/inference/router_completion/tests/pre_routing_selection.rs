@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ptr;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use axum::Router;
@@ -218,6 +219,44 @@ async fn pre_routing_sends_the_call_to_the_tier_with_its_pinned_params() {
     assert_eq!(
         provider.get("max_tokens"),
         Some(&Json::Number(Number::from(64_u32)))
+    );
+}
+
+#[tokio::test]
+async fn pre_routing_responses_resumes_the_opened_tiers_stream() {
+    let cut = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"discarded\"}}\n\ndata: [DONE]\n\n";
+    let backup = concat!(
+        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4.1\",\"output\":[]}}\n\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4.1\",\"output\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve_each(vec![
+        reply("200 OK", &headers, cut),
+        reply("200 OK", &headers, backup),
+    ])
+    .unwrap();
+    let settings = "  num_retries: 0\n  fallbacks: [{fast: [backup]}]\n";
+    let (app, _state) = booted(&upstream.address.to_string(), settings).await;
+    let body = r#"{"model":"smart","input":"hello","stream":true}"#;
+    let response = app.oneshot(posted("/v1/responses", body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "backup-id");
+    let frames = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let content = from_utf8(&frames).unwrap();
+    assert!(content.contains("response.completed"));
+    assert!(!content.contains("discarded"));
+    let calls = upstream.finish().unwrap();
+    let [first, next] = calls.as_slice() else {
+        panic!("expected exactly one backup after the tier stream failed");
+    };
+    assert_eq!(
+        json_request(&first.body)["model"],
+        Json::Text(String::from("gpt-4o-mini"))
+    );
+    assert_eq!(
+        json_request(&next.body)["model"],
+        Json::Text(String::from("gpt-4.1"))
     );
 }
 
