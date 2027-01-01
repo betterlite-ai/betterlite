@@ -6,11 +6,10 @@ use std::time::Duration;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_router::latency_observations::LatencyObservations;
-use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::router_core::services::SelectorChanges;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
+use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
@@ -22,7 +21,7 @@ use super::loggers::latency::LatencyLogger;
 use super::loggers::least_busy::LeastBusyLogger;
 use super::loggers::usage::{UsageLogger, UsageV2Logger};
 use super::loggers::{SelectorLoggers, lists};
-use super::{StrategyState, UsageV2PreCall, cost_router, latency_observations};
+use super::{StrategyState, UsageV2PreCall, cost_router};
 use crate::routing::io_token_limits::Runtime;
 use crate::routing::router_core::rpm::Clock;
 use crate::routing::router_core::rpm::windows::CacheWindows;
@@ -99,33 +98,6 @@ fn build_usage_v2(state: &StrategyState, args: UsageArgs) {
     };
     if state.switched_usage_v2.set(accounting).is_err() {
         tracing::debug!("another selector initialized v2 usage routing");
-    }
-}
-
-impl StrategyState {
-    // The latency cache outlives a selector, including one created after startup.
-    #[must_use]
-    pub fn latency_service(&self) -> Option<&LatencyObservations> {
-        self.latency
-            .as_deref()
-            .or_else(|| self.switched_latency.get().map(Arc::as_ref))
-    }
-
-    fn build_latency(&self, args: LatencyArgs) -> Option<Arc<LatencyObservations>> {
-        let settings = Settings {
-            ttl_seconds: args.ttl_seconds,
-            lowest_latency_buffer: args.lowest_latency_buffer,
-            max_latency_list_size: i64::from(args.max_latency_list_size),
-            ttft_percentile: args.ttft_percentile,
-        };
-        if self.latency_service().is_none() {
-            let service = latency_observations(settings, Arc::clone(&self.clock))?;
-            if self.switched_latency.set(Arc::clone(&service)).is_ok() {
-                return Some(service);
-            }
-        }
-        let shared = self.latency_service()?;
-        Some(Arc::new(shared.with_settings(settings)))
     }
 }
 

@@ -16,6 +16,7 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
+use betterlite_router::strategy_dispatch::args::LatencyArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use betterlite_router::usage_v2_accounting::deployment::DeploymentFacts;
@@ -114,6 +115,31 @@ impl StrategyState {
             checks.push(Arc::<UsageV2PreCall>::clone(check));
         }
         checks
+    }
+
+    // The latency cache outlives a selector, including one created after startup.
+    #[must_use]
+    pub fn latency_service(&self) -> Option<&LatencyObservations> {
+        self.latency
+            .as_deref()
+            .or_else(|| self.switched_latency.get().map(Arc::as_ref))
+    }
+
+    fn build_latency(&self, args: LatencyArgs) -> Option<Arc<LatencyObservations>> {
+        let settings = Settings {
+            ttl_seconds: args.ttl_seconds,
+            lowest_latency_buffer: args.lowest_latency_buffer,
+            max_latency_list_size: i64::from(args.max_latency_list_size),
+            ttft_percentile: args.ttft_percentile,
+        };
+        if self.latency_service().is_none() {
+            let service = latency_observations(settings, Arc::clone(&self.clock))?;
+            if self.switched_latency.set(Arc::clone(&service)).is_ok() {
+                return Some(service);
+            }
+        }
+        let shared = self.latency_service()?;
+        Some(Arc::new(shared.with_settings(settings)))
     }
 }
 
