@@ -29,18 +29,32 @@ pub fn install_alert_loggers(
     metrics: Arc<dyn CallbackLogger>,
     latency: Arc<dyn CallbackLogger>,
 ) {
+    if store_alert_loggers(logging, metrics, latency, None) {
+        register_alert_loggers(logging);
+    }
+}
+
+// fill_registry stores the first pair with the live registry, so the pair callbacks::start builds later adds nothing
+pub fn store_alert_loggers(
+    logging: &ProxyLogging,
+    metrics: Arc<dyn CallbackLogger>,
+    latency: Arc<dyn CallbackLogger>,
+    registry: Option<Arc<RwLock<CallbackRegistry>>>,
+) -> bool {
     let mut stored = logging
         .alert_logger_handles
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    let kept = stored.clone().unwrap_or_default();
+    let kept = stored.take().unwrap_or_default();
+    let first = kept.metrics.is_none();
     *stored = Some(AlertLoggers {
-        metrics: Some(metrics),
-        latency: Some(latency),
-        ..kept
+        metrics: kept.metrics.or(Some(metrics)),
+        latency: kept.latency.or(Some(latency)),
+        refill: kept.refill,
+        registry: kept.registry.or(registry),
     });
     drop(stored);
-    register_alert_loggers(logging);
+    first
 }
 
 // the first handle stays, so a second install over the same ProxyLogging adds nothing
@@ -61,17 +75,6 @@ pub fn install_failure_refill(
     first
 }
 
-// fill_registry runs before install builds the loggers, so the live registry waits here for each logger register_alert_loggers admits
-pub fn attach_alert_registry(logging: &ProxyLogging, registry: Arc<RwLock<CallbackRegistry>>) {
-    let mut stored = logging
-        .alert_logger_handles
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
-    stored.get_or_insert_with(AlertLoggers::default).registry = Some(registry);
-    drop(stored);
-    register_alert_loggers(logging);
-}
-
 pub fn refill_failure_alerts(logging: &ProxyLogging) {
     let refill = logging
         .alert_logger_handles
@@ -84,15 +87,30 @@ pub fn refill_failure_alerts(logging: &ProxyLogging) {
     }
 }
 
-// LiteLLM adds these to the callback lists and never removes them, so a reload keeps the first handle
+// a reload after startup admits the loggers update_values adds, into the registry fill_registry stored
 pub fn register_alert_loggers(logging: &ProxyLogging) {
+    let admitted = admit_alert_loggers(logging);
+    let live = logging
+        .alert_logger_handles
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|handles| handles.registry.clone());
+    if let Some(registry) = live {
+        let mut guard = registry.write().unwrap_or_else(PoisonError::into_inner);
+        register_alert_callbacks(&mut guard, admitted);
+    }
+}
+
+// LiteLLM adds these to the callback lists and never removes them, so a reload keeps the first handle
+pub fn admit_alert_loggers(logging: &ProxyLogging) -> Vec<(Arc<dyn CallbackLogger>, CallbackList)> {
     let stored = logging
         .alert_logger_handles
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let Some(handles) = stored else {
-        return;
+        return Vec::new();
     };
     let settings = logging.core.slack_alerting.snapshot().settings;
     let reaches_slack = settings.alerting.as_ref().is_some_and(|destinations| {
@@ -104,7 +122,7 @@ pub fn register_alert_loggers(logging: &ProxyLogging) {
         })
     });
     if !reaches_slack {
-        return;
+        return Vec::new();
     }
     let digest = settings.alert_types.iter().any(|alert_type| {
         matches!(
@@ -127,20 +145,23 @@ pub fn register_alert_loggers(logging: &ProxyLogging) {
         (registered.latency.clone(), CallbackList::Success),
     ];
     drop(registered);
-    let Some(live) = handles.registry else {
-        return;
-    };
-    // update_values adds SlackAlerting to litellm.callbacks and the latency method to success_callback; a repeat finds it already there
-    let mut registry = live.write().unwrap_or_else(PoisonError::into_inner);
+    admitted
+        .into_iter()
+        .filter_map(|(logger, list)| logger.map(|admitted_logger| (admitted_logger, list)))
+        .collect()
+}
+
+// update_values adds SlackAlerting to litellm.callbacks and the latency method to success_callback; a repeat finds it already there
+pub fn register_alert_callbacks(
+    registry: &mut CallbackRegistry,
+    admitted: Vec<(Arc<dyn CallbackLogger>, CallbackList)>,
+) {
     for (logger, list) in admitted {
-        let Some(admitted_logger) = logger else {
-            continue;
-        };
         let identity = CallbackIdentity {
-            class_name: admitted_logger.callback_name().to_owned(),
+            class_name: logger.callback_name().to_owned(),
             attributes: IndexMap::new(),
         };
-        let registration = registry.register(identity, CallbackSink::Logger(admitted_logger), list);
+        let registration = registry.register(identity, CallbackSink::Logger(logger), list);
         tracing::debug!(?registration, "alert callback registration");
     }
 }

@@ -37,9 +37,12 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::alerting::bindings::callback::{AlertLatencyLogger, AlertMetricsLogger};
 use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
-use crate::proxy_logging::state::alerts::attach_alert_registry;
+use crate::proxy_logging::state::alerts::{
+    admit_alert_loggers, register_alert_callbacks, store_alert_loggers,
+};
 use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::router_core::strategy_state::switch::LiveSelectors;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
@@ -109,8 +112,8 @@ pub(crate) fn start_pipeline(
     })?)
 }
 
-// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
-pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the alert callbacks, the router's callbacks, then the proxy hooks
+pub fn fill_registry(config: &Config, state: &Arc<ServerState>) -> Result<(), ServerError> {
     let mut registry = state
         .shared
         .callbacks
@@ -139,14 +142,29 @@ pub fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerE
         },
     };
     start_legacy_guardrails(legacy, &mut starter)?;
+    register_startup_alerts(state, &mut registry);
     register_router_loggers(state, &mut registry);
     // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
     let logging = &state.shared.proxy_logging;
     logging.register_limiter_loggers(&mut registry);
     logging.register_builtin_loggers(&mut registry);
     drop(registry);
-    attach_alert_registry(logging, Arc::clone(&state.shared.callbacks));
     Ok(())
+}
+
+// load_config's _load_alerting_settings runs update_values before the Router is built, so the alert callbacks take their slots first
+fn register_startup_alerts(state: &Arc<ServerState>, registry: &mut CallbackRegistry) {
+    let logging = &state.shared.proxy_logging;
+    let metrics = Arc::new(AlertMetricsLogger {
+        state: Arc::downgrade(state),
+    });
+    let latency = Arc::new(AlertLatencyLogger {
+        state: Arc::downgrade(state),
+    });
+    let live = Some(Arc::clone(&state.shared.callbacks));
+    let stored = store_alert_loggers(logging, metrics, latency, live);
+    tracing::debug!(stored, "startup alert loggers");
+    register_alert_callbacks(registry, admit_alert_loggers(logging));
 }
 
 pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, SuccessInputsError> {
