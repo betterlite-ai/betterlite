@@ -225,7 +225,6 @@ async fn dispatch_admitted(
             Ok(resolved) => inference::dispatch(resolved, next, CHAT_PATH).await,
             Err(response) => *response,
         },
-        _ if models::is_write(&admitted) => models::capture(admitted, next, route).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => inference::dispatch(admitted, next, route).await,
     }

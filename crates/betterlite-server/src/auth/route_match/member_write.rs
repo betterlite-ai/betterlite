@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use axum::body::Bytes;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
 use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
@@ -31,16 +30,16 @@ use crate::state::central_auth_checks::CentralPorts;
 use crate::state::shared::routed_stores;
 
 // B378 checks the actual key and submitted fields, before model decoding adds generated ids and defaults.
-pub(crate) struct Submission {
-    pub actor: UserAPIKeyAuth,
-    pub body: Bytes,
+pub(crate) struct Submission<'request> {
+    pub actor: &'request UserAPIKeyAuth,
+    pub body: &'request [u8],
 }
 
 pub(crate) struct Members<'db> {
     server: &'db Arc<ServerState>,
     pub(super) store: &'db PostgresStore,
     caller: &'db TeamCaller,
-    submission: Option<&'db Submission>,
+    submission: Option<&'db Submission<'db>>,
     cipher: &'db DbCipher,
     pub(super) publisher: RedisConfigChangePublisher<'db>,
     // The generic management hooks would otherwise flatten both denials and failed reads.
@@ -74,10 +73,10 @@ impl<'db> Members<'db> {
         stores: &'db RoutedStores,
         cipher: &'db DbCipher,
         caller: &'db TeamCaller,
-        input: Option<&'db Submission>,
+        input: Option<&'db Submission<'db>>,
     ) -> Self {
         let submission = input.filter(|source| {
-            TeamCaller::try_from(&source.actor).is_ok_and(|actor| actor == *caller)
+            TeamCaller::try_from(source.actor).is_ok_and(|actor| actor == *caller)
         });
         Self {
             caller,
@@ -143,7 +142,7 @@ impl<'db> Members<'db> {
             .filter(|_| self.caller == caller)
             .ok_or(MemberRouterError::TeamDenied)?;
         let fields = Fields {
-            submitted: serde_json::from_slice(&submission.body).map_err(MemberRouterError::Row)?,
+            submitted: serde_json::from_slice(submission.body).map_err(MemberRouterError::Row)?,
             existing,
         };
         let session = self.store.session().await.map_err(|error| {
@@ -151,7 +150,7 @@ impl<'db> Members<'db> {
             MemberRouterError::MembershipRead(MembershipLoadError::from(failure))
         })?;
         let grant = self
-            .verify(&submission.actor, team, &fields, &Rows(&session))
+            .verify(submission.actor, team, &fields, &Rows(&session))
             .await?;
         Ok(Decision { grant, fields })
     }

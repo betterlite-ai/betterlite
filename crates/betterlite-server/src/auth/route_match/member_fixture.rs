@@ -9,18 +9,17 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_management::model_capability_slot::SlotTransaction as _;
 use betterlite_server_management::model_capability_slot::postgres::Pinned;
+use betterlite_server_management::model_reload::cache::ReconcileOutcome;
+use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use futures_util::future::join;
 use serde::Deserialize;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
-
-use betterlite_config::loader::ConfigLoader;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_server_management::model_reload::cache::ReconcileOutcome;
-use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 
 use crate::proxy_router::tests::router_from_config;
 use crate::routes;
@@ -67,7 +66,10 @@ impl DeploymentSyncPort for Committed {
     }
 }
 
-pub(super) async fn model_state(database: &CatalogDatabase) -> Arc<ServerState> {
+pub(super) async fn model_state(
+    database: &CatalogDatabase,
+    public_routes: &[&str],
+) -> Arc<ServerState> {
     database.execute(TEAM_SEED).await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -77,6 +79,7 @@ pub(super) async fn model_state(database: &CatalogDatabase) -> Arc<ServerState> 
 general_settings:
   master_key: sk-test
   database_url: "{}"
+  public_routes: {}
   store_model_in_db: true
 model_list:
   - model_name: small
@@ -84,7 +87,8 @@ model_list:
   - model_name: large
     litellm_params: {{model: openai/gpt-4o, api_key: sk-large}}
 "#,
-        database.url()
+        database.url(),
+        serde_json::to_string(public_routes).unwrap()
     ))
     .unwrap();
     let url = config.sections.database_urls.config_url.as_ref().unwrap();
@@ -189,7 +193,7 @@ pub(super) async fn change_before_lock(
 
 pub(super) async fn edit_target() -> (CatalogDatabase, Router, String) {
     let database = CatalogDatabase::open(3).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     let created = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
     let row: RouterRow = serde_json::from_slice(&created).unwrap();

@@ -30,7 +30,7 @@ use crate::auth::route_match::member_write::{Approved, Members, Submission};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
-    submission: Option<Arc<Submission>>,
+    submission: Option<Submission<'db>>,
     table: PostgresModelTable<'db>,
     team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
@@ -42,10 +42,14 @@ pub(super) struct Ports<'db> {
 
 impl<'db> Ports<'db> {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(state: &'db ModelCreateState, database: &'db RoutedStores) -> Self {
+    pub(super) fn new(
+        state: &'db ModelCreateState,
+        database: &'db RoutedStores,
+        submission: Option<Submission<'db>>,
+    ) -> Self {
         let client = database.client();
         Self {
-            submission: Submission::current(),
+            submission,
             table: PostgresModelTable::new(
                 Some(client),
                 redis_config_change_publisher::<TableError>(None),
@@ -77,7 +81,7 @@ impl<'db> Ports<'db> {
         let (mut reload, before) = SyncReload::prepare(&state.server.shared, None);
         let cipher = &self.writer_cipher;
         let stores = &self.team_rows.stores;
-        let input = self.submission.as_deref();
+        let input = self.submission.as_ref();
         let members = Members::bind(&state.server, stores, cipher, caller, input);
         let create = Create(&members);
         let dependencies = Dependencies {

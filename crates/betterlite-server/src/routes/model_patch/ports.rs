@@ -43,7 +43,7 @@ use crate::routes::model_create::{UnwiredModelCache, codec};
 
 // The stores and policies one PATCH reads; every borrow outlives the request's own locals.
 pub(super) struct Ports<'db> {
-    submission: Option<Arc<Submission>>,
+    submission: Option<Submission<'db>>,
     store: PostgresPatchStore<'db>,
     settings: ConfigRepository<'db>,
     repository: ModelRepository<'db>,
@@ -63,12 +63,13 @@ impl<'db> Ports<'db> {
         state: &'db ModelPatchState,
         database: &'db RoutedStores,
         identity: CallerIdentity,
+        submission: Option<Submission<'db>>,
     ) -> Self {
         let client = database.client();
         let (store, repository) = row_stores(client, &state.cipher);
         let cost_service = state.server.cost_service.service.as_ref().ok();
         Self {
-            submission: Submission::current(),
+            submission,
             store,
             settings: ConfigRepository::new(Some(client), false),
             repository,
@@ -113,7 +114,7 @@ impl<'db> Ports<'db> {
         let (mut reload, before) =
             SyncReload::prepare(&state.server.shared, Some(&self.repository));
         let stores = &self.team_rows.stores;
-        let input = self.submission.as_deref();
+        let input = self.submission.as_ref();
         let members = Members::bind(&state.server, stores, &self.cipher, caller, input);
         let edit = Edit {
             inputs: &members,

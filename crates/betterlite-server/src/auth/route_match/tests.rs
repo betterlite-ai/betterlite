@@ -9,7 +9,7 @@ use crate::routes;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
 use crate::state::shared::routed_stores;
 use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
@@ -712,10 +712,14 @@ fn agent_identity_admission_stops_at_the_two_paths(#[case] route: &str) {
     assert!(!Area::Agents.admits(route, "GET"));
 }
 
+#[rstest]
+#[case::ordinary(&[])]
+// An existing AuthContext is sufficient even when the route's auth middleware is skipped.
+#[case::preauthenticated(&["/model/*"])]
 #[tokio::test]
-async fn member_creates_and_edits_only_their_own_router() {
+async fn member_creates_and_edits_only_their_own_router(#[case] public_routes: &[&str]) {
     let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, public_routes).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     let created = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::OK).await;
     let row: RouterRow = serde_json::from_slice(&created).unwrap();
@@ -738,20 +742,16 @@ async fn member_creates_and_edits_only_their_own_router() {
 #[tokio::test]
 async fn member_writes_keep_team_key_and_catalog_restrictions() {
     let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
+    let explicit = MEMBER_CREATE.replace(r#""model":"#, r#""use_in_pass_through":false,"model":"#);
+    model_write(&app, "/model/new", ANN, &explicit, StatusCode::FORBIDDEN).await;
     let foreign = MEMBER_CREATE.replace("research", "foreign");
     model_write(&app, "/model/new", ANN, &foreign, StatusCode::FORBIDDEN).await;
     let restricted =
         r#"{"user_id":"ann","user_role":"internal_user","team_id":"research","models":["small"]}"#;
-    model_write(
-        &app,
-        "/model/new",
-        restricted,
-        MEMBER_CREATE,
-        StatusCode::FORBIDDEN,
-    )
-    .await;
+    let denied = StatusCode::FORBIDDEN;
+    model_write(&app, "/model/new", restricted, MEMBER_CREATE, denied).await;
     let unknown = MEMBER_CREATE.replace("large", "absent");
     model_write(&app, "/model/new", ANN, &unknown, StatusCode::BAD_REQUEST).await;
     let collision = MEMBER_CREATE.replace("advisor", "small");
@@ -762,7 +762,7 @@ async fn member_writes_keep_team_key_and_catalog_restrictions() {
 #[tokio::test]
 async fn member_cannot_route_around_project_or_organization_limits() {
     let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     database
         .execute(
@@ -802,7 +802,7 @@ UPDATE "LiteLLM_TeamTable" SET organization_id='parent' WHERE team_id='research'
 #[tokio::test]
 async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let database = CatalogDatabase::open(6).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let teams = WriterTeamRows {
         stores: routed_stores(&state).unwrap(),
     };
@@ -811,8 +811,8 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
     let actor = context.principal.source_key.0.unwrap();
     let caller = TeamCaller::try_from(&actor).unwrap();
     let input = Submission {
-        actor,
-        body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
+        actor: &actor,
+        body: MEMBER_CREATE.as_bytes(),
     };
     let members = Members::bind(&state, &teams.stores, &cipher, &caller, Some(&input));
     let mut team = teams.find_team("research").await.unwrap().unwrap();
@@ -839,7 +839,7 @@ async fn locked_member_write_rechecks_team_identity_and_revoked_permission() {
 #[tokio::test]
 async fn member_policy_cannot_reuse_another_callers_key() {
     let database = CatalogDatabase::open(4).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let teams = WriterTeamRows {
         stores: routed_stores(&state).unwrap(),
     };
@@ -847,10 +847,10 @@ async fn member_policy_cannot_reuse_another_callers_key() {
     let cipher = stored_cipher(state.config.general_settings.cipher.clone());
     let context = caller_through_key_stage(ANN);
     let input = Submission {
-        actor: context.principal.source_key.0.unwrap(),
-        body: Bytes::from_static(MEMBER_CREATE.as_bytes()),
+        actor: context.principal.source_key.0.as_ref().unwrap(),
+        body: MEMBER_CREATE.as_bytes(),
     };
-    let caller = TeamCaller::try_from(&input.actor).unwrap();
+    let caller = TeamCaller::try_from(input.actor).unwrap();
     let missing = Members::bind(&state, &teams.stores, &cipher, &caller, None);
     let absent = missing.approve(&caller, &team, None).await;
     assert!(
@@ -878,7 +878,7 @@ async fn member_policy_cannot_reuse_another_callers_key() {
 #[tokio::test]
 async fn member_project_write_uses_one_connection() {
     let database = CatalogDatabase::open(1).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     database
         .execute(
@@ -900,7 +900,7 @@ VALUES ('both','research',ARRAY['small','large'],'seed','seed');
 #[tokio::test]
 async fn member_budget_narrowed_after_approval_blocks_the_write() {
     let database = CatalogDatabase::open(3).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     database
         .execute(
@@ -968,7 +968,7 @@ async fn member_patch_dependency_query_failure_is_an_internal_error() {
 #[tokio::test]
 async fn member_create_reserves_only_live_config_and_current_database_names() {
     let database = CatalogDatabase::open(3).await;
-    let state = model_state(&database).await;
+    let state = model_state(&database, &[]).await;
     let router = state.shared.router.get().unwrap();
     let app = routes::tests::router(state, Router::new(), Router::new());
     let write = model_write(&app, "/model/new", ANN, MEMBER_CREATE, StatusCode::CONFLICT);
