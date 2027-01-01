@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::agents::AgentRoute;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::custom_headers::custom_headers;
@@ -8,26 +7,23 @@ use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::support::JsonStream;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use opentelemetry::{Context, context::FutureExt as _};
 
 use super::completion::completion_outcome;
-use super::failure::{class_failure, generic_failure};
-use super::{RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, converted, routed};
+use super::failure::generic_failure;
+use super::{
+    AgentRoute, AttemptScope, Json, JsonMap, JsonValue, LoggingHandle, LoggingState, RequestMap,
+    RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, class_failure, converted,
+    plain_error, routed,
+};
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING, intake_fields};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
@@ -131,10 +127,8 @@ pub(crate) fn headers(
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     let view = header_view(&step.logging.lock().unwrap_or_else(PoisonError::into_inner));
     input.logging = Some(view?);
-    Ok(custom_headers(
-        &input,
-        state.config.sections.detailed_timing,
-    ))
+    let timing = state.config.sections.detailed_timing;
+    Ok(custom_headers(&input, timing))
 }
 
 fn parts(
@@ -208,10 +202,6 @@ impl Single {
         let answer = Box::pin(self.calls.async_call(&model, call, args, &self.scope))
             .await
             .map_err(generic_failure)?;
-        self.routed_answer(answer)
-    }
-
-    fn routed_answer(&self, answer: AsyncAnswer) -> Outcome {
         let tracker = &self.state.shared.http.tracker;
         let mut outcome = completion_outcome(answer, tracker, &self.state.redactor)?;
         // Only a routed answer can trust the group in the attempt metadata.

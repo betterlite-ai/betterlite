@@ -1,12 +1,10 @@
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use betterlite_openai::text_completion_request::CompletionRequest;
@@ -56,49 +54,33 @@ impl ProviderCall<'_> {
         let inputs = (id.as_str(), logging.cloned());
         let operation = dispatch_operation(state, request, &self.row, inputs, exits);
         let outcome = dispatch_call(&state.dispatch, operation, &id, None).await;
-        answered(self, outcome, endpoint, attempt, route)
+        match outcome {
+            Ok(CallResult::TextCompletion(result)) => {
+                message(self, result, endpoint, attempt.as_deref(), route)
+            }
+            Ok(CallResult::TextStream(stream)) => {
+                let hidden = self.hidden(&stream.upstream_headers, stream.upstream_time);
+                Ok((Output::Stream(cached::storing(stream, attempt)), hidden))
+            }
+            Err(CallFailure::Call(error)) => {
+                let raised = failure_answer(error);
+                let failure = self.provider_error(raised.status, &raised.message);
+                if let Some(step) = route {
+                    *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
+                }
+                Err(failure)
+            }
+            Err(CallFailure::Hook(error)) => Err(failed(500, &error.to_string())),
+            Ok(_) => Err(failed(500, "expected a text completion")),
+        }
     }
 }
 
-pub(super) fn full_reply(
-    route: Option<&TextStep>,
-    deployment: ChatDeployment,
-    source: Source,
-    body: Json,
-) -> Output {
+pub(super) fn full_reply(route: Option<&TextStep>, reply: OwnReply, body: Json) -> Output {
     if let Some(step) = route {
-        let reply = OwnReply { deployment, source };
         *step.reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(reply));
     }
     Output::Message(body)
-}
-
-fn answered(
-    call: ProviderCall<'_>,
-    outcome: Result<CallResult, CallFailure<DispatchError>>,
-    endpoint: CompletionEndpoint,
-    attempt: Option<Box<CacheAttempt>>,
-    route: Option<&TextStep>,
-) -> Result<Answer, GenericError> {
-    match outcome {
-        Ok(CallResult::TextCompletion(result)) => {
-            message(call, result, endpoint, attempt.as_deref(), route)
-        }
-        Ok(CallResult::TextStream(stream)) => {
-            let hidden = call.hidden(&stream.upstream_headers, stream.upstream_time);
-            Ok((Output::Stream(cached::storing(stream, attempt)), hidden))
-        }
-        Err(CallFailure::Call(error)) => {
-            let raised = failure_answer(error);
-            let failure = call.provider_error(raised.status, &raised.message);
-            if let Some(step) = route {
-                *step.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(raised);
-            }
-            Err(failure)
-        }
-        Err(CallFailure::Hook(error)) => Err(failed(500, &error.to_string())),
-        Ok(_) => Err(failed(500, "expected a text completion")),
-    }
 }
 
 fn message(
@@ -121,7 +103,7 @@ fn message(
             (value, Source::Chat(result.upstream_headers))
         }
     };
-    Ok((full_reply(route, call.row, source, body), hidden))
+    Ok((full_reply(route, (call.row, source), body), hidden))
 }
 
 pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {

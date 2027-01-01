@@ -39,10 +39,7 @@ pub(super) struct Answered {
     pub(super) alias: Option<String>,
 }
 
-pub(super) struct OwnReply {
-    pub(super) deployment: ChatDeployment,
-    pub(super) source: Source,
-}
+pub(super) type OwnReply = (ChatDeployment, Source);
 
 pub(super) enum Source {
     Text,
@@ -95,14 +92,17 @@ pub(super) async fn finish(
     let Some(mut step) = unhooked.stepped.take() else {
         return internal_failure("missing completion hooks", id, include);
     };
-    let saved = &route.reply;
-    let own = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let exit = unhooked.exit.take();
     let server = &route.state.state;
-    let logged = match unhooked.exit.take() {
-        Some(success) => match Box::pin(own_reply(&value, own, &step, server, &success)).await {
-            Ok(reply) => reply.map(|full| (success, full)),
-            Err(error) => return internal_failure(&error.to_string(), id, include),
-        },
+    let logged = match exit {
+        Some(success) => {
+            let saved = &route.reply;
+            let own = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
+            match Box::pin(own_reply(&value, own, &step, server, &success)).await {
+                Ok(reply) => reply.map(|full| (success, full)),
+                Err(error) => return internal_failure(&error.to_string(), id, include),
+            }
+        }
         None => None,
     };
     let logging = Arc::clone(&step.logging);
@@ -136,8 +136,8 @@ async fn own_reply(
     let Some(answer) = own else {
         return Ok(Some(reply(logged)));
     };
-    let deployment = &answer.deployment;
-    let mut hidden = match answer.source {
+    let deployment = &answer.0;
+    let mut hidden = match answer.1 {
         Source::Chat(headers) => bridged_hidden(&headers, deployment, server, &step.data),
         Source::Text => text_hidden(&step.logging, exit, JsonObject::new())?,
         Source::Cache(mut params) => {

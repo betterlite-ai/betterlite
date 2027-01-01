@@ -3,9 +3,11 @@ use axum::Extension;
 use axum::body::to_bytes;
 use betterlite_auth::{agent_policy::AgentResponse, agent_registry::AgentRegistryApi as _};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_openai::stream::SseParser;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
+use std::error::Error as _;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -15,6 +17,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 
 use super::{ANSWER, CHAT_ANSWER, STREAM};
+use crate::app::inference::router_routing::single::HeaderError;
+use crate::custom_headers::input::CustomHeadersError;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
 use crate::routes::tests::state_for;
@@ -25,6 +29,15 @@ const TEXT: Endpoint = Endpoint {
     request: r#"{"model":"routed","prompt":"hi"}"#,
     answer: ANSWER,
 };
+
+#[test]
+fn router_header_error_sources() {
+    let malformed = || serde_json::from_str::<String>("{").unwrap_err();
+    let key = HeaderError::from(CustomHeadersError::KeyFields(malformed()));
+    assert!(key.source().unwrap().is::<CustomHeadersError>());
+    let logging = HeaderError::from(ResponseRewriteError::Encode(malformed()));
+    assert!(logging.source().unwrap().is::<ResponseRewriteError>());
+}
 
 #[rstest]
 #[case::engines("/engines/org/model/completions")]

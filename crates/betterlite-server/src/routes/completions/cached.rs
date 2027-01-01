@@ -168,13 +168,9 @@ fn hit_response(
     let body = match answer.shape {
         AnswerShape::Body(body) => body,
         AnswerShape::Chunks(chunks) => {
+            let exit = step.success.clone();
             let logging = call.request.logging.as_ref().map(|handle| &handle.state);
-            let stream = replay_stream(
-                chunks,
-                step.success.clone(),
-                logging.cloned(),
-                answer.hidden,
-            );
+            let stream = replay_stream(chunks, exit, logging.cloned(), answer.hidden);
             return Ok((Output::Stream(stream), params));
         }
         // only an Anthropic Messages call replays cached stream events
@@ -183,7 +179,7 @@ fn hit_response(
         }
     };
     let source = Source::Cache(answer.hidden);
-    let output = full_reply(Some(step), call.row, source, Json::Object(body));
+    let output = full_reply(Some(step), (call.row, source), Json::Object(body));
     Ok((output, params))
 }
 

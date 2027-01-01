@@ -186,7 +186,8 @@ pub(super) async fn completions(
     body: Bytes,
 ) -> Response {
     state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
-    let (started, path_model) = (Instant::now(), model_in_path.map(|Path(model)| model));
+    let started = Instant::now();
+    let path_model = model_in_path.map(|Path(model)| model);
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     // both routes count the text collections in the raw body, before a hook or a typed request copies them

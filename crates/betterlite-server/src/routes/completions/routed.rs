@@ -134,22 +134,16 @@ async fn render(
                 return internal_failure("missing completion hooks", call.id, call.include_call_id);
             };
             step.hooks.stream_headers(&step.data, &mut headers).await;
-            let stream = chunks(source.items, client, &step.data, &hidden);
-            let done = route
-                .exits
-                .clone()
-                .filter(|_| !headers.contains_key("x-litellm-cache-key"));
+            let stream = chunks(source.items, ModelName(&hidden, client), &step.data);
+            let fresh = !headers.contains_key("x-litellm-cache-key");
+            let done = route.exits.clone().filter(|_| fresh);
             streaming::frames(stream, headers, call.include_call_id, done).await
         }
     }
 }
 
-fn chunks(
-    items: ItemStream,
-    client: &JsonMap,
-    data: &JsonMap,
-    hidden: &JsonMap,
-) -> TextStreamResult {
+fn chunks(items: ItemStream, model: ModelName<'_>, data: &JsonMap) -> TextStreamResult {
+    let ModelName(hidden, client) = model;
     let request = decision_object(data);
     let name = client.get("model").and_then(JsonValue::as_str);
     let requested = name.map_or_else(|| client_requested_model(&request), str::to_owned);
