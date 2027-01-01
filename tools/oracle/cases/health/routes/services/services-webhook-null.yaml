@@ -1,0 +1,17 @@
+# webhook sends the user-budget test alert for the admin and then falls out of the chain, so the answer is a JSON null.
+name: health-routes-services-webhook-null
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=webhook"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

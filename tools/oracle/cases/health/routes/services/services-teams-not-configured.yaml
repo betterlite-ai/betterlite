@@ -1,0 +1,18 @@
+# ms_teams without "ms_teams" in general_settings.alerting is the same not-in-config 422.
+name: health-routes-services-teams-not-configured
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=ms_teams"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the Python repr of the detail dict, betterlite writes its own message"}
