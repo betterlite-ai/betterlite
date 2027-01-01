@@ -3,4 +3,7 @@ deviations:
   - what: On the Responses reads by id, every post_call_success_hook callback sees the provider's response id, and the route encrypts the id after the hook returns.
     why: LiteLLM encrypts inside post_call_success_hook through the ResponsesIDSecurity callback, so a callback registered after it sees the encrypted id. betterlite encrypts in the route, after the whole hook, so the guardrails keep seeing the provider's id as they do in LiteLLM and the answer still goes out encrypted.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3592
+  - what: After post_call_success_hook on image generation, the image edit and the Responses reads, the route takes back only the additional_headers the hook left in _hidden_params, and keeps its own hidden params when the hook's answer carries none.
+    why: LiteLLM rereads the whole _hidden_params of the object the hook returned, so a hook that returns a fresh object drops the deployment id, api base and cost from the headers. betterlite hands the hook the route's own hidden params as JSON, so only the headers a callback writes there, as the dynamic rate limiter does, come back, and a replacement body never erases what the route itself knows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L167-L186
 kept_bugs: []
