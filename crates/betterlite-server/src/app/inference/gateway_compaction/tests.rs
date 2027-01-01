@@ -22,6 +22,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -100,6 +101,13 @@ async fn booted(upstream: &str) -> Router {
                 Json::Number(Number::from(200_u32)),
             );
         }
+        // the summary child fits 4000 * 0.9 - 512 tokens, and a child over that is refused
+        if entry.model_name == "compactor-model" {
+            entry.model_info.insert(
+                String::from("max_input_tokens"),
+                Json::Number(Number::from(4_000_u32)),
+            );
+        }
     }
     assert!(
         state
@@ -143,15 +151,23 @@ async fn routed(
 ) -> (StatusCode, String, Vec<Captured>) {
     let upstream = serve_each(replies).unwrap();
     let app = booted(&upstream.address.to_string()).await;
-    // the proxy has a master key, so a summary child that lost the caller's Authorization would be refused
+    let response = app.oneshot(authorized(path, body)).await.unwrap();
+    let (status, text) = read(response).await;
+    (status, text, upstream.finish().unwrap())
+}
+
+// the proxy has a master key, so a summary child that lost the caller's Authorization would be refused
+fn authorized(path: &str, body: &str) -> Request<Body> {
     let mut request = posted(path, body);
     request
         .headers_mut()
         .insert(AUTHORIZATION, HeaderValue::from_static(CALLER_AUTH));
-    let response = app.oneshot(request).await.unwrap();
+    request
+}
+
+async fn read(response: Response) -> (StatusCode, String) {
     let status = response.status();
-    let text = text_of(response).await;
-    (status, text, upstream.finish().unwrap())
+    (status, text_of(response).await)
 }
 
 fn assert_compactor_call(compactor: &Captured) {
@@ -162,9 +178,12 @@ fn assert_compactor_call(compactor: &Captured) {
         compactor.line
     );
     assert!(compactor.body.contains("alpha alpha"), "{}", compactor.body);
-    let head = compactor.head.to_ascii_lowercase();
+    let beta = compactor
+        .head
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("anthropic-beta:"));
     assert!(
-        head.contains("anthropic-beta: compact-2026-09-04"),
+        beta.is_some_and(|line| line.contains("compact-2026-09-04")),
         "{}",
         compactor.head
     );
@@ -268,41 +287,49 @@ async fn responses_a_failed_summary_child_answers_the_loopback_error() {
     assert_child_failure(status, &text, &calls);
 }
 
+// the marker routes to the tier unarmed when the history fits, and a call to the tier group itself is never armed
+#[rstest]
+#[case::auto_router("auto-compact")]
+#[case::tier_group("tier-model")]
 #[tokio::test]
-async fn plain_a_request_that_fits_reaches_the_tier_unchanged() {
-    let body = r#"{"model":"auto-compact","max_tokens":100,"messages":[{"role":"user","content":"latest question"}]}"#;
+async fn plain_a_request_that_fits_reaches_the_tier_unchanged(#[case] model: &str) {
+    let body = format!(
+        r#"{{"model":"{model}","max_tokens":100,"messages":[{{"role":"user","content":"latest question"}}]}}"#
+    );
     let replies = vec![reply("200 OK", &[JSON_TYPE], CHAT_ANSWER)];
-    let (status, text, calls) = routed("/v1/chat/completions", body, replies).await;
+    let (status, text, calls) = routed("/v1/chat/completions", &body, replies).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let [tier] = calls.as_slice() else {
         panic!("a fitting request should send only the tier call");
     };
     assert!(tier.line.contains("/v1/chat/completions"), "{}", tier.line);
-    assert!(tier.body.contains("latest question"), "{}", tier.body);
-    assert!(
-        !tier.body.contains("Summary of earlier conversation"),
-        "{}",
-        tier.body
-    );
+    let provider: Json = serde_json::from_str(&tier.body).unwrap();
+    let sent: Json =
+        serde_json::from_str(r#"[{"role":"user","content":"latest question"}]"#).unwrap();
+    let Json::Object(fields) = provider else {
+        panic!("the tier call carries an object");
+    };
+    assert_eq!(fields.get("messages"), Some(&sent));
 }
 
 // the summary child a loopback sends: its own call to the compactor group, inside the child scope the executor opens
+async fn child(upstream: &str, content: &str) -> (StatusCode, String) {
+    let app = booted(upstream).await;
+    let body = format!(
+        r#"{{"model":"compactor-model","max_tokens":512,"messages":[{{"role":"user","content":"{content}"}}]}}"#
+    );
+    let sent = app.oneshot(authorized("/v1/messages", &body));
+    let response = native_compaction_call(Some("auto-compact"), Some("compactor-model"), sent)
+        .await
+        .unwrap();
+    read(response).await
+}
+
 #[tokio::test]
 async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
     let answer = r#"{"id":"msg_child","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
     let upstream = serve_each(vec![reply("200 OK", &[JSON_TYPE], answer)]).unwrap();
-    let app = booted(&upstream.address.to_string()).await;
-    let body = r#"{"model":"compactor-model","max_tokens":512,"messages":[{"role":"user","content":"summarize this"}]}"#;
-    let mut request = posted("/v1/messages", body);
-    request
-        .headers_mut()
-        .insert(AUTHORIZATION, HeaderValue::from_static(CALLER_AUTH));
-    let child = app.oneshot(request);
-    let response = native_compaction_call(Some("auto-compact"), Some("compactor-model"), child)
-        .await
-        .unwrap();
-    let status = response.status();
-    let text = text_of(response).await;
+    let (status, text) = child(&upstream.address.to_string(), "summarize this").await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let calls = upstream.finish().unwrap();
     let [compactor] = calls.as_slice() else {
@@ -323,6 +350,14 @@ async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
         "{}",
         compactor.body
     );
+}
+
+// B336's child check: a child over the compactor's 4000 * 0.9 - 512 token budget is refused before any upstream call
+#[tokio::test]
+async fn plain_an_oversized_compaction_child_is_refused() {
+    let (status, text) = child("127.0.0.1:9", &"alpha ".repeat(3_000)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("exceeds its input budget"), "{text}");
 }
 
 fn parts(target: bool) -> Parts {
