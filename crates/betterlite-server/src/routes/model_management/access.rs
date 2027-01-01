@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_db::{database_replica::stores::RoutedStores, team_rows::team::LiteLLMTeamTable};
 use betterlite_server_management::access_group_read::protocols::postgres::PgAccessGroupTables;
@@ -13,7 +12,7 @@ use betterlite_server_management::model_listing::access::{
 use betterlite_server_management::team_fields::tables::{team_table, user_table};
 use serde::Deserialize;
 
-use super::state::RouteState;
+use super::{RouteState, UserAPIKeyAuth};
 use crate::agent_rows::listing::get_all_agents_from_db;
 use betterlite_server_base::team_access::{
     access::{OrgRoles, TeamAccess},
@@ -59,10 +58,7 @@ impl RouteAccess<'_> {
         };
         let mut models = Vec::new();
         for group_id in group_ids {
-            let Some(record) = read_group(stores, group_id).await else {
-                continue;
-            };
-            if include(&record) {
+            if let Some(record) = read_group(stores, group_id).await.filter(&include) {
                 models.extend(record.access_model_names.unwrap_or_default());
             }
         }
@@ -100,9 +96,8 @@ impl AccessLookups for RouteAccess<'_> {
             team_id: team.team_id.clone(),
         };
         let stores = self.state.stores.as_ref().ok_or_else(denied)?;
-        let row = team_row(stores, &team.team_id)
-            .await
-            .map_err(|_| denied())?;
+        let id = &team.team_id;
+        let row = team_row(stores, id).await.map_err(|_| denied())?;
         let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
         let access = TeamAccess {
             org_roles: Arc::new(ListingRoles(stores.clone())),
@@ -113,10 +108,8 @@ impl AccessLookups for RouteAccess<'_> {
     }
 
     async fn team_access_group_models(&self, team: Option<&TeamListing>) -> Vec<String> {
-        let Some(listed) = team else {
-            return Vec::new();
-        };
-        self.models_for_groups(&listed.access_group_ids, |_| true)
+        let ids = team.map(|row| row.access_group_ids.as_slice());
+        self.models_for_groups(ids.unwrap_or_default(), |_| true)
             .await
     }
 
@@ -128,10 +121,9 @@ impl AccessLookups for RouteAccess<'_> {
         let Ok(fields) = transcode::<_, CallerFields>(key) else {
             return Vec::new();
         };
-        let Some(ids) = fields.access_group_ids else {
-            return Vec::new();
-        };
-        let owner = fields.team_id.as_ref().or_else(|| team.map(|t| &t.team_id));
+        let ids = fields.access_group_ids.unwrap_or_default();
+        let fallback = team.map(|listed| &listed.team_id);
+        let owner = fields.team_id.as_ref().or(fallback);
         self.models_for_groups(&ids, |group| {
             let teams = group.assigned_team_ids.as_deref().unwrap_or_default();
             let keys = group.assigned_key_ids.as_deref().unwrap_or_default();
@@ -148,16 +140,9 @@ impl AccessLookups for RouteAccess<'_> {
         let agent = agents
             .into_iter()
             .find(|agent| agent.agent_id == agent_id)?;
-        let group_ids = agent.access_group_ids?;
-        if group_ids.is_empty() {
-            return None;
-        }
-        Some(
-            self.models_for_groups(&group_ids, |_| true)
-                .await
-                .into_iter()
-                .collect(),
-        )
+        let ids = agent.access_group_ids.filter(|groups| !groups.is_empty())?;
+        let models = self.models_for_groups(&ids, |_| true).await;
+        Some(BTreeSet::from_iter(models))
     }
 }
 
@@ -166,11 +151,8 @@ async fn team_row(stores: &RoutedStores, id: &str) -> Result<LiteLLMTeamTable, T
         team_id: id.to_owned(),
     };
     let table = team_table(Some(stores.client())).map_err(|_| missing())?;
-    table
-        .find_by_id(id)
-        .await
-        .map_err(|_| missing())?
-        .ok_or_else(missing)
+    let row = table.find_by_id(id).await.map_err(|_| missing())?;
+    row.ok_or_else(missing)
 }
 
 #[derive(Deserialize)]

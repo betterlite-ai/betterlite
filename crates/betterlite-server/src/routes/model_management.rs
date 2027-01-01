@@ -4,15 +4,13 @@ mod ports;
 mod state;
 mod tests;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use axum::Json;
-use axum::Router;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use axum::{Json, Router};
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
 use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -21,7 +19,6 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_inference::auto_router_preview::decision::DecisionError;
 use betterlite_server_management::model_listing::available::AvailableModelsRequest;
 use betterlite_server_management::model_management::deprecation::deprecations;
-use betterlite_server_management::model_management::error::DependencyError;
 use betterlite_server_management::model_management::group_info::{
     GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
 };
@@ -31,9 +28,7 @@ use betterlite_server_mcp::agent_endpoints::agent_models::{
 };
 use serde::Serialize;
 
-use self::error::RouteError;
-use self::ports::RoutePorts;
-use self::state::RouteState;
+use self::{error::RouteError, ports::RoutePorts, state::RouteState};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::lens_access::scope::caller_key;
@@ -44,15 +39,12 @@ use crate::tracing_routes::router::ValidationIssue;
 // The preview checks visibility with the original key on the same router that made the decision.
 pub(super) async fn available_models_for_user(
     server: &Arc<ServerState>,
-    router: Arc<ProxyRouter>,
+    router: Option<Arc<ProxyRouter>>,
     key: &UserAPIKeyAuth,
     team_id: Option<&str>,
 ) -> Result<Vec<String>, DecisionError> {
-    let state = RouteState::from_state(server);
-    let ports = RoutePorts {
-        state: &state,
-        router: Some(router),
-    };
+    let state = &RouteState::from_state(server);
+    let ports = RoutePorts { state, router };
     let request = AvailableModelsRequest {
         user_model: state.user_model.as_deref(),
         team_id,
