@@ -136,3 +136,32 @@ async fn azure_transport_reaches_the_connect_through_the_pick(
     assert_eq!(params.realtime_protocol.as_deref(), Some(protocol));
     assert_eq!(params.api_version.as_deref(), Some(version));
 }
+
+const DEFAULT_ENDPOINT: &str = "router_settings:\n  default_litellm_params: {api_base: 'https://default.example', api_key: sk-default}\n";
+
+// the router's default endpoint and key both reach _arealtime over the row's, so the row's key never goes to the default endpoint
+#[rstest]
+#[case::row("", ["https://row.example", "sk-row"])]
+#[case::router_default(DEFAULT_ENDPOINT, ["https://default.example", "sk-default"])]
+#[tokio::test]
+async fn router_default_endpoint_carries_its_own_key(
+    #[case] settings: &str,
+    #[case] expected: [&str; 2],
+) {
+    let state = loaded(&format!(
+        "{settings}model_list:\n  - model_name: voice\n    litellm_params: {{model: openai/gpt-realtime, api_base: 'https://row.example', api_key: sk-row}}\n"
+    ));
+    let construction = RouterConstruction::default();
+    let router = &state.shared.router;
+    assert!(
+        router
+            .install_from_config(&state.config, false, construction)
+            .unwrap()
+    );
+    let session = session_over(&state);
+    let data: Object = serde_json::from_str(r#"{"model":"voice"}"#).unwrap();
+    let (_, params) = Box::pin(session.connect_setup(&data)).await.unwrap();
+    let [base, key] = expected;
+    assert_eq!(params.api_base.as_deref(), Some(base));
+    assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), key);
+}

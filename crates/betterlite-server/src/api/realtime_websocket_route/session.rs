@@ -34,6 +34,7 @@ use tokio::sync::Mutex;
 // the transport the generic call's kwargs carry, the row's litellm_params under the request's keys
 #[derive(Deserialize)]
 struct RowTransport {
+    api_key: Option<SecretString>,
     api_base: Option<String>,
     api_version: Option<String>,
     azure_ad_token: Option<SecretString>,
@@ -210,8 +211,10 @@ impl Session {
             caller: Some(&self.resources.key),
         };
         let picked = Box::pin(served(server, &calls, dial)).await?;
-        let mut kwargs = picked.row.litellm_params.clone();
-        kwargs.extend(picked.request.clone());
+        let mut kwargs = picked.row.litellm_params;
+        // the row's own key reaches the deployment resolved, so only a key the kwargs set replaces it
+        kwargs.shift_remove("api_key");
+        kwargs.extend(picked.request);
         let transport: RowTransport = serde_json::from_value(serde_json::to_value(&kwargs)?)?;
         let params = self.parameters(data, &picked.deployment, &transport)?;
         Ok((picked.deployment, params))
@@ -224,7 +227,7 @@ impl Session {
         row: &RowTransport,
     ) -> Result<RealtimeConnectParams, RelayError> {
         let mut params = connection_options(data)?;
-        params.api_key.clone_from(&deployment.api_key);
+        params.api_key = row.api_key.clone().or_else(|| deployment.api_key.clone());
         if params.api_base.is_none() {
             params.api_base.clone_from(&row.api_base);
         }
