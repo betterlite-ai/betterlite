@@ -5,7 +5,6 @@ use betterlite_a2a::version_convert::JsonObject;
 use betterlite_auth::agent_access::allowed::is_agent_allowed;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::agents::AgentResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_routing::error::RoutingError;
@@ -19,7 +18,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::failure::class_failure;
-use super::{A2A_PREFIX, RouterRouting, RouterTarget, completion::CompletionCall};
+use super::{RouterRouting, RouterTarget, completion::CompletionCall};
 use crate::app::agents::services::AgentServices;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
@@ -135,24 +134,6 @@ impl InvocationGate for AgentRoute {
             .await
             .inspect_err(|error| tracing::warn!(%error, agent_id, "the agent access check failed"))
             .unwrap_or(false)
-    }
-}
-
-impl RouterRouting {
-    pub(super) async fn agent_call(
-        &self,
-        data: JsonMap,
-    ) -> Option<Result<MessagesOutcome, MessagesCallError>> {
-        let model = data.get("model").and_then(JsonValue::as_str)?;
-        if !model.starts_with(A2A_PREFIX) {
-            return None;
-        }
-        let Some(agents) = &self.agents else {
-            return Some(Err(class_failure(&plain_error(&format!(
-                "A2A agent routing has no agent registry on this route, so the model {model} has no agent to answer it"
-            )))));
-        };
-        Box::pin(agents.route(self.route_type, data)).await
     }
 }
 

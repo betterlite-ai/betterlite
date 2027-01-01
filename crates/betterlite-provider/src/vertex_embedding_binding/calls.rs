@@ -16,6 +16,7 @@ use betterlite_models::reload::CatalogInput;
 use betterlite_openai::embedding::{
     EmbeddingError, EmbeddingResponse, EmbeddingUsage, EncodingFormat,
 };
+use betterlite_openai::request::passthrough_headers;
 use betterlite_vertex::gemini_embedding_call::error::GeminiEmbeddingCallError;
 use betterlite_vertex::gemini_embedding_call::transport::EmbeddingTransport;
 use betterlite_vertex::gemini_embedding_records::response::EmbeddingReply;
@@ -63,7 +64,9 @@ impl<Transport> VertexEmbeddingCalls<Transport> {
             message: source.to_string(),
         };
         let encoded = serde_json::to_vec(&call.request.passthrough).map_err(internal)?;
-        let kwargs: Extra = serde_json::from_slice(&encoded).map_err(internal)?;
+        let mut kwargs: Extra = serde_json::from_slice(&encoded).map_err(internal)?;
+        kwargs.shift_remove("headers");
+        kwargs.shift_remove("extra_headers");
         if let Some(name) = kwargs
             .keys()
             .find(|name| CLIENT_BARRED.contains(&name.as_str()))
@@ -102,7 +105,8 @@ impl<Transport> VertexEmbeddingCalls<Transport> {
             api_key: deployment.api_key.clone(),
             api_base: None,
             pinned: self.pinned.get(&deployment.model_id).cloned(),
-            extra_headers: BTreeMap::new(),
+            extra_headers: passthrough_headers(&call.request.passthrough, None, [None, None])
+                .map_err(|source| EmbeddingError::Body { source })?,
             timeout: Some(deployment.timeout),
             aembedding: true,
         })
