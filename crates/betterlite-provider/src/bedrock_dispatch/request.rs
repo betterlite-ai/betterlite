@@ -150,7 +150,6 @@ pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogC
     Ok(completion)
 }
 
-// prepare's route selection over the same request: the region the model path names for aws_region_name, and the model_id only converse_handler.py resolves the region from
 pub(super) fn region_facts(
     request: &OperationRequest,
     deployment: &Deployment,
@@ -167,8 +166,8 @@ pub(super) fn region_facts(
     let route = selector
         .route_for_request(&plan.model, &plan.request_params, Some(drops))
         .ok()?;
-    let kept = !drops.iter().any(|name| name == "model_id");
     let converse = route == BedrockRoute::Converse;
+    let kept = !drops.iter().any(|name| name == "model_id");
     let model_id = plan.model_id.filter(|_| kept && converse);
     if route == BedrockRoute::ChatCompletions {
         return Some((split_bedrock_region_path(&plan.model).0, None));

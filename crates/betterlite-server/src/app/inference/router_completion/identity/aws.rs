@@ -9,7 +9,6 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 const DROP_LIST: &str = "additional_drop_params";
-const SESSION_TAGS: &str = "aws_session_tags";
 
 // each message names the field and never its value, since the field can hold a secret
 #[derive(Debug, Error)]
@@ -40,8 +39,8 @@ impl Merged<'_> {
     }
 
     fn tags(&self) -> Result<Option<SessionTagValue>, AwsParameterError> {
-        let listed = self.dropped.iter().any(|name| name == SESSION_TAGS);
-        let Some(value) = self.request.get(SESSION_TAGS).filter(|_| !listed) else {
+        let listed = self.dropped.iter().any(|name| name == "aws_session_tags");
+        let Some(value) = self.request.get("aws_session_tags").filter(|_| !listed) else {
             return Ok(None);
         };
         let written = serde_json::to_string(value).map_err(AwsParameterError::SessionTags)?;
@@ -51,7 +50,6 @@ impl Merged<'_> {
     }
 }
 
-// router.py merges the kwargs over the row, so the kwargs' drop list replaces the row's, and an empty list drops nothing
 pub(super) fn attempt_keys(
     request: &JsonObject,
     row: &ChatDeployment,
@@ -62,19 +60,16 @@ pub(super) fn attempt_keys(
             .map_err(|error| AwsParameterError::DropList(Box::new(error)))?,
     };
     let merged = Merged { request, dropped };
+    let secret = SecretString::from;
     Ok(AttemptKeys {
-        access_key_id: merged.text("aws_access_key_id")?.map(SecretString::from),
-        secret_access_key: merged
-            .text("aws_secret_access_key")?
-            .map(SecretString::from),
-        session_token: merged.text("aws_session_token")?.map(SecretString::from),
+        access_key_id: merged.text("aws_access_key_id")?.map(secret),
+        secret_access_key: merged.text("aws_secret_access_key")?.map(secret),
+        session_token: merged.text("aws_session_token")?.map(secret),
         region_name: merged.text("aws_region_name")?,
         session_name: merged.text("aws_session_name")?,
         profile_name: merged.text("aws_profile_name")?,
         role_name: merged.text("aws_role_name")?,
-        web_identity_token: merged
-            .text("aws_web_identity_token")?
-            .map(SecretString::from),
+        web_identity_token: merged.text("aws_web_identity_token")?.map(secret),
         external_id: merged.text("aws_external_id")?,
         session_tags: merged.tags()?,
         sts_endpoint: merged.text("aws_sts_endpoint")?,

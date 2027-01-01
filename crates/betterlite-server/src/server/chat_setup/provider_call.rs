@@ -109,9 +109,8 @@ async fn provider_chat(
     request: &ChatRequest,
     deployment: &ChatDeployment,
     control: ControlOptions,
-    route: (Runtimes<'_>, Option<&CallAttempt>),
+    (runtimes, attempt): (Runtimes<'_>, Option<&CallAttempt>),
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
-    let (runtimes, attempt) = route;
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
         Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,

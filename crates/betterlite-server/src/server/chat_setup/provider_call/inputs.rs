@@ -1,6 +1,3 @@
-use std::sync::PoisonError;
-use std::time::Duration;
-
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::request_params::merged_request;
@@ -10,10 +7,11 @@ use betterlite_provider::operation::OperationResult;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use http::HeaderMap;
-
-use crate::routes::completions::streaming::attempt_environment;
+use std::sync::PoisonError;
+use std::time::Duration;
 
 use super::{CallAttempt, CallError, Runtimes, answer_chat, chat_mocks_resolve, provider_chat};
+use crate::routes::completions::streaming::attempt_environment;
 
 // OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS; azure_text shares the Azure chat adapter, yet LiteLLM keeps its prompt in the sent order
 const SYSTEM_FIRST_PROVIDERS: [&str; 2] = ["openai", "azure"];
@@ -60,19 +58,15 @@ pub(crate) async fn answer_attempt(
     request: &ChatRequest,
     deployment: &ChatDeployment,
     control: ControlOptions,
-    route: (Runtimes<'_>, &CallAttempt),
+    (runtimes, attempt): (Runtimes<'_>, &CallAttempt),
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
-    let (runtimes, attempt) = route;
     if chat_mocks_resolve(executor, deployment, request)? {
         return answer_chat(executor, request, deployment, control, runtimes).await;
     }
     // a test's recorder sees the merged request provider_chat sends, as a stream's handoff does
     if let Some(handed) = &attempt.handoff {
-        let merged = merged_request(deployment, request);
-        handed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(merged);
+        let mut recorded = handed.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.push(merged_request(deployment, request));
     }
     let attempted = (runtimes, Some(attempt));
     provider_chat(executor, request, deployment, control, attempted).await

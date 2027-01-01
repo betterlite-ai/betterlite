@@ -39,8 +39,9 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use crate::routes::completions::streaming::system_first::system_messages_first;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::provider_call::inputs::answer_attempt;
-use crate::server::chat_setup::provider_call::{CallAttempt, Runtimes, control_options};
+use crate::server::chat_setup::provider_call::{
+    CallAttempt, Runtimes, control_options, inputs::answer_attempt,
+};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
 

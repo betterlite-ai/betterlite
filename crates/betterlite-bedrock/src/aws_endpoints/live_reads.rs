@@ -51,7 +51,6 @@ pub struct AttemptKeys {
     pub web_identity_token: Option<SecretString>,
     pub external_id: Option<String>,
     pub session_tags: Option<SessionTagValue>,
-    // the row's own endpoints, since the router removes a caller's before it merges the row
     pub sts_endpoint: Option<String>,
     pub runtime_endpoint: Option<String>,
     pub dropped: Vec<String>,

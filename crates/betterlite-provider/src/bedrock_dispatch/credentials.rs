@@ -29,7 +29,6 @@ pub(super) async fn stage(
     if provider == BedrockChat::Nova {
         return nova(deployment).await;
     }
-    // a deployment without its Bedrock runtime reads nothing, so prepare answers the unavailable error as before
     let Some(plan) = stage_plan(provider, request, deployment) else {
         return Ok(());
     };
@@ -42,9 +41,9 @@ pub(super) async fn stage(
         None => {}
     }
     let seeded = deployment.aws_environment.take();
-    let carried = seeded.and_then(|attempt| attempt.attempt_keys);
-    let startup = carried.is_none();
-    let keys = environment.attempt_keys.insert(carried.unwrap_or_default());
+    environment.attempt_keys = seeded.and_then(|attempt| attempt.attempt_keys);
+    let startup = environment.attempt_keys.is_none();
+    let keys = environment.attempt_keys.get_or_insert_default();
     // signing_settings takes the carrier's keys, so a startup carrier holds the slot's own
     if startup {
         keys.access_key_id.clone_from(&plan.settings.access_key_id);
@@ -57,24 +56,21 @@ pub(super) async fn stage(
     Ok(())
 }
 
-// _get_aws_region_name, or direct Mantle's own region choice, validates the region it picked before the base, bearer and endpoint reads, so a bad one reads nothing more
 async fn read_in_order(plan: &StagePlan, model: &str) -> Result<AwsEnvironment, OperationError> {
-    let first = plan.reads.first();
-    let split = usize::from(matches!(
-        first,
+    let region = matches!(
+        plan.reads.first(),
         Some(AwsRead::RegionNames | AwsRead::MantleRegion)
-    ));
-    let (regions, rest) = plan.reads.split_at(split);
-    let failed = |error: AwsReadError| provider_error(500, error);
+    );
+    let (regions, rest) = plan.reads.split_at(usize::from(region));
     let environment = read_environment(&plan.secrets, regions)
         .await
-        .map_err(failed)?;
+        .map_err(|error| provider_error(500, error))?;
     if !region_valid(plan, model, &environment) {
         return Ok(environment);
     }
     let mut later = read_environment(&plan.secrets, rest)
         .await
-        .map_err(failed)?;
+        .map_err(|error| provider_error(500, error))?;
     later.region_name = later.region_name.or(environment.region_name);
     later.region = later.region.or(environment.region);
     later.mantle_region = later.mantle_region.or(environment.mantle_region);
@@ -105,7 +101,6 @@ fn region_valid(plan: &StagePlan, model: &str, environment: &AwsEnvironment) -> 
     }
 }
 
-// the reads are chosen and the secrets cloned before the await, since bedrock() borrows the whole deployment
 struct StagePlan {
     secrets: LiveSecrets,
     reads: Vec<AwsRead>,
