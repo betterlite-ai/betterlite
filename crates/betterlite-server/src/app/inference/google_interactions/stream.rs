@@ -124,36 +124,29 @@ where
         .boxed()
 }
 
-pub(super) fn framed(items: ItemStream) -> ItemStream {
-    items
-        .map(|item| match item {
-            Ok(StreamItem::Chunk(chunk)) => Ok(StreamItem::Bytes(Bytes::from(sse_data_frame(
-                &serialize_chunk(&chunk),
-            )))),
-            other => other,
-        })
-        .boxed()
+pub(super) fn framed(item: StreamItem) -> StreamItem {
+    match item {
+        StreamItem::Chunk(chunk) => {
+            StreamItem::Bytes(Bytes::from(sse_data_frame(&serialize_chunk(&chunk))))
+        }
+        StreamItem::Bytes(_) | StreamItem::Text(_) => item,
+    }
 }
 
-pub(super) fn events(items: ItemStream) -> ItemStream {
-    items
-        .map(|item| {
-            let Ok(StreamItem::Bytes(frame)) = &item else {
-                return item;
-            };
-            let Some(data) = frame.strip_prefix(b"data: ") else {
-                return item;
-            };
-            match serde_json::from_slice::<JsonObject>(data) {
-                Ok(body) => Ok(StreamItem::Chunk(StreamChunk {
-                    body,
-                    kind: ChunkKind::Event,
-                    hidden: JsonObject::new(),
-                })),
-                Err(_) => item,
-            }
+pub(super) fn reparsed(item: StreamItem) -> StreamItem {
+    let StreamItem::Bytes(frame) = &item else {
+        return item;
+    };
+    let Some(data) = frame.strip_prefix(b"data: ") else {
+        return item;
+    };
+    serde_json::from_slice::<JsonObject>(data).map_or(item, |body| {
+        StreamItem::Chunk(StreamChunk {
+            body,
+            kind: ChunkKind::Event,
+            hidden: JsonObject::new(),
         })
-        .boxed()
+    })
 }
 
 pub(crate) struct InteractionStream {

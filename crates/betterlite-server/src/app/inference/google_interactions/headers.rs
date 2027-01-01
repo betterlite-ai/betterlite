@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_core::api::interactions::create::error::InteractionCreateError;
 use betterlite_core::api::interactions::get::error::InteractionGetError;
 use betterlite_core::api::interactions::lifecycle::error::InteractionLifecycleError;
@@ -12,6 +14,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
 use betterlite_vertex::studio_interactions::error::StudioInteractionError;
+use indexmap::IndexMap;
 
 use super::calls::Failure;
 use crate::api::responses_routes::provider::bridge::BridgedError;
@@ -73,35 +76,28 @@ fn native_headers(
 
 fn provider_headers(error: &GoogleInteractionError) -> Option<ResponseHeaders> {
     if let GoogleInteractionError::Status { headers, .. } = error {
-        return Some(
-            headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-        );
+        return Some(copied(headers));
     }
     let GoogleInteractionError::Studio(StudioInteractionError::Gemini { headers, .. }) = error
     else {
         return None;
     };
-    Some(
-        headers
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
-    )
+    Some(ResponseHeaders(headers.clone()))
 }
 
 fn status_headers(error: &RequestFailure) -> Option<ResponseHeaders> {
     let RequestFailure::Status { headers, .. } = error else {
         return None;
     };
-    Some(
-        headers
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
-    )
+    Some(copied(headers))
+}
+
+fn copied(headers: &BTreeMap<String, String>) -> ResponseHeaders {
+    let mut copy = IndexMap::new();
+    for (name, value) in headers {
+        copy.insert(name.clone(), value.clone());
+    }
+    ResponseHeaders(copy)
 }
 
 fn bridged_headers(error: &InteractionsHandlerError<BridgedError>) -> Option<ResponseHeaders> {

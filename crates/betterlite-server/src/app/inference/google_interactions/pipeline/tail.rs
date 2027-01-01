@@ -11,7 +11,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::restamp::override_model;
@@ -21,7 +21,7 @@ use crate::app::inference::chat_stream::CLIENT_MODEL_KEY;
 use crate::app::inference::chat_stream::logging::{
     ChatRequestLogging, LoggedRequest, disconnect_cleanup,
 };
-use crate::app::inference::google_interactions::stream::events;
+use crate::app::inference::google_interactions::stream::reparsed;
 use crate::app::inference::json_tail::{PipelineError, TailCall, hooked_headers, success_headers};
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -133,7 +133,7 @@ pub(super) async fn stream_tail(
     }
     let frames = generator.generate(GeneratorInput {
         response: StreamSource {
-            items: events(source.items),
+            items: source.items.map_ok(reparsed).boxed(),
             hidden: carried,
             snapshot: source.snapshot,
         },

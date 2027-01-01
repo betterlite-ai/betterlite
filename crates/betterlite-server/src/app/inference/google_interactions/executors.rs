@@ -11,6 +11,7 @@ use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::calls::{InteractionCalls, SetupError};
 use super::lend::{Lend, fresh_logging, text};
@@ -105,7 +106,7 @@ impl GenericCallExecutor for Executor {
                 class,
             } => {
                 let source = SourceStream {
-                    items: framed(items),
+                    items: items.map_ok(framed).boxed(),
                     hidden: converted(hidden)?,
                 };
                 return Ok(GenericOutcome::Stream(Box::new(InteractionStream {
