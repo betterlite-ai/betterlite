@@ -2,6 +2,9 @@
 
 use super::access_group_read;
 use crate::app::inference::router_calls::router_calls;
+use crate::pre_call::rewrites::CliOverrides;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
@@ -9,11 +12,12 @@ use crate::server::shared_state::tests::{DatabaseFixture, shared_for};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::sdk_callbacks::code_interpreter::sandbox::ToolRegistry;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, SharedCli};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_context::agentic_callback::AgenticLoopCall;
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, JsonMap};
@@ -31,6 +35,8 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -50,6 +56,7 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -760,4 +767,147 @@ async fn sandbox_cleanup_captures_the_container_before_remote_deletion() {
         registry.delete(&owned, &handle).await,
         Err(InterceptionSandboxError::UnknownContainer)
     ));
+}
+
+const CLI_CHAT: &str = r#"{"model":"openai/gpt-cli","messages":[{"role":"user","content":"hi"}]}"#;
+const CLI_CHAT_ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-cli","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
+const CLI_TEXT_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const CLI_EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+const CLI_JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+
+#[derive(Deserialize)]
+struct SentBody {
+    model: String,
+    temperature: Option<f64>,
+}
+
+// the proxy as a `litellm --model` start hands it over: the source's model_list, and the CLI values in Shared
+async fn cli_app(
+    source: &str,
+    cli: SharedCli,
+    environment: BTreeMap<String, String>,
+) -> (Router, Arc<ServerState>) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let (executor, mut shared) = executor_and_shared(&config, environment.clone(), None);
+    // the direct branch reads provider keys through the live secrets, not the startup environment
+    shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment);
+    shared.cli = cli;
+    application(&config, executor, Arc::new(shared), &TaskTracker::new())
+        .await
+        .unwrap()
+}
+
+fn cli_values(model: Option<&str>, api_base: Option<String>) -> SharedCli {
+    SharedCli {
+        user_model: model.map(str::to_owned),
+        cli_overrides: CliOverrides {
+            temperature: Some(0.25_f64),
+            request_timeout: None,
+            max_tokens: None,
+            api_base,
+            headers: None,
+        },
+    }
+}
+
+fn cli_environment(base: Option<String>) -> BTreeMap<String, String> {
+    let mut environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-cli".to_owned())]);
+    if let Some(address) = base {
+        environment.insert("OPENAI_API_BASE".to_owned(), address);
+    }
+    environment
+}
+
+async fn cli_answer(app: Router, path: &str, body: &str) -> (StatusCode, String) {
+    let response = app.oneshot(posted(path, body)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[rstest]
+#[case::chat("/v1/chat/completions", CLI_CHAT, "openai/gpt-cli", CLI_CHAT_ANSWER)]
+#[case::completions(
+    "/v1/completions",
+    r#"{"model":"client-model","prompt":"hi"}"#,
+    "text-completion-openai/gpt-3.5-turbo-instruct",
+    CLI_TEXT_ANSWER
+)]
+#[case::embeddings(
+    "/v1/embeddings",
+    r#"{"model":"client-model","input":"hi"}"#,
+    "openai/text-embedding-3-small",
+    CLI_EMBEDDING_ANSWER
+)]
+#[tokio::test]
+async fn cli_model_requests_reach_the_cli_api_base(
+    #[case] path: &str,
+    #[case] request: &str,
+    #[case] cli_model: &str,
+    #[case] answer: &str,
+) {
+    let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let cli = cli_values(Some(cli_model), Some(base));
+    let (app, state) = cli_app("", cli, cli_environment(None)).await;
+    let (status, body) = cli_answer(app, path, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent: SentBody = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    let upstream_model = cli_model.split_once('/').map(|(_, name)| name);
+    assert_eq!(Some(sent.model.as_str()), upstream_model);
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn cli_model_chat_takes_the_direct_branch_without_a_cli_api_base() {
+    let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let cli = cli_values(Some("openai/gpt-cli"), None);
+    let (app, state) = cli_app("", cli, cli_environment(Some(base))).await;
+    let request = r#"{"model":"client-model","messages":[{"role":"user","content":"hi"}]}"#;
+    let (status, body) = cli_answer(app, "/v1/chat/completions", request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent: SentBody = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.model, "gpt-cli");
+    assert_eq!(sent.temperature, Some(0.25_f64));
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::no_cli_model("", None)]
+#[case::with_a_router(
+    "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n",
+    Some("openai/gpt-cli")
+)]
+#[tokio::test]
+async fn cli_model_chat_answers_not_found_without_the_user_model_branch(
+    #[case] source: &str,
+    #[case] cli_model: Option<&str>,
+) {
+    let upstream = serve(reply("200 OK", &CLI_JSON, CLI_CHAT_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let cli = cli_values(cli_model, None);
+    let (app, state) = cli_app(source, cli, cli_environment(Some(base))).await;
+    if !source.is_empty() {
+        let construction = RouterConstruction::default();
+        let router = &state.shared.router;
+        assert!(
+            router
+                .install_from_config(&state.config, false, construction)
+                .unwrap()
+        );
+    }
+    let (status, body) = cli_answer(app, "/v1/chat/completions", CLI_CHAT).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(upstream.finish().ok().map(|sent| sent.body), None);
+    drain_tasks(&state).await;
 }

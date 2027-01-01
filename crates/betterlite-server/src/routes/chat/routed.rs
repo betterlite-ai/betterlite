@@ -97,7 +97,7 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
         routing,
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
-        user_model: None,
+        user_model: server.shared.cli.user_model.clone(),
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
 }

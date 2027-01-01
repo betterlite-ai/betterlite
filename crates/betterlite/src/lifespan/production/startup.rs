@@ -161,15 +161,10 @@ impl StartupSteps for ProductionStartup {
     }
     fn install_cli_model<'model>(
         &'model self,
-        model: &'model CliModelConfig,
+        _model: &'model CliModelConfig,
     ) -> StepFuture<'model, ()> {
-        Box::pin(async move {
-            if model.cli.user_model.is_some() {
-                let error = io::Error::other("the --model quick start is not supported yet");
-                return Err(StepError::new("install_cli_model", error));
-            }
-            Ok::<(), StepError>(())
-        })
+        // Started carries the CLI model and overrides to the routes, so the quick start needs no step of its own
+        Box::pin(future::ready(Ok::<(), StepError>(())))
     }
     fn prompt_injection<'run>(&'run self, cfg: &'run Config) -> StepUnit<'run> {
         Box::pin(async move { super::startup_helpers::attach_prompt_injection(self, cfg).await })

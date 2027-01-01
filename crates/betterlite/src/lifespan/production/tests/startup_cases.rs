@@ -12,8 +12,6 @@ use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server::state::shared::SharedCli;
-use betterlite_server_management::pre_call::rewrites::CliOverrides;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use rust_decimal::Decimal;
@@ -36,27 +34,11 @@ use super::support::{
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig};
 use crate::lifespan::ports::{StartupSteps as _, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
 const JWT_CONFIG: &str = "general_settings:\n  litellm_jwtauth:\n    user_id_jwt_field: os.environ/USER_ID_FIELD\n    user_email_jwt_field: plain@example.com\n    user_id_upsert: true\n    org_id_jwt_field: org\n    issuers:\n      - issuer: https://idp.example.com\n        jwks_url: os.environ/JWKS_URL\n        disable_audience_validation: true\n";
-
-fn cli_model_config(model: Option<&str>) -> CliModelConfig {
-    CliModelConfig {
-        alias: None,
-        cli: SharedCli {
-            user_model: model.map(str::to_owned),
-            cli_overrides: CliOverrides::default(),
-        },
-        general: CliGeneralConfig {
-            drop_params: false,
-            add_function_to_prompt: false,
-            max_budget: None,
-        },
-    }
-}
 
 fn budget_config() -> Config {
     load_config("litellm_settings:\n  max_budget: 10\n", &[])
@@ -604,25 +586,6 @@ async fn jwt_auth_builds_the_handler_from_settings() {
     assert_eq!(defaults.settings, JwtAuthSettings::default());
     assert!(defaults.trusted_issuers.is_empty());
     assert!(defaults.agent_lookup.is_some());
-}
-
-#[tokio::test]
-async fn install_cli_model_refuses_the_quick_start() {
-    let startup = detached_startup();
-    startup
-        .install_cli_model(&cli_model_config(None))
-        .await
-        .unwrap();
-    let error = startup
-        .install_cli_model(&cli_model_config(Some("gpt-4o")))
-        .await
-        .expect_err("the quick start is refused");
-    assert_eq!(error.step, "install_cli_model");
-    assert!(
-        error
-            .to_string()
-            .contains("the --model quick start is not supported yet")
-    );
 }
 
 pub(super) fn judge_detector() -> PromptInjectionDetection {
