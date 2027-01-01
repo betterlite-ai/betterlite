@@ -1,0 +1,26 @@
+# An internal_user may not test a deployment with no team: can_user_make_model_call answers 403 before the probe.
+name: health-routes-access-model-call-auth-rejects-unprivileged
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {ORACLE_CASE_GROUP: health-routes-access-model-call-auth-rejects-unprivileged}
+database:
+  seed:
+    users: [{user_id: health-member}]
+    keys: [{token: sk-health-member, user_id: health-member, role: internal_user}]
+request:
+  method: POST
+  path: /health/test_connection
+  headers: {authorization: Bearer sk-health-member, content-type: application/json}
+  body: {mode: chat, litellm_params: {model: openai/gpt-4o-mini}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail/error, why: "B4446's deviation, LiteLLM interpolates the Python role enum where betterlite writes the role value"}

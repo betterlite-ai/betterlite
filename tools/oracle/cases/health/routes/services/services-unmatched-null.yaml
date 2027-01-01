@@ -1,0 +1,17 @@
+# otel is an accepted name with no branch and no success callback, so the handler falls out of the chain and answers a JSON null.
+name: health-routes-services-unmatched-null
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: "/health/services?service=otel"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

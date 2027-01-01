@@ -1,0 +1,17 @@
+# Without use_shared_health_check the route answers the disabled message and reads no Redis.
+name: health-routes-shared-status-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /health/shared-status
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
