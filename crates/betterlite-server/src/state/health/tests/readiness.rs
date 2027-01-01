@@ -3,8 +3,12 @@
 use std::collections::BTreeMap;
 
 use axum::Router;
-use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
+use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
@@ -12,12 +16,16 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
+use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt;
 
 use super::services::{config, get_health};
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{CatalogDatabase, router, state_for};
+use crate::state::central_auth_checks::CentralPorts;
+use crate::state::health::readiness;
+use crate::state::shared::shared_stores;
 
 #[derive(Deserialize)]
 struct Listing {
@@ -112,4 +120,84 @@ async fn readiness_details_use_litellm_log_levels(
     let details: LogDetails = serde_json::from_slice(&body).unwrap();
     assert_eq!(details.log_level, expected);
     assert_eq!(details.is_detailed_debug, debug);
+}
+
+enum Lookup {
+    Team,
+    ProxyBudget,
+    PermissionReader,
+    PermissionWriter,
+}
+
+async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
+    match lookup {
+        Lookup::Team => {
+            let result = ports.fetches.team("stalled-team").await;
+            assert!(matches!(result, Err(TeamSlotFailure::Lookup(_))));
+        }
+        Lookup::ProxyBudget => {
+            let result = ports.fetches.global_spend("sk-readiness").await;
+            assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
+        }
+        Lookup::PermissionReader | Lookup::PermissionWriter => {
+            let database = ports.team_lookup.database.as_ref().unwrap();
+            let store = if matches!(lookup, Lookup::PermissionWriter) {
+                &database.permission_writer
+            } else {
+                &database.permission_reader
+            };
+            let result = store.find_permission("stalled-permission").await;
+            assert!(matches!(
+                result,
+                Err(PermissionError::Lookup(DbLookupError::Deadline(_)))
+            ));
+        }
+    }
+}
+
+#[rstest]
+#[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
+#[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::proxy_budget_allowed(Lookup::ProxyBudget, true, StatusCode::OK)]
+#[case::permission_reader(Lookup::PermissionReader, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::permission_writer(Lookup::PermissionWriter, true, StatusCode::OK)]
+#[tokio::test]
+async fn readiness_reports_central_lookup_deadlines_after_a_successful_ping(
+    #[case] lookup: Lookup,
+    #[case] allowed: bool,
+    #[case] expected: StatusCode,
+) {
+    let fixture = CatalogDatabase::open(1).await;
+    let settings = ConfigLoader {
+        lookup: BTreeMap::from([("PROXY_DB_LOOKUP_DEADLINE_SECONDS".to_owned(), "0.1".to_owned())]),
+    }
+    .load(&format!("general_settings:\n  allow_requests_on_db_unavailable: {allowed}\nlitellm_settings:\n  max_budget: 100.0\n"))
+    .unwrap();
+    let state = fixture.state(&settings);
+    let app = readiness::routes(&state);
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(
+            &state,
+            || shared_stores(&state.shared),
+            &state.shared.http.tracker,
+        )
+        .unwrap();
+    // Only the serving lookup waits for the pool. Readiness can check out its own session.
+    let held = fixture.pool.session().await.unwrap();
+    stall_lookup(&ports, lookup).await;
+    drop(held);
+    let request = Request::get("/health/readiness")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+    let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("\"db\":\"stalled\""), "{text}");
+    drop(ports);
+    drop(state);
+    fixture.close().await;
 }

@@ -8,7 +8,6 @@ use betterlite_auth::auth_key_lookup::permission::{KeyPermissionLookup, Permissi
 use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_key_lookup::{HashedKeyAuthenticator, KeyAuthenticator, KeyLookups};
 use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
-use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::identity_store::ports::{KeyObjectCache, Ports};
 use betterlite_auth::master_database_auth::ports::MasterKeyCacheSink;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
@@ -25,7 +24,7 @@ use super::failure_hook::DbFailureAlerts;
 use super::master_sink::CachedMasterKey;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build;
-use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
+use crate::state::central_auth_checks::build::stores::invalidation_writer;
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::{Shared, shared_stores};
 
@@ -79,17 +78,11 @@ fn permission_source(
     cache: &Arc<build::GatewayCache>,
     tasks: &TaskTracker,
 ) -> Arc<dyn KeyPermissionLookup> {
-    let settings = &state.end_user_identity.validation.settings;
-    let store = |use_writer| -> Arc<dyn ObjectPermissionStore> {
-        let mut permissions = permission_store(stores, settings, tasks, use_writer);
-        permissions.context.tracker = Arc::clone(&state.lookup_stalls);
-        Arc::new(permissions)
-    };
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
-        normal: store(false),
-        writer: store(true),
+        normal: build::serving_permissions(state, stores, tasks, false),
+        writer: build::serving_permissions(state, stores, tasks, true),
     })
 }
 

@@ -10,6 +10,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_model_budgets::global_spend::GlobalSpendFetcher;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
+use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{GatewayTeamCache, TeamCache};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
@@ -153,9 +154,7 @@ fn check_collaborators(
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
-    let global_spend = parts
-        .store
-        .and_then(|stores| global_spend(parts.slot, stores, parts.deadline_seconds, parts.tasks));
+    let global_spend = parts.store.and_then(|stores| global_spend(parts, stores));
     Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
@@ -172,6 +171,18 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
         global_spend,
         max_budget: parts.state.auth_model_budgets.settings.max_budget,
     })
+}
+
+pub(crate) fn serving_permissions(
+    state: &ServerState,
+    stores: &RoutedStores,
+    tasks: &TaskTracker,
+    use_writer: bool,
+) -> Arc<dyn ObjectPermissionStore> {
+    let settings = &state.end_user_identity.validation.settings;
+    let mut permissions = permission_store(stores, settings, tasks, use_writer);
+    permissions.context.tracker = Arc::clone(&state.lookup_stalls);
+    Arc::new(permissions)
 }
 
 fn team_lookup(
@@ -192,11 +203,11 @@ fn team_lookup(
             writer: stores.writer.as_ref().clone(),
             availability: Arc::clone(&stores.availability),
             default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(tracker()),
+            tracker: Arc::clone(&state.lookup_stalls),
             tasks: tasks.clone(),
         }),
-        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
-        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
+        permission_reader: serving_permissions(state, stores, tasks, false),
+        permission_writer: serving_permissions(state, stores, tasks, true),
     });
     Some(Arc::new(TeamLookup {
         cache: team_cache,
@@ -208,12 +219,7 @@ fn team_lookup(
     }))
 }
 
-fn global_spend(
-    slot: &PortsInstall,
-    stores: &RoutedStores,
-    deadline_seconds: f64,
-    tasks: &TaskTracker,
-) -> Option<GlobalSpendFetcher> {
+fn global_spend(parts: &BuildParts<'_>, stores: &RoutedStores) -> Option<GlobalSpendFetcher> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
     Some(GlobalSpendFetcher {
         rows: Arc::new(ProxyBudget(stores.clone())),
@@ -222,12 +228,12 @@ fn global_spend(
             GLOBAL_SPEND_COORDINATOR.to_owned(),
             Duration::from_secs(GLOBAL_SPEND_WAIT_SECONDS),
         ),
-        tracker: Arc::new(tracker()),
-        tasks: tasks.clone(),
-        default_deadline_seconds: deadline_seconds,
+        tracker: Arc::clone(&parts.state.lookup_stalls),
+        tasks: parts.tasks.clone(),
+        default_deadline_seconds: parts.deadline_seconds,
         alerts: Arc::new(BudgetAlerts {
-            alerts: Arc::clone(&slot.alerts),
-            tasks: tasks.clone(),
+            alerts: Arc::clone(&parts.slot.alerts),
+            tasks: parts.tasks.clone(),
         }),
     })
 }
