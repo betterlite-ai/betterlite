@@ -132,8 +132,15 @@ where
         &self,
         dynamic_callback_params: &StandardCallbackDynamicParams,
     ) -> Result<Option<SecretString>, HumanloopError<T::Error>> {
-        if let Some(dynamic) = dynamic_api_key(dynamic_callback_params)? {
-            return Ok(Some(dynamic));
+        if let Json::Object(params) = dynamic_callback_params {
+            match params.get("humanloop_api_key") {
+                None | Some(Json::Null) => {}
+                Some(Json::Text(key)) if key.is_empty() => {}
+                Some(Json::Text(key)) => return Ok(Some(SecretString::from(key.as_str()))),
+                Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                    return Err(HumanloopError::DynamicKey(DynamicKeyError::NotAString));
+                }
+            }
         }
         let configured = self
             .secrets
@@ -144,21 +151,5 @@ where
                 source,
             })?;
         Ok(configured.map(SecretString::from))
-    }
-}
-
-fn dynamic_api_key(
-    dynamic_callback_params: &StandardCallbackDynamicParams,
-) -> Result<Option<SecretString>, DynamicKeyError> {
-    let Json::Object(params) = dynamic_callback_params else {
-        return Ok(None);
-    };
-    match params.get("humanloop_api_key") {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(key)) if key.is_empty() => Ok(None),
-        Some(Json::Text(key)) => Ok(Some(SecretString::from(key.as_str()))),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(DynamicKeyError::NotAString)
-        }
     }
 }

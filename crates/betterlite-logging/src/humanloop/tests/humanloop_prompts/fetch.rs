@@ -6,7 +6,8 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use super::support::{
-    FakeTransport, PROMPT_BODY, Recorded, fake_clock, json, logger, params, replying,
+    FakeTransport, PROMPT_BODY, Recorded, environment_key, fake_clock, json, logger, params,
+    replying,
 };
 use crate::humanloop::prompt_manager::FetchError;
 
@@ -16,7 +17,7 @@ async fn fetch_prompt(
 ) -> Result<PromptManagementClient, FetchError<io::Error>> {
     let clock = fake_clock();
     let (transport, _recorded) = replying(status, body);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let prompt = logger
         .manager
         .resolve("pr_abc123", &SecretString::from("hl-key"), |prompt| {
@@ -30,7 +31,7 @@ async fn fetch_prompt(
 async fn cache_miss_sends_a_get_with_the_x_api_key_header() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     logger
         .manager
         .resolve("pr_abc123", &SecretString::from("hl-key"), |prompt| {
@@ -66,7 +67,7 @@ async fn prompt_id_is_a_single_encoded_path_segment(
 ) {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     logger
         .manager
         .resolve(prompt_id, &SecretString::from("hl-key"), |prompt| {
@@ -206,7 +207,7 @@ async fn a_transport_failure_keeps_its_source() {
         body: String::new(),
         recorded: Recorded::default(),
     };
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let error = logger
         .manager
         .resolve("pr_abc123", &SecretString::from("hl-key"), |prompt| {

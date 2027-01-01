@@ -5,8 +5,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 
 use super::support::{
-    PROMPT_BODY, Recorded, environment_key, fake_clock, json, logger_over, params, replying,
-    request,
+    PROMPT_BODY, Recorded, environment_key, fake_clock, json, logger, params, replying, request,
 };
 use crate::humanloop::logger::{ChatCompletionPrompt, HumanloopError};
 use crate::humanloop::settings::API_KEY_VARIABLE;
@@ -54,7 +53,7 @@ async fn live_key_a_manager_held_key_reaches_the_fetch() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
     let (reader, secrets) = vault("hl-vault-key");
-    let logger = logger_over(transport, &clock, secrets);
+    let logger = logger(transport, &clock, secrets, None);
     let dynamic = json("{}");
     logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -69,7 +68,7 @@ async fn live_key_a_changed_answer_reaches_the_next_prompt() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
     let (reader, secrets) = vault("hl-vault-key");
-    let logger = logger_over(transport, &clock, secrets);
+    let logger = logger(transport, &clock, secrets, None);
     let dynamic = json("{}");
     logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -95,7 +94,7 @@ async fn live_key_a_dynamic_key_records_no_read() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
     let (reader, secrets) = vault("hl-vault-key");
-    let logger = logger_over(transport, &clock, secrets);
+    let logger = logger(transport, &clock, secrets, None);
     let dynamic = json(r#"{"humanloop_api_key": "request-key"}"#);
     logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -109,7 +108,7 @@ async fn live_key_a_dynamic_key_records_no_read() {
 async fn live_key_no_key_anywhere_passes_the_messages_through() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger_over(transport, &clock, environment_key(None));
+    let logger = logger(transport, &clock, environment_key(None), None);
     let dynamic = json("{}");
     let outcome = logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -131,7 +130,7 @@ async fn live_key_a_missing_prompt_id_reads_the_key_first() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
     let (reader, secrets) = vault("hl-vault-key");
-    let logger = logger_over(transport, &clock, secrets);
+    let logger = logger(transport, &clock, secrets, None);
     let dynamic = json("{}");
     let error = logger
         .get_chat_completion_prompt(request(None, None, &dynamic))
@@ -149,7 +148,7 @@ async fn live_key_a_missing_prompt_id_reads_the_key_first() {
 async fn live_key_the_map_value_decides_the_fetch(#[case] value: &str, #[case] sent: Option<&str>) {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger_over(transport, &clock, environment_key(Some(value)));
+    let logger = logger(transport, &clock, environment_key(Some(value)), None);
     let dynamic = json("{}");
     logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))

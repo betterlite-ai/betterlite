@@ -138,30 +138,17 @@ pub(super) fn environment_key(api_key: Option<&str>) -> LiveSecrets {
     }
 }
 
-pub(super) fn logger_over(
-    transport: FakeTransport,
-    clock: &FakeClock,
-    secrets: LiveSecrets,
-) -> HumanloopLogger<FakeTransport, FakeClock> {
-    HumanloopLogger::new(
-        resolve_settings(None).expect("settings"),
-        transport,
-        clock.clone(),
-        secrets,
-    )
-}
-
 pub(super) fn logger(
     transport: FakeTransport,
     clock: &FakeClock,
-    api_key: Option<&str>,
+    secrets: LiveSecrets,
     cache_ttl: Option<&str>,
 ) -> HumanloopLogger<FakeTransport, FakeClock> {
     HumanloopLogger::new(
         resolve_settings(cache_ttl).expect("settings"),
         transport,
         clock.clone(),
-        environment_key(api_key),
+        secrets,
     )
 }
 

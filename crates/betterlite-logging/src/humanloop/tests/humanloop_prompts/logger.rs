@@ -1,7 +1,9 @@
 use betterlite_models::prompt_contracts::PromptIgnoreFlags;
 use rstest::rstest;
 
-use super::support::{PROMPT_BODY, fake_clock, json, logger, params, replying, request};
+use super::support::{
+    PROMPT_BODY, environment_key, fake_clock, json, logger, params, replying, request,
+};
 use crate::humanloop::compile::CompileError;
 use crate::humanloop::logger::{ChatCompletionPrompt, DynamicKeyError, HumanloopError};
 
@@ -13,7 +15,7 @@ use crate::humanloop::logger::{ChatCompletionPrompt, DynamicKeyError, HumanloopE
 async fn a_missing_api_key_falls_back_to_the_parent_behavior(#[case] dynamic: &str) {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, None, None);
+    let logger = logger(transport, &clock, environment_key(None), None);
     let dynamic_params = json(dynamic);
     let outcome = logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic_params))
@@ -37,7 +39,7 @@ async fn a_missing_api_key_falls_back_to_the_parent_behavior(#[case] dynamic: &s
 async fn a_missing_prompt_id_is_an_error(#[case] api_key: Option<&str>) {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, api_key, None);
+    let logger = logger(transport, &clock, environment_key(api_key), None);
     let dynamic = json("{}");
     let error = logger
         .get_chat_completion_prompt(request(None, None, &dynamic))
@@ -55,7 +57,7 @@ async fn a_missing_prompt_id_is_an_error(#[case] api_key: Option<&str>) {
 async fn the_fetched_prompt_replaces_messages_model_and_parameters() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let variables = params(r#"{"name": "Bob"}"#);
     let outcome = logger
@@ -85,7 +87,7 @@ async fn the_fetched_prompt_replaces_messages_model_and_parameters() {
 async fn a_dynamic_api_key_wins_over_the_configured_one() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("env-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("env-key")), None);
     let dynamic = json(r#"{"humanloop_api_key": "request-key"}"#);
     let variables = params(r#"{"name": "Bob"}"#);
     logger
@@ -107,7 +109,7 @@ async fn a_dynamic_api_key_wins_over_the_configured_one() {
 async fn an_unset_dynamic_api_key_uses_the_configured_one(#[case] dynamic: &str) {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("env-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("env-key")), None);
     let dynamic_params = json(dynamic);
     let variables = params(r#"{"name": "Bob"}"#);
     logger
@@ -129,7 +131,7 @@ async fn an_unset_dynamic_api_key_uses_the_configured_one(#[case] dynamic: &str)
 async fn a_dynamic_api_key_enables_the_integration_without_a_configured_one() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, None, None);
+    let logger = logger(transport, &clock, environment_key(None), None);
     let dynamic = json(r#"{"humanloop_api_key": "request-key"}"#);
     let variables = params(r#"{"name": "Bob"}"#);
     let outcome = logger
@@ -144,7 +146,7 @@ async fn a_dynamic_api_key_enables_the_integration_without_a_configured_one() {
 async fn a_dynamic_api_key_that_is_not_a_string_is_an_error() {
     let clock = fake_clock();
     let (transport, _recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("env-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("env-key")), None);
     let dynamic = json(r#"{"humanloop_api_key": 7}"#);
     let error = logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -169,7 +171,7 @@ async fn the_ignore_prompt_manager_arguments_are_not_honored(
 ) {
     let clock = fake_clock();
     let (transport, _recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let variables = params(r#"{"name": "Bob"}"#);
     let mut ignoring = request(Some("pr_abc123"), Some(&variables), &dynamic);
@@ -199,7 +201,7 @@ async fn without_a_prompt_model_the_caller_model_loses_the_integration_prefix(
 ) {
     let clock = fake_clock();
     let (transport, _recorded) = replying(200, r#"{"model": null, "template": []}"#);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let mut by_model = request(Some("pr_abc123"), None, &dynamic);
     by_model.model = caller_model;
@@ -219,7 +221,7 @@ async fn without_a_prompt_model_the_caller_model_loses_the_integration_prefix(
 async fn the_cached_template_keeps_the_first_compilation() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let bob = params(r#"{"name": "Bob"}"#);
     let alice = params(r#"{"name": "Alice"}"#);
@@ -242,7 +244,7 @@ async fn the_cached_template_keeps_the_first_compilation() {
 async fn a_missing_variable_fails_the_call_after_the_prompt_is_cached() {
     let clock = fake_clock();
     let (transport, recorded) = replying(200, PROMPT_BODY);
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let error = logger
         .get_chat_completion_prompt(request(Some("pr_abc123"), None, &dynamic))
@@ -264,7 +266,7 @@ async fn a_missing_variable_fails_the_call_after_the_prompt_is_cached() {
 async fn an_api_error_reaches_the_caller() {
     let clock = fake_clock();
     let (transport, _recorded) = replying(404, "no such prompt");
-    let logger = logger(transport, &clock, Some("hl-key"), None);
+    let logger = logger(transport, &clock, environment_key(Some("hl-key")), None);
     let dynamic = json("{}");
     let error = logger
         .get_chat_completion_prompt(request(Some("pr_missing"), None, &dynamic))
