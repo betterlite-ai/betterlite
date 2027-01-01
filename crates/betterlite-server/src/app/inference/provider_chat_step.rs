@@ -3,8 +3,9 @@ mod tests;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
-use betterlite_context::agentic_loop_plan::JsonMap;
+use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
 use betterlite_context::owned_parameter_names::{INTERNAL_KWARG_PREFIX, owned_names};
 use betterlite_core::api::chat_agentic_loop::{ChatContinuation, ChatLoopCall, ChatLoopResult};
 use betterlite_core::api::provider_chat_hooks::ProviderChatCall;
@@ -14,9 +15,19 @@ use betterlite_core::message_utilities::small_helpers::should_run_mock_completio
 use betterlite_models::decisions::Json;
 use betterlite_models::params::classification::RESERVED_PARAMETER_NAMES;
 use betterlite_openai::chat::deployment::Provider as Adapter;
+use betterlite_sdk::call_wrapper::error::CallError;
 use serde::Deserialize;
 
 use self::error::ProviderStepError;
+use super::sdk_hooks::chat::GatewayContinuation;
+
+const REQUEST_ONLY: &[&str] = &[
+    "model",
+    "messages",
+    "stream",
+    "additional_drop_params",
+    "allowed_openai_params",
+];
 
 // the LiteLLM params of the attempt's kwargs that decide whether and with what the provider runs
 #[derive(Deserialize)]
@@ -85,12 +96,10 @@ fn provider_inputs(
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    // Split before applying drops so a removed request field cannot return through the hook kwargs.
+    // Split before dropping fields. The mapping controls belong to this call, even if a hook rebuilds the tools.
     let kwargs = request
         .iter()
-        .filter(|&(name, _)| {
-            !matches!(name.as_str(), "model" | "messages" | "stream") && !params.contains_key(name)
-        })
+        .filter(|&(name, _)| !REQUEST_ONLY.contains(&name.as_str()) && !params.contains_key(name))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     params.retain(|name, _| !drops.contains(name));
@@ -100,4 +109,40 @@ fn provider_inputs(
         params = serde_json::from_str(&serde_json::to_string(&kept)?)?;
     }
     Ok((params, kwargs))
+}
+
+pub(super) struct ProviderFollowup<'call>(pub(super) &'call GatewayContinuation);
+
+#[async_trait]
+impl ChatContinuation for ProviderFollowup<'_> {
+    type Error = CallError;
+
+    async fn complete(
+        &self,
+        model: &str,
+        messages: &[FollowupMessage],
+        params: &JsonMap,
+        kwargs: &JsonMap,
+    ) -> Result<ChatLoopResult, CallError> {
+        let gateway = self.0;
+        if gateway
+            .deployment
+            .drop_policy
+            .additional_drop_params
+            .is_empty()
+        {
+            return gateway.complete(model, messages, params, kwargs).await;
+        }
+        // A provider rerun calls acompletion directly. The transport must not fall back to the router's drop list.
+        let mut deployment = gateway.deployment.clone();
+        deployment.drop_policy.additional_drop_params.clear();
+        let followup = GatewayContinuation {
+            deployment,
+            target: gateway.target.clone(),
+            hooks: gateway.hooks.clone(),
+            logging: gateway.logging.clone(),
+            clock: gateway.clock.clone(),
+        };
+        followup.complete(model, messages, params, kwargs).await
+    }
 }

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode as Status;
 use axum::http::header::CONTENT_TYPE;
 use axum::{Router, body::to_bytes, routing::post};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::agentic_callback::error::AgenticHookError;
 use betterlite_context::agentic_callback::{
     AgenticCall, AgenticCallback, AgenticGate, AgenticLoopCall, AgenticOverrides,
@@ -17,8 +18,13 @@ use betterlite_core::api::chat_agentic_loop::{
     ChatContinuation, ChatLoopCall, ChatLoopResult, LoggingHandle,
 };
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider as Adapter;
+use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use betterlite_websearch::tools::openai_web_search_tool;
+use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::SecretString;
 use serde_json::value::RawValue;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -32,11 +38,20 @@ use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
 const PATH: &str = "/v1/chat/completions";
 const ASK: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
+const WEB_SEARCH: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}"#;
+const RESULTS: &str = r#"{"id":"perplexity-ws","results":[{"title":"Paris weather","url":"https://weather.example.test/paris","snippet":"Sunny in Paris.","date":"2025-01-11","last_updated":"2025-01-12"}]}"#;
 const FORCED: &str = r#"{"model":"routed","messages":[{"role":"user","content":"start"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"litellm_web_search","parameters":{"type":"object"}}}]}"#;
 const SEARCH: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"litellm_web_search","arguments":"{\"query\":\"paris\"}"}}]},"finish_reason":"tool_calls"}]}"#;
 const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}]}"#;
 const CEILING: &str = "      max_agentic_loops: 1\n";
 const DROP_TOOLS: &str = "      additional_drop_params: [tools]\n";
+const DROP_DESCRIPTION: &str = r#"      additional_drop_params: ["tools[0].function.description"]
+litellm_settings:
+  callbacks: [websearch_interception]
+  websearch_interception_params:
+    enabled_providers: [openai]
+    search_tool_name: local-search
+"#;
 const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "litellm_web_search", "arguments": "{\"query\":\"paris\"}"}}]}, "finish_reason": "tool_calls"}]}
 "#;
 
@@ -199,12 +214,17 @@ async fn chat(
     let provider = upstream(answers).await;
     let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, extra).await;
     let callback = run.map(|mode| install(&state, mode));
+    let answer = post_chat(app, &state, ask).await;
+    let sent = provider.sent.lock().unwrap().clone();
+    (answer, sent, callback)
+}
+
+async fn post_chat(app: Router, state: &ServerState, ask: &str) -> String {
     let response = app.oneshot(posted(PATH, ask)).await.unwrap();
     assert_eq!(response.status(), Status::OK);
     let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    drain_tasks(&state).await;
-    let sent = provider.sent.lock().unwrap().clone();
-    (String::from_utf8(bytes.to_vec()).unwrap(), sent, callback)
+    drain_tasks(state).await;
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 #[tokio::test]
@@ -314,23 +334,73 @@ async fn openai_dropped_tools_never_reach_the_provider_gate() {
     assert_eq!(*hook.gate_tools.lock().unwrap(), [0]);
     let runs = hook.runs.lock().unwrap();
     assert!(!runs[0].contains_key("tools"));
+    assert!(!runs[0].contains_key("additional_drop_params"));
 }
+
+// The in-memory gateway skips the binary's startup step that loads the router's search tools.
+fn install_search(state: &ServerState, address: SocketAddr) {
+    let handle = &state.shared.router;
+    if handle.get().is_none() {
+        assert!(
+            handle
+                .install_from_config(&state.config, false, RouterConstruction::default())
+                .unwrap()
+        );
+    }
+    let router = handle.get().unwrap();
+    router.search_tools.replace(vec![SearchToolEntry {
+        search_tool_id: None,
+        search_tool_name: Some("local-search".to_owned()),
+        litellm_params: SearchToolParams {
+            search_provider: Some("perplexity".to_owned()),
+            api_key: Some(SecretString::from("sk-search")),
+            api_base: Some(format!("http://{address}")),
+            extra: IndexMap::new(),
+        },
+        search_tool_info: None,
+    }]);
+}
+
+#[tokio::test]
+async fn openai_search_restores_the_dropped_description_on_the_followup() {
+    let provider = upstream(&[SEARCH, ANSWER]).await;
+    let search = upstream(&[RESULTS]).await;
+    let (app, state, _logging) =
+        hooked_app("openai/gpt-4o-mini", provider.address, DROP_DESCRIPTION).await;
+    install_search(&state, search.address);
+    let answer = post_chat(app, &state, WEB_SEARCH).await;
+    assert!(answer.contains("sunny"), "{answer}");
+    assert_eq!(search.sent.lock().unwrap().len(), 1);
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let first: ChatRequest = serde_json::from_str(&sent[0]).unwrap();
+    let followup: ChatRequest = serde_json::from_str(&sent[1]).unwrap();
+    let mut tools = followup.tools.unwrap();
+    assert_eq!(
+        serde_json::to_value(&tools).unwrap(),
+        serde_json::to_value([openai_web_search_tool()]).unwrap()
+    );
+    tools[0].function.as_mut().unwrap().description = None;
+    assert_eq!(first.tools.unwrap(), tools);
+}
+
+const SEARCH_OPTIONS: &str = r#"{
+    "metadata":{"user_api_key_auth":{"team_id":"blue"}},
+    "litellm_metadata":{"session_id":"abc"},
+    "litellm_params":{"litellm_session_id":"xyz"},
+    "_litellm_internal":true,
+    "litellm_trace_id":"trace",
+    "max_agentic_loops":1,
+    "drop_params":false,
+    "additional_drop_params":["tools[0].function.strict"],
+    "allowed_openai_params":["temperature"],
+    "tools":[{"type":"function","function":{"name":"lookup","strict":true}}],
+    "temperature":0.2
+}"#;
 
 #[test]
 fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
-    let options: JsonMap = serde_json::from_str(
-        r#"{
-            "metadata":{"user_api_key_auth":{"team_id":"blue"}},
-            "litellm_metadata":{"session_id":"abc"},
-            "litellm_params":{"litellm_session_id":"xyz"},
-            "_litellm_internal":true,
-            "litellm_trace_id":"trace",
-            "max_agentic_loops":1,
-            "tools":[{"type":"function","function":{"name":"lookup","strict":true}}],
-            "temperature":0.2
-        }"#,
-    )
-    .unwrap();
+    let options: JsonMap = serde_json::from_str(SEARCH_OPTIONS).unwrap();
     let mut request: JsonMap =
         serde_json::from_str(r#"{"model":"routed","messages":[],"stream":false}"#).unwrap();
     request.extend(options.clone());
@@ -343,7 +413,10 @@ fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
         serde_json::from_str::<Json>(params["tools"].get()).unwrap(),
         serde_json::from_str::<Json>(expected).unwrap()
     );
-    assert_eq!(kwargs.len(), 6);
+    assert_eq!(kwargs.len(), 7);
+    assert!(!kwargs.contains_key("additional_drop_params"));
+    assert!(!kwargs.contains_key("allowed_openai_params"));
+    assert_eq!(kwargs["drop_params"].get(), "false");
     assert_eq!(kwargs["metadata"].get(), request["metadata"].get());
     assert_eq!(kwargs["litellm_metadata"].get(), r#"{"session_id":"abc"}"#);
     assert_eq!(

@@ -1,5 +1,5 @@
 name: interception-chat-provider-openai-search-loop
-# OpenAIChatCompletion's provider hook runs the search the model asked for and answers with the follow-up chat call.
+# The first chat omits the description. The deployment hook rebuilds the full tool after the search.
 config: |-
   model_list:
     - model_name: gpt-search
@@ -7,6 +7,7 @@ config: |-
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}"
         api_key: oracle-key
+        additional_drop_params: ["tools[0].function.description"]
   search_tools:
     - search_tool_name: oracle-search
       litellm_params:

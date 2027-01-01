@@ -3,7 +3,7 @@ use super::{
     RequestMap, SdkHooks, converted,
 };
 use crate::app::inference::completion_target::targets::Attempt;
-use crate::app::inference::provider_chat_step::run_provider_hooks;
+use crate::app::inference::provider_chat_step::{ProviderFollowup, run_provider_hooks};
 use crate::app::inference::router_completion::chat_target::sdk;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
@@ -116,7 +116,8 @@ impl GatewayContinuation {
         };
         // OpenAIChatCompletion runs its provider hooks inside acompletion, so main.py's loop sees their answer
         let provider = &self.deployment.provider;
-        let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, self).await;
+        let followup = ProviderFollowup(self);
+        let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
         let replaced;
         let kept = match provided.map_err(|error| plain_error(&error.to_string()))? {
             None => outcome,
