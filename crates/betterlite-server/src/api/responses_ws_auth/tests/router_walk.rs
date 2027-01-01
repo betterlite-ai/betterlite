@@ -33,7 +33,7 @@ use tokio::task::JoinSet;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{accept_async, accept_hdr_async};
+use tokio_tungstenite::{WebSocketStream, accept_async, accept_hdr_async};
 
 use super::super::{
     PATH, Socket, SocketError, attempt::ResponsesAttempt, attempt::plan::prepare, live::gateway,
@@ -504,15 +504,8 @@ fn assert_logged(details: &JsonObject, event: &str, fail: bool) {
             Some(&Json::Number(Number::from(30_i64)))
         );
         assert_count(usage, "audio_seconds", 7);
-        for (key, counter, expected) in [
-            ("prompt_tokens_details", "cached_tokens", 4),
-            ("completion_tokens_details", "reasoning_tokens", 2),
-        ] {
-            let Some(Json::Object(tokens)) = usage.get(key) else {
-                panic!("missing {key}")
-            };
-            assert_count(tokens, counter, expected);
-        }
+        assert_detail(usage, "prompt_tokens_details", "cached_tokens", 4);
+        assert_detail(usage, "completion_tokens_details", "reasoning_tokens", 2);
         assert_eq!(
             details.get("has_logged_async_failure"),
             Some(&Json::Bool(true))
@@ -520,6 +513,13 @@ fn assert_logged(details: &JsonObject, event: &str, fail: bool) {
     } else {
         assert_price(details, Decimal::new(15, 5));
     }
+}
+
+fn assert_detail(usage: &JsonObject, key: &str, counter: &str, expected: i64) {
+    let Some(Json::Object(tokens)) = usage.get(key) else {
+        panic!("missing {key}")
+    };
+    assert_count(tokens, counter, expected);
 }
 
 fn assert_count(fields: &JsonObject, key: &str, count: i64) {
@@ -539,8 +539,27 @@ fn active(state: &ServerState) -> Arc<ResponsesAttempt> {
     Arc::clone(sessions.values().next().unwrap())
 }
 
+async fn complete_turn(
+    backend: &mut WebSocketStream<TcpStream>,
+    client: &mut Client,
+    input: &mut Receiver<CallbackEvent>,
+    tier: &str,
+) {
+    let _frame = receive(backend).await;
+    assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
+    let turn = COMPLETED.replace(
+        r#""usage":"#,
+        &format!(r#""service_tier":"{tier}","usage":"#),
+    );
+    backend.send(Message::text(turn)).await.unwrap();
+    let _reply = receive(client).await;
+}
+
+#[rstest]
+#[case::flex_then_priority("flex", "priority")]
+#[case::priority_then_flex("priority", "flex")]
 #[tokio::test]
-async fn walk_tiered_partial_cost() {
+async fn walk_tiered_partial_cost(#[case] first: &str, #[case] second: &str) {
     let mut tasks = JoinSet::new();
     let params = OPENAI.replace("gpt-4o", "gpt-5");
     let Session {
@@ -553,17 +572,10 @@ async fn walk_tiered_partial_cost() {
     let attempt = active(&state);
     assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
     let mut backend = accept_async(stream).await.unwrap();
-    for tier in ["flex", "priority"] {
-        let _frame = receive(&mut backend).await;
-        assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
-        let turn = COMPLETED.replace(
-            r#""usage":"#,
-            &format!(r#""service_tier":"{tier}","usage":"#),
-        );
-        backend.send(Message::text(turn)).await.unwrap();
-        let _reply = receive(&mut client).await;
-        client.send(Message::text(FIRST)).await.unwrap();
-    }
+    complete_turn(&mut backend, &mut client, &mut input, first).await;
+    client.send(Message::text(FIRST)).await.unwrap();
+    complete_turn(&mut backend, &mut client, &mut input, second).await;
+    client.send(Message::text(FIRST)).await.unwrap();
     let _third = receive(&mut backend).await;
     assert_eq!(input.try_recv().unwrap().phase, CallbackPhase::Input);
     backend.send(Message::text(FAILED)).await.unwrap();
