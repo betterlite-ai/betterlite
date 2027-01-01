@@ -3,6 +3,7 @@
 mod deviation_cases;
 mod failure_cases;
 mod harness;
+mod hook_cases;
 mod polling_cases;
 mod provider_cases;
 mod routed_cases;
