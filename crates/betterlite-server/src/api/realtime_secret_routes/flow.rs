@@ -62,7 +62,7 @@ pub(crate) async fn secret_route(
         auth: &auth,
     };
     let result = attempt(call, &mut request, &mut data).await;
-    finish(result, call, &data).await
+    finish(result, call, &data).boxed().await
 }
 
 // The handler's try/except: a failure runs the failure hook and answers, a success wraps the provider answer
@@ -130,6 +130,7 @@ async fn attempt(
             };
             grants
                 .authorize_model(&model)
+                .boxed()
                 .await
                 .map_err(Raised::Proxy)?;
             *data = transcription::data(&body, &model);
@@ -147,7 +148,9 @@ async fn exchange(
 ) -> Result<UpstreamAnswer, Raised> {
     let call_type = call.route.call_type();
     *data = enrich(call.state, call.caller, data)?;
-    *data = pre_call(call.state, call.auth, data, call_type).await?;
+    *data = pre_call(call.state, call.auth, data, call_type)
+        .boxed()
+        .await?;
     wire::routing_model(data)?;
     let key = call.auth.principal.source_key.0.as_ref();
     let upstream = Box::pin(realtime::send(&call.state.server, call_type, data, key))
@@ -178,7 +181,6 @@ async fn prepare(
         token: call.auth.principal.source_key.0.as_ref(),
         max_recurse_depth: call.state.max_recurse_depth,
     };
-    // Erased to a Send future here, where the principal's lifetime is still concrete.
     prepare_client_secret_session(record, &call.auth.principal, None, None::<&()>, &grants)
         .boxed()
         .await

@@ -90,7 +90,6 @@ pub(crate) fn relay_methods(path: &MatchedPath) -> Option<&'static [&'static str
     None
 }
 
-// Only the methods missing from native templates use the relay's admission path.
 pub(crate) fn shares_intake(template: &str, method: &Method) -> bool {
     let Ok(asked) = MethodFilter::try_from(method.clone()) else {
         return false;

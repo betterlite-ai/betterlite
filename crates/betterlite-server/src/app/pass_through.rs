@@ -162,7 +162,6 @@ pub fn decode_unreserved(path: &str) -> String {
     plain
 }
 
-// the path is written plain before any route or auth stack is picked
 pub(crate) async fn unreserved_path(mut request: Request) -> Request {
     let path = request.uri().path();
     if !path.contains('%') {

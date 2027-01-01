@@ -141,7 +141,6 @@ where
 {
     let mut paths = Router::new();
     for provider in providers {
-        // Only the OpenAI pass-through serves WebSocket upgrades.
         let owner = match provider.owner().zip(fallthroughs) {
             Some((Owner::OpenAi, routes)) => Some((&routes.openai, true)),
             Some((Owner::Nvidia, routes)) => Some((&routes.nvidia, false)),
