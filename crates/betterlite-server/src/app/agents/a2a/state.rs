@@ -142,14 +142,11 @@ fn agentcore(state: &ServerState) -> A2aAgentCore {
         .get(BEARER_TOKEN_NAME)
         .filter(|token| !token.is_empty())
         .map(|token| SecretString::from(token.clone()));
-    // litellm.request_timeout: the YAML value, else REQUEST_TIMEOUT from the environment
+    // litellm.request_timeout: the YAML value, else REQUEST_TIMEOUT, resolved once by the config loader
     let global = &state.config.sections.routing_timeouts.global;
-    let environment = global.explicitly_set.then_some(global.seconds);
-    let timeout = state
-        .config
-        .litellm_settings
-        .request_timeout
-        .or(environment)
+    let timeout = global
+        .explicitly_set
+        .then_some(global.seconds)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .unwrap_or(DEFAULT_TIMEOUT);
     A2aAgentCore {
