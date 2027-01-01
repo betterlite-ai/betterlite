@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::pending;
+use std::slice;
 use std::sync::{Arc, Mutex};
 
 use crate::state::auth_key_lookup::Slot;
@@ -21,7 +22,8 @@ use futures_util::FutureExt as _;
 use opentelemetry::Context;
 use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::trace::v1::Span;
+use opentelemetry_proto::tonic::common::v1::any_value::Value as AttributeValue;
+use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, Span};
 use opentelemetry_sdk::error::OTelSdkError;
 use prost::Message as _;
 use tokio::net::TcpListener;
@@ -69,7 +71,7 @@ async fn restores_outer_slot_on_failure_and_drop() {
 
 #[derive(Default)]
 pub(super) struct Collector {
-    spans: Mutex<BTreeMap<String, Vec<Span>>>,
+    spans: Mutex<BTreeMap<String, Vec<ResourceSpans>>>,
 }
 
 async fn record(
@@ -85,19 +87,34 @@ async fn record(
     if destination != "operator" {
         assert_eq!(headers["api_key"], "test-key");
     }
-    let batch = exported
-        .resource_spans
-        .into_iter()
-        .flat_map(|resource| resource.scope_spans)
-        .flat_map(|scope| scope.spans);
     collector
         .spans
         .lock()
         .unwrap()
         .entry(destination.to_owned())
         .or_default()
-        .extend(batch);
+        .extend(exported.resource_spans);
     StatusCode::OK
+}
+
+fn batch_spans(batch: &[ResourceSpans]) -> impl Iterator<Item = &Span> {
+    batch
+        .iter()
+        .flat_map(|group| &group.scope_spans)
+        .flat_map(|scope| &scope.spans)
+}
+
+fn service_name(group: &ResourceSpans) -> Option<&str> {
+    let attribute = group
+        .resource
+        .as_ref()?
+        .attributes
+        .iter()
+        .find(|attribute| attribute.key == "service.name")?;
+    let AttributeValue::StringValue(name) = attribute.value.as_ref()?.value.as_ref()? else {
+        return None;
+    };
+    Some(name)
 }
 
 async fn serve_collector(tasks: &mut JoinSet<()>) -> (Arc<Collector>, BTreeMap<String, String>) {
@@ -154,8 +171,29 @@ async fn shutdown_delivers_both_configured_providers_and_stops_recorders() {
     assert!(!fallback.start("closed").is_recording());
     assert_providers_stopped(loggers).await;
     let batches = collector.spans.lock().unwrap();
-    assert!(batches["operator"].iter().any(|span| span.name == "otel"));
-    assert!(batches["arize"].iter().any(|span| span.name == "arize"));
+    assert!(batch_spans(&batches["operator"]).any(|span| span.name == "otel"));
+    assert!(batch_spans(&batches["arize"]).any(|span| span.name == "arize"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_exports_mcp_span_with_key_service_name() {
+    let rig = Rig::start(Some("payments")).await;
+    // Keep the logger cache alive so dropping the application cannot flush the provider for us.
+    let retained = Arc::clone(&rig.booted.state);
+    let reply = rig.post(2, Message::Echo("orchid"), None).await;
+    assert!(reply.contains(r#""text":"orchid""#), "{reply}");
+    let exported = rig.stop().await;
+    exported.check_call(2, None);
+    let batches = exported.spans.lock().unwrap();
+    let operator = &batches["operator"];
+    let tool = one_span(operator, 2, "tools/call");
+    let routed = operator
+        .iter()
+        .find(|&group| batch_spans(slice::from_ref(group)).any(|span| span.span_id == tool.span_id))
+        .unwrap();
+    assert_eq!(service_name(routed), Some("payments"));
+    drop(batches);
+    drop(retained);
 }
 
 async fn assert_providers_stopped(loggers: Vec<Arc<V2Logger>>) {
@@ -181,12 +219,15 @@ async fn assert_providers_stopped(loggers: Vec<Arc<V2Logger>>) {
 }
 
 // The same key owns the session while its configured logging destinations change between messages.
-async fn configure_key(booted: &Booted, tenant: Option<&str>) {
+async fn configure_key(booted: &Booted, tenant: Option<&str>, service: Option<&str>) {
     let logging = tenant.map_or_else(String::new, |name| {
         format!(r#"{{"callback_name":"arize","callback_vars":{{"arize_space_id":"{name}","arize_api_key":"test-key"}}}}"#)
     });
     let cipher = stored_cipher(booted.state.config.general_settings.cipher.clone());
-    let plain = serde_json::from_str(&format!(r#"{{"logging":[{logging}]}}"#)).unwrap();
+    let extra = service.map_or_else(String::new, |name| {
+        format!(r#","otel_service_name":"{name}""#)
+    });
+    let plain = serde_json::from_str(&format!(r#"{{"logging":[{logging}]{extra}}}"#)).unwrap();
     let metadata = serde_json::to_string(&cipher.encrypt(&plain).unwrap()).unwrap();
     assert!(!metadata.contains("test-key"));
     let row = format!(r#"{{"api_key":"{VIRTUAL_KEY}","metadata":{metadata}}}"#);
@@ -227,10 +268,11 @@ pub(super) struct Rig {
     collector: Arc<Collector>,
     pub(super) upstream: Arc<Upstream>,
     session: String,
+    service: Option<&'static str>,
 }
 
 impl Rig {
-    pub(super) async fn start() -> Self {
+    pub(super) async fn start(service: Option<&'static str>) -> Self {
         let mut tasks = JoinSet::new();
         let (collector, lookup) = serve_collector(&mut tasks).await;
         let upstream = Arc::new(Upstream::default());
@@ -238,7 +280,7 @@ impl Rig {
         let servers = alpha(address, r#","allowed_params":{"echo":["text"]}"#);
         let booted = boot(&servers, lookup, SETTINGS).await;
         booted.warmed().await;
-        configure_key(&booted, None).await;
+        configure_key(&booted, None, service).await;
         let session = open_session(&booted.app).await;
         Self {
             booted,
@@ -246,6 +288,7 @@ impl Rig {
             collector,
             upstream,
             session,
+            service,
         }
     }
 
@@ -256,7 +299,7 @@ impl Rig {
             .header("traceparent", format!("00-{id:032x}-{id:016x}-01"))
             .body(Body::from(body))
             .unwrap();
-        configure_key(&self.booted, tenant).await;
+        configure_key(&self.booted, tenant, self.service).await;
         let reply = send(&self.booted.app, request).await;
         assert_eq!(reply.status, expected, "{}", reply.body);
         reply.body
@@ -305,25 +348,22 @@ impl Collector {
         assert!(spans.iter().all(|(name, batch)| {
             name == "operator"
                 || Some(name.as_str()) == destination
-                || batch
-                    .iter()
+                || batch_spans(batch)
                     .all(|span| span.span_id != tool.span_id && span.span_id != root.span_id)
         }));
     }
 }
 
 fn matching<'batch>(
-    batch: &'batch [Span],
+    batch: &'batch [ResourceSpans],
     id: u8,
     name: &'static str,
 ) -> impl Iterator<Item = &'batch Span> {
     let trace_id = u128::from(id).to_be_bytes();
-    batch
-        .iter()
-        .filter(move |span| span.trace_id == trace_id && span.name.starts_with(name))
+    batch_spans(batch).filter(move |span| span.trace_id == trace_id && span.name.starts_with(name))
 }
 
-fn one_span<'batch>(batch: &'batch [Span], id: u8, name: &'static str) -> &'batch Span {
+fn one_span<'batch>(batch: &'batch [ResourceSpans], id: u8, name: &'static str) -> &'batch Span {
     let mut selected = matching(batch, id, name);
     let found = selected.next().unwrap();
     assert!(selected.next().is_none(), "{batch:?}");

@@ -214,7 +214,7 @@ async fn startup_warning_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_current_request() {
-    let rig = Rig::start().await;
+    let rig = Rig::start(None).await;
     let first = rig.post(2, Message::Echo("orchid"), Some("first")).await;
     assert!(first.contains(FINISHED), "{first}");
     let second = rig.post(3, Message::Echo("iris"), Some("second")).await;
@@ -231,8 +231,8 @@ async fn trace_current_request() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_gateways_keep_their_own_exporters_until_shutdown() {
-    let first = Rig::start().await;
-    let second = Rig::start().await;
+    let first = Rig::start(None).await;
+    let second = Rig::start(None).await;
     let answer = first.post(7, Message::Echo("orchid"), Some("west")).await;
     assert!(answer.contains(FINISHED), "{answer}");
     let other = second.post(8, Message::Echo("iris"), Some("east")).await;
@@ -250,7 +250,7 @@ async fn two_gateways_keep_their_own_exporters_until_shutdown() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_response_interleave() {
-    let rig = Rig::start().await;
+    let rig = Rig::start(None).await;
     let awaiting = rig.post(2, Message::Echo("wait-for-response"), Some("awaiting"));
     let respond = async {
         timeout(WAIT, rig.upstream.entered.notified())
