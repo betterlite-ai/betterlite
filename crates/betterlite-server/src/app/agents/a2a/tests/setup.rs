@@ -72,7 +72,7 @@ use crate::proxy_logging::state::{CallbackEntry, ProxyLogging};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
-fn invoke(method: &str, params: &str) -> Request<Body> {
+pub(super) fn invoke(method: &str, params: &str) -> Request<Body> {
     Request::post("/a2a/helper")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {MASTER_KEY}"))
@@ -670,7 +670,7 @@ async fn an_answer_without_provider_dispatch_releases_admission(
     check_released(&state, &slot).await;
 }
 
-const V03: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a","protocolVersion":"0.3"}}"#;
+pub(super) const V03: &str = r#"{"agent_id":"agent-1","agent_name":"helper","agent_card_params":{"name":"helper","url":"http://agent.test/a2a","protocolVersion":"0.3"}}"#;
 const CALLBACK: &str = "https://127.0.0.1/hook";
 const BOTH: &str =
     r#"{"url":"https://127.0.0.1/hook","pushNotificationConfig":{"url":"https://127.0.0.1/hook"}}"#;

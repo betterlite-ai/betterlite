@@ -133,18 +133,18 @@ pub(crate) async fn send(
         }
     };
     let model = data.get("model").and_then(JsonValue::as_str);
-    let initial = logging_state(
-        state,
-        model.unwrap_or_default(),
-        route_type,
-        &RequestMap::new(),
-    )
-    .map_err(|error| Box::new(error.proxy_exception()))?;
+    let name = model.unwrap_or_default();
+    let initial = logging_state(state, name, route_type, &RequestMap::new())
+        .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
     let reader = state.model_read_through.read_through.as_deref();
+    let server = Arc::clone(state);
+    let request = data.clone();
+    let proxy_admin = auth_is_proxy_admin(auth);
+    let shared_log = Arc::clone(&logging);
     // A read-through can install the first router, so rebuild the steps on the retry.
-    let outcome = route_with_read_through(model, reader, async || {
-        attempt(state, route_type, &data, auth, &logging).await
+    let outcome = route_with_read_through(model, reader, async move || {
+        attempt(&server, route_type, &request, proxy_admin, &shared_log).await
     })
     .await;
     match outcome {
@@ -181,13 +181,8 @@ async fn failed(
             .get()
             .map(|calls| calls.realtime_failure.logging(logging)),
     };
-    match Box::pin(handle_llm_api_exception(
-        failure,
-        call,
-        &state.shared.proxy_logging,
-    ))
-    .await
-    {
+    let handler = handle_llm_api_exception(failure, call, &state.shared.proxy_logging);
+    match Box::pin(handler).await {
         LlmApiAnswer::Proxy(mut proxy) => {
             // Realtime wraps both routing and provider errors without the shared accounting headers.
             proxy.headers.clear();
@@ -203,13 +198,11 @@ async fn attempt(
     state: &Arc<ServerState>,
     route_type: &'static str,
     data: &JsonMap,
-    auth: &UserAPIKeyAuth,
+    proxy_admin: bool,
     logging: &Arc<Mutex<LoggingState>>,
 ) -> Result<UpstreamAnswer, MessagesCallError> {
     let steps = steps(state, route_type).await?;
-    let outcome = steps
-        .call(data.clone(), auth_is_proxy_admin(auth), Some(logging))
-        .await?;
+    let outcome = steps.call(data.clone(), proxy_admin, Some(logging)).await?;
     let MessagesOutcome::Message { body, .. } = outcome else {
         return Err(class_failure(&plain_error(
             "a realtime HTTP request returned a stream",
