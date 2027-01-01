@@ -1,13 +1,15 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
@@ -22,6 +24,13 @@ use crate::state::ServerState;
 struct CachedTarget {
     inner: Arc<dyn CallTarget>,
     state: Arc<ServerState>,
+    streamed_key: Arc<Mutex<Option<String>>>,
+}
+
+// the handler stamps cache_key on a cached stream's hidden params, and the router's stream wrapper takes them over from this seed
+struct KeyedMetadata {
+    inner: Arc<dyn ResponseMetadataUpdater>,
+    streamed_key: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,9 +46,15 @@ pub(super) fn cached_completion(
     completion: &RouterCompletion,
 ) -> RouterCompletion {
     let parts = &completion.parts;
+    let streamed_key = Arc::new(Mutex::new(None));
     let async_target: Arc<dyn CallTarget> = Arc::new(CachedTarget {
         inner: Arc::clone(&parts.async_target),
         state: Arc::clone(state),
+        streamed_key: Arc::clone(&streamed_key),
+    });
+    let metadata: Arc<dyn ResponseMetadataUpdater> = Arc::new(KeyedMetadata {
+        inner: Arc::clone(&parts.metadata),
+        streamed_key,
     });
     RouterCompletion {
         parts: Arc::new(RouterCompletionParts {
@@ -57,7 +72,7 @@ pub(super) fn cached_completion(
             prompts: Arc::clone(&parts.prompts),
             silent: parts.silent.clone(),
             clock: Arc::clone(&parts.clock),
-            metadata: Arc::clone(&parts.metadata),
+            metadata,
             bridge: Arc::clone(&parts.bridge),
             async_target,
             sync_target: Arc::clone(&parts.sync_target),
@@ -110,7 +125,7 @@ impl CachedTarget {
         let mut attempt = self.lookup(&request, logging).await;
         if let Some(lookup) = attempt.as_deref_mut()
             && let Found::Hit { answer, cache_key } = lookup.found().await
-            && let Some(outcome) = replayed(answer, cache_key)
+            && let Some(outcome) = replayed(answer, cache_key, &self.streamed_key)
         {
             return Ok(outcome);
         }
@@ -141,7 +156,11 @@ impl CachedTarget {
 }
 
 // a stored answer as the provider's own outcome, so the router stamps the picked deployment on it; the body carries the key get_custom_headers reads
-fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutcome> {
+fn replayed(
+    answer: CachedAnswer,
+    cache_key: Option<String>,
+    streamed_key: &Mutex<Option<String>>,
+) -> Option<CallOutcome> {
     match answer.shape {
         AnswerShape::Body(mut body) => {
             let mut hidden = answer.hidden;
@@ -149,14 +168,32 @@ fn replayed(answer: CachedAnswer, cache_key: Option<String>) -> Option<CallOutco
             body.insert(String::from("_hidden_params"), Json::Object(hidden));
             Some(CallOutcome::Response(Json::Object(body)))
         }
-        AnswerShape::Chunks(chunks) => Some(CallOutcome::ChatStream(ChatStream {
-            model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
-            json_mode: false,
-            converted_from_mock: false,
-            additional_headers: AdditionalHeaders::new(),
-        })),
+        AnswerShape::Chunks(chunks) => {
+            *streamed_key.lock().unwrap_or_else(PoisonError::into_inner) = cache_key;
+            Some(CallOutcome::ChatStream(ChatStream {
+                model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
+                json_mode: false,
+                converted_from_mock: false,
+                additional_headers: AdditionalHeaders::new(),
+            }))
+        }
         // only an Anthropic Messages call replays stored events
         AnswerShape::Events(_) => None,
+    }
+}
+
+#[async_trait]
+impl ResponseMetadataUpdater for KeyedMetadata {
+    async fn update(&self, mut hidden: Option<&mut JsonObject>, update: MetadataUpdate<'_>) {
+        let streamed = self
+            .streamed_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let (Some(fields), Some(key)) = (hidden.as_deref_mut(), streamed) {
+            fields.insert(String::from("cache_key"), Json::Text(key));
+        }
+        self.inner.update(hidden, update).await;
     }
 }
 

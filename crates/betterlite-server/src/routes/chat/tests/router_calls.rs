@@ -359,9 +359,9 @@ fn user_chat(address: &str, settings: &str, extra: &str) -> String {
 
 // the user router's attempt passes {..deployment, "caching": cache_responses, ..request} to the client decorator, so the flag, the request's own caching and the router defaults all decide the repeat
 #[rstest]
-#[case::cached([r#""cache_responses":true,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, Some(true))]
-#[case::uncached([r#""cache_responses":false,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 2_usize, Some(false))]
-#[case::request_caching([r#""cache_responses":false,"#; 2], r#","caching":true"#, (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, Some(true))]
+#[case::cached([r#""cache_responses":true,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, true)]
+#[case::uncached([r#""cache_responses":false,"#; 2], "", (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 2_usize, false)]
+#[case::request_caching([r#""cache_responses":false,"#; 2], r#","caching":true"#, (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""), 1_usize, true)]
 #[case::new_temperature(
     [
         r#""cache_responses":true,"default_litellm_params":{"temperature":0.1},"#,
@@ -370,16 +370,16 @@ fn user_chat(address: &str, settings: &str, extra: &str) -> String {
     "",
     (reply("200 OK", &[JSON_TYPE], ANSWER), "\"content\":\"hi\""),
     2_usize,
-    Some(false)
+    false
 )]
-#[case::streamed([r#""cache_responses":true,"#; 2], r#","stream":true"#, (reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi"), 1_usize, None)]
+#[case::streamed([r#""cache_responses":true,"#; 2], r#","stream":true"#, (reply("200 OK", &[SSE_TYPE], CHUNKS), "streamed-hi"), 1_usize, true)]
 #[tokio::test]
 async fn a_user_config_request_caches_as_its_router_says(
     #[case] settings: [&str; 2],
     #[case] extra: &str,
     #[case] answer: (Vec<u8>, &str),
     #[case] calls: usize,
-    #[case] keyed: Option<bool>,
+    #[case] keyed: bool,
 ) {
     let (served, text) = answer;
     let upstream = serve_each(vec![served; calls]).unwrap();
@@ -400,10 +400,13 @@ async fn a_user_config_request_caches_as_its_router_says(
     // the router stamps the picked row on a replayed answer as on a fresh one
     let model_id = header(&second.headers, "x-litellm-model-id");
     assert_eq!(model_id, Some("user-one"), "{}", second.body);
-    if let Some(expected) = keyed {
-        let stamped = header(&second.headers, "x-litellm-cache-key").is_some();
-        assert_eq!(stamped, expected, "{}", second.body);
-    }
+    let api_base = header(&second.headers, "x-litellm-model-api-base");
+    assert!(
+        api_base.is_some_and(|base| base.contains(&address)),
+        "{api_base:?}"
+    );
+    let stamped = header(&second.headers, "x-litellm-cache-key").is_some();
+    assert_eq!(stamped, keyed, "{}", second.body);
     assert_eq!(upstream.finish().unwrap().len(), calls);
 }
 
