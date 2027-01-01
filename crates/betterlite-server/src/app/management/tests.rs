@@ -687,3 +687,26 @@ async fn queue_retries_an_upstream_500_on_the_router() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert!(body.contains(r#""content":"qualified""#));
 }
+
+#[tokio::test]
+async fn queue_strips_proxy_owned_keys_before_the_router() {
+    let body = r#"{"model":"test","priority":0,"mock_response":"caller mock","router_settings_override":{"num_retries":3},"messages":[{"role":"user","content":"hi"}]}"#;
+    let (response, fields) = capture_queued_request(
+        "openai/gpt-4o-mini",
+        "/v1/chat/completions",
+        CHAT_REPLY,
+        body,
+    )
+    .await;
+    assert!(response.contains(r#""content":"qualified""#));
+    assert!(!response.contains("caller mock"));
+    for key in [
+        "priority",
+        "mock_response",
+        "router_settings_override",
+        "proxy_server_request",
+        "metadata",
+    ] {
+        assert!(!fields.contains_key(key), "{key} reached the provider");
+    }
+}
