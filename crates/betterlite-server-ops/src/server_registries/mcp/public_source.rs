@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::public_discovery::stored_public_mcp_servers;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::registry::public_list::PublicServersSource;
-use serde::Deserialize as _;
 
 use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
@@ -19,11 +19,8 @@ pub struct OverridePublicServers {
 
 impl PublicServersSource for OverridePublicServers {
     fn current(&self) -> Vec<String> {
-        // public_discovery reads the key as Option<Vec<String>>, and LiteLLM reads null through `or []`
         self.overrides
-            .current(PUBLIC_MCP_SERVERS, &self.startup, |stored| {
-                Option::<Vec<String>>::deserialize(stored).map(Option::unwrap_or_default)
-            })
+            .current(PUBLIC_MCP_SERVERS, &self.startup, stored_public_mcp_servers)
     }
 
     fn set(&self, ids: Vec<String>) {

@@ -8,9 +8,10 @@ use serde_json::json;
 
 use super::{
     BLOG_POSTS_URL_ENV, DEFAULT_BLOG_POSTS_URL, DEFAULT_DOCS_TITLE, DOCS_TITLE_ENV,
-    LOCAL_BLOG_POSTS_ENV, Settings, UsefulLink, UsefulLinkEntry,
+    LOCAL_BLOG_POSTS_ENV, Settings, UsefulLink, UsefulLinkEntry, stored_public_mcp_servers,
 };
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::settings::JsonValue;
 
 fn load(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -242,4 +243,23 @@ fn default_settings_carry_litellm_defaults() {
     assert!(settings.public_mcp_hub_strict);
     assert!(settings.public_model_groups_links.is_empty());
     assert_eq!(settings.docs_title, DEFAULT_DOCS_TITLE);
+}
+
+#[rstest]
+#[case::list(json!(["github", "docs"]), &["github", "docs"])]
+#[case::empty(json!([]), &[])]
+#[case::null(json!(null), &[])]
+fn a_stored_public_server_list_reads_as_the_config_key(
+    #[case] stored: JsonValue,
+    #[case] expected: &[&str],
+) {
+    assert_eq!(stored_public_mcp_servers(&stored).unwrap(), expected);
+}
+
+#[rstest]
+#[case::text(json!("docs"))]
+#[case::numbers(json!([1_i32]))]
+#[case::object(json!({"docs": true}))]
+fn a_stored_public_server_list_of_another_type_is_an_error(#[case] stored: JsonValue) {
+    assert!(stored_public_mcp_servers(&stored).unwrap_err().is_data());
 }

@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use serde::Deserialize as _;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
@@ -93,6 +94,14 @@ impl Section for Raw {
             docs_title: environment_or(lookup, DOCS_TITLE_ENV, DEFAULT_DOCS_TITLE),
         })
     }
+}
+
+// A stored public_mcp_servers row, typed as the config key is; LiteLLM reads null through `or []`
+pub fn stored_public_mcp_servers(stored: &JsonValue) -> Result<Vec<String>, serde_json::Error> {
+    if stored.is_null() {
+        return Ok(Vec::new());
+    }
+    Vec::<String>::deserialize(stored)
 }
 
 fn environment_or(lookup: &dyn EnvironmentLookup, name: &str, default: &str) -> String {

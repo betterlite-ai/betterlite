@@ -25,8 +25,7 @@ async fn set_changes_the_list_the_next_registry_read_sees() {
         .servers
         .read()
         .await
-        .public_mcp_servers()
-        .to_vec();
+        .public_mcp_servers();
     assert_eq!(public, ["github".to_owned(), "linear".to_owned()]);
 }
 
