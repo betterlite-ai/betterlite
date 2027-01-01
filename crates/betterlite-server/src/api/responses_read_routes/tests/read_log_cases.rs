@@ -453,7 +453,7 @@ async fn read_log_a_retried_delete_logs_its_own_success_payload() {
     );
     assert_eq!(failure.call_id.as_deref(), Some("read-call"));
     assert_eq!(success.call_id.as_deref(), Some("read-call"));
-    assert_eq!(success.error_str, None);
+    assert!(success.error_str.is_none());
     assert!(!success.error_information);
     let response = serde_json::to_value(&success.response).unwrap();
     assert_eq!(response["deleted"], JsonValue::Bool(true));
