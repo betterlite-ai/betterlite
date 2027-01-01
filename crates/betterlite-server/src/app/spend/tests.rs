@@ -651,7 +651,8 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     "#,
     )
     .await;
-    let state = state_over(&empty_config(), Some(db.stores.clone()));
+    let config = empty_config();
+    let state = state_over(&config, db.serving(&config));
     let settings = SpendRuntimeSettings::from_policy(
         &state.config.sections.spend_storage,
         &state.shared.environment,
