@@ -1,0 +1,6 @@
+task: B10419
+deviations:
+  - what: Direct and routed embeddings omit secret_fields and proxy_server_request from provider and cache parameters. Both cache maps also omit top-level credentials. Routed calls keep the provider credentials the SDK accepts.
+    why: The raw headers in secret_fields carry the client's authorization header, and the request body in proxy_server_request can contain AWS access keys. Copying either into ordinary JSON exposes those secrets in Debug output.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching.py#L376-L390
+kept_bugs: []

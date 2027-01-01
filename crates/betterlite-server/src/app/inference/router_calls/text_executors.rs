@@ -1,3 +1,4 @@
+mod parameter_names;
 pub(super) mod tests;
 
 use std::sync::{Arc, Weak};
@@ -6,8 +7,6 @@ use std::time::Duration;
 use crate::routes::chat::provider_fields::provider_body;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use betterlite_bedrock::marengo_embeddings::params as marengo;
-use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::operation::text_stream::TextStreamResult;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
@@ -15,17 +14,11 @@ use betterlite_error::error::message::set_class_message;
 use betterlite_error::{parse::extract_facts, status::status_error_class};
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::{HiddenParams, Json};
-use betterlite_models::projections::parameter_names::EMBEDDING_PARAMETER_NAMES;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
-use betterlite_openai::infinity_embedding::SUPPORTED_OPENAI_PARAMS as INFINITY_PARAMS;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::text_completion_execution::request::accepts;
-use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
-use betterlite_openai::text_completion_request::{
-    CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
-};
+use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
@@ -38,6 +31,7 @@ use futures_util::StreamExt as _;
 use opentelemetry::Context;
 use serde_json::Number;
 
+use self::parameter_names::{excluded, provider_option};
 use super::{CallExecutors, RouterSeam, chat_target};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::google_sdk_call::{converted, executors::SourceStream};
@@ -136,46 +130,22 @@ impl ProviderCall<'_> {
     }
 }
 
-fn provider_option(name: &str) -> bool {
-    const EMBEDDING_OPTIONS: &str = "task_type truncate output_dimensionality title auto_truncate \
-        embeddingDimension embeddingPurpose embedding_dimension embeddingTypes embedding_types normalize wait_for_model use_cache top_k \
-        min_length max_length output_dimension max_time repetition_penalty model_id output_s3_uri";
-    name == "prompt"
-        || EMBEDDING_PARAMETER_NAMES.contains(&name)
-        || INFINITY_PARAMS.contains(&name)
-        || marengo::MARENGO_SHARED_PARAMS.contains(&name)
-        || marengo::MARENGO_2_7_ONLY_PARAMS.contains(&name)
-        || accepts(name)
-        || SUPPORTED_PARAMS.contains(&name)
-        || FIM_PARAMS.contains(&name)
-        || CUSTOM_PROMPT_PARAMS.contains(&name)
-        || EXTRA_BODY_PARAMS.contains(&name)
-        || EMBEDDING_OPTIONS.split_whitespace().any(|key| key == name)
-}
-
 fn parameters(
     request: &GenericRequest,
     intake: Option<&Intake>,
 ) -> Result<(JsonMap, JsonMap), GenericError> {
-    let controls = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
-        fallbacks context_window_fallbacks content_policy_fallbacks";
-    let secrets = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token azure_ad_token client_secret azure_password";
-    let direct =
-        request.call_type == EMBEDDING && request_facts(&request.args).deployment_id.is_none();
-    let excluded = |key: &str| {
-        controls.split_whitespace().any(|name| name == key)
-            || (direct && secrets.split_whitespace().any(|name| name == key))
-    };
+    let embedding = request.call_type == EMBEDDING;
+    let direct = embedding && request_facts(&request.args).deployment_id.is_none();
     let original = intake.into_iter().flat_map(|sent| &sent.data);
     let mut data: JsonMap = original
-        .filter(|(key, _)| !excluded(key))
+        .filter(|(key, _)| !excluded(key, direct))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     // Only the unchanged bound prompt needs its original token or string array restored.
     let array = data.get("prompt").filter(|value| value.is_array());
     let bound = array.map(|value| Json::Text(value.to_string()));
     for (name, value) in &request.args {
-        if (data.contains_key(name) || (provider_option(name) && !excluded(name)))
+        if (data.contains_key(name) || (provider_option(name) && !excluded(name, direct)))
             && !(name == "prompt" && bound.as_ref() == Some(value))
         {
             data.insert(name.clone(), converted(value)?);
@@ -188,6 +158,10 @@ fn parameters(
 
     // Keep the provider name until the route applies the client's naming policy.
     let fields = provider_body(&JsonMap::new(), &data, accepted);
+    // Routed SDK calls take credential kwargs, but they never belong in the cache key.
+    if embedding && !direct {
+        data.retain(|name, _| !excluded(name, true));
+    }
     Ok((fields, data))
 }
 
@@ -234,7 +208,6 @@ impl TextExecutor {
         times: CallTimes,
         (output, mut hidden): Answer,
     ) -> Result<GenericOutcome, GenericError> {
-        let model = text_of(&request.args, "model");
         let (body, stream) = match output {
             Output::Message(value) => (Some(value), None),
             Output::Stream(value) => (None, Some(value)),
@@ -242,7 +215,7 @@ impl TextExecutor {
         let update = MetadataUpdate {
             logging: request.logging.as_ref(),
             call_type: &request.call_type,
-            model: model.as_deref(),
+            model: text(&request.args, "model"),
             request: &request.args,
             times,
             answer: body.as_ref(),

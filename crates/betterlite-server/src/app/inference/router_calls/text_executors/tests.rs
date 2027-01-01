@@ -20,27 +20,60 @@ use crate::app::inference::router_calls::tests::{
 };
 use crate::app::inference::router_calls::{completion_parts, proxy_seam};
 
-#[test]
-fn embedding_secrets_stay_out_of_provider_and_cache_fields() {
-    let raw = r#"{"input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
+fn embedding_fields(routed: bool) -> JsonMap {
+    let raw = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
         "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
-        "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password"}"#;
-    let request = GenericRequest {
+        "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password",
+        "secret_fields":{"raw_headers":{"authorization":"Bearer intake-header"}},
+        "proxy_server_request":{"method":"POST","url":"http://localhost/v1/embeddings",
+            "body":{"model":"embed","input":"hi","aws_access_key_id":"snapshot-id",
+                "aws_secret_access_key":"snapshot-secret"}}}"#;
+    let mut request = GenericRequest {
         call_type: EMBEDDING.to_owned(),
         args: serde_json::from_str(raw).unwrap(),
         logging: None,
         caller: None,
     };
+    if routed {
+        let info = serde_json::from_str(r#"{"id":"embed-one"}"#).unwrap();
+        request.args.insert("model_info".to_owned(), info);
+    }
     let intake = Intake {
         data: serde_json::from_str(raw).unwrap(),
         id: "call".to_owned(),
         logging: logging(0.0).state,
     };
     let (fields, data) = parameters(&request, Some(&intake)).unwrap();
-    assert_eq!(fields["input"], "hi");
-    assert_eq!(fields.len(), 1);
-    assert_eq!(data.len(), 1);
+    for map in [&fields, &data] {
+        assert!(!map.contains_key("secret_fields"));
+        assert!(!map.contains_key("proxy_server_request"));
+        let debug = format!("{map:?}");
+        assert!(!debug.contains("intake-header"));
+        assert!(!debug.contains("snapshot-id"));
+        assert!(!debug.contains("snapshot-secret"));
+    }
+    assert_eq!(data.len(), 2);
+    assert_eq!(data["model"], "embed");
     assert_eq!(data["input"], "hi");
+    assert_eq!(fields["input"], "hi");
+    fields
+}
+
+#[test]
+fn embedding_secrets_stay_out_of_provider_and_cache_fields() {
+    let fields = embedding_fields(false);
+    assert_eq!(fields.len(), 1);
+}
+
+#[test]
+fn routed_embedding_keeps_sdk_credentials_only_in_provider_fields() {
+    let fields = embedding_fields(true);
+    assert_eq!(fields["aws_access_key_id"], "access");
+    assert_eq!(fields["aws_secret_access_key"], "private");
+    assert_eq!(fields["aws_session_token"], "session");
+    assert_eq!(fields["aws_web_identity_token"], "identity");
+    assert_eq!(fields["azure_ad_token"], "entra-token");
+    assert_eq!(fields.len(), 6);
 }
 
 pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) {
