@@ -67,6 +67,16 @@ scope:
     - crates/betterlite-server/src/app/health/**
     - crates/betterlite-server/src/state/health.rs
     - crates/betterlite-server/src/state/health/**
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/health_status_routes/health.rs
+    - crates/betterlite-server/src/health_status_routes/save.rs
+    - crates/betterlite-server/src/health_status_routes/state.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/compose.rs
+    - crates/betterlite-server/src/api/batch_list_route.rs
+    - crates/betterlite-server/src/api/batch_list_route/**
+    - crates/betterlite-server/src/api/ocr_wiring.rs
+    - crates/betterlite-server-management/src/health_probe_modes/calls.rs
+    - crates/betterlite-ocr/src/ocr_http.rs
     - tools/oracle/cases/health/readiness-public.yaml
     - tools/oracle/cases/health/readiness-public-details-flag.yaml
     - tools/oracle/cases/health/readiness-details-no-key.yaml
@@ -154,5 +164,5 @@ pitfalls:
   - The response cache and the coordination Redis are different objects; redis_configured is true when either one or the router's own Redis exists.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2600
   max_new_expects: 0

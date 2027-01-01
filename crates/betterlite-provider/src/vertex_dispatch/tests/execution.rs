@@ -934,3 +934,22 @@ async fn an_agent_body_over_the_limit_is_a_transport_failure() {
     };
     assert_eq!(limit, MAX_RESPONSE_BYTES);
 }
+
+pub(super) async fn text_agent() {
+    use crate::prepared::tests::text_headers as fixture;
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let runtime = composed();
+    let mut call = request("agent_engine/1234567890", false);
+    fixture::attach_chat(&mut call.request);
+    let resolved = resolution(Route::AgentEngine, false);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    agent_with(&runtime, &call, &resolved, shared)
+        .await
+        .unwrap();
+    let sent = transport.seen();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].headers["x-trace"], "visible");
+    assert_eq!(sent[0].headers["cookie"], "credential-sentinel");
+    assert!(sent[0].headers["cookie"].is_sensitive());
+}

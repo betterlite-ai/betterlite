@@ -199,6 +199,7 @@ pub(super) async fn completions(
         && let Some(data) = request_data(&body)
     {
         let request = StepRequest {
+            body: &body,
             parts: &parts,
             path_model,
             data,

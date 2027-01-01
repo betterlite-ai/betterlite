@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io::Error as IoError;
+use std::sync::Arc;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_http::error::HttpError;
@@ -22,6 +23,7 @@ use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::credentials;
 use crate::regional_host_dispatch::error::DispatchError;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 
 pub mod decode;
 pub mod execute;
@@ -114,6 +116,7 @@ pub(super) enum Call {
 
 #[derive(Clone)]
 pub(super) struct GigachatCall {
+    text_headers: Option<Arc<TextHeaders>>,
     pub(super) call: CompletionCall,
 }
 

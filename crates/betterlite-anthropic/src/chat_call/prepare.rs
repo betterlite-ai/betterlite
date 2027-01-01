@@ -1,10 +1,13 @@
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
 
+use betterlite_logging::exporter_options::redaction::REDACTED_TEXT;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::masking::masked_chat_body;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
+use betterlite_openai::request::is_credential_header;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
@@ -17,6 +20,7 @@ use crate::headers::environment::{
     EnvironmentRequest, HeaderLiteLlmParams, HeaderParams, validate_environment,
 };
 use crate::request::BillingHeader;
+use crate::request::beta_headers::ANTHROPIC_BETA_HEADER;
 use crate::usage::ReasoningTokenCounter;
 
 use super::config::{ChatConfig, TransformOutcome, TransformRequest};
@@ -72,6 +76,7 @@ where
         outcome.body.insert("stream".to_owned(), Json::Bool(true));
     }
     let header_map = header_map(&outcome.headers.values)?;
+    mask_log_headers(&mut outcome.headers.values, &call.caller_headers);
     let recorded_body = deps.record_request(call.api_base, &call.messages, &outcome, None)?;
     Ok(Prepared {
         body: outcome.body,
@@ -250,6 +255,24 @@ fn prompt_json(value: &Json) -> PromptJson {
                 .map(|(name, item)| (name.clone(), prompt_json(item)))
                 .collect(),
         ),
+    }
+}
+fn mask_log_headers(headers: &mut IndexMap<String, String>, caller: &IndexMap<String, String>) {
+    // The beta filter can merge caller flags or replace them entirely with provider flags.
+    let betas: BTreeSet<_> = caller
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(ANTHROPIC_BETA_HEADER))
+        .flat_map(|(_, value)| value.split(',').map(str::trim))
+        .collect();
+    for (name, value) in headers {
+        let supplied = if name == ANTHROPIC_BETA_HEADER {
+            value.split(',').any(|beta| betas.contains(beta.trim()))
+        } else {
+            caller.contains_key(name)
+        };
+        if is_credential_header(&name.to_ascii_lowercase()) || supplied {
+            REDACTED_TEXT.clone_into(value);
+        }
     }
 }
 fn headers_args(headers: &IndexMap<String, String>) -> IndexMap<String, Json> {

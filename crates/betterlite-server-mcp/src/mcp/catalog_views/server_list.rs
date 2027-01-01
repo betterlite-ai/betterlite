@@ -177,11 +177,11 @@ async fn reveal_rows(
     let guard = registry.read().await;
     let public_ids = guard.public_mcp_servers();
     let visible = if restricted {
-        sanitize_virtual_key_list(rows, &guard, public_ids)
+        sanitize_virtual_key_list(rows, &guard, &public_ids)
     } else if !user_is_full_admin(auth) {
-        sanitize_non_admin_list(rows, &guard, public_ids)
+        sanitize_non_admin_list(rows, &guard, &public_ids)
     } else {
-        redact_mcp_credentials_list(rows, &guard, public_ids)
+        redact_mcp_credentials_list(rows, &guard, &public_ids)
     };
     drop(guard);
     visible
