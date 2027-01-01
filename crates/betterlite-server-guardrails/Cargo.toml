@@ -76,6 +76,7 @@ betterlite-test-ports = { path = "../betterlite-test-ports" }
 bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 deadpool-postgres.workspace = true
+reqwest = { version = "0.13.5", default-features = false }
 rstest = "=0.27.0"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
