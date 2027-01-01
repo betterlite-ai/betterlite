@@ -22,8 +22,14 @@ async fn decrypted_tenant_auth(#[case] flag: &str, #[case] enabled: bool) {
         "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  provider_url_destination_allowed_hosts: [{TENANT_A}]\n  allow_dynamic_callback_disabling: false\n"
     )).unwrap();
     let state = state_in(&config, environment);
+    let Ok(Some(runtime)) = &state.callback_loggers.runtime else {
+        assert!(!enabled);
+        assert!(state.auth_admission.destinations.is_none());
+        return;
+    };
+    assert!(enabled);
     let sinks = RecordingSinks::new();
-    let fan_out = attach(state.callback_loggers.runtime.as_ref().unwrap(), &sinks);
+    let fan_out = attach(runtime, &sinks);
     let provider = build_provider(fan_out.clone());
     let cipher = stored_cipher(config.general_settings.cipher.clone());
     let plain =
@@ -40,19 +46,14 @@ async fn decrypted_tenant_auth(#[case] flag: &str, #[case] enabled: bool) {
     flush(&fan_out);
     let endpoint = langfuse_endpoint(TENANT_A);
     let spans = sinks.spans(&endpoint);
-    if enabled {
-        let [auth] = spans.as_slice() else {
-            panic!("expected exactly one auth span")
-        };
-        assert_eq!(auth.name, "auth");
-        assert!(
-            sinks
-                .headers(&endpoint)
-                .unwrap()
-                .contains(&basic("pk-test", "sk-test"))
-        );
-    } else {
-        assert!(spans.is_empty());
-        assert!(sinks.headers(&endpoint).is_none());
-    }
+    let [auth] = spans.as_slice() else {
+        panic!("expected exactly one auth span")
+    };
+    assert_eq!(auth.name, "auth");
+    assert!(
+        sinks
+            .headers(&endpoint)
+            .unwrap()
+            .contains(&basic("pk-test", "sk-test"))
+    );
 }

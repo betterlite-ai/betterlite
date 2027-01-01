@@ -17,11 +17,10 @@ use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
-use betterlite_logging::generic_api_logger::compat_callbacks::{
-    CompatibleCallbacks, is_callback_compatible,
-};
+use betterlite_logging::generic_api_logger::compat_callbacks::{self, CompatibleCallbacks};
 use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
@@ -55,13 +54,13 @@ struct ServerLoggers {
 }
 
 // ServerState construction is infallible. The server checks this result before resolving callbacks.
-type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
+type BuiltRuntime = Result<Option<Arc<LoggerRuntime>>, Arc<TelemetryError>>;
 type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 pub struct Slot {
-    pub(crate) runtime: BuiltRuntime,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) legacy_logger: LegacyLogger,
     pub(crate) otel_v2_enabled: bool,
+    pub(crate) runtime: BuiltRuntime,
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
@@ -95,9 +94,17 @@ impl LoggerResolver for Slot {
             || HookName::try_from(name).is_ok()
             || InterceptionName::from_name(name).is_some()
             || self.server.generic_only.contains(name)
-            || is_callback_compatible(&self.server.compatible, name)
+            || compat_callbacks::is_callback_compatible(&self.server.compatible, name)
         {
             return Ok(None);
+        }
+        if name == "otel"
+            && let Err(error) = &self.runtime
+        {
+            tracing::error!(%error, "OpenTelemetry startup failed");
+            return Err(RegistryError::UnavailableAdapter {
+                name: name.to_owned(),
+            });
         }
         if name == "otel" && self.management.is_some() {
             return Ok(self.existing(name));
@@ -107,6 +114,18 @@ impl LoggerResolver for Slot {
 }
 
 impl Slot {
+    // Selection needs the complete callback list, including callbacks registered after otel.
+    pub(crate) fn select_provider(&self) {
+        let Ok(Some(active)) = &self.runtime else {
+            return;
+        };
+        let built = self.catalog.in_memory_loggers();
+        // The runtime remembers the selected provider. Each application owns its HTTP tracer.
+        if let Err(error) = publish_global_v2_provider(active, &built, &|_provider| {}) {
+            tracing::debug!(%error, "OpenTelemetry provider selection failed");
+        }
+    }
+
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
@@ -131,11 +150,11 @@ impl Slot {
             },
         };
         let transport = management.as_ref().ok().and_then(Option::as_deref);
-        let (catalog, runtime, legacy_logger) = catalog(sources, shared, transport);
+        let (catalog, runtime, legacy) = catalog(sources, shared, transport, otel_v2_enabled);
         Self {
             runtime: management.as_ref().map_err(Arc::clone).and(runtime),
             management: management.ok().flatten(),
-            legacy_logger,
+            legacy_logger: legacy,
             otel_v2_enabled,
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
@@ -153,10 +172,10 @@ impl Slot {
     #[must_use]
     pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
         Arc::new(Self {
-            runtime: self.runtime.clone(),
             management: self.management.as_ref().map(Arc::clone),
             legacy_logger: self.legacy_logger.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
+            runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
             server: Arc::clone(&self.server),
@@ -231,16 +250,17 @@ fn catalog(
     sources: CatalogSources,
     shared: &Shared,
     management: Option<&ManagementTelemetry>,
+    enabled: bool,
 ) -> (Arc<LoggerCatalog>, BuiltRuntime, LegacyLogger) {
     let legacy_logger = management.map(|transport| -> Arc<dyn CallbackLogger> {
         let lifecycle = Arc::clone(&transport.lifecycle);
         let privacy = Arc::clone(&sources.privacy);
         Arc::new(LegacyOtelLogger::new(lifecycle, privacy))
     });
-    let runtime =
-        telemetry::build(&sources.inputs, shared.trace_exporters.clone()).map_err(Arc::new);
+    let exporters = shared.trace_exporters.clone();
+    let runtime = telemetry::build(&sources.inputs, enabled, exporters).map_err(Arc::new);
     let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
-    if let Ok(active) = &runtime {
+    if let Ok(Some(active)) = &runtime {
         catalog = catalog.with_runtime(Arc::clone(active));
     }
     (Arc::new(catalog), runtime, legacy_logger)

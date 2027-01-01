@@ -5,7 +5,7 @@ use betterlite_core::routes::CallType;
 use self::Recording::{Enabled, Unreachable};
 use self::mask::Mask;
 use super::super::boundary::Source;
-use super::{REMOTE, TRACE};
+use super::{REMOTE, TRACE, runtime};
 use crate::proxy_logging::state::callbacks::{self, add_proxy_callbacks};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -164,7 +164,7 @@ async fn launch(
 }
 
 fn verify_logger(state: &ServerState, callback: &str, capture: &str) {
-    let runtime = state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(state);
     let loggers = lock(&runtime.loggers);
     let [selected] = loggers.as_slice() else {
         panic!("expected only the catalog logger")
@@ -206,7 +206,7 @@ impl Boot {
             .unwrap()
     }
     fn spans(&self, endpoint: &str) -> Vec<SpanData> {
-        let runtime = self.state.callback_loggers.runtime.as_ref().unwrap();
+        let runtime = runtime(&self.state);
         let provider = lock(&runtime.published).clone().unwrap();
         provider.force_flush().unwrap();
         self.sinks.spans(endpoint)
@@ -432,7 +432,7 @@ async fn failed_export_keeps_success() {
     let text = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(str::from_utf8(&text).unwrap().contains("hello"));
     provider.finish().unwrap();
-    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(&boot.state);
     let _delivery = lock(&runtime.published).clone().unwrap().force_flush();
 }
 const MESSAGE_START: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_trace\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-4-5-20251001\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n";
@@ -608,7 +608,8 @@ async fn startup_rejects_bad_runtime() {
     }
     .load("")
     .unwrap();
-    let environment = BTreeMap::from([("OTEL_ATTRIBUTE_COUNT_LIMIT".to_owned(), "-1".to_owned())]);
+    let mut environment = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
+    environment.insert("OTEL_ATTRIBUTE_COUNT_LIMIT".to_owned(), "-1".to_owned());
     let (chat, shared) = executor_and_shared(&config, environment, None);
     let Err(error) = application(&config, chat, Arc::new(shared), &TaskTracker::new()).await else {
         panic!("bad limit must stop startup")
@@ -724,7 +725,7 @@ async fn masked_alias_and_trace_controls(#[case] path: &str) {
 #[tokio::test]
 async fn cancelled_server_before_headers() {
     let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
-    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(&boot.state);
     let callback = runtime.registered.registered_v2_logger().unwrap();
     let tracer = global::tracer("test");
     let server = tracer
@@ -758,7 +759,7 @@ impl SpanExporter for Records {
 #[tokio::test]
 async fn shutdown_drains_batch() {
     let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
-    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(&boot.state);
     let records = Records::default();
     let provider = SdkTracerProvider::builder()
         .with_batch_exporter(records.clone())
@@ -877,7 +878,7 @@ async fn capture_only_on_inference(
 #[tokio::test]
 async fn abandoned_registered_root() {
     let boot = launch(MODEL, "127.0.0.1:1", "otel", "NO_CONTENT", Enabled).await;
-    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(&boot.state);
     let callback = runtime.registered.registered_v2_logger().unwrap();
     let tracer = global::tracer("test");
     let span = tracer
@@ -954,7 +955,7 @@ async fn cancel_after_boundary() {
         Enabled,
     )
     .await;
-    let runtime = boot.state.callback_loggers.runtime.as_ref().unwrap();
+    let runtime = runtime(&boot.state);
     let content = {
         let loggers = lock(&runtime.loggers);
         let Some(CallbackHooks::LangfuseContent(logger)) = &loggers.first().unwrap().hooks else {

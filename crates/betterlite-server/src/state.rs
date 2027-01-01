@@ -189,7 +189,7 @@ impl ServerState {
         let callback_loggers = callback_loggers::Slot::new(config, &shared);
         let mut virtual_key_auth = virtual_key_auth::Slot::new(config, &shared);
         auth::install(&mut virtual_key_auth, &callback_loggers);
-        let runtime = callback_loggers.runtime.as_ref().ok().map(Arc::clone);
+        let runtime = callback_loggers.runtime.clone().ok().flatten();
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),

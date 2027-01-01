@@ -94,7 +94,9 @@ impl Drop for SharedSpan {
 
 pub(crate) async fn stop(state: &ServerState) {
     let slot = &state.callback_loggers;
-    let Ok(runtime) = &slot.runtime else { return };
+    let Ok(Some(runtime)) = &slot.runtime else {
+        return;
+    };
     let handle = &runtime.published;
     let active = handle.lock().unwrap_or_else(PoisonError::into_inner).take();
     let Some(provider) = active else { return };
@@ -147,8 +149,8 @@ fn publish(
 
 pub(crate) fn start(state: &ServerState) {
     let slot = &state.callback_loggers;
-    let Ok(runtime) = &slot.runtime else { return };
-    let selection = if runtime.v2_enabled {
+    let Ok(built) = &slot.runtime else { return };
+    let selection = if let Some(runtime) = built {
         publish(state, runtime)
     } else {
         slot.management

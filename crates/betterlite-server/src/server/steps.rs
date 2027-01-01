@@ -4,8 +4,13 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::types::{CallbackHooks, V2Logger};
 use betterlite_logging::registry::live::set_live_loggers;
 use betterlite_openai::chat::execution::ChatExecutor;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::SpanProcessor as _;
+use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 
 use super::ServerError;
@@ -71,6 +76,7 @@ pub(super) fn build_logging(
     let logging = &state.shared.proxy_logging;
     logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
     fill_registry(config, state)?;
+    state.callback_loggers.select_provider();
     let held = held_guardrail_loggers(config, state)?;
     set_live_loggers(
         &mut state
@@ -93,6 +99,88 @@ pub(super) fn build_logging(
     let intake_recorder: Arc<IntakeServiceEventRecorder> =
         Arc::new(move |event| wiring.pipeline.record(event));
     Ok((events, intake_recorder))
+}
+
+pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    if let Some(workers) = state.shared.pass_through_logging.get() {
+        workers.stop_workers().await;
+    } else {
+        tracing::debug!("[LoggingWorker] atexit: No queue initialized");
+    }
+    logging_wiring::Slot::wiring(state)?.pipeline.stop().await;
+    let Ok(Some(runtime)) = &state.callback_loggers.runtime else {
+        return Ok(());
+    };
+    let mut drains = JoinSet::new();
+    // Publication only clones a provider from one of the registered or constructed loggers.
+    let _published = runtime
+        .published
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    drain_providers(runtime, &mut drains);
+    // Admission also owns a cache of destination processors used to check deliverability.
+    let admission = runtime
+        .fan_out
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .fan_out
+        .take();
+    if let Some(filter) = admission {
+        drains.spawn_blocking(move || filter.shutdown());
+    }
+    while let Some(result) = drains.join_next().await {
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::error!(?result, "OpenTelemetry shutdown failed");
+        }
+    }
+    Ok(())
+}
+
+fn drain_providers(runtime: &LoggerRuntime, drains: &mut JoinSet<OTelSdkResult>) {
+    // Catalog aliases and the generic fallback share the factory loggers' providers.
+    let mut loggers = runtime
+        .loggers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(registered) = runtime.registered.registered_v2_logger() {
+        let entry = V2Logger::from_callback(&registered);
+        if !loggers
+            .iter()
+            .any(|logger| Arc::ptr_eq(&logger.callback, &entry.callback))
+        {
+            loggers.push(Arc::new(entry));
+        }
+    }
+    let sdk = runtime.sdk_provider.clone();
+    drains.spawn_blocking(move || sdk.shutdown());
+    for logger in loggers {
+        drain_logger(&logger, drains);
+    }
+}
+
+fn drain_logger(logger: &V2Logger, drains: &mut JoinSet<OTelSdkResult>) {
+    let tracer = logger.provider.clone();
+    drains.spawn_blocking(move || tracer.shutdown());
+    let (metrics, logs) = logger.recorder_providers.clone();
+    if let Some(meter) = metrics {
+        drains.spawn_blocking(move || meter.shutdown());
+    }
+    if let Some(events) = logs {
+        drains.spawn_blocking(move || events.shutdown());
+    }
+    let Some(hooks) = &logger.hooks else {
+        return;
+    };
+    let telemetry = match hooks {
+        CallbackHooks::Generic(callback) => &callback.logger,
+        CallbackHooks::Langfuse(callback) => &callback.inner,
+        CallbackHooks::LangfuseContent(callback) => &callback.inner.inner,
+    };
+    for provider in telemetry.drain_tenant_providers() {
+        drains.spawn_blocking(move || provider.shutdown());
+    }
 }
 
 // the PROXY_HOOKS objects LiteLLM builds at import, over the server's own caches, router and agents

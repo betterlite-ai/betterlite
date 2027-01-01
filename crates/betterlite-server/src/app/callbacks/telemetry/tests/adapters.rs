@@ -303,8 +303,7 @@ async fn disabled_leaves_no_provider() {
     let state = state_in(&config, BTreeMap::new());
     start(&state);
     assert!(state.virtual_key_auth.telemetry.is_none());
-    let runtime = state.callback_loggers.runtime.as_ref().unwrap();
-    assert!(runtime.published.lock().unwrap().is_none());
+    assert!(state.callback_loggers.runtime.as_ref().unwrap().is_none());
 }
 
 struct Refusal;

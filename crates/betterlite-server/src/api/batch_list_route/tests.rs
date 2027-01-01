@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod live_xai_list;
 
 use std::collections::BTreeMap;
 use std::str;
@@ -212,7 +213,8 @@ async fn batch_list_provider_page() {
 async fn xai_batch_list_uses_the_xai_transport() {
     let (address, mut upstream_tasks) = start_upstream(xai_list_upstream()).await;
     let server = state_for(&managed_config());
-    let page = xai_list_page(&server, &address).await;
+    let state = super::BatchListRouteState::new(&server);
+    let page = xai_list_page(&state, &address, Some(SecretString::from("xai-test-key"))).await;
     assert_eq!(page.object, Some(BatchListObject::List));
     assert!(page.data.is_empty());
     assert_eq!(page.has_more, Some(false));
@@ -232,8 +234,11 @@ fn xai_list_upstream() -> Router {
     )
 }
 
-async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRouteResult {
-    let route_state = super::BatchListRouteState::new(server);
+async fn xai_list_page(
+    route_state: &super::BatchListRouteState,
+    address: &str,
+    key: Option<SecretString>,
+) -> BatchListRouteResult {
     let input = BatchListRouteInput {
         data: JsonObject::new(),
         query: BatchListQuery {
@@ -251,13 +256,13 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
         "xai",
         &input,
         Some(format!("http://{address}")),
-        Some(SecretString::from("xai-test-key")),
+        key,
         None,
     );
     super::transport::list(
-        &server.shared.client,
+        &route_state.server.shared.client,
         &route_state.provider_settings,
-        &server.shared.live_secrets,
+        &route_state.secrets,
         &route_state.xai_settings,
         request,
     )

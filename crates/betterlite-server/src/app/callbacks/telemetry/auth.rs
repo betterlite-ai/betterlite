@@ -55,7 +55,7 @@ enum RequestParent {
 pub(crate) fn install(slot: &mut virtual_key_auth::Slot, loggers: &callback_loggers::Slot) {
     let parent = if let Some(legacy) = &loggers.management {
         RequestParent::Legacy(Arc::clone(&legacy.lifecycle))
-    } else if let Ok(runtime) = &loggers.runtime
+    } else if let Ok(Some(runtime)) = &loggers.runtime
         && runtime.v2_enabled
     {
         let adapter = Arc::new(V2 {
