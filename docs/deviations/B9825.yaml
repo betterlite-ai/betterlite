@@ -3,4 +3,7 @@ deviations:
   - what: Streaming Messages calls to registry agents replay a completed message/send answer as Anthropic events.
     why: The registry completion bridge converts a full A2A reply to Messages content and usage. The client waits for the reply before receiving content.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/transformation.py#L270
+  - what: The chat failure callback exception masks the selected deployment's API key in the provider's message, type, param and code.
+    why: A provider that echoes the key would expose it to every failure callback and to logs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L423-L431
 kept_bugs: []

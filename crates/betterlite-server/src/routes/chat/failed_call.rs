@@ -16,6 +16,7 @@ use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::hooks::failure_deployment_hook;
+use betterlite_server_mcp::mcp::debug::preview::secrets::mask_known_values;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
@@ -244,7 +245,10 @@ fn raised_failure(
 
 async fn notify(sdk: &Selected, failure: &PlainFailure, call: &CallContext<'_>) {
     let deployment = &sdk.gateway.deployment;
-    let redact = |value: &str| call.errors.redactor.redact_internal_details(value);
+    let redact = |value: &str| {
+        let masked = mask_known_values(value, deployment.api_key.as_slice());
+        call.errors.redactor.redact_internal_details(&masked)
+    };
     let message = redact(&failure.message);
     let class = map_openai_sdk_status(&OpenaiExceptionInput {
         status_code: failure.status,

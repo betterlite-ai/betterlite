@@ -95,24 +95,38 @@ async fn chat_malformed_provider_reply() {
     drain_tasks(&state).await;
 }
 
+#[rstest]
+#[case::fixture("routed", "sk-test", "sk-test")]
+#[case::opaque("alternate", "unmarked-value", "unmarked-value")]
+#[case::pattern("routed", "sk-test", "sk-credential-echo-01234567890123456789")]
 #[tokio::test]
-async fn chat_failure_hides_credentials() {
-    let secret = "sk-credential-echo-01234567890123456789";
+async fn chat_failure_hides_credentials(
+    #[case] model: &str,
+    #[case] key: &str,
+    #[case] secret: &str,
+) {
     let error = format!(
         r#"{{"error":{{"message":"echo {secret}","type":"{secret}","param":"{secret}","code":"{secret}"}}}}"#
     );
     let provider = upstream("400 Bad Request", &error);
-    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    let extra = format!(
+        "  - model_name: alternate\n    litellm_params: {{model: openai/gpt-4o-mini, api_key: unmarked-value, api_base: 'http://{}/v1'}}\n",
+        provider.address
+    );
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, &extra).await;
     let hook = install(&state, Script::Listen);
-    let response = app.oneshot(posted(PATH, ASK)).await.unwrap();
+    let request = posted(PATH, &ASK.replace("routed", model));
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), Status::BAD_REQUEST);
-    provider.finish().unwrap();
+    let sent = provider.finish().unwrap();
+    assert!(sent.head.contains(&format!("Bearer {key}\r\n")));
     drain_tasks(&state).await;
     let failures = hook.failures.lock().unwrap();
-    let [ErrorClass::BadRequest(details)] = failures.as_slice() else {
+    let [failure @ ErrorClass::BadRequest(details)] = failures.as_slice() else {
         panic!("expected one bad request");
     };
-    assert!(!format!("{failures:?}").contains(secret));
+    assert!(!format!("{failure:?}").contains(secret));
+    assert!(!details.message.contains(secret));
     assert!(details.message.contains("echo REDACTED"));
     assert_eq!(details.body_type.as_deref(), Some("REDACTED"));
     assert_eq!(details.body_param.as_deref(), Some("REDACTED"));
