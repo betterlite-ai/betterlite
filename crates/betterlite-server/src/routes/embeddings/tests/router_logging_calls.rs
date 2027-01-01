@@ -1,8 +1,19 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::embedding_routes;
+use crate::proxy_logging::testing::TestProxyLogging;
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
+use crate::routes::{completions, tests::state_for};
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
+use axum::{Extension, Router, body::to_bytes};
+use betterlite_config::{
+    loader::ConfigLoader,
+    sections::{deployment_construction::RouterConstruction, settings::JsonValue},
+    types::Config,
+};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -14,6 +25,8 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
 use super::EMBEDDING_ANSWER;
@@ -86,7 +99,7 @@ impl Endpoint {
             reply("200 OK", &JSON, self.answer),
         ])
         .unwrap();
-        let (app, state, _) = hooked_app(self.model, server.address, RETRIES).await;
+        let (app, state, _) = routed_app(self.model, server.address, RETRIES).await;
         let response = app.oneshot(posted(self.path, self.request)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
@@ -105,7 +118,7 @@ impl Endpoint {
             "      weight: 1\n    model_info: {{id: first}}\n  - model_name: routed\n    model_info: {{id: second}}\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1, weight: 0}}\n{RETRIES}",
             self.model, second.address
         );
-        let (app, state, _) = hooked_app(self.model, first.address, &settings).await;
+        let (app, state, _) = routed_app(self.model, first.address, &settings).await;
         let seen = recording(&state);
         let response = exchanged(app, posted(self.path, self.request), second).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
@@ -125,7 +138,7 @@ impl Endpoint {
         let server = serve(reply("401 Unauthorized", &JSON, BROKEN), Duration::ZERO).unwrap();
         let settings =
             "    model_info: {id: cooled}\nrouter_settings: {num_retries: 0, cooldown_time: 30.0}";
-        let (app, state, _) = hooked_app(self.model, server.address, settings).await;
+        let (app, state, _) = routed_app(self.model, server.address, settings).await;
         let first = app
             .clone()
             .oneshot(posted(self.path, self.request))
@@ -141,7 +154,7 @@ impl Endpoint {
 
     pub(crate) async fn added(&self) {
         let server = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
-        let (app, state, _) = hooked_app(self.model, server.address, "").await;
+        let (app, state, _) = routed_app(self.model, server.address, "").await;
         let live = state.shared.router.get().unwrap();
         let mut catalog = (*live.catalog_snapshot()).clone();
         let params = format!(
@@ -185,4 +198,255 @@ async fn router_logging_deployments() {
 #[tokio::test]
 async fn router_logging_cooldown() {
     EMBEDDING.cooled(true).await;
+}
+
+pub(crate) async fn routed_app(
+    model: &str,
+    address: SocketAddr,
+    extra: &str,
+) -> (Router, Arc<ServerState>, TestProxyLogging) {
+    let (app, state, hooks) = hooked_app(model, address, extra).await;
+    ensure_router(&state);
+    (app, state, hooks)
+}
+
+pub(super) fn ensure_router(state: &ServerState) {
+    if state.shared.router.get().is_none() {
+        let settings = RouterConstruction::default();
+        assert!(
+            state
+                .shared
+                .router
+                .install_from_config(&state.config, false, settings)
+                .unwrap()
+        );
+    }
+}
+
+struct InstallFirst {
+    handle: Arc<RouterHandle>,
+    config: Config,
+}
+
+#[async_trait]
+impl ModelReadThrough for InstallFirst {
+    async fn attempt_model(&self, name: &str) -> bool {
+        assert_eq!(name, "routed");
+        assert!(self.handle.get().is_none());
+        self.handle
+            .install_from_config(&self.config, false, RouterConstruction::default())
+            .unwrap()
+    }
+}
+
+impl Endpoint {
+    pub(crate) async fn fallback(
+        &self,
+        field: &str,
+        original: u32,
+        replacement: u32,
+        policy: &str,
+    ) {
+        let context = r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","type":"invalid_request_error","code":"context_length_exceeded","param":"prompt"}}"#;
+        let policy_block = r#"{"error":{"message":"Invalid prompt violating our usage policy","type":"invalid_request_error","code":"content_policy_violation","param":"input"}}"#;
+        let error = if policy == "fallbacks" {
+            reply("500 Internal Server Error", &JSON, BROKEN)
+        } else {
+            let detail = if policy == "content_policy_fallbacks" {
+                policy_block
+            } else {
+                context
+            };
+            reply("400 Bad Request", &JSON, detail)
+        };
+        let first = serve(error, Duration::ZERO).unwrap();
+        let second = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let extra = format!(
+            "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  {policy}: [{{routed: [{{model: backup, {field}: {replacement}}}]}}]",
+            self.model, second.address
+        );
+        let (app, state, _) = routed_app(self.model, first.address, &extra).await;
+        let mut request: JsonValue = serde_json::from_str(self.request).unwrap();
+        request[field] = JsonValue::from(original);
+        let response = exchanged(app, posted(self.path, &request.to_string()), second).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
+        let primary: JsonValue = serde_json::from_str(&first.finish().unwrap().body).unwrap();
+        let backup: JsonValue = serde_json::from_str(&response.sent).unwrap();
+        assert_eq!(primary[field], original);
+        assert_eq!(backup[field], replacement);
+        assert!(backup.get("api_key").is_none());
+        let body: JsonValue = serde_json::from_str(&response.body).unwrap();
+        let expected: JsonValue = serde_json::from_str(self.answer).unwrap();
+        assert_eq!(body["model"], expected["model"]);
+        drain_tasks(&state).await;
+    }
+
+    fn startup(&self, address: SocketAddr) -> Config {
+        let source = format!(
+            "model_list:\n  - model_name: routed\n    litellm_params: {{model: {}, api_key: deployment, api_base: http://{}/v1}}",
+            self.model, address
+        );
+        ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(&source)
+        .unwrap()
+    }
+
+    pub(crate) async fn empty_handle(&self, refresh: bool) {
+        let upstream = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let config = self.startup(upstream.address);
+        let mut state = state_for(&config);
+        assert!(state.shared.router.get().is_none());
+        let mut body: JsonValue = serde_json::from_str(self.request).unwrap();
+        let port: Option<Arc<dyn ModelReadThrough>> = if refresh {
+            let installer = InstallFirst {
+                handle: Arc::clone(&state.shared.router),
+                config,
+            };
+            Some(Arc::new(installer))
+        } else {
+            body["model"] = JsonValue::from(self.model);
+            body["api_base"] = JsonValue::from(format!("http://{}/v1", upstream.address));
+            body["api_key"] = JsonValue::from("direct-key");
+            None
+        };
+        let slot = &mut Arc::get_mut(&mut state).unwrap().model_read_through;
+        slot.read_through = port.clone();
+        let router = if self.path == EMBEDDING.path {
+            let chat = Arc::clone(&state.executor);
+            embedding_routes(chat, None, port, state.embedding_runtimes())
+        } else {
+            completions::routes(&state)
+        };
+        let app = router.layer(Extension(Arc::clone(&state)));
+        let request = posted(self.path, &body.to_string());
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = upstream.finish().unwrap();
+        let token = if refresh { "deployment" } else { "direct-key" };
+        assert!(sent.head.contains(&format!("Bearer {token}")));
+        assert_eq!(state.shared.router.get().is_some(), refresh);
+    }
+
+    pub(crate) async fn raw_model(&self) {
+        let upstream = serve(reply("200 OK", &JSON, self.answer), Duration::ZERO).unwrap();
+        let (app, state, _) = routed_app(self.model, upstream.address, "").await;
+        let mut request: JsonValue = serde_json::from_str(self.request).unwrap();
+        request["metadata"] =
+            serde_json::from_str(r#"{"_complexity_router_return_raw_model_name":true}"#).unwrap();
+        let response = exchanged(app, posted(self.path, &request.to_string()), upstream).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        let answer: JsonValue = serde_json::from_str(&response.body).unwrap();
+        let expected: JsonValue = serde_json::from_str(self.answer).unwrap();
+        assert_eq!(answer["model"], expected["model"]);
+        drain_tasks(&state).await;
+    }
+}
+
+#[tokio::test]
+async fn router_overrides_embedding_dimensions_on_fallback() {
+    EMBEDDING
+        .fallback("dimensions", 512, 256, "fallbacks")
+        .await;
+}
+
+#[tokio::test]
+async fn router_first_embedding() {
+    EMBEDDING.empty_handle(true).await;
+    EMBEDDING.empty_handle(false).await;
+}
+
+#[tokio::test]
+async fn router_returns_raw_model() {
+    EMBEDDING.raw_model().await;
+}
+
+#[tokio::test]
+async fn router_embedding_error_preserves_status_and_timeout() {
+    let body = r#"{"error":{"message":"bad input","type":"invalid_request_error","param":"input","code":"invalid"}}"#;
+    let upstream = serve(
+        reply("422 Unprocessable Entity", &JSON, body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (app, state, _) = routed_app(
+        EMBEDDING.model,
+        upstream.address,
+        "      timeout: 30.0\nrouter_settings: {num_retries: 0}",
+    )
+    .await;
+    let response = exchanged(app, posted(EMBEDDING.path, EMBEDDING.request), upstream).await;
+    assert_eq!(
+        response.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        response.body
+    );
+    let answer: JsonValue = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(answer["error"]["code"], "422");
+    assert_eq!(response.headers["x-litellm-timeout"], "30.0");
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_unknown_model_uses_failure_hooks() {
+    let extra = "general_settings: {include_call_id_in_error_body: true}";
+    let (app, state, test) =
+        routed_app(EMBEDDING.model, "127.0.0.1:1".parse().unwrap(), extra).await;
+    test.hooks.set_headers(BTreeMap::from([(
+        "x-hook".to_owned(),
+        "checked".to_owned(),
+    )]));
+    let request = posted(
+        EMBEDDING.path,
+        &EMBEDDING.request.replace("routed", "unlisted"),
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.headers()["x-hook"], "checked");
+    let id = response.headers()["x-litellm-call-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["error"]["litellm_call_id"], id);
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unlisted")
+    );
+    assert_eq!(test.hooks.calls().failures, 1);
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_forwards_embedding_provider_key() {
+    let upstream = serve(reply("200 OK", &JSON, EMBEDDING.answer), Duration::ZERO).unwrap();
+    let extra = "general_settings: {forward_llm_provider_auth_headers: true}";
+    let (app, state, _) = routed_app(EMBEDDING.model, upstream.address, extra).await;
+    let mut request = posted(EMBEDDING.path, EMBEDDING.request);
+    let headers = request.headers_mut();
+    headers.insert("x-litellm-api-key", HeaderValue::from_static("proxy-key"));
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer proxy-key"),
+    );
+    headers.insert("x-api-key", HeaderValue::from_static("provider-key"));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Bearer provider-key"));
+    assert!(!sent.body.contains("provider-key"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_content_policy_fallback() {
+    EMBEDDING
+        .fallback("dimensions", 512, 256, "content_policy_fallbacks")
+        .await;
 }

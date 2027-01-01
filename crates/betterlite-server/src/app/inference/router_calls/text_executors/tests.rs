@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
@@ -29,7 +30,7 @@ pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) 
     assert_eq!(names, ["atext_completion", "aembedding"]);
     let request = GenericRequest {
         call_type: String::from("aembedding"),
-        args: serde_json::from_str(r#"{"model":"openai/text-embedding-3-small","input":["first","second"],"model_info":{"id":"embed-one"}}"#).unwrap(),
+        args: serde_json::from_str(r#"{"model":"openai/text-embedding-3-small","input":["first","second"],"api_key":"forwarded-key","dimensions":256,"model_info":{"id":"embed-one"}}"#).unwrap(),
         logging: None,
         caller: None,
     };
@@ -49,7 +50,9 @@ pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) 
     assert!(hidden.contains_key("additional_headers"));
     assert!(hidden.contains_key("litellm_model_name"));
     let sent = upstream.finish().unwrap();
-    assert!(sent.head.contains("Bearer deployment-key"));
+    assert!(sent.head.contains("Bearer forwarded-key"));
+    assert!(sent.body.contains(r#""dimensions":256"#));
+    assert!(!sent.body.contains("forwarded-key"));
 }
 
 #[tokio::test]
@@ -99,4 +102,60 @@ async fn embedding_provider_headers() {
         Some("failed-attempt")
     );
     assert!(upstream.finish().unwrap().body.contains("hi"));
+}
+
+#[tokio::test]
+async fn generation_options_reach_text_provider() {
+    let upstream = answering_upstream(
+        r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+    );
+    let config = EMBED_CONFIG
+        .replace("127.0.0.1:1", &upstream.address.to_string())
+        .replace(
+            "openai/text-embedding-3-small",
+            "text-completion-openai/gpt-3.5-turbo-instruct",
+        );
+    let state = installed(&config);
+    let seam = proxy_seam(&state).unwrap();
+    let completion = completion_parts(&state).unwrap().completion;
+    let entries = text_executors(&state, &seam, &completion);
+    let args = r#"{"model":"text-completion-openai/gpt-3.5-turbo-instruct","model_info":{"id":"embed-one"},"prompt":"hello","temperature":0.5,"max_tokens":20,"stop":["done"],"num_retries":3,"api_key":"secret"}"#;
+    let request = GenericRequest {
+        call_type: "atext_completion".to_owned(),
+        args: serde_json::from_str(args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let _answer = entries[0].1.call(request).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    let body: JsonMap = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["max_tokens"], 20_i64);
+    assert_eq!(body["temperature"], 0.5_f64);
+    assert_eq!(body["stop"][0], "done");
+    for key in ["api_key", "model_info", "num_retries"] {
+        assert!(!body.contains_key(key));
+    }
+}
+
+#[tokio::test]
+async fn effective_embedding_timeout() {
+    let headers = [("content-type", "application/json")];
+    let body = r#"{"object":"list","data":[],"model":"embed","usage":{"prompt_tokens":0,"total_tokens":0}}"#;
+    let upstream = serve(reply("200 OK", &headers, body), Duration::from_secs(1)).unwrap();
+    let config = EMBED_CONFIG.replace("127.0.0.1:1", &upstream.address.to_string());
+    let state = installed(&config);
+    let seam = proxy_seam(&state).unwrap();
+    let completion = completion_parts(&state).unwrap().completion;
+    let entries = text_executors(&state, &seam, &completion);
+    let args = r#"{"model":"openai/text-embedding-3-small","input":"hello","timeout":0.2,"model_info":{"id":"embed-one"}}"#;
+    let request = GenericRequest {
+        call_type: "aembedding".to_owned(),
+        args: serde_json::from_str(args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let Err(GenericError::Failed(error)) = entries[1].1.call(request).await else {
+        panic!("request timeout should override the deployment deadline");
+    };
+    assert_eq!(class_status(&error.cause.class()), Some(408));
 }

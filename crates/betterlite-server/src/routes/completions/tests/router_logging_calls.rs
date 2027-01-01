@@ -1,12 +1,19 @@
-use std::time::Duration;
+use super::routes;
+use axum::Extension;
+use axum::body::to_bytes;
+use betterlite_auth::{agent_policy::AgentResponse, agent_registry::AgentRegistryApi as _};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::serve_each;
 
 use super::{ANSWER, STREAM};
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
-use crate::routes::embeddings::tests::router_logging_calls::Endpoint;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
 
 const TEXT: Endpoint = Endpoint {
     model: "text-completion-openai/gpt-3.5-turbo-instruct",
@@ -38,22 +45,96 @@ async fn router_logging_cooldown() {
 #[tokio::test]
 async fn router_streams_text() {
     let headers = [("content-type", "text/event-stream")];
-    let upstream = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
-    let (app, state, _) = hooked_app(
+    let upstream = serve_each(vec![
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"failed","type":"server_error"}}"#,
+        ),
+        reply("200 OK", &headers, STREAM),
+    ])
+    .unwrap();
+    let (app, state, _) = routed_app(
         TEXT.model,
         upstream.address,
-        "    model_info: {id: streaming}",
+        "    model_info: {id: streaming}\nrouter_settings: {num_retries: 1, retry_after: 0}",
     )
     .await;
     let request = posted(
         TEXT.path,
         r#"{"model":"routed","prompt":"hi","stream":true}"#,
     );
-    let response = exchanged(app, request, upstream).await;
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.headers["x-litellm-model-id"], "streaming");
-    assert!(response.body.contains(" hello"));
-    assert!(response.body.contains(" there"));
-    assert!(response.body.ends_with("data: [DONE]\n\n"));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
+    assert_eq!(upstream.finish().unwrap().len(), 2);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], "streaming");
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains(" hello"));
+    assert!(body.contains(" there"));
+    assert!(body.ends_with("data: [DONE]\n\n"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_overrides_generation_options_on_fallback() {
+    TEXT.fallback("max_tokens", 20, 4, "context_window_fallbacks")
+        .await;
+}
+
+#[tokio::test]
+async fn router_first_completion() {
+    TEXT.empty_handle(true).await;
+    TEXT.empty_handle(false).await;
+}
+
+#[tokio::test]
+async fn router_returns_raw_model() {
+    TEXT.raw_model().await;
+}
+
+#[tokio::test]
+async fn router_disabled_mock_has_missing_attributes() {
+    let (app, state, _) = routed_app(TEXT.model, "127.0.0.1:1".parse().unwrap(), "").await;
+    let request = posted(
+        TEXT.path,
+        r#"{"model":"routed","prompt":"hi","mock_testing_fallbacks":true}"#,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["error"]["type"], "None");
+    assert_eq!(answer["error"]["param"], "None");
+    assert_eq!(answer["error"]["code"], "400");
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_agent_authorization() {
+    let (_full, state, _) = routed_app(TEXT.model, "127.0.0.1:1".parse().unwrap(), "").await;
+    let card = r#"{"agent_id":"one","agent_name":"support","agent_card_params":{"url":"http://agent.example/a2a","name":"support","description":"answers"}}"#;
+    let agent: AgentResponse = serde_json::from_str(card).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let auth = caller_through_key_stage(
+        r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["two"]}}"#,
+    );
+    let app = routes(&state)
+        .layer(Extension(Arc::clone(&state)))
+        .layer(Extension(auth));
+    for (name, expected) in [
+        ("missing", StatusCode::BAD_REQUEST),
+        ("support", StatusCode::FORBIDDEN),
+    ] {
+        let body = TEXT.request.replace("routed", &format!("a2a/{name}"));
+        let response = app.clone().oneshot(posted(TEXT.path, &body)).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
     drain_tasks(&state).await;
 }

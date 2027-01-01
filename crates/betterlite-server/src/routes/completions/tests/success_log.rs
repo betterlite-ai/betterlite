@@ -13,7 +13,8 @@ use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, re
 use crate::failure_hook::proxy_only::is_proxy_only_error;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::failure_ports::tests::record_failures;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const CHAT_MODEL: &str = "openai/gpt-4";
@@ -32,7 +33,7 @@ const USAGE_STREAM: &str = concat!(
 async fn completions_log_full_reply_reaches_the_logger_once_with_the_call_id() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, state, _test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
@@ -54,7 +55,7 @@ async fn completions_log_stream_logs_once_at_its_end_with_the_summed_usage() {
         USAGE_STREAM,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, "").await;
+    let (app, state, _test) = routed_app(CHAT_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/completions", STREAMED), upstream).await;
@@ -82,7 +83,7 @@ async fn completions_log_client_that_leaves_mid_stream_logs_nothing() {
         USAGE_STREAM,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, "").await;
+    let (app, state, _test) = routed_app(CHAT_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let response = app
@@ -105,7 +106,7 @@ async fn completions_log_upstream_500_logs_one_failure_and_runs_the_failure_hook
         r#"{"error":{"message":"boom","type":"server_error"}}"#,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let failures = record_failures(&state);
@@ -124,7 +125,7 @@ async fn completions_log_upstream_500_logs_one_failure_and_runs_the_failure_hook
 async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_error() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, state, test) = routed_app(TEXT_MODEL, upstream.address, "").await;
     let request = posted("/v1/completions", r#"{"model":7,"prompt":"hi"}"#);
     let exchange = exchanged(app, request, upstream).await;
     assert_eq!(

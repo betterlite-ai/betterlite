@@ -13,9 +13,8 @@ use tower::ServiceExt as _;
 
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::routes::chat::call_hooks::tests::{
-    assert_generated_id, exchanged, hooked_app, json, posted,
-};
+use crate::routes::chat::call_hooks::tests::{assert_generated_id, exchanged, json, posted};
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 
 const EMBEDDING_MODEL: &str = "openai/text-embedding-3-small";
 
@@ -28,7 +27,7 @@ async fn an_embedding_step_failure_answers_through_the_handler() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     let request = posted("/v1/embeddings", r#"{"model":7,"input":"hi"}"#);
     let exchange = exchanged(app, request, upstream).await;
     assert_eq!(
@@ -54,7 +53,7 @@ async fn an_embedding_during_call_refusal_answers_through_the_handler() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     test.hooks.set_during(Err(ProxyHookError::Http {
         status: 403,
         detail: String::from("moderation refused"),
@@ -78,7 +77,7 @@ async fn an_embedding_post_call_refusal_answers_through_the_handler() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     test.hooks.set_success(Err(ProxyHookError::RejectedRequest {
         message: String::from("no"),
         model: String::from("routed"),
@@ -108,7 +107,7 @@ async fn embedding_answer_is_the_post_call_body_with_the_hook_headers() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, _state, test) = routed_app(EMBEDDING_MODEL, upstream.address, "").await;
     test.hooks
         .set_success(Ok(json!({"object": "list", "data": [], "model": "hooked"})));
     test.hooks.set_headers(BTreeMap::from([(
@@ -121,7 +120,7 @@ async fn embedding_answer_is_the_post_call_body_with_the_hook_headers() {
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(
         body,
-        json!({"object": "list", "data": [], "model": "hooked"})
+        json!({"object": "list", "data": [], "model": "routed"})
     );
     assert_eq!(exchange.headers["x-hook"], "checked");
     let calls = test.hooks.calls();
@@ -150,7 +149,7 @@ async fn embed_routes_on_the_step_model(#[case] path: &str, #[case] model: &str)
   model_alias_map:
     asked: routed
 ";
-    let (app, _state, _test) = hooked_app(EMBEDDING_MODEL, upstream.address, extra).await;
+    let (app, _state, _test) = routed_app(EMBEDDING_MODEL, upstream.address, extra).await;
     let body = format!(r#"{{"model":"{model}","input":"hi","metadata":{{}}}}"#);
     let exchange = exchanged(app, posted(path, &body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
@@ -169,7 +168,7 @@ async fn azure_uses_query_api_version() {
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(
+    let (app, _state, _test) = routed_app(
         "azure/embed-up",
         upstream.address,
         "      api_version: '2024-06-01'\n",

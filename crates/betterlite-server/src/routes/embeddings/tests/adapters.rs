@@ -87,6 +87,7 @@ fn endpoint(address: SocketAddr, model: &str, params: &str) -> Router {
 }
 
 pub(super) fn routes(state: Arc<ServerState>) -> Router {
+    super::router_logging_calls::ensure_router(&state);
     let chat = Arc::clone(&state.executor);
     embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state))
 }

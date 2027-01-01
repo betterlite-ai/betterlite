@@ -236,6 +236,11 @@ fn slot_without_a_limit_or_router() {
 async fn authenticated_grants_screen_candidates(#[case] auth: &str, #[case] expected: &str) {
     let rows = [("a", "green"), ("b", "red")].map(|(id, group)| {
         let mut row = entry("chat", id, "openai/gpt-4o");
+        let priority = if id == expected { 2_u32 } else { 1_u32 };
+        row.litellm_params.insert(
+            "order".to_owned(),
+            Json::Number(serde_json::Number::from(priority)),
+        );
         row.model_info
             .insert("access_groups".to_owned(), Json::List(vec![text(group)]));
         row
