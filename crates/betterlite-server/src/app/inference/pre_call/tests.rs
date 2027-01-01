@@ -6,6 +6,7 @@ use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
@@ -24,6 +25,8 @@ use super::key::StepKey;
 use super::pre_call_step;
 use super::router_view::RouterRows;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
+use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
+use crate::app::inference::router_routing::single::direct_timeout;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
@@ -452,4 +455,51 @@ fn router_rows_read_the_router() {
     let empty = RouterRows { router: None };
     assert!(empty.deployments().expect("an empty model list").is_empty());
     assert_eq!(empty.resolved_model_info("dep-2").expect("no router"), None);
+}
+
+#[rstest]
+#[case::completion_takes_request_timeout(
+    COMPLETION,
+    r#"{"request_timeout":1.5}"#,
+    None,
+    Some("1.5")
+)]
+#[case::completion_keeps_its_timeout(
+    COMPLETION,
+    r#"{"timeout":2,"request_timeout":1.5}"#,
+    None,
+    Some("2")
+)]
+#[case::completion_reads_the_global(
+    COMPLETION,
+    r#"{"timeout":null,"request_timeout":null}"#,
+    Some(30.0_f64),
+    Some("30.0")
+)]
+#[case::completion_falls_back_to_600(COMPLETION, "{}", None, Some("600.0"))]
+#[case::chat_reads_the_global("acompletion", "{}", Some(1.0_f64), Some("1.0"))]
+#[case::chat_falls_back_to_600("acompletion", "{}", None, Some("600.0"))]
+#[case::embedding_defaults_to_600(
+    EMBEDDING,
+    r#"{"request_timeout":1.5}"#,
+    Some(30.0_f64),
+    Some("600.0")
+)]
+#[case::embedding_keeps_its_timeout(EMBEDDING, r#"{"timeout":2}"#, None, Some("2"))]
+#[case::other_routes_keep_theirs("aimage_generation", "{}", None, None)]
+fn cli_model_direct_calls_resolve_their_timeout(
+    #[case] route: &str,
+    #[case] data: &str,
+    #[case] configured: Option<f64>,
+    #[case] expected: Option<&str>,
+) {
+    // a config or REQUEST_TIMEOUT value sets the flag, and without one the package default stays unset
+    let global = RequestTimeout {
+        seconds: configured.unwrap_or(RequestTimeout::DEFAULT_SECONDS),
+        explicitly_set: configured.is_some(),
+    };
+    let mut fields = serde_json::from_str(data).unwrap();
+    direct_timeout(route, &mut fields, global);
+    let resolved = fields.get("timeout").map(ToString::to_string);
+    assert_eq!(resolved.as_deref(), expected);
 }

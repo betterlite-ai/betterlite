@@ -12,6 +12,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::calls::{ServedTranscription, TranscriptionCallInput};
 use super::super::upload::NoFiles;
+use super::{AudioContext, ProviderCall};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::AnswerShape;
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
@@ -27,13 +28,14 @@ pub(super) enum Lookup {
 }
 
 // a hit answers from B4302's TranscriptionResponse; anything else calls the provider with the attempt that stores the answer
-pub(super) async fn lookup(
-    slot: &CacheStepSlot,
+pub(super) async fn lookup<Context: AudioContext>(
+    provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
     deployment: &ChatDeployment,
     call: &TranscriptionCallInput<'_>,
 ) -> Lookup {
-    let Some(mut attempt) = transcription_attempt(slot, server, deployment, call).await else {
+    let Some(mut attempt) = transcription_attempt(provider.cache, server, deployment, call).await
+    else {
         return Lookup::Call(None);
     };
     let Found::Hit { answer, cache_key } = attempt.found().await else {
@@ -42,7 +44,7 @@ pub(super) async fn lookup(
     let AnswerShape::Body(body) = answer.shape else {
         return Lookup::Call(Some(attempt));
     };
-    match served(body, deployment, cache_key) {
+    match served(body, deployment, cache_key, provider) {
         Ok(hit) => Lookup::Hit(Box::new(hit)),
         Err(error) => {
             tracing::warn!(%error, "the cached transcription could not be read");
@@ -98,10 +100,11 @@ fn keyed_data(call: &TranscriptionCallInput<'_>) -> Option<JsonMap> {
 }
 
 // the hit goes out with the deployment's headers, as every answer of the route does, and no provider headers
-fn served(
+fn served<Context: AudioContext>(
     body: JsonObject,
     deployment: &ChatDeployment,
     cache_key: Option<String>,
+    provider: &ProviderCall<'_, Context>,
 ) -> Result<ServedTranscription, serde_json::Error> {
     let response = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<TranscriptionResponse>)?;
@@ -109,7 +112,7 @@ fn served(
         response,
         additional_headers: AdditionalHeaders::new(),
         model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
+        api_base: provider.reported_base(deployment),
         cache_key,
     })
 }

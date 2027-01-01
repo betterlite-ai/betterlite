@@ -157,9 +157,7 @@ impl Adapter for XaiMistral {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         let (slug, model) = deployment.model.split_once('/').ok_or_else(unavailable)?;
-        if !XAI_MISTRAL_SLUGS.contains(&slug) {
-            return Err(unavailable());
-        }
+        let arm = target::Arm::of(slug).ok_or_else(unavailable)?;
         if let OperationRequest::XaiMistral(native) = request {
             return match native {
                 XaiMistralRequest::Models if slug == "xai" => target::models(deployment),
@@ -170,7 +168,7 @@ impl Adapter for XaiMistral {
                 XaiMistralRequest::Native(action) => Err(native_error(action)),
             };
         }
-        let resolved = target::resolve(deployment, slug)?;
+        let resolved = target::resolve(deployment, arm)?;
         match request.kind() {
             RequestKind::Chat(chat) => prepare::prepare_chat(chat, &resolved, model, slug, false),
             RequestKind::Stream(chat) => prepare::prepare_chat(chat, &resolved, model, slug, true),
