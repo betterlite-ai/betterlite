@@ -1,5 +1,5 @@
 name: interception-chat-provider-openai-forced-choice
-# The client forces the search tool; the provider loop's follow-up drops tool_choice so the model can answer in text.
+# Both chats keep the surviving extra_body field. Only the first chat forces the search tool.
 config: |-
   model_list:
     - model_name: gpt-search
@@ -7,6 +7,8 @@ config: |-
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}"
         api_key: oracle-key
+        additional_drop_params: [vendor_flag]
+        extra_body: {vendor_flag: true, keep: 1}
   search_tools:
     - search_tool_name: oracle-search
       litellm_params:

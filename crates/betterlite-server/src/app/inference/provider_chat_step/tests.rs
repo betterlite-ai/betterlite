@@ -46,12 +46,16 @@ const ANSWER: &str = r#"{"id":"c2","object":"chat.completion","created":2,"model
 const CEILING: &str = "      max_agentic_loops: 1\n";
 const DROP_TOOLS: &str = "      additional_drop_params: [tools]\n";
 const DROP_DESCRIPTION: &str = r#"      additional_drop_params: ["tools[0].function.description"]
-litellm_settings:
+"#;
+const DROP_VENDOR_FLAG: &str = "      additional_drop_params: [vendor_flag]
+      extra_body: {vendor_flag: true, keep: 1}
+";
+const SEARCH_SETTINGS: &str = "litellm_settings:
   callbacks: [websearch_interception]
   websearch_interception_params:
     enabled_providers: [openai]
     search_tool_name: local-search
-"#;
+";
 const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "litellm_web_search", "arguments": "{\"query\":\"paris\"}"}}]}, "finish_reason": "tool_calls"}]}
 "#;
 
@@ -361,20 +365,36 @@ fn install_search(state: &ServerState, address: SocketAddr) {
     }]);
 }
 
-#[tokio::test]
-async fn openai_search_restores_the_dropped_description_on_the_followup() {
+async fn web_search_requests(deployment: &str) -> (ChatRequest, ChatRequest) {
     let provider = upstream(&[SEARCH, ANSWER]).await;
     let search = upstream(&[RESULTS]).await;
-    let (app, state, _logging) =
-        hooked_app("openai/gpt-4o-mini", provider.address, DROP_DESCRIPTION).await;
+    let extra = format!("{deployment}{SEARCH_SETTINGS}");
+    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, &extra).await;
     install_search(&state, search.address);
     let answer = post_chat(app, &state, WEB_SEARCH).await;
     assert!(answer.contains("sunny"), "{answer}");
     assert_eq!(search.sent.lock().unwrap().len(), 1);
     let sent = provider.sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
-    let first: ChatRequest = serde_json::from_str(&sent[0]).unwrap();
-    let followup: ChatRequest = serde_json::from_str(&sent[1]).unwrap();
+    let first = serde_json::from_str(&sent[0]).unwrap();
+    let followup = serde_json::from_str(&sent[1]).unwrap();
+    (first, followup)
+}
+
+#[tokio::test]
+async fn openai_search_omits_dropped_extra_body_fields_from_both_requests() {
+    let (first, followup) = web_search_requests(DROP_VENDOR_FLAG).await;
+    assert_eq!(first.passthrough["keep"], 1_u64);
+    assert!(!first.passthrough.contains_key("vendor_flag"));
+    assert!(!first.passthrough.contains_key("extra_body"));
+    assert_eq!(followup.passthrough["keep"], 1_u64);
+    assert!(!followup.passthrough.contains_key("vendor_flag"));
+    assert!(!followup.passthrough.contains_key("extra_body"));
+}
+
+#[tokio::test]
+async fn openai_search_restores_the_dropped_description_on_the_followup() {
+    let (first, followup) = web_search_requests(DROP_DESCRIPTION).await;
     let mut tools = followup.tools.unwrap();
     assert_eq!(
         serde_json::to_value(&tools).unwrap(),
@@ -389,6 +409,7 @@ const SEARCH_OPTIONS: &str = r#"{
     "litellm_metadata":{"session_id":"abc"},
     "litellm_params":{"litellm_session_id":"xyz"},
     "_litellm_internal":true,
+    "_betterlite_startup_index":0,
     "litellm_trace_id":"trace",
     "max_agentic_loops":1,
     "drop_params":false,
@@ -406,14 +427,15 @@ fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
     request.extend(options.clone());
     let drops = [String::from("tools[0].function.strict")];
     let (params, kwargs) = provider_inputs(&options, &request, &drops).unwrap();
-    assert_eq!(params.len(), 2);
+    assert_eq!(params.len(), 3);
+    assert_eq!(params["extra_body"].get(), "{}");
     assert_eq!(params["temperature"].get(), "0.2");
     let expected = r#"[{"type":"function","function":{"name":"lookup"}}]"#;
     assert_eq!(
         serde_json::from_str::<Json>(params["tools"].get()).unwrap(),
         serde_json::from_str::<Json>(expected).unwrap()
     );
-    assert_eq!(kwargs.len(), 7);
+    assert_eq!(kwargs.len(), 8);
     assert!(!kwargs.contains_key("additional_drop_params"));
     assert!(!kwargs.contains_key("allowed_openai_params"));
     assert_eq!(kwargs["drop_params"].get(), "false");
@@ -424,8 +446,61 @@ fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() {
         r#"{"litellm_session_id":"xyz"}"#
     );
     assert_eq!(kwargs["_litellm_internal"].get(), "true");
+    assert_eq!(kwargs["_betterlite_startup_index"].get(), "0");
     assert_eq!(kwargs["litellm_trace_id"].get(), r#""trace""#);
     assert_eq!(kwargs["max_agentic_loops"].get(), "1");
+}
+
+#[rstest]
+#[case::merge_before_drop(
+    r#"{"extra_body":{"vendor_flag":false,"model":"other","mode":"old","keep":1},"vendor_flag":true,"mode":"new","temperature":0.2}"#,
+    &["vendor_flag"],
+    r#"{"extra_body":{"keep":1,"mode":"new"},"temperature":0.2}"#
+)]
+#[case::drop_after_merge(
+    r#"{"extra_body":{"keep":0},"vendor":{"internal":true,"visible":false}}"#,
+    &["extra_body.vendor.internal"],
+    r#"{"extra_body":{"keep":0,"vendor":{"visible":false}}}"#
+)]
+#[case::whole_body(
+    r#"{"extra_body":{"keep":1},"vendor":true,"max_tokens":5}"#,
+    &["extra_body"],
+    r#"{"max_tokens":5}"#
+)]
+#[case::transport_controls(
+    r#"{"_skip_mcp_handler":true,"_skip_responses_api_bridge":false,"default_headers":{"x-test":"a"},"vendor":1}"#,
+    &[],
+    r#"{"extra_body":{"vendor":1}}"#
+)]
+fn openai_hook_sees_the_merged_extra_body(
+    #[case] input: &str,
+    #[case] dropped: &[&str],
+    #[case] expected: &str,
+) {
+    let options: JsonMap = serde_json::from_str(input).unwrap();
+    let drops: Vec<String> = dropped.iter().map(ToString::to_string).collect();
+    let (params, kwargs) = provider_inputs(&options, &options, &drops).unwrap();
+    assert!(kwargs.is_empty());
+    assert_eq!(
+        serde_json::from_str::<Json>(&serde_json::to_string(&params).unwrap()).unwrap(),
+        serde_json::from_str::<Json>(expected).unwrap()
+    );
+}
+
+#[test]
+fn openai_null_extra_body_cannot_replace_the_merged_provider_fields() {
+    let request = serde_json::from_str(r#"{"extra_body":null,"vendor":0}"#).unwrap();
+    let options = serde_json::from_str(r#"{"vendor":0}"#).unwrap();
+    let (params, kwargs) = provider_inputs(&options, &request, &[]).unwrap();
+    assert!(kwargs.is_empty());
+    assert_eq!(params["extra_body"].get(), r#"{"vendor":0}"#);
+}
+
+#[test]
+fn openai_hook_rejects_an_invalid_extra_body() {
+    let options: JsonMap = serde_json::from_str(r#"{"extra_body":[]}"#).unwrap();
+    let error = provider_inputs(&options, &options, &[]).unwrap_err();
+    assert_eq!(error.to_string(), "extra_body must be an object");
 }
 
 #[test]
