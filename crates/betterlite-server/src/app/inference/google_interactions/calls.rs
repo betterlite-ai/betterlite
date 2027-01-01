@@ -74,8 +74,8 @@ pub(crate) enum Failure {
     Cancel(#[from] Box<InteractionLifecycleFailure<GoogleInteractionError>>),
     #[error("invalid interaction response")]
     Response(#[from] serde_json::Error),
-    #[error("{0}")]
-    Poll(String),
+    #[error("invalid interaction polling settings")]
+    Poll(#[from] PollSettingsError),
 }
 
 impl Failure {
@@ -92,7 +92,8 @@ impl Failure {
                 argument(format!("invalid interaction field {}", error.path()))
             }
             Self::Timeout(_) => argument("invalid interaction field timeout".to_owned()),
-            Self::Response(_) | Self::Poll(_) => plain_error(&self.to_string()),
+            Self::Poll(error) => plain_error(&error.to_string()),
+            Self::Response(_) => plain_error(&self.to_string()),
         }
     }
 }
@@ -123,7 +124,7 @@ pub(crate) struct InteractionCalls<Release> {
     pub(super) tasks: TaskTracker,
     pub(super) tls: TlsPolicy,
     // a bad polling variable fails the create that reads it, since RouterCallsError has no place for it at startup
-    pub(super) polling: Result<PollSettings, String>,
+    pub(super) polling: Result<PollSettings, PollSettingsError>,
     pub(super) polls: Polls<Release>,
     pub(super) rows: Arc<RowInputs>,
 }
@@ -149,8 +150,7 @@ impl<Release: ReservationRelease + Clone + 'static> InteractionCalls<Release> {
             callbacks: Arc::clone(&wiring.success),
             tasks: TaskTracker::new(),
             tls: TlsPolicy::resolve(&state.config, &shared.environment, None)?,
-            polling: PollSettings::from_env_map(&shared.environment)
-                .map_err(|error: PollSettingsError| error.to_string()),
+            polling: PollSettings::from_env_map(&shared.environment),
             polls: Polls::default(),
             rows: Arc::new(RowInputs::new(
                 &state.config,

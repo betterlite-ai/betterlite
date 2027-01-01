@@ -98,7 +98,7 @@ where
         api_base: fields.api_base.take(),
         api_key: fields.api_key.take(),
     };
-    let settings = calls.polling.clone().map_err(Failure::Poll)?;
+    let settings = calls.polling.clone()?;
     let request = fields.request(calls.state.config.sections.routing_timeouts.global)?;
     let mut registry = Registry::default();
     let snapshot = calls.google.tables.model_cost.load();

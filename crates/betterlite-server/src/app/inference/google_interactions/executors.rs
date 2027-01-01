@@ -96,11 +96,6 @@ fn text(args: &RequestMap, key: &str) -> Option<String> {
     }
 }
 
-// a provider failure keeps its class, which carries the response headers the answer may send
-fn raised(failure: &Failure) -> GenericError {
-    GenericError::from(failure.class())
-}
-
 impl Executor {
     // function_setup's logging object for a call whose kwargs carry none: the request's call id and litellm_metadata, with the router's attempt holding its own
     fn logging(&self, request: &GenericRequest) -> Result<LoggingState, ErrorClass> {
@@ -156,7 +151,7 @@ impl GenericCallExecutor for Executor {
                 .call(self.operation, data, logging, self.release.clone()),
         )
         .await
-        .map_err(|failure| raised(&failure))?;
+        .map_err(|failure| GenericError::from(failure.class()))?;
         let mut body = match answer {
             Answer::Json { body, hidden } => {
                 let mut fields: RequestMap = converted(body)?;
