@@ -82,6 +82,7 @@ use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
 
+mod ambient;
 mod refusals;
 
 const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";
@@ -153,6 +154,7 @@ fn identity(alias: &str) -> Authorized {
     Authorized {
         token: UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
         principal: None,
+        reservation: None,
     }
 }
 

@@ -23,13 +23,15 @@ use betterlite_server_mcp::lens_billing::internal_request::{
     CHAT_PATH, ClientIp, Incoming, InternalRequest, RequestBuildError,
 };
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::auth::failures::stage_failure_response;
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
-use crate::virtual_key_auth::internal_job::{self, Authorized, Job};
+use crate::virtual_key_auth::internal_job::{self, Authorized, Job, JobClient};
 
 // 16 MiB: a non-streaming completion capped at 4096 tokens, or an error envelope, stays far below this
 pub(crate) const ANSWER_LIMIT: usize = 16_777_216;
@@ -204,8 +206,20 @@ impl InternalAuthorizer for JobAuthorizer {
             headers: &headers,
             bytes: &request.body,
         };
-        let refused = match Box::pin(internal_job::authorize(&self.server, &master, job)).await {
+        // Request.client: the address get_mcp_client_ip resolved, which allowed_ips and the principal read
+        let context = match &request.client {
+            Some((address, _port)) => Context::current_with_value(JobClient(address.clone())),
+            None => Context::current(),
+        };
+        let outcome = Box::pin(internal_job::authorize(&self.server, &master, job))
+            .with_context(context)
+            .await;
+        let refused = match outcome {
             Ok(authorized) => {
+                // request.state.budget_reservation, so complete's finally block releases it when no callback took it
+                if let Some(reservation) = &authorized.reservation {
+                    request.reservation.set(reservation.clone());
+                }
                 self.identities.park(request, authorized);
                 return Ok(());
             }

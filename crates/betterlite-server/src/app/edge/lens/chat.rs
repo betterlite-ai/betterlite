@@ -13,6 +13,7 @@ use betterlite_server_mcp::lens_billing::completion::{BillingError, ChatAnswer, 
 use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, InternalRequest};
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use tower::ServiceExt as _;
 
 use super::billing::{ANSWER_LIMIT, Identities, OutboundError, header_map, refusal};
@@ -101,10 +102,19 @@ impl ChatRunner for LoopbackChat {
         call.extensions_mut().insert(Arc::clone(&self.server));
         call.extensions_mut().insert(authorized.token);
         call.extensions_mut().insert(principal);
-        let Ok(reply) = Router::clone(&self.chat).oneshot(call).await;
+        // inherit_message_logging_privacy is a ContextVar, so the chat call's hooks read it from the context
+        let inherited = Context::current_with_value(*lock(&request.privacy.0));
+        let Ok(reply) = Router::clone(&self.chat)
+            .oneshot(call)
+            .with_context(inherited)
+            .await;
         // _handle_llm_api_exception raises the route's ProxyException, so the worker answers with the same error
         if !reply.status().is_success() {
             return Err(refusal(reply).await);
+        }
+        // bind_budget_reservation_to_callbacks: the spend callback of a call that answered settles the reservation
+        if let Some(reservation) = &authorized.reservation {
+            lock(&reservation.0).callback_bound = true;
         }
         let billed_cost = reply
             .headers()

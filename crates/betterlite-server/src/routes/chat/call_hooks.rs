@@ -13,10 +13,13 @@ use betterlite_context::call_context::{CallContext as DispatchContext, CallInput
 use betterlite_core::dispatch::{Dispatch, error::DispatchError};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
+use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::{Either, FutureExt as _, select};
+use opentelemetry::Context;
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -76,7 +79,7 @@ pub(crate) async fn dispatch_call(
         now: SystemTime::now,
         id: Uuid::new_v4,
         deadline: None,
-        privacy: false,
+        privacy: inherited_privacy(),
     });
     if let (Operation::Chat(_), Some(step)) = (&operation, &hooked) {
         step.prepare_chat_log();
@@ -93,6 +96,15 @@ pub(crate) async fn dispatch_call(
         }
         None => call.await.map_err(CallFailure::Call),
     }
+}
+
+// _inherited_message_logging_disabled: a caller such as Lens puts its privacy in the context around the in-process call
+pub(crate) fn inherited_privacy() -> bool {
+    Context::map_current(|context| {
+        context
+            .get::<PrivacyContext>()
+            .is_some_and(|inherited| inherited.message_logging_disabled)
+    })
 }
 
 // the ProxyLogging calls _process_llm_request makes around one route's model call
@@ -143,7 +155,12 @@ impl RouteHooks {
         }
     }
 
-    pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
+    pub(crate) fn attach(self, mut output: PreCallOutput) -> (String, Hooked) {
+        // initialize_standard_callback_dynamic_params turns message logging off for an inherited private call
+        if inherited_privacy() {
+            let params = &mut output.logging.callback_dynamic_params;
+            params.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
+        }
         let logged = &output.logging.litellm_call_id;
         let field = output.data.get("litellm_call_id");
         let call_id = field.and_then(JsonValue::as_str);

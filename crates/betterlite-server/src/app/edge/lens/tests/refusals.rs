@@ -170,7 +170,7 @@ impl KeyResolver for ActiveKey {
     }
 }
 
-struct StoredKey(Result<UserAPIKeyAuth, AuthFailure>);
+pub(super) struct StoredKey(pub(super) Result<UserAPIKeyAuth, AuthFailure>);
 
 #[async_trait]
 impl MasterKeyResolver for StoredKey {

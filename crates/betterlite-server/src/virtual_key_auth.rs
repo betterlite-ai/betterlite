@@ -13,6 +13,7 @@ pub mod websocket;
 
 use self::builder::Builder;
 use self::intake::{Received, Source};
+use self::internal_job::JobClient;
 use self::pipeline::{Finish, buffer_denied, deny, finish};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -37,6 +38,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
 use betterlite_models::model_registration::JsonObject;
+use opentelemetry::Context;
 use secrecy::SecretString;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
@@ -217,6 +219,7 @@ pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
     let slot = &preflight.state.auth_request_policy;
     let content_length = header_text(preflight.headers, header::CONTENT_LENGTH.as_str());
     let forwarded_for = header_text(preflight.headers, "x-forwarded-for");
+    let client = Context::map_current(|context| context.get::<JobClient>().cloned());
     let safety = RequestBodySafety {
         body: preflight.body,
         model: request_model(preflight.body),
@@ -232,7 +235,7 @@ pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
         route: preflight.route,
         provenance: RequestProvenance {
             forwarded_for: forwarded_for.as_deref(),
-            client_host: None,
+            client_host: client.as_ref().map(|held| held.0.as_str()),
         },
         body_safety: Some(safety),
     };
