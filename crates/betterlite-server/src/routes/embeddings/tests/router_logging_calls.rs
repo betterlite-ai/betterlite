@@ -16,6 +16,7 @@ use betterlite_config::{
     sections::{deployment_construction::RouterConstruction, settings::JsonValue},
     types::Config,
 };
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -28,6 +29,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -36,8 +38,8 @@ use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
 use super::{
-    EMBEDDING_ANSWER,
-    adapters::{AWS, FOUNDRY, routes},
+    EMBEDDING_ANSWER, ErrorEnvelope,
+    adapters::{AWS, FOUNDRY, TEXT, routes},
     credentials::{Issuer, check_tokens},
     installed, post,
 };
@@ -507,8 +509,9 @@ async fn router_direct_bedrock_base() {
 
 fn assert_invalid_secret(result: &Result<Settings, GenericError>, field: &str, secret: &str) {
     let Err(error) = result else {
-        panic!("credential must be a string");
+        panic!("invalid credential must be rejected");
     };
+    assert_eq!(class_status(&error.class()), Some(400));
     let message = error.to_string();
     assert!(message.contains(field));
     assert!(!message.contains(secret));
@@ -535,7 +538,61 @@ fn router_routed_invalid_secret(#[case] field: &str) {
     let settings = Settings::direct(&JsonObject::new(), &BTreeMap::new()).unwrap();
     let invalid = Json::List(vec![Json::Text("secret-value".to_owned())]);
     let params = JsonObject::from([(field.to_owned(), invalid)]);
-    assert_invalid_secret(&settings.routed(&params), field, "secret-value");
+    assert_invalid_secret(&settings.routed(&params, None), field, "secret-value");
+}
+
+#[test]
+fn router_rejects_env_on_attempt() {
+    let field = "azure_scope";
+    let original = JsonObject::from([(field.to_owned(), Json::Text("original".to_owned()))]);
+    let settings = Settings::direct(&original, &BTreeMap::new()).unwrap();
+    let value = Json::Text("os.environ/OTHER_SCOPE".to_owned());
+    let args = JsonObject::from([(field.to_owned(), value)]);
+    let result = settings.routed(&args, Some(&original));
+    assert_invalid_secret(&result, field, "OTHER_SCOPE");
+}
+
+fn foundry_reference(address: SocketAddr) -> String {
+    format!(
+        "- model_name: emb\n  litellm_params: {{model: azure_ai/embed, api_base: http://{address}, azure_ad_token: os.environ/EMBED_KEY, azure_scope: original}}"
+    )
+}
+
+#[rstest]
+#[case::scope("azure_scope", "OTHER_SCOPE")]
+#[case::same_reference("azure_ad_token", "EMBED_KEY")]
+#[case::aws("aws_session_token", "OTHER_SESSION")]
+#[tokio::test]
+async fn router_rejects_env_override(#[case] field: &str, #[case] variable: &str) {
+    let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
+    let list = foundry_reference(upstream.address);
+    let app = routes(installed(&list, &list));
+    let body = format!(r#"{{"model":"emb","input":"hello","{field}":"os.environ/{variable}"}}"#);
+    let bytes = post(app, &body, StatusCode::BAD_REQUEST).await;
+    let answer: ErrorEnvelope = serde_json::from_slice(&bytes).unwrap();
+    assert!(answer.error.message.contains(field));
+    assert!(!answer.error.message.contains(variable));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::startup(false)]
+#[case::catalog(true)]
+#[tokio::test]
+async fn router_deployment_env_auth(#[case] catalog: bool) {
+    let upstream = serve(reply("200 OK", &JSON, FOUNDRY), Duration::ZERO).unwrap();
+    let list = foundry_reference(upstream.address);
+    let state = if catalog {
+        installed(&list, &list)
+    } else {
+        let loader = ConfigLoader {
+            lookup: BTreeMap::from([("EMBED_KEY".to_owned(), "loader".to_owned())]),
+        };
+        let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+        state_in(&config, loader.lookup)
+    };
+    let _answer = post(routes(state), TEXT, StatusCode::OK).await;
+    check_tokens(vec![upstream.finish().unwrap()], &["loader"]);
 }
 
 #[test]

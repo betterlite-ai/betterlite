@@ -6,4 +6,7 @@ deviations:
   - what: Direct and routed embeddings exclude litellm_trusted_callback_vars and every top-level field it names from provider and cache parameters.
     why: Intake copies team callback credentials into both places. Keeping either copy in the parameter maps would expose secrets in Debug output. Logging still reads the original request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching.py#L376-L390
+  - what: An os.environ/ reference in a request credential field returns HTTP 400 and names the field.
+    why: LiteLLM resolves the reference from the proxy's environment, so a caller could make the proxy send a server secret upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L124-L137
 kept_bugs: []

@@ -4,13 +4,13 @@ use super::agents::AgentRoute;
 use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::KeyHeaderView;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::custom_headers::input::{CustomHeadersError, KeyHeaderView};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -79,11 +79,19 @@ pub(crate) async fn invoke(
     step: &mut Hooked,
     id: &str,
     read_through: Option<Arc<dyn ModelReadThrough>>,
-) -> Result<(MessagesOutcome, HeaderMap), CallFailure<MessagesCallError>> {
+) -> Result<MessagesOutcome, CallFailure<MessagesCallError>> {
     let calls = router_calls(state)
         .map_err(|error| CallFailure::Call(class_failure(&plain_error(&error.to_string()))))?;
     let clock = Arc::clone(&calls.completion.parts.clock);
-    let ports = parts(state, route, calls, step, read_through).map_err(CallFailure::Call)?;
+    let scope = AttemptScope {
+        logging: Some(LoggingHandle {
+            state: Arc::clone(&step.logging),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
+        }),
+        caller: Some(Arc::new(step.hooks.key.clone())),
+    };
+    let ports = parts(state, route, calls, scope, read_through).map_err(CallFailure::Call)?;
     let steps = MessagesCallSteps::new(route, ports);
     let context = Context::current_with_value(Intake {
         id: id.to_owned(),
@@ -100,37 +108,42 @@ pub(crate) async fn invoke(
         step.answered_at = clock.now();
         answer
     };
-    let mut outcome = step
-        .hooks
-        .during(&mut step.data, id, Box::pin(timed))
-        .await?;
-    let fail = |message| CallFailure::Hook(ProxyHookError::Other(message));
-    let key = KeyHeaderView::from_key(&step.hooks.key).map_err(|error| fail(error.to_string()))?;
-    let hidden = outcome.hidden_mut();
+    step.hooks.during(&mut step.data, id, Box::pin(timed)).await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HeaderError {
+    #[error("{0}")]
+    Key(#[from] CustomHeadersError),
+    #[error("{0}")]
+    Logging(#[from] ResponseRewriteError),
+}
+
+pub(crate) fn headers(
+    state: &ServerState,
+    step: &Hooked,
+    id: &str,
+    hidden: &JsonMap,
+) -> Result<HeaderMap, HeaderError> {
+    let key = KeyHeaderView::from_key(&step.hooks.key)?;
     let cost = header_cost(hidden, &step.data);
     let mut input = header_input(key, Some(id), hidden, &step.data, cost);
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     let view = header_view(&step.logging.lock().unwrap_or_else(PoisonError::into_inner));
-    input.logging = Some(view.map_err(|error| fail(error.to_string()))?);
-    let headers = custom_headers(&input, state.config.sections.detailed_timing);
-    Ok((outcome, headers))
+    input.logging = Some(view?);
+    Ok(custom_headers(
+        &input,
+        state.config.sections.detailed_timing,
+    ))
 }
 
 fn parts(
     state: &Arc<ServerState>,
     route: &'static str,
     calls: RouterCalls,
-    step: &Hooked,
+    scope: AttemptScope,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 ) -> Result<MessagesCallParts, MessagesCallError> {
-    let scope = AttemptScope {
-        logging: Some(LoggingHandle {
-            state: Arc::clone(&step.logging),
-            correlation: Arc::default(),
-            deferred: Arc::default(),
-        }),
-        caller: Some(Arc::new(step.hooks.key.clone())),
-    };
     let direct = Arc::new(Single {
         calls: calls.single,
         state: Arc::clone(state),
@@ -149,7 +162,7 @@ fn parts(
         completion: None,
         agents: Some(AgentRoute {
             services: state.jwt_team_authorization.agents.clone(),
-            key: Some(step.hooks.key.clone()),
+            key: direct.scope.caller.as_deref().cloned(),
             bridge: Arc::<Single>::clone(&direct),
         }),
         single: Some(Arc::clone(&direct)),

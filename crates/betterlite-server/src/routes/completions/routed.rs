@@ -62,9 +62,10 @@ pub(super) async fn completion(
     let future = single::invoke(&state.state, COMPLETION, hook, id, read);
     let result = Box::pin(future.with_context(context)).await;
     match result {
-        Ok((outcome, headers)) => {
-            Box::pin(render(outcome, &request.data, call, headers, &route)).await
-        }
+        Ok(mut outcome) => match single::headers(&state.state, hook, id, outcome.hidden_mut()) {
+            Ok(headers) => Box::pin(render(outcome, &request.data, call, headers, &route)).await,
+            Err(error) => internal_failure(&error.to_string(), id, include),
+        },
         Err(CallFailure::Hook(error)) => Box::pin(hook_answer(error, streamed, None, call)).await,
         Err(CallFailure::Call(error)) => {
             let saved = &route.failure;

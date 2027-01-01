@@ -17,6 +17,7 @@ use betterlite_core::operation::embedding::{self, EmbeddingRoute};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
+use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_credentials::selection::deployment_usable_by_team;
@@ -29,7 +30,9 @@ use serde_json::Number;
 use super::cached::Logged;
 use super::failed::StepFailure;
 use super::stepped::{StepRequest, finish};
+use super::vertex::Settings;
 use crate::app::inference::router_calls::text_executors::EMBEDDING;
+use crate::app::inference::router_routing::failure::generic_failure;
 use crate::app::inference::router_routing::single::{self, ModelName};
 use crate::messages_call::{MessagesCallError, outcome::MessagesOutcome};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
@@ -47,6 +50,27 @@ pub(super) struct Receipt {
     pub(super) failure: Option<(String, f64, EmbeddingRoute)>,
 }
 
+async fn invoke(
+    state: &EmbeddingState,
+    server: &Arc<ServerState>,
+    step: &mut Hooked,
+    id: &str,
+) -> (
+    Result<MessagesOutcome, CallFailure<MessagesCallError>>,
+    Receipt,
+) {
+    let receipt = Arc::new(Mutex::new(Receipt::default()));
+    let context = Context::current_with_value(EmbeddingStep {
+        state: state.clone(),
+        result: Arc::clone(&receipt),
+    });
+    let read = state.read_through.clone();
+    let future = single::invoke(server, EMBEDDING, step, id, read);
+    let outcome = Box::pin(future.with_context(context)).await;
+    let result = mem::take(&mut *receipt.lock().unwrap_or_else(PoisonError::into_inner));
+    (outcome, result)
+}
+
 pub(super) async fn embedding(
     state: &EmbeddingState,
     request: &StepRequest<'_>,
@@ -58,17 +82,13 @@ pub(super) async fn embedding(
     let Some(mut step) = call.stepped.take() else {
         return internal_message("embedding hooks missing", id, None, redactor);
     };
-    let receipt = Arc::new(Mutex::new(Receipt::default()));
-    let context = Context::current_with_value(EmbeddingStep {
-        state: state.clone(),
-        result: Arc::clone(&receipt),
-    });
-    let read = state.read_through.clone();
-    let future = single::invoke(&request.server, EMBEDDING, &mut step, id, read);
-    let outcome = Box::pin(future.with_context(context)).await;
-    let result = mem::take(&mut *receipt.lock().unwrap_or_else(PoisonError::into_inner));
+    let (outcome, result) = invoke(state, &request.server, &mut step, id).await;
     match outcome {
-        Ok((MessagesOutcome::Message { body, hidden }, mut headers)) => {
+        Ok(MessagesOutcome::Message { body, hidden }) => {
+            let mut headers = match single::headers(&request.server, &step, id, &hidden) {
+                Ok(headers) => headers,
+                Err(error) => return internal_message(&error.to_string(), id, None, redactor),
+            };
             call.stepped = Some(step);
             let (logged, projected) = result.served.unwrap_or((Logged::Answer, None));
             headers.extend(projected.unwrap_or_default());
@@ -76,7 +96,7 @@ pub(super) async fn embedding(
             let reply = (JsonValue::Object(body), Some(model));
             Box::pin(finish(reply, headers, logged, call, redactor)).await
         }
-        Ok((MessagesOutcome::Stream { .. }, _)) => {
+        Ok(MessagesOutcome::Stream { .. }) => {
             internal_message("unexpected embedding stream", id, None, redactor)
         }
         Err(CallFailure::Hook(error)) => {
@@ -84,11 +104,8 @@ pub(super) async fn embedding(
             exception_response(&raised, Some(id), call.include_call_id)
         }
         Err(CallFailure::Call(mut error)) => {
-            if let MessagesCallError::NotFound(missing) = &mut error {
-                missing.detail.error = redactor.redact_internal_details(&missing.detail.error);
-            }
             cooldown(&request.server, &step, &mut error).await;
-            let model_id = restore_provider_error(&mut error, result.failure);
+            let model_id = restore_provider_error(&mut error, result.failure, redactor);
             Box::pin(failure.routed(error, step, id, model_id.as_deref())).await
         }
     }
@@ -119,7 +136,11 @@ async fn cooldown(server: &ServerState, step: &Hooked, error: &mut MessagesCallE
 fn restore_provider_error(
     error: &mut MessagesCallError,
     failure: Option<(String, f64, EmbeddingRoute)>,
+    redactor: &Redactor,
 ) -> Option<String> {
+    if let MessagesCallError::NotFound(missing) = error {
+        missing.detail.error = redactor.redact_internal_details(&missing.detail.error);
+    }
     let (id, timeout, route) = failure?;
     let MessagesCallError::Call(call) = error else {
         return None;
@@ -153,6 +174,7 @@ pub(crate) fn admit(
     model: &str,
     args: &mut RequestMap,
 ) -> Result<(), MessagesCallError> {
+    Settings::validate_overrides(args).map_err(generic_failure)?;
     let Some(router) = state.shared.router.get() else {
         return Ok(());
     };

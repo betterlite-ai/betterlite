@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::app::inference::google_sdk_call::converted as convert;
-use crate::app::inference::router_calls::text_executors::{INVALID_ROW, failed};
+use crate::app::inference::router_calls::text_executors::{CREDENTIALS, INVALID_ROW, failed};
 use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
@@ -85,13 +85,30 @@ pub(super) fn startup_auth(
     Some((aws, azure_row(identity, explicit)))
 }
 
-fn apply_field<'a, T: From<&'a str>>(
-    args: &'a JsonObject,
+struct Overrides<'args> {
+    values: &'args JsonObject,
+    deployment: Option<&'args JsonObject>,
+}
+
+fn reference_error(name: &str) -> GenericError {
+    failed(
+        400,
+        &format!("Invalid {name}: environment references are not accepted in a request"),
+    )
+}
+
+fn apply_field<'args, T: From<&'args str>>(
+    args: &Overrides<'args>,
     name: &str,
     slot: &mut Option<T>,
 ) -> Result<(), GenericError> {
-    match args.get(name) {
-        Some(Json::Text(value)) if value.starts_with("os.environ/") => {}
+    match args.values.get(name) {
+        Some(field @ Json::Text(value)) if value.starts_with("os.environ/") => {
+            // Live catalog rows can retain a reference already resolved into the typed identity.
+            if args.deployment.and_then(|row| row.get(name)) != Some(field) {
+                return Err(reference_error(name));
+            }
+        }
         Some(Json::Text(value)) => *slot = Some(T::from(value.as_str())),
         None | Some(Json::Null) => {}
         Some(_) => return Err(failed(400, &format!("Invalid {name}"))),
@@ -100,7 +117,23 @@ fn apply_field<'a, T: From<&'a str>>(
 }
 
 impl Settings {
-    pub(in super::super) fn routed(mut self, args: &JsonObject) -> Result<Self, GenericError> {
+    // Check before the router merges in deployment values, even if the request repeats one verbatim.
+    pub(in super::super) fn validate_overrides(args: &JsonObject) -> Result<(), GenericError> {
+        for name in CREDENTIALS.split_whitespace() {
+            if matches!(args.get(name), Some(Json::Text(value)) if value.starts_with("os.environ/"))
+            {
+                return Err(reference_error(name));
+            }
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn routed(
+        mut self,
+        values: &JsonObject,
+        deployment: Option<&JsonObject>,
+    ) -> Result<Self, GenericError> {
+        let args = &Overrides { values, deployment };
         let invalid = || failed(500, INVALID_ROW);
         let aws = self.aws.deployments.first_mut().ok_or_else(invalid)?;
         let identity = self.azure.deployments.first_mut().ok_or_else(invalid)?;

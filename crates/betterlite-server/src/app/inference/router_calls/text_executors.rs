@@ -54,6 +54,9 @@ pub(crate) const COMPLETION: &str = "atext_completion";
 pub(crate) const EMBEDDING: &str = "aembedding";
 pub(crate) const INVALID_ROW: &str = "the embedding deployment could not be decoded";
 
+pub(crate) const CREDENTIALS: &str = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token \
+        azure_ad_token tenant_id client_id client_secret azure_username azure_password azure_scope";
+
 struct TextExecutor {
     state: Weak<ServerState>,
     target: ChatTarget,
@@ -152,8 +155,6 @@ fn provider_option(name: &str) -> bool {
 fn excluded(key: &str, route: &str, callback_var: bool) -> bool {
     const CONTROLS: &str = "api_key api_base model_info litellm_metadata num_retries router_settings_override _router_weights \
         fallbacks context_window_fallbacks content_policy_fallbacks secret_fields proxy_server_request";
-    const CREDENTIALS: &str = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token \
-        azure_ad_token tenant_id client_id client_secret azure_username azure_password azure_scope";
     callback_var
         || key == TRUSTED_CALLBACK_VARS_FIELD
         || CONTROLS.split_whitespace().any(|name| name == key)

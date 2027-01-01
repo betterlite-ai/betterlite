@@ -110,7 +110,9 @@ impl ProviderCall<'_> {
             return Ok(None);
         };
         let Some(router) = self.server.shared.router.get() else {
-            return Ok(startup_settings(&self.server, &self.row));
+            return startup_settings(&self.server, &self.row)
+                .map(|settings| settings.routed(args, None))
+                .transpose();
         };
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
@@ -131,12 +133,14 @@ impl ProviderCall<'_> {
             })?;
         self.row.provider = deployment.provider;
         self.row.litellm_model = deployment.litellm_model;
-        Ok(Some(settings))
+        settings
+            .routed(args, Some(&selected.litellm_params))
+            .map(Some)
     }
 
     fn bind(&mut self, state: &mut EmbeddingState) -> Result<Option<String>, GenericError> {
         let mut settings = match self.settings()? {
-            Some(selected) => selected.routed(&self.request.args)?,
+            Some(selected) => selected,
             None => Settings::direct(&self.request.args, &self.server.shared.environment)?,
         };
         state.dispatch = self.attempt_dispatch();
