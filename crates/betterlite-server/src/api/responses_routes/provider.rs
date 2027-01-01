@@ -32,8 +32,9 @@ use betterlite_core::api::responses_mcp_dispatch::gateway_ports::GatewayFollowUp
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::decisions::HiddenParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -43,9 +44,11 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::configs::RouteConfigs;
@@ -59,11 +62,15 @@ use crate::state::ServerState;
 mod configs;
 mod databricks;
 mod derived;
+mod transport;
 mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
     pub(super) caller: Option<Caller>,
+    // Nested model rounds share the attempt's rejection because DispatchError drops its class and headers.
+    pub(super) rejection: Arc<OnceCell<(ErrorClass, ResponseHeaders)>>,
+    pub(super) stream_headers: Arc<OnceCell<HiddenParams>>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -75,13 +82,13 @@ pub(super) struct Provider {
 }
 
 impl ClientSource for Provider {
-    type Client = ProxiedClient;
+    type Client = Self;
     fn client(
         &self,
         _verify: Option<bool>,
         _session: Option<SharedSession>,
     ) -> Result<Self::Client, ClientError> {
-        Ok(self.server.shared.client.clone())
+        Ok(self.clone())
     }
 }
 

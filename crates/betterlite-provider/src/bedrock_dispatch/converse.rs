@@ -1,7 +1,9 @@
 use super::gateway::{classified, malformed, unavailable};
+use super::request::attempt_settings;
 use super::runtime::{call_values, regions, signing_settings};
 use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
+use crate::anthropic_dispatch::gateway::context::CatalogLookup;
 use betterlite_bedrock::{
     converse_call::{
         ConverseOutput, PendingCall, buffered::BufferedTail, error::ConverseCallError, finish,
@@ -13,12 +15,12 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_prompts::message_content::Message;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use std::convert::Infallible;
+use std::mem;
 
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_bedrock::agentcore_stream::adapter::header_pairs;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::converse_call::{
@@ -71,11 +73,11 @@ struct Gateway<'runtime> {
 }
 impl ConverseSigner for Gateway<'_> {
     fn sign(&self, request: RequestHeaders<'_>) -> Result<AwsSignedRequest, SigningError> {
-        let signed = request_headers(request)?;
+        let mut signed = request_headers(request)?;
         *self.signed.lock().unwrap_or_else(PoisonError::into_inner) = Some(AwsSignedRequest {
             method: signed.method.clone(),
             url: signed.url.clone(),
-            headers: signed.headers.clone(),
+            headers: mem::take(&mut signed.headers),
             body: signed.body.clone(),
         });
         Ok(signed)
@@ -129,9 +131,9 @@ impl RerankTransport for Buffered {
     }
 }
 #[rustfmt::skip]
-pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
+pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'env>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let aws = attempt_settings(runtime, input.index, input.deployment).ok_or_else(unavailable)?;
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
@@ -145,7 +147,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
     let assembly = ConverseAssembly {
-        environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
+        environment, lookup, catalogs: &lookup.sources, packaged: &shared.catalogs.packaged_snapshot.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
     };
     let plan=converse_call(&mut request,&deps,assembly).await.map_err(failure)?;
@@ -179,7 +181,7 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
     let runtime=input.runtime;
     let sources=runtime.sources;
     let now=(sources.now)();
-    let aws=runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let aws=attempt_settings(runtime,input.index,input.deployment).ok_or_else(unavailable)?;
     let values=call_values(runtime,aws,input.deployment);
     let region_inputs=regions(aws,values);
     let mut params:Object=convert(&call.metadata)?;
@@ -224,3 +226,6 @@ pub(super) fn response(input:&Inputs<'_>,shared:&AnthropicRuntime,plan:&CallPlan
     let ConverseOutput::Reply(result)=finish(&call,plan,PendingCall::Reply(reply),tail).map_err(malformed)? else{return Err(unavailable());};
     Ok(result.response)
 }
+
+#[path = "tests/retained.rs"]
+mod tests;

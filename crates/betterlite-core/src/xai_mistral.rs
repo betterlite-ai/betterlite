@@ -44,6 +44,7 @@ use betterlite_openai::reasoning_effort_capability::declared::{
 };
 use betterlite_openai::reasoning_effort_capability::nearest_declared_effort;
 use betterlite_prompts::factory::PromptFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use secrecy::SecretString;
@@ -88,13 +89,14 @@ pub async fn fim(
     model: &str,
     client: ProxiedClient,
     prompts: &PromptFactory,
-    settings: &Settings,
+    (settings, secrets): (&Settings, &LiveSecrets),
 ) -> Result<ChatCallAnswer, Failure> {
     let target = &call.deployment;
     let input = call.request;
     let mut params = options(input)?;
     let base = Some(target.api_base.as_str()).filter(|url| !url.is_empty());
-    let (url, key) = fim::fim_target(base, target.api_key.as_ref(), &mut params, settings);
+    let resolved = fim::resolve_key(target.api_key.as_ref(), settings, secrets).await?;
+    let (url, key) = fim::fim_target(base, resolved, &mut params, settings);
     fim::validate_origin(&url, base, settings)?;
     let messages: Vec<_> = transcode(&input.prompt.messages())
         .map_err(|error| Failure::new(400, None, error.to_string()))?;

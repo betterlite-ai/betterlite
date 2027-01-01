@@ -13,19 +13,19 @@ use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::state_for;
 use super::{
     BARE_RESPONSE, TEXT_DELTA, assert_terminal_usage, cached_call_write, estimate_stream,
     master_view, other_key_view, post_events, terminal_usage,
 };
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::tests::router;
-use crate::routes::tests::state_for;
 
 const CHAT_PLAIN: &str = r#"{"id":"chat_ok","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
 
@@ -265,7 +265,7 @@ async fn stream_estimate_exchange(seed_master: bool) -> Vec<Json> {
         runtime_counter(
             &config,
             &Arc::new(state.executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &Arc::new(CatalogStore::bundled()),
         )
         .unwrap(),
     );

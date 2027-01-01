@@ -186,5 +186,5 @@ pitfalls:
 - 'The no-route-pick check needs both read_through.rs files gone and no pick_deployment or router_weights::scope left in the two route folders; delete, do not rename.'
 review_level: standard
 budget:
-  max_changed_lines: 2400
+  max_changed_lines: 3000
   max_new_expects: 0

@@ -28,8 +28,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
@@ -103,7 +103,7 @@ pub(super) fn configured_with(
     let mut shared = AnthropicRuntime::new(
         &config,
         &client,
-        Arc::new(ModelCatalog::default()),
+        Arc::new(CatalogStore::bundled()),
         Arc::new(beta_config(&config, &client)),
         secrets,
     )
@@ -318,7 +318,7 @@ pub(super) async fn signed_call(
             .await
             .unwrap(),
     };
-    let signed = wire::request(shared, &request).await.unwrap().request;
+    let signed = inner.sign(&request).await.unwrap().request;
     let body = serde_json::from_slice(&signed.body).unwrap();
     let outbound = wire::http(signed, inputs.timeout).unwrap();
     let headers = outbound.http.headers;
@@ -588,4 +588,41 @@ fn same_group_deployments() {
     reordered.swap(0, 1);
     assert_eq!(identity(&reordered, Some(&one)), Some(1));
     assert_eq!(identity(&ids, Some("missing")), None);
+}
+
+pub(super) async fn release_buffered_converse_plan() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let serving = serve(answer("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut inputs = deployment();
+    inputs.api_base = format!("http://{}", serving.address);
+    inputs.model = "converse/test".to_owned();
+    let mut operation = fixture::chat(&inputs.model);
+    fixture::supply(&mut operation);
+    let adapter = BedrockChat::Runtime;
+    let prepared = adapter.prepare(&operation, &inputs, &catalog()).unwrap();
+    let (_, runtime, _) = inputs.bedrock().unwrap();
+    let upstream = adapter
+        .execute(&runtime.remote.client, &prepared, &inputs)
+        .await
+        .unwrap();
+    let captured = serving.finish().unwrap();
+    assert!(
+        captured
+            .head
+            .to_ascii_lowercase()
+            .contains("cookie: credential-sentinel")
+    );
+    fixture::clean(captured.body.as_bytes());
+    let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = &prepared else {
+        panic!("expected Bedrock")
+    };
+    assert!(inner.carried.lock().unwrap().plan.is_none());
+    let OperationResult::BedrockChat(BedrockChatResult::Complete(bytes)) =
+        adapter.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("missing reply")
+    };
+    assert!(String::from_utf8(bytes).unwrap().contains("answer"));
 }

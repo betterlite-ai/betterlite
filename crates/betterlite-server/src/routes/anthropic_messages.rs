@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
     AdvisorSubCall, AdvisorSubCalls, install, status_class, wired_port,
@@ -21,6 +20,7 @@ use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::agents::services::AgentServices;
 
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::pre_call::pre_call_step;
@@ -71,15 +71,18 @@ fn messages_router(
         user_model: None,
     };
     let parts = MessagesRouteParts {
+        server: Arc::clone(state),
+        agents: Arc::new(AgentServices::new(&state.config, &state.shared)),
         success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
             redactor: Some(Arc::clone(&state.redactor)),
-            ptu_cost_attribution: load_ptu_cost_flag(
-                &state.shared.secrets,
-                &state.shared.environment,
-            ),
+            ptu_cost_attribution: state
+                .config
+                .sections
+                .deployment_construction
+                .ptu_cost_attribution,
         }),
         calls,
         router_slot: Some(Arc::clone(&state.shared.router_views)),
@@ -112,7 +115,7 @@ fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemR
     (AdvisorSettings::from_config(&state.config), validator)
 }
 
-fn dispatch_and_routing(
+pub(crate) fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
     // The advisor loop calls back into these two ports, so each slot holds a weak reference.

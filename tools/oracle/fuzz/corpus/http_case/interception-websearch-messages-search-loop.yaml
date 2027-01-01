@@ -1,0 +1,7 @@
+name: interception-websearch-messages-search-loop
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/v1/messages", "headers": {"x-api-key": "oracle-master", "anthropic-version": "2023-06-01", "content-type": "application/json"}, "body": {"model": "claude-search", "max_tokens": 256, "messages": [{"role": "user", "content": "What is the weather in Paris today?"}], "tools": [{"type": "web_search_20250305", "name": "web_search"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["authorization", "content-type", "x-api-key"], "ignore": [{"pointer": "/content/0/id", "why": "both gateways name the injected server_tool_use block with a fresh srvtoolu id"}, {"pointer": "/content/1/tool_use_id", "why": "the injected search result points at that fresh srvtoolu id"}]}

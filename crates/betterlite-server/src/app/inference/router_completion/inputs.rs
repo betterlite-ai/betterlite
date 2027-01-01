@@ -1,3 +1,4 @@
+use chrono::DateTime;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -11,6 +12,7 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
@@ -36,11 +38,13 @@ use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
+use crate::routing::router_core::strategy_state::StrategyState;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::ServerState;
 
 pub(super) struct Inputs {
+    clock: fn() -> u64,
     pub(super) services: Arc<dyn RouteServices>,
     // the same services, whose optional checks the routing port reconciles against the router's applied list
     pub(super) router_services: Arc<RouterServices>,
@@ -83,6 +87,7 @@ impl Inputs {
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
         let sections = &seam.config.sections;
         Ok(Self {
+            clock: state.executor.clock,
             armings: Arc::new(armings),
             turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
             enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
@@ -127,11 +132,20 @@ impl Inputs {
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
         // the pre-call checks in the order Router.__init__ registers them: the v2 strategy's rpm check, then the model rate limits
-        let mut checks = runtime.strategies.pre_call_checks();
-        checks.push(Arc::new(ModelRateLimitPreCall {
-            services: Arc::clone(&self.router_services),
-        }));
+        let checks: Vec<Arc<dyn DeploymentPreCallCheck>> = vec![
+            Arc::<StrategyState>::clone(&runtime.strategies),
+            Arc::new(ModelRateLimitPreCall {
+                services: Arc::clone(&self.router_services),
+            }),
+        ];
+        let seconds = self.clock;
         Ok(RoutingConfig {
+            clock: Box::new(move || {
+                i64::try_from(seconds())
+                    .ok()
+                    .and_then(DateTime::from_timestamp_secs)
+                    .unwrap_or(DateTime::UNIX_EPOCH)
+            }),
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
             params: Arc::clone(&self.params),

@@ -11,6 +11,7 @@ mod tool_calls;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -36,6 +37,7 @@ use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
@@ -157,14 +159,19 @@ pub(crate) fn assemble_completion(
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
+    let input = Arc::new(InputHooks::of_server(state));
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
+            callbacks: state.sdk_callbacks.clone(),
             picker: ChatTarget {
                 client: Arc::clone(&client),
                 rows: Arc::clone(&rows),
                 leg,
             },
             failure: Arc::clone(&failure),
+            input: Arc::clone(&input),
+            server: Arc::downgrade(state),
+            now: SystemTime::now,
         })
     };
     assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))

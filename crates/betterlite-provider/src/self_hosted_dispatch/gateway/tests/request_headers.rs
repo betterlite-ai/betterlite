@@ -16,6 +16,7 @@ use super::{
 };
 use crate::operation::{ChatOperation, OperationRequest};
 use crate::prepared::PreparedRequest;
+use crate::prepared::body::headers::wire::sources_map;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::native::NativeCall;
@@ -132,14 +133,9 @@ fn native_prepared_debug_redacts_caller_authorization() {
     else {
         panic!("a native chat call");
     };
-    assert_eq!(
-        call.headers
-            .as_ref()
-            .unwrap()
-            .get("Authorization")
-            .map(String::as_str),
-        Some("Bearer native-sentinel")
-    );
+    let headers = sources_map(call.headers.clone()).unwrap();
+    assert_eq!(headers["authorization"], "Bearer native-sentinel");
+    assert!(headers["authorization"].is_sensitive());
     let printed = format!("{prepared:?}");
     assert!(printed.contains("ChatCall"));
     assert!(!printed.contains("native-sentinel"), "{printed}");

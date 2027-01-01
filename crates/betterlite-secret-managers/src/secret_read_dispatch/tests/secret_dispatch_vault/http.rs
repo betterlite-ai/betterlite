@@ -149,14 +149,15 @@ async fn vault_http_transport_forwards_a_ca_file() {
     );
 }
 
-#[test]
-fn vault_http_transport_reads_blocking() {
-    let (exchange, recorder) = scripted(vec![Ok(reply(200, b"blocking-body"))]);
+#[tokio::test]
+async fn vault_http_transport_reads_the_reply() {
+    let (exchange, recorder) = scripted(vec![Ok(reply(200, b"read-body"))]);
     let transport = vault_transport(exchange);
     let response = transport
-        .send_blocking(request("/v1/secret/data/db"))
+        .send(request("/v1/secret/data/db"))
+        .await
         .expect("a successful reply");
     assert_eq!(response.status, 200);
-    assert_eq!(response.body.expose_secret(), "blocking-body");
+    assert_eq!(response.body.expose_secret(), "read-body");
     assert_eq!(recorder.requests().len(), 1);
 }

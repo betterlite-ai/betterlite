@@ -11,18 +11,19 @@ use super::{
 };
 
 // An empty environment value counts as unset, as docs/compatibility.md requires of every env read.
-pub(super) fn secret_text(
+pub(super) async fn secret_text(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
     name: &'static str,
 ) -> Result<Option<SecretString>, ManusFilesError> {
     let value = secrets
         .get_secret_str(environment, name, None)
+        .await
         .map_err(|source| ManusFilesError::Environment { name, source })?;
     Ok(value.filter(|text| !text.expose_secret().is_empty()))
 }
 
-pub(super) fn resolve_api_key(
+pub(super) async fn resolve_api_key(
     config: &ManusFilesConfig,
     explicit: Option<&SecretString>,
 ) -> Result<SecretString, ManusFilesError> {
@@ -37,16 +38,17 @@ pub(super) fn resolve_api_key(
     {
         return Ok(key.clone());
     }
-    secret_text(&config.secrets, &config.environment, MANUS_API_KEY_ENV)?
+    secret_text(&config.secrets, &config.environment, MANUS_API_KEY_ENV)
+        .await?
         .ok_or(ManusFilesError::MissingApiKey)
 }
 
-pub(super) fn validate_environment(
+pub(super) async fn validate_environment(
     config: &ManusFilesConfig,
     headers: &mut Headers,
     explicit: Option<&SecretString>,
 ) -> Result<(), ManusFilesError> {
-    let key = resolve_api_key(config, explicit)?;
+    let key = resolve_api_key(config, explicit).await?;
     headers.insert(String::from(API_KEY_HEADER), key.expose_secret().to_owned());
     headers.insert(
         String::from(CONTENT_TYPE_HEADER),

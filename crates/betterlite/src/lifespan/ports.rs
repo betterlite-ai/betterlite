@@ -1,5 +1,5 @@
-use std::future;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::{Arc, RwLock};
+use std::{collections::BTreeMap, future};
 
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
@@ -10,6 +10,7 @@ use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::reload::{BundledSource, CatalogService};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
@@ -21,16 +22,15 @@ use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::router_views::RouterViews;
-use betterlite_server::server::component::serve_component;
-use betterlite_server::server::error::ChatSetupError;
-use betterlite_server::server::filter::ComponentRoutes;
-use betterlite_server::server::inputs::StartupOutputs;
-use betterlite_server::server::{self, ServerError};
+use betterlite_server::server::{self, ServerError, listener::ListenerOptions};
+use betterlite_server::server::{component::serve_component, error::ChatSetupError};
+use betterlite_server::server::{filter::ComponentRoutes, inputs::StartupOutputs};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -78,6 +78,7 @@ pub type RegistryRef<'run> = Option<&'run Arc<ActiveRecorderRegistry>>;
 pub type StepResult<T> = Result<T, StepError>;
 pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
 pub type StepUnit<'run> = StepFuture<'run, ()>;
+pub type TraceStep<'run> = StepFuture<'run, Option<TraceStart>>;
 
 #[derive(Clone, Copy)]
 pub struct UsageRedisInputs<'run> {
@@ -115,6 +116,7 @@ pub struct ServeAddress<'serve> {
 
 // what the server takes over from start
 pub struct ServeApp {
+    pub listener: ListenerOptions,
     pub config: Config,
     pub chat: ChatExecutor,
     pub startup: StartupOutputs,
@@ -162,8 +164,13 @@ impl ProxyServe for ComponentServe {
     }
 }
 
+pub struct TraceStart {
+    pub session: Box<dyn TracingSession>,
+    pub receiver: Arc<dyn TraceRuntime>,
+}
+
 pub trait TracingSession: Send + Sync {
-    fn close(&self) -> BoxFuture<'_, Result<(), StepError>>;
+    fn close(self: Box<Self>) -> StepUnit<'static>;
 }
 
 pub trait StartupSteps: Send + Sync {
@@ -285,5 +292,9 @@ pub trait StartupSteps: Send + Sync {
         scheduler: &'run AsyncMutex<ProxyScheduler>,
         roi: Arc<RoiSlot>,
     ) -> StepUnit<'run>;
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
+    fn start_tracing<'run>(
+        &'run self,
+        config: &'run Config,
+        callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> TraceStep<'run>;
 }

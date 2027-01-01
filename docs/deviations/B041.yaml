@@ -1,0 +1,12 @@
+task: B041
+deviations:
+  - what: OpenRouter image generation sends the generated Authorization value only in the HTTP headers.
+    why: LiteLLM adds the credential to the shared extra_headers mapping, which can copy a deployment key into the JSON body. Keeping authentication separate prevents that disclosure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openrouter/image_generation/transformation.py#L271-L277
+  - what: OpenRouter image generation excludes configured Authorization and other credential headers from the JSON extra_headers object while retaining non-sensitive headers.
+    why: Security. LiteLLM overwrites Authorization during provider validation. Copying the original configuration into the request body would disclose a separate credential.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openrouter/image_generation/transformation.py#L271-L277
+  - what: OpenRouter generation excludes credential fields and proxy routing controls from provider options inherited through default_litellm_params.
+    why: LiteLLM can pass unrecognized connection fields such as Authorization through as provider options. Sending those values in JSON would disclose credentials unrelated to the selected deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5081-L5086
+kept_bugs: []

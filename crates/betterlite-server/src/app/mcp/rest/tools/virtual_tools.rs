@@ -40,7 +40,8 @@ use betterlite_server_mcp::mcp::search_handlers::{
 };
 use betterlite_server_mcp::mcp::tool_search::MCP_PROXY_CALL_TOOL_NAME;
 use chrono::{DateTime, FixedOffset, Utc};
-use std::{fmt::Display, future::ready, sync::Arc, sync::OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fmt::Display, future::ready, sync::Arc};
 use tokio::sync::OnceCell;
 
 pub(super) struct Virtual<'call> {
@@ -81,7 +82,7 @@ impl VirtualTools for Virtual<'_> {
 // The /mcp/proxy call_tool log is shared with the nested call, and a typed upstream challenge skips the failure hook.
 pub(super) struct Proxy {
     log: Box<dyn CallLog>,
-    challenged: OnceLock<()>,
+    challenged: AtomicBool,
 }
 struct Handle(Arc<Proxy>);
 type Time = DateTime<FixedOffset>;
@@ -109,7 +110,7 @@ impl ToolCallLog for Handle {
         auth: &UserAPIKeyAuth,
         route: &str,
     ) -> Result<(), LogError> {
-        if self.0.challenged.get().is_some() {
+        if self.0.challenged.load(Ordering::Acquire) {
             return Ok(());
         }
         let log = self.0.log.logging();
@@ -132,7 +133,7 @@ impl WithPorts for Ports {
     }
 }
 
-fn failed<E: Display>(error: E) -> GatewayError {
+fn failed(error: &dyn Display) -> GatewayError {
     GatewayError::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
@@ -161,28 +162,25 @@ impl VirtualLogging for Gateway<'_> {
             client_ip: request.client_ip,
         };
         let data = self.backend.enrich_logging(enrich).await?;
-        let runtime = Arc::new(failure_runtime(&ports.state).map_err(failed)?);
-        let payload = convert(&data).map_err(failed)?;
+        let runtime = Arc::new(failure_runtime(&ports.state).map_err(|error| failed(&error))?);
+        let payload = convert(&data).map_err(|error| failed(&error))?;
         let id = (ports.call_id)().to_string();
         let factory = StateLoggingFactory { runtime };
         let logging = factory.logging_state("call_mcp_tool", &id, &payload);
-        let mut state = logging.map_err(failed)?;
+        let mut state = logging.map_err(|error| failed(&error))?;
         state.start_time = Utc::now().fixed_offset();
         let environment = setup_environment(state.model.clone(), &data);
         let update = environment.update;
         update_environment_variables(&mut state, &environment.litellm_params, update)
-            .map_err(failed)?;
+            .map_err(|error| failed(&error))?;
         state.model_call_details.extend(data.clone());
         let log = ports.call_log(state, &data);
         let proxy = Arc::new(Proxy {
             log,
-            challenged: OnceLock::new(),
+            challenged: AtomicBool::new(false),
         });
-        let resolved = self
-            .servers
-            .get_or_init(|| ready(Resolved::default()))
-            .await;
-        let _stored = resolved.log.set(Arc::clone(&proxy));
+        let resolved = self.servers.get_or_init(|| ready(Resolved::default()));
+        let _stored = resolved.await.log.set(Arc::clone(&proxy));
         Ok(Box::new(Handle(proxy)))
     }
 }
@@ -286,14 +284,14 @@ impl McpOperations for Gateway<'_> {
         match self.backend.execute_with_log(request, self.root, log).await {
             Ok(ToolCallResult::Complete(result)) => Ok(ToolOutcome::Complete(result)),
             Ok(ToolCallResult::InputRequired(result)) => Ok(ToolOutcome::InputRequired(result)),
-            Err(error) => {
-                let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
-                    || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
-                if let Some(shared) = proxy.filter(|_| challenge) {
-                    let _challenged = shared.challenged.set(());
-                }
-                Err(port_error(error))
-            }
+            Err(error) => Err(execution_error(error, proxy.map(Arc::as_ref))),
         }
     }
+}
+
+fn execution_error(error: GatewayError, proxy: Option<&Proxy>) -> Error {
+    let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
+        || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
+    let _was = proxy.map(|seen| seen.challenged.fetch_or(challenge, Ordering::Release));
+    port_error(error)
 }

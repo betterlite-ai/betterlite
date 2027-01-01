@@ -1,10 +1,7 @@
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
-    RequestKind,
 };
-use crate::prepared::body;
-use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, Upstream, body, deployment::Deployment};
 use crate::provider::Adapter;
 use crate::transform_retry::{TransformOnUnprocessable, send_with_retry};
 use betterlite_azure::azure_chat_base_policy::{SUPPORTED_OPENAI_PARAMS, mapping};
@@ -19,6 +16,7 @@ use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_prompts::arguments::json::{Json, Object};
+use call_environment::{call_request, prepared_text, text_headers};
 use error::AzureProviderError;
 use futures_executor::block_on;
 use secrecy::SecretString;
@@ -26,6 +24,7 @@ use serde::Deserialize;
 pub mod call;
 pub mod call_environment;
 pub mod compose;
+pub(crate) mod embedding;
 pub mod error;
 pub mod fixtures;
 // operation.rs names the dispatch outcome, and the fixture module holds the type
@@ -36,7 +35,7 @@ mod tests;
 mod wire;
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
-const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
+const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata default_headers";
 const OPTION_KEYS: &str = "api_base api_version api_key headers extra_headers max_retries extra_body azure_ad_token timeout";
 #[derive(Deserialize)]
 struct CallOptions {
@@ -70,7 +69,8 @@ impl Adapter for Azure {
         if self.composition.0.live_secrets.is_some() {
             return Err(OperationError::from(AzureProviderError::UnreadEnvironment));
         }
-        prepared(&self.composition.0, call_request(request, deployment)?)
+        let call = call_request(request, deployment)?;
+        prepared_text(&self.composition.0, call, text_headers(request))
     }
     async fn execute(
         &self,
@@ -93,7 +93,15 @@ pub fn prepared(
     composition: &call::Composition,
     mut request: call::Request,
 ) -> Result<PreparedRequest, OperationError> {
-    if let call::Request::Chat(chat) = &mut request
+    map_policy(composition, &mut request)?;
+    let plan = compose::prepare(composition, request)?;
+    Ok(compose::prepared_request(plan))
+}
+fn map_policy(
+    composition: &call::Composition,
+    request: &mut call::Request,
+) -> Result<(), OperationError> {
+    if let call::Request::Chat(chat) = request
         && let Some(policy) = overrides::take_policy(&mut chat.optional)
             .map_err(|source| OperationError::Encode { source })?
     {
@@ -119,23 +127,7 @@ pub fn prepared(
         body::drop_nested_paths(mapped, &policy.additional_drop_params)?;
         credentials.extra_body = mapped.shift_remove("extra_body");
     }
-    compose::prepare(composition, request)
-        .map(compose::prepared_request)
-        .map_err(OperationError::from)
-}
-// LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
-fn call_request(
-    request: &OperationRequest,
-    deployment: &Deployment,
-) -> Result<call::Request, OperationError> {
-    match request.kind() {
-        RequestKind::Chat(chat) => chat_call(chat, deployment, false, None),
-        RequestKind::Stream(chat) => chat_call(chat, deployment, true, None),
-        RequestKind::Embedding(embedding) => Ok(call::Request::Embedding(Box::new(
-            embedding_call(embedding, deployment)?,
-        ))),
-        RequestKind::Other => Err(reply::unsupported()),
-    }
+    Ok(())
 }
 fn supported(config: &Reasoning<'_>, model: &str) -> Vec<&'static str> {
     let mut flags = &config.flags;

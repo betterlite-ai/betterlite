@@ -22,6 +22,7 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile, ProcessedAudioFile, process_audio_file};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use std::sync::Arc;
 pub(super) async fn transcription(
     State(state): State<AudioState>,
@@ -65,7 +66,7 @@ async fn served_transcription(
     call: &AudioCall<'_>,
     upload: &UploadFile,
     data: &mut JsonObject,
-) -> Result<ServedTranscription, Box<Failed>> {
+) -> Result<(ServedTranscription, JsonMap), Box<Failed>> {
     call.prepare(data)?;
     let state = call.state;
     resolve_model(data, &state.config, state.user_model.as_deref());
@@ -73,7 +74,7 @@ async fn served_transcription(
     check_upload_size(data, upload, &state.config)
         .map_err(|refusal| call.refuse(refusal.facts(), refusal.to_string()))?;
     let (mut named, processed) = open_upload(call, upload)?;
-    let outcome = hooked_call(call, data, &processed).await;
+    let outcome = hooked_call(call, data, processed).await;
     named.close();
     outcome
 }
@@ -99,8 +100,8 @@ fn open_upload(
 async fn hooked_call(
     call: &AudioCall<'_>,
     data: &mut JsonObject,
-    processed: &ProcessedAudioFile,
-) -> Result<ServedTranscription, Box<Failed>> {
+    processed: ProcessedAudioFile,
+) -> Result<(ServedTranscription, JsonMap), Box<Failed>> {
     call.pre_call(data).await?;
     let Some(model) = text_field(data, "model") else {
         return Err(call.fail(AudioFailure::Other(generic_failure(
@@ -111,26 +112,34 @@ async fn hooked_call(
             None,
         ))));
     };
-    let mut served = call
-        .state
-        .calls
-        .transcription(TranscriptionCallInput {
-            model,
-            data,
-            upload: processed,
-        })
-        .await
-        .map_err(|failure| call.fail(failure))?;
+    let calls = &call.state.calls;
+    let (mut served, hidden) = if let Some(server) = calls.server() {
+        call.route(server, data, Some(processed), None)
+            .await?
+            .transcript()
+            .map_err(|failure| call.fail(failure))?
+    } else {
+        let response = calls
+            .transcription(TranscriptionCallInput {
+                model,
+                data,
+                upload: &processed,
+            })
+            .await
+            .map_err(|failure| call.fail(failure))?;
+        (response, JsonMap::new())
+    };
     served.merge_applied_guardrails(data);
-    Ok(served)
+    Ok((served, hidden))
 }
 async fn successful_response(
-    mut served: ServedTranscription,
+    (mut served, hidden): (ServedTranscription, JsonMap),
     call: &AudioCall<'_>,
     data: &JsonObject,
 ) -> Response {
     let sections = &call.state.config.sections;
     let target = ServedTarget {
+        hidden,
         call_id: &call.call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
@@ -140,7 +149,7 @@ async fn successful_response(
     let mut response_headers = success_headers(
         sections.detailed_timing,
         key_view(call.caller.auth.as_ref()),
-        &target,
+        target,
         data,
         additional,
     );

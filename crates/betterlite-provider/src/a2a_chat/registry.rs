@@ -28,7 +28,7 @@ pub struct RegisteredA2aAgent {
     pub litellm_params: Object,
 }
 
-pub trait A2aAgentLookup {
+pub trait A2aAgentLookup: Send + Sync {
     fn agent_by_name(&self, name: &str) -> Option<RegisteredA2aAgent>;
 }
 

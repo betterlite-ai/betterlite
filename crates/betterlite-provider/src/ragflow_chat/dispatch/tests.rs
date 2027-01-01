@@ -147,7 +147,7 @@ impl ChatCompletionHandler for Recorder {
     }
 }
 
-fn run_arm(
+async fn run_arm(
     tag: ChatConfigTag,
     fixture: &Fixture,
     globals: DispatchGlobals<'_>,
@@ -164,12 +164,13 @@ fn run_arm(
         env: &env,
     };
     let outcome = dispatch(tag, &fixture.context(globals), handler, &mut log)
+        .await
         .expect("the ragflow tag is handled here");
     (outcome, handler.calls(), state)
 }
 
-#[test]
-fn the_arm_resolves_the_environment_base_and_key_and_calls_the_handler() {
+#[tokio::test]
+async fn the_arm_resolves_the_environment_base_and_key_and_calls_the_handler() {
     let mut fixture = Fixture::new();
     fixture.environment = environment(&[
         ("RAGFLOW_API_BASE", "http://env:9380"),
@@ -185,7 +186,8 @@ fn the_arm_resolves_the_environment_base_and_key_and_calls_the_handler() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
@@ -211,8 +213,8 @@ fn the_arm_resolves_the_environment_base_and_key_and_calls_the_handler() {
     assert_eq!(state.model_call_details.get("original_response"), None);
 }
 
-#[test]
-fn explicit_values_win_over_the_globals_and_the_environment() {
+#[tokio::test]
+async fn explicit_values_win_over_the_globals_and_the_environment() {
     let mut fixture = Fixture::new();
     fixture.api_base = Some(String::from("http://explicit:9380"));
     fixture.api_key = Some(SecretString::from("explicit-key"));
@@ -229,7 +231,8 @@ fn explicit_values_win_over_the_globals_and_the_environment() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].api_base.as_deref(), Some("http://explicit:9380"));
     assert_eq!(
@@ -238,8 +241,8 @@ fn explicit_values_win_over_the_globals_and_the_environment() {
     );
 }
 
-#[test]
-fn an_empty_explicit_base_and_key_fall_through_to_the_environment() {
+#[tokio::test]
+async fn an_empty_explicit_base_and_key_fall_through_to_the_environment() {
     let mut fixture = Fixture::new();
     fixture.api_base = Some(String::new());
     fixture.api_key = Some(SecretString::from(""));
@@ -253,7 +256,8 @@ fn an_empty_explicit_base_and_key_fall_through_to_the_environment() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].api_base.as_deref(), Some("http://env:9380"));
     assert_eq!(
@@ -262,8 +266,8 @@ fn an_empty_explicit_base_and_key_fall_through_to_the_environment() {
     );
 }
 
-#[test]
-fn the_global_headers_are_not_merged_into_the_call() {
+#[tokio::test]
+async fn the_global_headers_are_not_merged_into_the_call() {
     let mut fixture = Fixture::new();
     fixture.headers = Some(BTreeMap::from([(
         String::from("X-Request"),
@@ -280,7 +284,8 @@ fn the_global_headers_are_not_merged_into_the_call() {
         &fixture,
         globals.borrowed(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     let headers = calls[0]
         .headers
@@ -290,8 +295,8 @@ fn the_global_headers_are_not_merged_into_the_call() {
     assert_eq!(headers.get("X-Global"), None);
 }
 
-#[test]
-fn an_absent_context_header_list_stays_absent() {
+#[tokio::test]
+async fn an_absent_context_header_list_stays_absent() {
     let fixture = Fixture::new();
     let handler = Recorder::succeeding();
     let (outcome, calls, _state) = run_arm(
@@ -299,13 +304,14 @@ fn an_absent_context_header_list_stays_absent() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].headers, None);
 }
 
-#[test]
-fn a_bad_model_is_refused_before_the_handler_and_logs_nothing() {
+#[tokio::test]
+async fn a_bad_model_is_refused_before_the_handler_and_logs_nothing() {
     let mut fixture = Fixture::new();
     fixture.model = String::from("ragflow/chat");
     let handler = Recorder::succeeding();
@@ -314,7 +320,8 @@ fn a_bad_model_is_refused_before_the_handler_and_logs_nothing() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     match outcome {
         Err(DispatchError::Provider(RagflowError::ModelTooShort { .. })) => {}
         other => panic!("expected the model error, got {other:?}"),
@@ -323,8 +330,8 @@ fn a_bad_model_is_refused_before_the_handler_and_logs_nothing() {
     assert_eq!(state.model_call_details.get("original_response"), None);
 }
 
-#[test]
-fn a_handler_error_is_logged_and_returned_unchanged() {
+#[tokio::test]
+async fn a_handler_error_is_logged_and_returned_unchanged() {
     let mut fixture = Fixture::new();
     fixture.headers = Some(BTreeMap::from([(
         String::from("X-Request-Tag"),
@@ -336,7 +343,8 @@ fn a_handler_error_is_logged_and_returned_unchanged() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     match outcome {
         Err(DispatchError::Handler(HandlerError::Upstream { status_code })) => {
             assert_eq!(status_code, 500);
@@ -366,8 +374,8 @@ fn a_handler_error_is_logged_and_returned_unchanged() {
     );
 }
 
-#[test]
-fn a_handler_error_without_context_headers_logs_no_header_key() {
+#[tokio::test]
+async fn a_handler_error_without_context_headers_logs_no_header_key() {
     let fixture = Fixture::new();
     let handler = Recorder::failing(502);
     let (outcome, _calls, state) = run_arm(
@@ -375,7 +383,8 @@ fn a_handler_error_without_context_headers_logs_no_header_key() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert!(matches!(
         outcome,
         Err(DispatchError::Handler(HandlerError::Upstream {
@@ -388,8 +397,8 @@ fn a_handler_error_without_context_headers_logs_no_header_key() {
     assert_eq!(args.get("headers"), None);
 }
 
-#[test]
-fn a_successful_call_logs_nothing() {
+#[tokio::test]
+async fn a_successful_call_logs_nothing() {
     let fixture = Fixture::new();
     let handler = Recorder::succeeding();
     let (outcome, _calls, state) = run_arm(
@@ -397,7 +406,8 @@ fn a_successful_call_logs_nothing() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(state.model_call_details.get("original_response"), None);
 }
@@ -405,7 +415,8 @@ fn a_successful_call_logs_nothing() {
 #[rstest]
 #[case::openai(ChatConfigTag::OpenAiGpt)]
 #[case::databricks(ChatConfigTag::Databricks)]
-fn another_provider_tag_is_left_to_its_own_arm(#[case] tag: ChatConfigTag) {
+#[tokio::test]
+async fn another_provider_tag_is_left_to_its_own_arm(#[case] tag: ChatConfigTag) {
     let fixture = Fixture::new();
     let handler = Recorder::succeeding();
     let redactor = redactor();
@@ -419,13 +430,14 @@ fn another_provider_tag_is_left_to_its_own_arm(#[case] tag: ChatConfigTag) {
         &fixture.context(DispatchGlobals::default()),
         &handler,
         &mut log,
-    );
+    )
+    .await;
     assert!(outcome.is_none());
     assert!(handler.calls().is_empty());
 }
 
-#[test]
-fn the_literal_provider_and_the_selected_config_reach_the_handler() {
+#[tokio::test]
+async fn the_literal_provider_and_the_selected_config_reach_the_handler() {
     let mut fixture = Fixture::new();
     fixture.provider = String::from("azure");
     fixture.provider_config = Some(ChatConfigTag::A2a);
@@ -435,14 +447,15 @@ fn the_literal_provider_and_the_selected_config_reach_the_handler() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].custom_llm_provider, "ragflow");
     assert_eq!(calls[0].provider_config, Some(ChatConfigTag::A2a));
 }
 
-#[test]
-fn the_stream_and_acompletion_flags_reach_the_handler() {
+#[tokio::test]
+async fn the_stream_and_acompletion_flags_reach_the_handler() {
     let mut fixture = Fixture::new();
     fixture.stream = Some(true);
     fixture.acompletion = true;
@@ -452,7 +465,8 @@ fn the_stream_and_acompletion_flags_reach_the_handler() {
         &fixture,
         DispatchGlobals::default(),
         &handler,
-    );
+    )
+    .await;
     assert_eq!(outcome.ok(), Some(String::from("reply")));
     assert_eq!(calls[0].stream, Some(true));
     assert!(calls[0].acompletion);

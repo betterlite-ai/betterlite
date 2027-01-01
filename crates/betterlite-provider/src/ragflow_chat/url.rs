@@ -14,8 +14,10 @@ const CHAT_COMPLETIONS: &str = "/chat/completions";
 mod tests;
 
 // LiteLLM's get_complete_url: the base is resolved before the model is parsed, so a missing base wins
-pub fn complete_url(input: &CredentialsInput<'_>) -> Result<String, RagflowError> {
-    let base = resolve_api_base(input)?.ok_or(RagflowError::ApiBaseRequired)?;
+pub async fn complete_url(input: &CredentialsInput<'_>) -> Result<String, RagflowError> {
+    let base = resolve_api_base(input)
+        .await?
+        .ok_or(RagflowError::ApiBaseRequired)?;
     let parsed = parse_model(input.model)?;
     let encoded = encode_segment(&parsed.entity_id, ENTITY_ID_FIELD)?;
     let endpoint = match parsed.endpoint {

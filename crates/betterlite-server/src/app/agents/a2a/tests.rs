@@ -57,6 +57,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 mod budget;
+mod guardrailed;
 mod setup;
 mod streaming;
 
@@ -270,24 +271,24 @@ async fn access_answers_through_the_shared_resolver(
 
 #[rstest]
 #[case::session_id(
-    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
+    &SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
         AgentCoreError::Transform(TransformError::SessionId { session_id: "short".to_owned() })
     )))),
     true
 )]
 #[case::missing_params(
-    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
+    &SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::AgentCore(Box::new(
         AgentCoreError::Transform(TransformError::MissingParams)
     )))),
     false
 )]
 #[case::provider_delivery(
-    SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
+    &SendEntryError::Bridge(BridgeError::Provider(A2aProviderError::Delivery)),
     false
 )]
-#[case::call(SendEntryError::Call(SendCallError::MissingClient), false)]
+#[case::call(&SendEntryError::Call(SendCallError::MissingClient), false)]
 fn send_failures_answer_bad_request_only_for_a_bad_request_error(
-    #[case] error: EntryError,
+    #[case] error: &EntryError,
     #[case] bad_request: bool,
 ) {
     let message = error.to_string();
@@ -372,10 +373,10 @@ async fn a_slow_send_keeps_the_agent_reply(#[case] seconds: u64) {
     assert_eq!(answer["result"]["kind"], "message");
 }
 
-fn mounted_state<P: A2aServices<Hooks = PerStreamHooks>>(
-    state: &Arc<ServerState>,
-    built: A2aRouteState<P>,
-) -> Router {
+fn mounted_state<P>(state: &Arc<ServerState>, built: A2aRouteState<P>) -> Router
+where
+    P: A2aServices<Hooks = PerStreamHooks>,
+{
     let settlements = Arc::new(Settlements::default());
     let budget = StreamBudget {
         logging: Arc::clone(&state.shared.proxy_logging),

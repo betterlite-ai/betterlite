@@ -12,6 +12,7 @@ mod tests;
 use super::ServerState;
 use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
+use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -45,6 +46,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::{reload::CatalogService, source::CatalogStore};
 use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
@@ -166,6 +168,7 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
+    pub anthropic_catalogs: Arc<CapabilityCatalogs>,
     // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
     pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
@@ -236,6 +239,7 @@ pub struct Shared {
     pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
+    pub trace_exporters: Option<Arc<ExporterFactories>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,

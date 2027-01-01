@@ -152,7 +152,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         _model: &str,
         litellm_params: Option<&Params>,
     ) -> Result<Headers, Self::Error> {
-        credentials::validated_headers(self, headers, litellm_params)
+        credentials::validated_headers(self, headers, litellm_params).await
     }
 
     async fn complete_url(
@@ -160,7 +160,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         api_base: Option<&str>,
         _litellm_params: &Params,
     ) -> Result<String, Self::Error> {
-        url::responses_url(self, api_base)
+        url::responses_url(self, api_base).await
     }
 
     fn transform_create_request(&self, request: &CreateRequest) -> Result<Params, Self::Error> {

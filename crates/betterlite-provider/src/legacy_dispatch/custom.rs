@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_http::proxy::ProxiedClient;
@@ -125,7 +126,7 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
     let inner = custom_params(chat, &params)?;
     let request_body = custom_body(&deployment.model, &params, inner)?;
     let request = &chat.request;
-    let entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let entries = request.caller_entries().map_err(supplied_error)?;
     let base = match &deployment.legacy {
         Some(legacy) => legacy.custom_base(&deployment.api_base)?,
         None => deployment.api_base.as_str(),
@@ -281,6 +282,7 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
                 service_tier: None,
                 // LiteLLM leaves the zero usage it starts with; nothing is counted for this path
                 usage: ChatUsage::default(),
+                hidden_params: None,
             };
             Ok(OperationResult::Chat(ChatCompletion::AiohttpOpenAi(
                 Box::new(response),

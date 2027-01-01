@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::poll_fn;
+use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header, request::Builder};
@@ -17,6 +20,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::otel::langfuse_root::RootSpanSource as _;
+use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
 use betterlite_logging::otel::proxy_runtime::slot::request_slot_scope;
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_prometheus::collector_factory::collector::{Collector as _, MetricValue};
@@ -27,11 +31,14 @@ use betterlite_prometheus::scrape_endpoint::RESPONSE_CHUNK_SIZE_BYTES;
 use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::app_setup::cors::LITELLM_UI_ALLOW_HEADERS;
+use futures_util::stream;
 use http_body::Body as _;
-use opentelemetry::global;
+use opentelemetry::Context;
 use opentelemetry::trace::{SpanKind, Status};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{
+    InMemorySpanExporter, SdkTracerProvider, Span, SpanData, SpanProcessor,
+};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tempfile::{NamedTempFile, TempDir};
@@ -44,9 +51,9 @@ use tracing::subscriber::with_default;
 use super::error_map::ProxyFailure;
 use super::server_span;
 use crate::admin_settings_views::denial::ModelAccessError;
-use crate::app::edge::{mount_public, wrap};
+use crate::app::edge::{mount_public, wrap, wrap_with_provider};
 use crate::list_api::problem::{ManagementProblem, invalid_query_parameter};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
 use crate::state::ServerState;
@@ -753,17 +760,19 @@ async fn layers_release_reservation(#[case] preinstalled: bool) {
     assert!(handle.0.lock().unwrap().finalized);
 }
 
-fn exporter() -> InMemorySpanExporter {
+fn instrumented(gate: &str, excluded: Option<&str>) -> (Router, InMemorySpanExporter) {
     let sink = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(sink.clone())
         .build();
-    global::set_tracer_provider(provider);
-    global::set_text_map_propagator(TraceContextPropagator::new());
-    sink
-}
-
-fn instrumented(gate: &str, excluded: Option<&str>) -> Router {
+    let mut environment = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), gate.to_owned())]);
+    if let Some(pattern) = excluded {
+        environment.insert(
+            "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS".to_owned(),
+            pattern.to_owned(),
+        );
+    }
+    let state = state_in(&empty_config(), environment);
     let routes = panicking()
         .route("/health/readiness", get(|| async { "ready" }))
         .route(
@@ -776,19 +785,27 @@ fn instrumented(gate: &str, excluded: Option<&str>) -> Router {
                 "models"
             }),
         );
-    temp_env::with_vars(
-        [
-            ("LITELLM_OTEL_V2", Some(gate)),
-            ("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", excluded),
-        ],
-        || wrap(routes, &state_for(&empty_config())),
-    )
+    let router = wrap_with_provider(routes, &state, Some(&provider));
+    (router, sink)
+}
+
+#[tokio::test]
+async fn later_provider_selection_cannot_redirect_an_existing_router() {
+    let (router, first) = instrumented("true", None);
+    let (other, second) = instrumented("true", None);
+    let response = send(&router, Request::get(TRACE_PATH)).await;
+    assert_eq!(text(response).await, "models");
+    assert_eq!(first.get_finished_spans().unwrap().len(), 1);
+    assert!(second.get_finished_spans().unwrap().is_empty());
+    let reply = send(&other, Request::get(TRACE_PATH)).await;
+    assert_eq!(text(reply).await, "models");
+    assert_eq!(second.get_finished_spans().unwrap().len(), 1);
+    assert_eq!(first.get_finished_spans().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn layers_server_span() {
-    let router = instrumented("true", None);
-    let sink = exporter();
+    let (router, sink) = instrumented("true", None);
     let request = Request::get(TRACE_PATH)
         .header(
             "traceparent",
@@ -824,8 +841,7 @@ async fn layers_server_span() {
 
 #[tokio::test]
 async fn layers_span_body_completion() {
-    let sink = exporter();
-    let router = instrumented("true", None);
+    let (router, sink) = instrumented("true", None);
     let mut body = send(&router, Request::get(TRACE_PATH)).await.into_body();
     let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
         .await
@@ -841,10 +857,68 @@ async fn layers_span_body_completion() {
     assert_eq!(sink.get_finished_spans().unwrap().len(), 1);
 }
 
+#[derive(Debug)]
+struct EndSlot(Arc<AtomicUsize>);
+
+impl SpanProcessor for EndSlot {
+    fn on_start(&self, _span: &mut Span, _parent: &Context) {}
+
+    fn on_end(&self, span: SpanData) {
+        let sources = ProxyTraceSources::new(&BTreeMap::<String, String>::new());
+        if let Some(root) = sources.trace_context().root
+            && root.context == span.span_context
+        {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn http_end_uses_the_captured_slot_on_eof_error_and_drop() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let provider = SdkTracerProvider::builder()
+        .with_span_processor(EndSlot(Arc::clone(&ended)))
+        .build();
+    let env = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
+    let state = state_in(&empty_config(), env);
+    let routes = Router::new()
+        .route("/empty", get(|| async { Body::empty() }))
+        .route(
+            "/broken",
+            get(|| async {
+                let failure = Err::<String, _>(io::Error::other("broken body"));
+                Body::from_stream(stream::iter([failure]))
+            }),
+        );
+    let app = wrap_with_provider(routes, &state, Some(&provider));
+    let mut empty = send(&app, Request::get("/empty")).await.into_body();
+    assert!(
+        poll_fn(|cx| Pin::new(&mut empty).poll_frame(cx))
+            .await
+            .is_none()
+    );
+    assert_eq!(ended.load(Ordering::Relaxed), 1);
+    let mut broken = send(&app, Request::get("/broken")).await.into_body();
+    assert!(matches!(
+        poll_fn(|cx| Pin::new(&mut broken).poll_frame(cx)).await,
+        Some(Err(_))
+    ));
+    assert_eq!(ended.load(Ordering::Relaxed), 2);
+    drop(send(&app, Request::get("/broken")).await);
+    assert_eq!(ended.load(Ordering::Relaxed), 3);
+}
+
 #[tokio::test]
 async fn layers_span_on_panic_drop() {
-    let sink = exporter();
-    let router = instrumented("true", None);
+    let (router, sink) = instrumented("true", None);
     let (slot, response) = request_slot_scope(send(&router, Request::get("/panic"))).await;
     assert_eq!(response.status(), 500);
     assert!(sink.get_finished_spans().unwrap().is_empty());
@@ -887,7 +961,7 @@ fn layers_span_policy_diagnostics(
         .with_ansi(false)
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    let policy = with_default(subscriber, || server_span::policy(&environment));
+    let policy = with_default(subscriber, || server_span::policy(&environment, None));
     assert!(policy.is_none());
     let output = fs::read_to_string(log.path()).unwrap();
     assert!(
@@ -911,8 +985,7 @@ async fn layers_span_policy(
     #[case] path: &str,
     #[case] expected: usize,
 ) {
-    let sink = exporter();
-    let router = instrumented(gate, excluded);
+    let (router, sink) = instrumented(gate, excluded);
     let response = send(&router, Request::get(path)).await;
     assert_eq!(response.status(), 200);
     drop(response);

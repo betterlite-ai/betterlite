@@ -42,11 +42,11 @@ pub struct ProviderInfo {
 mod tests;
 
 // LiteLLM's _get_openai_compatible_provider_info: the model parses before any base or key is read
-pub fn provider_info(input: &CredentialsInput<'_>) -> Result<ProviderInfo, RagflowError> {
+pub async fn provider_info(input: &CredentialsInput<'_>) -> Result<ProviderInfo, RagflowError> {
     parse_model(input.model)?;
     Ok(ProviderInfo {
-        api_base: resolve_api_base(input)?,
-        api_key: resolve_api_key(input)?,
+        api_base: resolve_api_base(input).await?,
+        api_key: resolve_api_key(input).await?,
     })
 }
 
@@ -59,17 +59,21 @@ fn first_present(candidates: [Option<&str>; 2]) -> Option<&str> {
 }
 
 // LiteLLM's base chain, where an absent or empty value falls through to the next source
-pub(super) fn resolve_api_base(
+pub(super) async fn resolve_api_base(
     input: &CredentialsInput<'_>,
 ) -> Result<Option<String>, RagflowError> {
     match first_present([input.api_base, input.globals.api_base]) {
         Some(base) => Ok(Some(base.to_owned())),
-        None => Ok(secret_text(input, API_BASE_ENV)?.map(|text| text.expose_secret().to_owned())),
+        None => Ok(secret_text(input, API_BASE_ENV)
+            .await?
+            .map(|text| text.expose_secret().to_owned())),
     }
 }
 
 // LiteLLM's key chain, where an absent or empty key falls through, and an empty variable counts as unset
-fn resolve_api_key(input: &CredentialsInput<'_>) -> Result<Option<SecretString>, RagflowError> {
+async fn resolve_api_key(
+    input: &CredentialsInput<'_>,
+) -> Result<Option<SecretString>, RagflowError> {
     let explicit = input
         .api_key
         .filter(|key| !key.expose_secret().is_empty())
@@ -79,30 +83,31 @@ fn resolve_api_key(input: &CredentialsInput<'_>) -> Result<Option<SecretString>,
                 .api_key
                 .filter(|key| !key.expose_secret().is_empty())
         });
-    explicit.map_or_else(
-        || secret_text(input, API_KEY_ENV),
-        |key| Ok(Some(key.clone())),
-    )
+    if let Some(key) = explicit {
+        return Ok(Some(key.clone()));
+    }
+    secret_text(input, API_KEY_ENV).await
 }
 
-fn secret_text(
+async fn secret_text(
     input: &CredentialsInput<'_>,
     name: &'static str,
 ) -> Result<Option<SecretString>, RagflowError> {
     let value = input
         .secrets
         .get_secret_str(input.environment, name, None)
+        .await
         .map_err(|source| RagflowError::Environment { name, source })?;
     Ok(value.filter(|text| !text.expose_secret().is_empty()))
 }
 
 // LiteLLM's validate_environment: the key header, the default content type, then the parsed model stored for the body
-pub fn validate_environment(
+pub async fn validate_environment(
     input: &CredentialsInput<'_>,
     headers: &mut BTreeMap<String, String>,
     litellm_params: &mut Object,
 ) -> Result<(), RagflowError> {
-    if let Some(key) = resolve_api_key(input)? {
+    if let Some(key) = resolve_api_key(input).await? {
         headers.insert(
             AUTHORIZATION.to_owned(),
             format!("Bearer {}", key.expose_secret()),

@@ -5,6 +5,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
 
@@ -13,17 +14,21 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::agents::services::AgentServices;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::messages_call::agents::AgentRoute;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::pre_call_step::step::HookLog;
 use crate::router_views::RouterViews;
+use crate::spend::estimates::counter::TokenizerCounter;
 use crate::sse_error_frames::SseFailure;
+use crate::state::ServerState;
 
 mod answers;
 pub(crate) mod failures;
@@ -41,6 +46,8 @@ pub(crate) struct MessagesPipeline {
     pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) agents: Arc<AgentServices>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
@@ -80,7 +87,7 @@ impl MessagesPipeline {
                     .map(str::to_owned)
             });
         let request_value = JsonValue::Object(data.clone());
-        let (routing, steps) = self.call_steps();
+        let (routing, steps) = self.call_steps(&parts, &key);
         let keepalive = self.settings.keepalive.as_ref();
         let interval = routing
             .as_deref()
@@ -133,7 +140,7 @@ impl MessagesPipeline {
                 return Box::pin(fail(self, request, failure)).await;
             }
         };
-        self.dispatch(request_parts, caller, output, call).await
+        Box::pin(self.dispatch(request_parts, caller, output, call)).await
     }
 
     async fn dispatch(
@@ -210,7 +217,11 @@ impl MessagesPipeline {
     }
 
     // route_request reads llm_router on every call, so a router installed after startup reaches the next request
-    fn call_steps(&self) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
+    fn call_steps(
+        &self,
+        request: &Parts,
+        key: &MessagesKey,
+    ) -> (Option<Arc<dyn MessagesRouting>>, MessagesCallSteps) {
         let installed = self
             .router_slot
             .as_ref()
@@ -227,7 +238,15 @@ impl MessagesPipeline {
             mock: self.calls.mock,
             user_model: self.calls.user_model.clone(),
         };
-        (routing, MessagesCallSteps::new(ROUTE_TYPE, parts))
+        let mut steps = MessagesCallSteps::new(ROUTE_TYPE, parts);
+        let tokenizer = request.extensions.get::<Arc<Counter>>().cloned();
+        steps.agents = Some(AgentRoute {
+            server: Arc::clone(&self.server),
+            counter: tokenizer.map(|counter| TokenizerCounter { counter }),
+            services: Arc::clone(&self.agents),
+            caller: Arc::new(key.auth.clone()),
+        });
+        (routing, steps)
     }
 }
 

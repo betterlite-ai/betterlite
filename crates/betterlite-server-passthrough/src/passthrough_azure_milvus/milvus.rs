@@ -189,7 +189,7 @@ async fn milvus_store_record(
     Ok(store)
 }
 
-fn milvus_route(
+async fn milvus_route(
     deps: &AzureMilvusDeps,
     store: &ManagedVectorStore,
     endpoint: &str,
@@ -202,6 +202,7 @@ fn milvus_route(
     let base_target_url = deps
         .provider
         .complete_url(VectorProvider::Milvus, &params)
+        .await
         .map_err(|error| Box::new(internal_error(&error.to_string())))?;
     let target = deps
         .provider
@@ -213,11 +214,11 @@ fn milvus_route(
 }
 
 async fn forward_milvus(forward: MilvusForward<'_>) -> Response {
-    let (custom_headers, target) = match milvus_route(forward.deps, forward.store, forward.endpoint)
-    {
-        Ok(route) => route,
-        Err(refusal) => return *refusal,
-    };
+    let (custom_headers, target) =
+        match milvus_route(forward.deps, forward.store, forward.endpoint).await {
+            Ok(route) => route,
+            Err(refusal) => return *refusal,
+        };
     let mut request = forward.request;
     forward
         .deps

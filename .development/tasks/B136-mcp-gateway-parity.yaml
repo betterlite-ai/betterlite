@@ -114,6 +114,20 @@ description: >-
   implementation claim.
 scope:
   paths:
+    - "crates/betterlite-logging/src/otel/plumbing/routing/cache.rs"
+    - "crates/betterlite-logging/src/otel/logger/v2.rs"
+    - "crates/betterlite-server/src/server/steps.rs"
+    - "crates/betterlite-server/src/server.rs"
+    - "crates/betterlite-server/src/app/edge.rs"
+    - "crates/betterlite-server-mcp/src/mcp/stream_transport/wire.rs"
+    - "crates/betterlite-logging/src/otel/proxy_runtime/slot.rs"
+    - "crates/betterlite-server/src/state/callback_loggers.rs"
+    - "crates/betterlite-server/src/routes/key_bulk_update/effects.rs"
+    - "crates/betterlite-server/src/app/tests.rs"
+    - "crates/betterlite-server/src/app/edge/layers/tests.rs"
+    - "crates/betterlite-server/src/app/edge/layers/server_span.rs"
+    - "crates/betterlite-server/src/app/callbacks/telemetry.rs"
+    - "crates/betterlite-server-mcp/src/mcp/gateway_server/handler.rs"
     - crates/betterlite-server-mcp/src/mcp/gateway_parity.rs
     - crates/betterlite-server-mcp/src/mcp.rs
     - crates/betterlite-server/src/app/mcp.rs

@@ -13,7 +13,7 @@ pub struct RegistryPublicServers {
 #[async_trait]
 impl PublicServerSetting for RegistryPublicServers {
     async fn get(&self) -> Vec<String> {
-        self.registry.read().await.public_mcp_servers().to_vec()
+        self.registry.read().await.public_mcp_servers()
     }
 
     async fn set(&self, ids: Vec<String>) {

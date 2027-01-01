@@ -3,6 +3,7 @@ use std::fs;
 use std::ptr;
 use std::sync::Arc;
 
+use super::TRACING_CONFIG;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
@@ -96,6 +97,7 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
+    Tracing,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -103,6 +105,12 @@ pub(crate) struct HandoffSetup<'setup> {
     pub(crate) environment: &'setup [(&'setup str, &'setup str)],
     pub(crate) extras: &'setup [Extra],
 }
+
+pub(crate) const WITH_TRACING: HandoffSetup<'static> = HandoffSetup {
+    config: TRACING_CONFIG,
+    extras: &[Extra::Tracing],
+    ..PLAIN
+};
 
 pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
     config: BASE_CONFIG,
@@ -147,6 +155,9 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
     if extras.contains(&Extra::Buffer) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
+    }
+    if extras.contains(&Extra::Tracing) {
+        harness.startup.tracing = Answer::Yes;
     }
     if extras.contains(&Extra::Usage) {
         harness.startup.usage_redis = Answer::Yes;
@@ -194,6 +205,17 @@ impl Handoff {
 
     pub(crate) fn started(&self) -> &Started {
         &self.startup.as_ref().unwrap().started
+    }
+
+    pub(crate) fn assert_trace_handoff(&self) {
+        let started = self.started();
+        let receiver = started.trace_receiver.as_ref().unwrap();
+        assert!(Arc::ptr_eq(
+            receiver,
+            started.outputs().trace_receiver.as_ref().unwrap()
+        ));
+        let recorded = &self.prepared.recording.receiver;
+        assert!(Arc::ptr_eq(recorded, receiver));
     }
 
     pub(crate) fn entries(&self) -> Vec<String> {

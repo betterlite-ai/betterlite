@@ -1,5 +1,6 @@
 use std::future::ready;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_router::cooldown_state::filter::HealthInputs;
@@ -14,6 +15,7 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::responses_affinity::config::AffinitySettings;
 use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, HealthInputsFuture, RouteServices,
+    StrategySwitch,
 };
 use betterlite_router::routing_budgets::BudgetStage;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -107,26 +109,33 @@ impl RouteServices for RouterServices {
 
     // a router without the strategy's selector has no state to read, so its arm picks as a cold router does
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        if !self.strategies.as_ref()?.least_busy.load(Ordering::Relaxed) {
+            return None;
+        }
         self.in_flight.as_ref().map(Arc::clone)
     }
 
+    fn strategy_switch(&self) -> Option<&StrategySwitch> {
+        self.switch.as_ref()
+    }
+
     fn latency(&self) -> Option<&LatencyObservations> {
-        self.strategies.as_ref()?.latency.as_deref()
+        self.strategies.as_ref()?.latency_service()
     }
 
     // LowestTPMLoggingHandler keeps its windows in Router.cache, the same windows the rpm check reads
     fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
-        if !self.strategies.as_ref()?.usage {
+        if !self.strategies.as_ref()?.usage.load(Ordering::Relaxed) {
             return None;
         }
         self.rpm.windows.as_deref()
     }
 
     fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
-        self.strategies.as_ref()?.usage_v2.as_deref()
+        self.strategies.as_ref()?.usage_v2_service()
     }
 
     fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
-        self.strategies.as_ref()?.cost.as_deref()
+        self.strategies.as_ref()?.cost.get().map(Arc::as_ref)
     }
 }

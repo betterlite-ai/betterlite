@@ -1,5 +1,5 @@
 use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::SystemTime;
 
 use base64::Engine as _;
@@ -184,18 +184,20 @@ impl BedrockEdits<'_> {
             BedrockImageOperation::Edit(operation),
             &self.calls.generation.aws_credentials,
             Transport {
-                factory: &self.calls.executor.client,
+                factory: self.catalog.client,
                 supplied: None,
             },
             &mut log,
         ))
         .await
         .map_err(|error| failed(&error))?;
-        // the reply's price header has no place in the route's answer yet, see docs/deviations/B10534.yaml
         let OperationResult::BedrockImage(BedrockImageResult::Edit(reply)) = result else {
             let message = "the Bedrock image leaf answered another operation";
             return Err(ImageEditError::Raised(String::from(message)));
         };
+        let record = &self.catalog.client.record;
+        let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+        metadata.additional = reply.additional_headers;
         Ok(reply.response)
     }
 }
