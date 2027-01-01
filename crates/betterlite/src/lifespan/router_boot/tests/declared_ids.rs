@@ -27,10 +27,12 @@ fn two_models(id_line: &str) -> String {
     )
 }
 
-fn installed(source: &str, pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+async fn installed(source: &str, pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
     let env = BootEnv::new(environment(pairs));
     let mut config = config_with_lookup(source, pairs);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     router
         .catalog_snapshot()
@@ -47,10 +49,10 @@ fn generated(name: &str, extra: &[(&str, &str)]) -> String {
     generate_model_id(name, &openai_params(extra))
 }
 
-#[test]
-fn declared_id_missing_on_a_reservation_skips_it_with_attribution_on() {
+#[tokio::test]
+async fn declared_id_missing_on_a_reservation_skips_it_with_attribution_on() {
     assert_eq!(
-        installed(&two_models(""), &[ATTRIBUTION_ON]),
+        installed(&two_models(""), &[ATTRIBUTION_ON]).await,
         vec![(
             "known-model".to_owned(),
             Some(generated("known-model", &[]))
@@ -58,10 +60,10 @@ fn declared_id_missing_on_a_reservation_skips_it_with_attribution_on() {
     );
 }
 
-#[test]
-fn declared_id_missing_on_a_reservation_only_warns_with_attribution_off() {
+#[tokio::test]
+async fn declared_id_missing_on_a_reservation_only_warns_with_attribution_off() {
     assert_eq!(
-        installed(&two_models(""), &[]),
+        installed(&two_models(""), &[]).await,
         vec![
             (
                 "known-model".to_owned(),
@@ -75,12 +77,12 @@ fn declared_id_missing_on_a_reservation_only_warns_with_attribution_off() {
     );
 }
 
-#[test]
-fn declared_id_equal_to_a_generated_one_leaves_the_reservation_registered() {
+#[tokio::test]
+async fn declared_id_equal_to_a_generated_one_leaves_the_reservation_registered() {
     let taken = generated("known-model", &[]);
     let id_line = format!("      id: \"{taken}\"\n");
     assert_eq!(
-        installed(&two_models(&id_line), &[ATTRIBUTION_ON]),
+        installed(&two_models(&id_line), &[ATTRIBUTION_ON]).await,
         vec![
             ("known-model".to_owned(), Some(taken.clone())),
             ("reserved-model".to_owned(), Some(taken)),
@@ -89,11 +91,11 @@ fn declared_id_equal_to_a_generated_one_leaves_the_reservation_registered() {
 }
 
 // the router reads timeout as the number 30.0, so an id hashed again from it would differ from boot's hash of the text "30"
-#[test]
-fn declared_id_absent_keeps_the_id_boot_generated_from_the_resolved_text() {
+#[tokio::test]
+async fn declared_id_absent_keeps_the_id_boot_generated_from_the_resolved_text() {
     let source = "model_list:\n  - model_name: timeout-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: oracle-key\n      timeout: os.environ/TIMEOUT\n";
     assert_eq!(
-        installed(source, &[("TIMEOUT", "30")]),
+        installed(source, &[("TIMEOUT", "30")]).await,
         vec![(
             "timeout-model".to_owned(),
             Some(generated("timeout-model", &[("timeout", "30")]))
@@ -104,14 +106,17 @@ fn declared_id_absent_keeps_the_id_boot_generated_from_the_resolved_text() {
 #[rstest]
 #[case::references("os.environ/PTU_COUNT", "os.environ/PTU_RATE")]
 #[case::literals("2", "3.5")]
-fn ptu_values_reach_the_router_as_numbers(#[case] count: &str, #[case] rate: &str) {
+#[tokio::test]
+async fn ptu_values_reach_the_router_as_numbers(#[case] count: &str, #[case] rate: &str) {
     let source = format!(
         "model_list:\n  - model_name: ptu-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: oracle-key\n    model_info:\n      id: ptu-id\n      ptu_count: {count}\n      cost_per_ptu_per_hour: {rate}\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n"
     );
     let pairs = [("PTU_COUNT", "2"), ("PTU_RATE", "3.5")];
     let env = BootEnv::new(environment(&pairs));
     let mut config = config_with_lookup(&source, &pairs);
-    run_without_cache(&env, &mut config).expect("the router installs");
+    run_without_cache(&env, &mut config)
+        .await
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
     let info = &snapshot.models[0].model_info;

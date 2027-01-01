@@ -430,18 +430,18 @@ async fn reads_the_admin_key_through_the_secret_lookup() {
         lookup: &lookup,
         environment: &present,
     };
-    let key = present_adapter.admin_key().unwrap().unwrap();
+    let key = present_adapter.admin_key().await.unwrap().unwrap();
     assert_eq!(key.expose_secret(), "sk-admin");
     let absent = BTreeMap::new();
     let absent_adapter = SecretBillingCredentials {
         lookup: &lookup,
         environment: &absent,
     };
-    assert!(absent_adapter.admin_key().unwrap().is_none());
+    assert!(absent_adapter.admin_key().await.unwrap().is_none());
     let boolean = BTreeMap::from([("OPENAI_ADMIN_KEY".to_owned(), "true".to_owned())]);
     let boolean_adapter = SecretBillingCredentials {
         lookup: &lookup,
         environment: &boolean,
     };
-    assert!(boolean_adapter.admin_key().unwrap().is_none());
+    assert!(boolean_adapter.admin_key().await.unwrap().is_none());
 }

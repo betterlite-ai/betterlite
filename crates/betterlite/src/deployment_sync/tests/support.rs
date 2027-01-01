@@ -372,6 +372,7 @@ impl RecordingRouter {
     }
 }
 
+#[async_trait]
 impl DeploymentRouter for RecordingRouter {
     fn exists(&self) -> bool {
         self.exists.load(Ordering::SeqCst)
@@ -400,7 +401,7 @@ impl DeploymentRouter for RecordingRouter {
         lock(&self.db_models).get(id).copied()
     }
 
-    fn build(&self, build: RouterBuild) {
+    async fn build(&self, build: RouterBuild) {
         self.journal.push("build");
         let ids: BTreeSet<String> = build.deployments.iter().filter_map(deployment_id).collect();
         let tools = build.search_tools.as_ref().map_or(0, Vec::len);

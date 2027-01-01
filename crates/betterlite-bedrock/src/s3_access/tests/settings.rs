@@ -18,7 +18,7 @@ fn map(pairs: &[(&str, SettingValue)]) -> SettingMap {
         .collect()
 }
 
-fn resolve(
+async fn resolve(
     setting: S3Setting,
     params: &SettingMap,
     optional: Option<&SettingMap>,
@@ -34,12 +34,13 @@ fn resolve(
         environment: &environment,
     };
     resolve_s3_setting(setting, &sources)
+        .await
         .expect("the fixture lookup cannot fail")
         .map(|secret| secret.expose_secret().to_owned())
 }
 
-#[test]
-fn a_parameter_beats_the_request_and_the_environment() {
+#[tokio::test]
+async fn a_parameter_beats_the_request_and_the_environment() {
     let configured = map(&[(KEY_PARAM, SettingValue::Text("from-params".to_owned()))]);
     let optional = map(&[(KEY_PARAM, SettingValue::Text("from-request".to_owned()))]);
     assert_eq!(
@@ -49,13 +50,14 @@ fn a_parameter_beats_the_request_and_the_environment() {
             Some(&optional),
             &[(KEY_ENV, "from-environment")]
         )
+        .await
         .as_deref(),
         Some("from-params")
     );
 }
 
-#[test]
-fn an_empty_or_non_text_parameter_falls_through_to_the_next_source() {
+#[tokio::test]
+async fn an_empty_or_non_text_parameter_falls_through_to_the_next_source() {
     let configured = map(&[
         (KEY_PARAM, SettingValue::Text(String::new())),
         (OWNER_PARAM, SettingValue::Other),
@@ -71,6 +73,7 @@ fn an_empty_or_non_text_parameter_falls_through_to_the_next_source() {
             Some(&optional),
             &[(KEY_ENV, "from-environment")]
         )
+        .await
         .as_deref(),
         Some("from-request")
     );
@@ -81,13 +84,14 @@ fn an_empty_or_non_text_parameter_falls_through_to_the_next_source() {
             Some(&optional),
             &[(OWNER_ENV, "owner-environment")]
         )
+        .await
         .as_deref(),
         Some("owner-request")
     );
 }
 
-#[test]
-fn the_environment_is_the_last_source_and_an_empty_value_counts_as_unset() {
+#[tokio::test]
+async fn the_environment_is_the_last_source_and_an_empty_value_counts_as_unset() {
     let configured = map(&[]);
     assert_eq!(
         resolve(
@@ -96,6 +100,7 @@ fn the_environment_is_the_last_source_and_an_empty_value_counts_as_unset() {
             None,
             &[(KEY_ENV, "from-environment")]
         )
+        .await
         .as_deref(),
         Some("from-environment")
     );
@@ -105,11 +110,12 @@ fn the_environment_is_the_last_source_and_an_empty_value_counts_as_unset() {
             &configured,
             None,
             &[(KEY_ENV, "")]
-        ),
+        )
+        .await,
         None
     );
     assert_eq!(
-        resolve(S3Setting::EncryptionKeyId, &configured, None, &[]),
+        resolve(S3Setting::EncryptionKeyId, &configured, None, &[]).await,
         None
     );
     assert_eq!(
@@ -118,19 +124,22 @@ fn the_environment_is_the_last_source_and_an_empty_value_counts_as_unset() {
             &configured,
             None,
             &[(KEY_ENV, "wrong-name")]
-        ),
+        )
+        .await,
         None
     );
 }
 
-#[test]
-fn whitespace_survives_and_syntax_is_not_validated() {
+#[tokio::test]
+async fn whitespace_survives_and_syntax_is_not_validated() {
     let configured = map(&[(
         KEY_PARAM,
         SettingValue::Text(" key with spaces ".to_owned()),
     )]);
     assert_eq!(
-        resolve(S3Setting::EncryptionKeyId, &configured, None, &[]).as_deref(),
+        resolve(S3Setting::EncryptionKeyId, &configured, None, &[])
+            .await
+            .as_deref(),
         Some(" key with spaces ")
     );
     let empty = map(&[]);
@@ -141,23 +150,28 @@ fn whitespace_survives_and_syntax_is_not_validated() {
             None,
             &[(OWNER_ENV, " 123456789012 ")]
         )
+        .await
         .as_deref(),
         Some(" 123456789012 ")
     );
 }
 
-#[test]
-fn each_setting_reads_only_its_own_parameter() {
+#[tokio::test]
+async fn each_setting_reads_only_its_own_parameter() {
     let configured = map(&[
         (KEY_PARAM, SettingValue::Text("encryption-key".to_owned())),
         (OWNER_PARAM, SettingValue::Text("123456789012".to_owned())),
     ]);
     assert_eq!(
-        resolve(S3Setting::EncryptionKeyId, &configured, None, &[]).as_deref(),
+        resolve(S3Setting::EncryptionKeyId, &configured, None, &[])
+            .await
+            .as_deref(),
         Some("encryption-key")
     );
     assert_eq!(
-        resolve(S3Setting::BucketOwner, &configured, None, &[]).as_deref(),
+        resolve(S3Setting::BucketOwner, &configured, None, &[])
+            .await
+            .as_deref(),
         Some("123456789012")
     );
 }

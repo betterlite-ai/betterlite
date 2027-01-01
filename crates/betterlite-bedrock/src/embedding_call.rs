@@ -20,7 +20,6 @@ use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 use serde_json::value::RawValue;
 
-use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::response::EmbeddingReply;
 use crate::bedrock_embedding_io::transport::{ClientFactory, Timeout};
 use crate::credentials::CredentialSource;
@@ -55,7 +54,6 @@ pub trait Clock: Send + Sync {
 
 pub struct Dependencies<'source, Source, Factory, Transport> {
     pub secrets: &'source SecretLookup,
-    pub region_worker: &'source ManagedRegionWorker,
     pub source: &'source Source,
     pub factory: &'source Factory,
     pub transport: &'source Transport,
@@ -84,13 +82,7 @@ where
     Transport: LegacyEmbeddingTransport,
 {
     Box::pin(async move {
-        let plan = plan::plan(
-            call,
-            dependencies.secrets,
-            dependencies.region_worker,
-            dependencies.source,
-        )
-        .await?;
+        let plan = plan::plan(call, dependencies.secrets, dependencies.source).await?;
         execute::execute(call, &plan, &dependencies, supplied, log).await
     })
 }
