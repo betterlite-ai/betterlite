@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
+use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_cache::AuthCacheError;
@@ -46,13 +47,14 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
+use super::super::failure::{exception_response, internal_error};
 use super::super::processing::{
     ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use super::super::routes;
 use super::super::state::VectorFileRoutesState;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
@@ -310,7 +312,7 @@ pub(crate) struct RecordedCall {
 pub(crate) struct Processor {
     reply: Json,
     reply_headers: HeaderMap,
-    failure: Option<PreCallFailure>,
+    failure: Option<LlmApiFailure>,
     failure_headers: BTreeMap<String, String>,
     calls: Mutex<Vec<RecordedCall>>,
 }
@@ -326,7 +328,7 @@ impl Processor {
         }
     }
 
-    pub(crate) fn failing(failure: PreCallFailure) -> Self {
+    pub(crate) fn failing(failure: LlmApiFailure) -> Self {
         Self {
             reply: Json::Null,
             reply_headers: HeaderMap::new(),
@@ -354,37 +356,9 @@ impl Processor {
     }
 }
 
-fn exception_for(failure: &PreCallFailure, headers: &BTreeMap<String, String>) -> ProxyException {
-    match failure {
-        PreCallFailure::Proxy(inner) => {
-            let mut exception = inner.as_ref().clone();
-            exception.headers = headers.clone();
-            exception
-        }
-        PreCallFailure::RateLimited(limited) => ProxyException::new(ProxyExceptionInit {
-            message: limited.message.clone(),
-            error_type: String::from("rate_limit_error"),
-            param: None,
-            code: ExceptionCode::Status(429),
-            headers: headers.clone(),
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-        }),
-        PreCallFailure::Http { status, detail } => ProxyException::new(ProxyExceptionInit {
-            message: detail.to_string(),
-            error_type: String::from("invalid_request_error"),
-            param: None,
-            code: ExceptionCode::Status(i64::from(*status)),
-            headers: headers.clone(),
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-        }),
-    }
-}
-
 #[async_trait]
 impl VectorFileProcessing for Processor {
-    async fn process(&self, call: VectorFileCall<'_>) -> Result<VectorFileReply, PreCallFailure> {
+    async fn process(&self, call: VectorFileCall<'_>) -> Result<VectorFileReply, LlmApiFailure> {
         locked(&self.calls).push(RecordedCall {
             data: call.data.clone(),
             route_type: call.route_type,
@@ -400,13 +374,19 @@ impl VectorFileProcessing for Processor {
         })
     }
 
+    // the route hands the answer back as it is, so the fake answers a proxy failure with its own headers
     async fn handle_exception(
         &self,
-        failure: PreCallFailure,
+        failure: LlmApiFailure,
         _data: &JsonObject,
         _key: &UserAPIKeyAuth,
-    ) -> ProxyException {
-        exception_for(&failure, &self.failure_headers)
+        _settings: &ProcessorSettings,
+    ) -> Response {
+        let LlmApiFailure::Proxy(mut exception) = failure else {
+            return internal_error();
+        };
+        exception.headers.clone_from(&self.failure_headers);
+        exception_response(&exception)
     }
 }
 
