@@ -422,6 +422,43 @@ async fn router_first_embedding() {
 }
 
 #[tokio::test]
+async fn router_direct_embedding_ignores_colliding_startup_id() {
+    let upstream = serve(reply("200 OK", &JSON, EMBEDDING.answer), Duration::ZERO).unwrap();
+    let source = "model_list:
+  - model_name: unrelated
+    model_info: {id: text-embedding-3-small}
+    litellm_params:
+      model: openai/text-embedding-3-large
+      api_base: http://127.0.0.1:1/v1
+      api_key: deployment
+      dimensions: 256
+      extra_headers: {x-startup-only: configured}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(state.shared.router.get().is_none());
+    let chat = Arc::clone(&state.executor);
+    let app = embedding_routes(chat, None, None, state.embedding_runtimes())
+        .layer(Extension(Arc::clone(&state)));
+    let body = format!(
+        r#"{{"model":"{}","input":"hi","api_key":"direct-key","api_base":"http://{}/v1"}}"#,
+        EMBEDDING.model, upstream.address
+    );
+    let response = app.oneshot(posted(EMBEDDING.path, &body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(payload["model"], "text-embedding-3-small");
+    assert!(payload.get("dimensions").is_none());
+    assert!(sent.head.contains("Bearer direct-key"));
+    assert!(!sent.head.contains("x-startup-only"));
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
 async fn router_returns_raw_model() {
     EMBEDDING.raw_model().await;
 }
