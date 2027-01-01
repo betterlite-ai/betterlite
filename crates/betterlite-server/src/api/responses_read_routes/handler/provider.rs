@@ -9,7 +9,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use self::authorize::authorize;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_read_routes::error::{denial_response, internal, pre_call_failure};
+use crate::api::responses_read_routes::error::{denial_response, internal};
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome,
 };
@@ -53,7 +53,7 @@ pub(super) async fn provider_flow(
     };
     let output = match state.pre_call.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return pre_call_failure(error),
+        Err(error) => return state.processor.rejected(error, &auth).await,
     };
     finish_provider(
         state,
@@ -142,27 +142,19 @@ async fn finish_provider(
         client_model,
     } = completion;
     let call_id = output.logging.litellm_call_id.clone();
-    let mut denied_data = output.data.clone();
-    denied_data
-        .entry(String::from("litellm_call_id"))
-        .or_insert_with(|| JsonValue::String(call_id.clone()));
-    let routed = match authorize(state, context, output.data, operation) {
-        Ok(routed) => routed,
-        Err(error) => {
-            let answered = state
-                .processor
-                .denied(error, denied_data, auth, output.logging);
-            return answered.await;
-        }
-    };
-    let mut provider_data = routed.clone();
+    let mut data = output.data;
     // add_litellm_data_to_request writes litellm_call_id into data, which the failure answer reads
-    provider_data
-        .entry(String::from("litellm_call_id"))
+    data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.clone()));
+    if let Err(error) = authorize(state, context, &mut data, operation) {
+        return state
+            .processor
+            .denied(error, data, auth, output.logging)
+            .await;
+    }
     let answered = state
         .processor
-        .invoke(operation, provider_data, auth, output.logging);
+        .invoke(operation, data.clone(), auth, output.logging);
     let outcome = match answered.await {
         Ok(outcome) => outcome,
         Err(response) => return *response,
@@ -174,7 +166,7 @@ async fn finish_provider(
         context,
         operation,
         outcome: &outcome,
-        request_data: routed,
+        request_data: data,
         client_model,
     })
 }

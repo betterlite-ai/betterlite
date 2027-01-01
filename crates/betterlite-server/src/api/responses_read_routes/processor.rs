@@ -32,8 +32,9 @@ use std::collections::BTreeMap;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
-use crate::api::responses_read_routes::error::denial_response;
+use crate::api::responses_read_routes::error::{denial_response, pre_call_failure};
 use crate::app::inference::router_calls::router_calls;
+use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -139,6 +140,11 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         logging: LoggingState,
     ) -> Result<ProviderOutcome, Box<Response>>;
 
+    // a pre-call refusal is the HTTPException the route's handler catches before any logging object is shared
+    async fn rejected(&self, error: PreCallError, _auth: &UserAPIKeyAuth) -> Response {
+        pre_call_failure(error)
+    }
+
     // the id security denial is raised in async_pre_call_hook, after the request's logging object exists, so the route's failure step runs on it
     async fn denied(
         &self,
@@ -204,14 +210,16 @@ impl ServerProcessor {
         failure: LlmApiFailure,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: &Arc<Mutex<LoggingState>>,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Response {
         let state = &self.state;
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
-        let model_id = logged_model_id(&logging.lock().unwrap_or_else(PoisonError::into_inner));
+        let model_id = logging.and_then(|shared| {
+            logged_model_id(&shared.lock().unwrap_or_else(PoisonError::into_inner))
+        });
         let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
         let call = FailureCall {
             key: auth,
@@ -222,7 +230,9 @@ impl ServerProcessor {
             redactor: &state.redactor,
             notices: &state.proxy_diagnostics.notices,
             timing: state.config.sections.detailed_timing,
-            logging: exit.map(|failures| failures.logging(logging)),
+            logging: logging
+                .zip(exit)
+                .map(|(shared, failures)| failures.logging(shared)),
         };
         let sections = &state.config.sections;
         handle_llm_api_exception(failure, call, &state.shared.proxy_logging)

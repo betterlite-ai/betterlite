@@ -10,6 +10,7 @@ use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::error::WriteError;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -43,7 +44,8 @@ pub(super) async fn write(
         },
         request_timeout: calls.request_timeout,
     };
-    let call = write_call(&request.data, deployment, operation);
+    let mut call = write_call(&request.data, deployment, operation);
+    call.params.litellm_metadata = request.litellm_metadata.clone().map(Json::Object);
     if let Some(handle) = request.handle {
         // one lock for the synchronous update only, never across the provider await
         let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);

@@ -605,3 +605,23 @@ fn update_call_logging_writes_the_state_and_sends_nothing(#[case] operation: Lif
     ));
     assert!(bare.optional_params.is_empty());
 }
+
+// the async entry decodes and its sync entry decodes again, so a nested encoded id logs the native id the provider gets
+#[test]
+fn update_call_logging_decodes_a_nested_encoded_id_twice() {
+    let settings = credentials();
+    let config = openai_config(&settings);
+    let source = Source::new(Wire::returning(200, DELETED));
+    let service = writing(&config, &source, configured(&[]));
+    let inner = build_response_id(Some("openai"), Some("model-b"), "resp_a");
+    let outer = build_response_id(Some("openai"), Some("model-a"), &inner);
+    let call = configured_call(LifecycleOperation::Delete, &outer);
+    let mut state = logging_state("gpt-5", "call-1");
+    service
+        .update_call_logging(&call, &mut state)
+        .expect("openai is supported");
+    assert_eq!(
+        state.optional_params.get("response_id"),
+        Some(&Json::Text(String::from("resp_a")))
+    );
+}

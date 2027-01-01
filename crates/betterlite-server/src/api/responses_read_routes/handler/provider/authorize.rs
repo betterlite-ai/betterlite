@@ -13,9 +13,9 @@ use crate::auth::auth_identity::AuthContext;
 pub(super) fn authorize(
     state: &ResponsesReadState,
     context: &AuthContext,
-    mut data: JsonMap,
+    data: &mut JsonMap,
     operation: ProviderOperation,
-) -> Result<JsonMap, ResponsesIdSecurityError> {
+) -> Result<(), ResponsesIdSecurityError> {
     let mut decision = IndexMap::new();
     for name in ["response_id", ADDRESSED_RESPONSE_ID_FIELD] {
         if let Some(JsonValue::String(value)) = data.get(name)
@@ -32,5 +32,5 @@ pub(super) fn authorize(
             data.insert(name, JsonValue::String(value));
         }
     }
-    Ok(data)
+    Ok(())
 }

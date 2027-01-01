@@ -136,7 +136,10 @@ pub(super) async fn execute(
         answered_at,
     };
     match outcome {
-        Ok(Message { body, hidden }) => complete(state, &answer, body, hidden).await,
+        Ok(Message { body, hidden }) => match complete(state, &answer, body, hidden).await {
+            Ok(response) => response,
+            Err(refusal) => error::exits::refused(state, server, &calls, answer, refusal).await,
+        },
         Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
         Err(error) => {
             let failure = RouteCallError { route_type, error };
@@ -170,26 +173,24 @@ async fn complete(
     answer: &Answer<'_>,
     body: JsonMap,
     hidden: JsonMap,
-) -> Response {
+) -> Result<Response, ImageRouteFailure> {
     let hooks = state.hooks.as_ref();
     let incoming = answer.incoming;
     hooks.success_status(&incoming.call_id, Some(&incoming.tasks));
     let reply = match converted(body) {
         Ok(content) => content,
-        Err(error) => return detail_response(500, &class_failure(&error).to_string()),
+        Err(error) => return Ok(detail_response(500, &class_failure(&error).to_string())),
     };
     let final_body = match post_success(hooks, answer, reply, &hidden).await {
         Ok(processed) => processed,
-        Err(failure) => {
-            return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
-        }
+        Err(refusal) => return Err(refusal),
     };
     let mut response_headers = match route_headers(state, answer, &hidden) {
         Ok(values) => values,
-        Err(error) => return detail_response(500, &error.to_string()),
+        Err(error) => return Ok(detail_response(500, &error.to_string())),
     };
     response_headers.extend(hooks.response_headers(&answer.data, &final_body).await);
-    (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
+    Ok((StatusCode::OK, response_headers, AxumJson(final_body)).into_response())
 }
 
 pub(super) async fn failure_response(

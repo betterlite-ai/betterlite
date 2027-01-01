@@ -75,8 +75,16 @@ where
         TypedReply
     );
 
-    // the synchronous update adelete_responses and acancel_responses run on the logging object before the provider call: decode, refusal checks, then the call's own update
+    // sync on purpose: the server runs it under the state's lock and must not hold that lock across the provider await
     pub fn update_call_logging(
+        &self,
+        call: &ResponsesLifecycleWriteCall,
+        state: &mut LoggingState,
+    ) -> Result<(), ResponsesLifecycleWriteError> {
+        self.update_marked(&call.decoded(&resolve(call)), state)
+    }
+
+    fn update_marked(
         &self,
         call: &ResponsesLifecycleWriteCall,
         state: &mut LoggingState,
@@ -99,7 +107,7 @@ where
         env: &PrePostEnv<'_>,
     ) -> Result<WriteOutcome, ResponsesLifecycleWriteError> {
         let resolved = resolve(call);
-        self.update_call_logging(call, state)?;
+        self.update_marked(call, state)?;
         let params = WriteParams {
             api_base: call.params.api_base.clone(),
             api_key: call.params.api_key.clone(),

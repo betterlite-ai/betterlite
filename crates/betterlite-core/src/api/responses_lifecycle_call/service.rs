@@ -39,7 +39,6 @@ pub struct ResponsesLifecycle<Executor> {
     pub redactor: Redactor,
 }
 
-// the read a state update is run for
 pub enum ReadLog<'call> {
     Retrieve(&'call ResponsesRetrieveCall),
     InputItems(&'call ResponsesInputItemsCall),
@@ -111,7 +110,7 @@ where
         self.list_input_items(&twin, log).await
     }
 
-    // the synchronous update aget_responses and alist_input_items run on the logging object before the provider call: decode, provider selection, then the call's own update
+    // sync on purpose: the server runs it under the state's lock and must not hold that lock across the provider await
     pub fn update_logging(
         &self,
         read: ReadLog<'_>,

@@ -615,7 +615,7 @@ fn update_logging_writes_the_decoded_id_and_provider() {
     let state = fixture.state();
     assert_eq!(
         state.optional_params.get("response_id"),
-        Some(&Json::Text(String::from("resp_a")))
+        Some(&Json::Text(String::from("resp/a")))
     );
     assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
     assert!(fixture.service.executor.records().is_empty());

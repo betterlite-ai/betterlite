@@ -26,6 +26,7 @@ use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
+use crate::pre_call::failure::PreCallError;
 
 #[async_trait]
 impl ResponsesProcessor for ServerProcessor {
@@ -61,9 +62,16 @@ impl ResponsesProcessor for ServerProcessor {
             }
             Err(error) => {
                 let failure = LlmApiFailure::from(RouteCallError { route_type, error });
-                Err(Box::new(self.failed(failure, data, auth, &shared).await))
+                Err(Box::new(
+                    self.failed(failure, data, auth, Some(&shared)).await,
+                ))
             }
         }
+    }
+
+    async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
+        let failure = LlmApiFailure::from(error.failure);
+        self.failed(failure, error.data, auth, None).await
     }
 
     async fn denied(
@@ -76,7 +84,7 @@ impl ResponsesProcessor for ServerProcessor {
         let shared = Arc::new(Mutex::new(logging));
         let failure =
             LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
-        self.failed(failure, data, auth, &shared).await
+        self.failed(failure, data, auth, Some(&shared)).await
     }
 }
 
