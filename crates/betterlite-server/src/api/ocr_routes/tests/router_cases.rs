@@ -269,6 +269,10 @@ async fn router_sends_an_allowed_agent_call_to_the_agent_url_and_not_the_deploym
     let serving = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
     let agent = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
     let app = retrying(&format!("http://{}", serving.address));
+    // no deployment row names the agent model, so the Mistral call takes the server's own key
+    let mut secrets = app.shared.live_secrets.environment.lock().await;
+    secrets.insert("MISTRAL_API_KEY".to_owned(), "sk-agent".to_owned());
+    drop(secrets);
     let url = format!("http://{}/agent", agent.address);
     let data = DOCUMENT.replace(
         r#""model":"scan""#,
@@ -278,6 +282,7 @@ async fn router_sends_an_allowed_agent_call_to_the_agent_url_and_not_the_deploym
     assert_eq!(response.status(), StatusCode::OK);
     let sent = finished(agent).await.unwrap();
     assert!(sent.line.starts_with("POST /agent/"), "{}", sent.line);
+    assert!(sent.head.to_ascii_lowercase().contains("bearer sk-agent"));
     assert!(finished(serving).await.is_err());
 }
 
