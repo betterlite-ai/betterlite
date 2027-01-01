@@ -3,6 +3,7 @@
 mod a2a_agents;
 mod acompletion_calls;
 mod dispatch_list_cases;
+mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

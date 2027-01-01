@@ -16,6 +16,7 @@ use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::ocr_routes::dispatch::{Failed, Source, execute, provider_headers};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::agents::AgentRoute;
+use crate::app::inference::router_routing::user_config::user_config_router;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
@@ -132,6 +133,7 @@ fn call_steps(
             read_through: server.model_read_through.read_through.clone(),
             mock: server.config.sections.mock_testing_params,
             user_model: shared.cli.user_model.clone(),
+            user_config: user_config_router(server, Some(Arc::new(key.clone()))),
         },
     )
 }

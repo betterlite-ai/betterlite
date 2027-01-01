@@ -43,7 +43,9 @@ pub(crate) async fn team_state_get(
     };
     let identity = caller_identity(caller.as_ref())?;
     let live = Arc::clone(&routes.live);
+    let runtime = routes.live.state.shared.proxy_logging.slack_alerting();
     let response = Box::pin(manage(
+        runtime,
         caller,
         "team_member_me",
         None,
@@ -80,8 +82,10 @@ pub(crate) async fn set_block(
     } else {
         "unblock_team"
     };
+    let runtime = routes.live.state.shared.proxy_logging.slack_alerting();
     let response =
         Box::pin(manage(
+            runtime,
             caller,
             function_name,
             Some(&data),

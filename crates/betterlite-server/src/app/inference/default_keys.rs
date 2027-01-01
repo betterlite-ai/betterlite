@@ -30,13 +30,14 @@ pub(crate) type AttemptContext<'call> = ResolutionContext<'call, dyn Environment
 type Prepared = Result<ChatDeployment, CallError>;
 type Resolved = (ChatTarget, RequestMap, bool);
 
-// the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding() or text_completion()
+// the LiteLLM entry whose branch reads the attempt's defaults: completion()'s chat chain, embedding(), text_completion() or responses()
 pub(crate) enum AttemptCall<'call> {
     Completion,
     Embedding,
     TextCompletion {
         execution: &'call CompletionExecutor,
     },
+    Responses,
 }
 
 // the attempt's deployment, resolved per call over the live manager and map, with the chat bridge's arguments
@@ -52,6 +53,8 @@ pub(crate) async fn attempt_deployment(
         AttemptCall::TextCompletion { execution } => {
             (true, Some(OPENAI_ORGANIZATION), false, Some(execution))
         }
+        // responses() takes no organization and no Responses config reads OPENAI_ORGANIZATION
+        AttemptCall::Responses => (false, Some(OPENAI_ORGANIZATION), false, None),
     };
     let mut picker = target.clone();
     if own_organization && let Some(Json::Text(org)) = request.get("organization") {

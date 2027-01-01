@@ -18,7 +18,7 @@ use betterlite_sdk::router_completion::types::AttemptScope;
 use super::audio::Audio;
 use super::completion::completion_outcome;
 use super::failure::{class_failure, generic_failure, router_failure};
-use super::single::user_single;
+use super::single::user_call::user_single;
 use super::{RouterRouting, RouterTarget, table_call_type};
 use crate::api::image_routes::provider::GENERATE;
 use crate::app::inference::google_sdk_call::converted;

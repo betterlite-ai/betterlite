@@ -13,11 +13,12 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::prompt_contracts::{PromptParams, TestPromptRequest};
 use betterlite_prompts::dotprompt_templates::preview::render;
 use rstest::rstest;
@@ -32,6 +33,7 @@ use super::{CONVERT, PREVIEW, ToolError};
 use crate::auth::route_match::admit;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const FORM: &str = "multipart/form-data; boundary=prompt";
@@ -44,13 +46,26 @@ fn upload(name: &str, content: &str) -> String {
     )
 }
 
+// the booted proxy, whose startup installs the router the preview plans on
+fn installed(state: &ServerState) {
+    let router = &state.shared.router;
+    let construction = RouterConstruction::default();
+    assert!(
+        router
+            .install_from_config(&state.config, false, construction)
+            .unwrap()
+    );
+}
+
 fn application(source: &str) -> Router {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .unwrap();
-    router(state_for(&config), Router::new(), Router::new())
+    let state = state_for(&config);
+    installed(&state);
+    router(state, Router::new(), Router::new())
 }
 
 struct OrdinaryKey;
@@ -90,6 +105,7 @@ async fn ordinary_key_no_registry_write() {
     .unwrap();
     let mut state = state_for(&config);
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(OrdinaryKey));
+    installed(&state);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let file = post(CONVERT, FORM, upload("..\\dir/v1.2.prompt", " {{name}} "));
     let converted = app.clone().oneshot(file).await.unwrap();
@@ -558,35 +574,71 @@ async fn unknown_model_detail() {
     assert_eq!(&*bytes,br#"{"detail":{"error":"/chat/completions: Invalid model name passed in model=missing. Call `/v1/models` to view available models for your key."}}"#);
 }
 
-#[rstest]
-#[case::retry_header("x-litellm-num-retries", "num_retries")]
-#[case::stream_header("x-litellm-stream-timeout", "stream_timeout")]
 #[tokio::test]
-async fn unsupported_transport(#[case] header: &str, #[case] param: &str) {
+async fn retry_header_retries_on_the_router() {
+    let json = [("content-type", "application/json")];
+    let failed = reply(
+        "500 Internal Server Error",
+        &json,
+        r#"{"error":{"message":"down"}}"#,
+    );
+    let events = [("content-type", "text/event-stream")];
+    let answered = reply("200 OK", &events, "data: [DONE]\n\n");
+    let upstream = serve_each(vec![failed, answered]).unwrap();
+    // the router's own retries stay off, so only the header's one retry reaches the second reply
+    let source = SOURCE
+        .replace("127.0.0.1:9", &upstream.address.to_string())
+        .replace(", mock_response: hi", "")
+        .replace(
+            "model_list:",
+            "router_settings: {num_retries: 0}\nmodel_list:",
+        );
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
-        .header(header, "2")
+        .header("x-litellm-num-retries", "1")
         .body(Body::from(PREVIEW_BODY))
         .unwrap();
-    let response = application(SOURCE).oneshot(request).await.unwrap();
-    assert_limit(response, 400, param, "400").await;
+    let response = application(&source).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert!(str::from_utf8(&bytes).unwrap().contains("[DONE]"));
+    assert_eq!(upstream.finish().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn preview_serves_a_model_only_the_router_knows() {
+    let source = SOURCE.replace(
+        "model_list:",
+        "router_settings: {model_group_alias: {alias: demo}}\nmodel_list:",
+    );
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            PREVIEW_BODY.replace("model: demo", "model: alias"),
+        ))
+        .unwrap();
+    let response = application(&source).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert!(str::from_utf8(&bytes).unwrap().contains(r#""hi""#));
+}
+
+// the chat route refuses these before any provider call, as it does on /chat/completions
 #[rstest]
-#[case::negative("timeout", "-1")]
 #[case::typed("max_tokens", "wrong")]
 #[case::mock_timeout("mock_timeout", "false")]
 #[case::max_retries("max_retries", "2")]
 #[case::mock_delay("mock_delay", "0")]
-#[case::caching("caching", "true")]
 #[case::fallback_dict("context_window_fallback_dict", "{demo: large}")]
 #[case::option("mock_timeout", "invalid")]
 #[case::retries("max_retries", "-2")]
 #[case::delay("mock_delay", "-1")]
-#[case::cached("caching", "wrong")]
+// the mock gate refuses a mock key by presence, so a null one is refused as well
+#[case::null_delay("mock_delay", "null")]
+#[case::null_timeout("mock_timeout", "null")]
 #[case::context("context_window_fallback_dict", "1")]
-#[case::version("api_version", "42")]
 #[tokio::test]
 async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
     let data = PREVIEW_BODY.replace("model: demo", &format!("model: demo\\n{param}: {value}"));
@@ -601,7 +653,7 @@ async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
         .replace(", mock_response: hi", "");
     let response = application(&source).oneshot(request).await.unwrap();
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
-    assert_limit(response, 400, param, "400").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 async fn provider_body(data: &'static str) -> String {
@@ -639,14 +691,46 @@ async fn provider_receives_context() {
 
 #[tokio::test]
 async fn provider_omits_call_controls() {
-    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\ncontext_window_fallback_dict: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\nmax_retries: null\ncontext_window_fallback_dict: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
     let body = provider_body(data).await;
     let fields = serde_json::from_str::<PromptParams>(&body).unwrap();
     assert!(fields.contains_key("max_tokens"));
-    assert!(!fields.contains_key("caching"));
-    assert!(!fields.contains_key("context_window_fallback_dict"));
-    assert!(!fields.contains_key("max_retries"));
-    assert!(!fields.contains_key("mock_delay"));
-    assert!(!fields.contains_key("mock_timeout"));
+    let controls = ["caching", "max_retries", "context_window_fallback_dict"];
+    assert!(controls.iter().all(|key| !fields.contains_key(*key)));
     assert!(!body.contains("private"));
+}
+
+// route_request sends a comma model with fastest_response to the router's batch call, not to the unknown-model answer
+#[tokio::test]
+async fn preview_batches_a_comma_model_on_the_router() {
+    let stream = concat!(
+        r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], stream);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    // beta is a second router group whose provider refuses the connection, so only demo answers
+    let mut source = SOURCE
+        .replace("127.0.0.1:9", &upstream.address.to_string())
+        .replace(", mock_response: hi", "");
+    source.push_str("  - model_name: beta\n    litellm_params: {model: openai/gpt-4o-mini, api_base: 'http://127.0.0.1:9/v1', api_key: dummy}\n");
+    let data = r#"{"dotprompt_content":"---\nmodel: beta,demo\nfastest_response: true\n---\nUser: hello"}"#;
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(data))
+        .unwrap();
+    let response = application(&source).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-litellm-fastest_response_batch_completion"],
+        "True"
+    );
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert!(
+        str::from_utf8(&bytes)
+            .unwrap()
+            .contains(r#""content":"good""#)
+    );
+    upstream.finish().unwrap();
 }

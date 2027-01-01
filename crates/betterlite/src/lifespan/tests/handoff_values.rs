@@ -67,3 +67,27 @@ async fn handoff_cli_max_tokens_and_headers_reach_started() {
     assert_eq!(overrides.request_timeout, Some(600.0_f64));
     handoff.stop().await;
 }
+
+#[tokio::test]
+async fn handoff_cli_model_without_a_config_file_installs_no_router() {
+    let quick_start = [("WORKER_CONFIG", r#"{"model": "gpt-cli"}"#)];
+    let bare = HandoffSetup {
+        environment: &quick_start,
+        ..PLAIN
+    };
+    let unrouted = start_handoff(bare).await;
+    assert!(unrouted.started().router.get().is_none());
+    unrouted.stop().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("config.yaml");
+    fs::write(&file, "model_list: []\n").unwrap();
+    let worker = format!(r#"{{"config": "{}", "model": "gpt-cli"}}"#, file.display());
+    let with_file = [("WORKER_CONFIG", worker.as_str())];
+    let configured = HandoffSetup {
+        environment: &with_file,
+        ..PLAIN
+    };
+    let routed = start_handoff(configured).await;
+    assert!(routed.started().router.get().is_some());
+    routed.stop().await;
+}
