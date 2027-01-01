@@ -19,7 +19,6 @@ use super::calls::{
     generic_failure,
 };
 use crate::app::inference::response_cache::CacheStepSlot;
-use crate::state::ServerState;
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
