@@ -126,12 +126,11 @@ pub(crate) async fn send(
         Box::new(RealtimeFailure::internal(class_failure(&class).to_string()).proxy_exception())
     })?;
     let minimal;
-    let auth = match key {
-        Some(record) => record,
-        None => {
-            minimal = token_auth(&data)?;
-            &minimal
-        }
+    let auth = if let Some(record) = key {
+        record
+    } else {
+        minimal = token_auth(&data)?;
+        &minimal
     };
     let model = data.get("model").and_then(JsonValue::as_str);
     let name = model.unwrap_or_default();

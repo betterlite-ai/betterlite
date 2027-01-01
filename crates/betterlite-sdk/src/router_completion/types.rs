@@ -59,25 +59,6 @@ pub struct RouterError {
     pub context: Option<Box<ContextManagementError>>,
 }
 
-impl RouterError {
-    #[must_use]
-    const fn bare(class: ErrorClass) -> Self {
-        Self {
-            class,
-            kind: CallErrorKind::Normal,
-            num_retries: None,
-            timeout: None,
-            routing_timeout: None,
-            failed_deployment_id: None,
-            original: None,
-            no_deployment: None,
-            response_headers: None,
-            sent_body: None,
-            context: None,
-        }
-    }
-}
-
 impl From<CallError> for RouterError {
     fn from(error: CallError) -> Self {
         Self {
@@ -98,25 +79,25 @@ impl From<CallError> for RouterError {
 
 impl From<serde_json::Error> for RouterError {
     fn from(error: serde_json::Error) -> Self {
-        Self::bare(plain_error(&error.to_string()))
+        Self::from(plain_error(&error.to_string()))
     }
 }
 
 impl From<&str> for RouterError {
     fn from(text: &str) -> Self {
-        Self::bare(plain_error(text))
+        Self::from(plain_error(text))
     }
 }
 
 impl From<String> for RouterError {
     fn from(text: String) -> Self {
-        Self::bare(plain_error(&text))
+        Self::from(plain_error(&text))
     }
 }
 
 impl From<ErrorClass> for RouterError {
     fn from(class: ErrorClass) -> Self {
-        Self::bare(class)
+        Self::from(CallError::from(class))
     }
 }
 
@@ -149,9 +130,36 @@ pub trait SyncChunkStream: Send {
     fn provider(&self) -> Option<&str>;
 }
 
+// A retry may exclude a deployment even when the exception has no cooldown stamp.
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct RetryFailure {
+    #[source]
+    pub error: Box<RouterError>,
+    pub retry_skip_deployment_id: Option<String>,
+}
+
+impl From<RouterError> for RetryFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error: Box::new(error),
+            retry_skip_deployment_id: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
+    // The attempt owns the request scope across retries and stream takeovers.
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        self.call(request).await.map_err(RetryFailure::from)
+    }
 
     // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
     fn delegate_nested_fallbacks(&self) -> bool {
@@ -161,6 +169,10 @@ pub trait AsyncAttempt: Send + Sync {
 
 #[async_trait]
 pub trait SyncAttempt: Send + Sync {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError>;
 }
 
