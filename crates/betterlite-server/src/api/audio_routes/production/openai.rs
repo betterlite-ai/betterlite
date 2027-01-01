@@ -193,7 +193,7 @@ where
 {
     let (executor, state) = provider.executor.resources();
     let request = transcription_request(model, &call);
-    let index = provider.index;
+    let index = provider.index.filter(|_| !provider.attempted);
     let base = connection(deployment, state, index, Endpoint::Transcription, key).await?;
     let exchange = TranscriptionCall {
         input: call.upload.filename.clone(),

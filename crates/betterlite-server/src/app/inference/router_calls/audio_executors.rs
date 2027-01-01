@@ -104,6 +104,7 @@ impl GenericCallExecutor for AudioExecutor {
         let provider = ProviderCall {
             index: startup_index(&state, &deployment.model_id, &request.args),
             shared_base,
+            attempted: true,
             executor: state.as_ref(),
             vertex_mint: &self.mint,
             cache: &self.cache,

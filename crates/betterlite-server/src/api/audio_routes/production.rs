@@ -65,6 +65,8 @@ pub(crate) struct ProviderCall<'call, Context> {
     pub(crate) completion: OnceCell<Json>,
     pub(crate) index: Option<usize>,
     pub(crate) shared_base: bool,
+    // the router's attempt read this deployment's defaults live, so the OpenAI transport sends its key and base as given
+    pub(crate) attempted: bool,
 }
 
 impl<Context: AudioContext> ProviderCall<'_, Context> {
@@ -135,7 +137,8 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             let reply = audio.speak(request).await;
             reply.map_err(|error| self.audio_failure(&audio, &error))?
         } else {
-            run_speech(self, request, deployment, self.index, call).await?
+            let row = self.index.filter(|_| !self.attempted);
+            run_speech(self, request, deployment, row, call).await?
         };
         Ok(ServedSpeech {
             response_cost: None,
