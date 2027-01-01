@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::error::AgenticHookError;
@@ -94,21 +94,21 @@ impl CodeInterpreterCallback {
         let mut logger = self.logger.lock().await;
         let (provider, cache) = Self::sandbox(&cleanup, &mut logger, &tools);
         let suspended = || agentic_error("sandbox cache cleanup suspended".to_owned());
-        let merged = match pending {
-            Some((body, parsed)) => {
-                let hook = provider.post_response_hook(cache, &metadata, parsed);
-                Some((body, hook.now_or_never().ok_or_else(suspended)?))
-            }
-            None => {
-                provider
-                    .cleanup_hook(cache, &metadata)
-                    .now_or_never()
-                    .ok_or_else(suspended)?;
-                None
-            }
+        let merged = if let Some((body, parsed)) = pending {
+            let hook = provider.post_response_hook(cache, &metadata, parsed);
+            Some((body, hook.now_or_never().ok_or_else(suspended)?))
+        } else {
+            provider
+                .cleanup_hook(cache, &metadata)
+                .now_or_never()
+                .ok_or_else(suspended)?;
+            None
         };
         drop(logger);
-        if let Some((params, container)) = cleanup.deletion.and_then(OnceLock::into_inner)
+        let deferred = cleanup
+            .deletion
+            .and_then(|pending| pending.into_inner().unwrap_or_else(PoisonError::into_inner));
+        if let Some((params, container)) = deferred
             && let Err(error) = self.registry.delete(&params, &container).await
         {
             tracing::error!(%error, "CodeInterpreterInterception: failed to delete sandbox container");

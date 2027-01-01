@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
@@ -78,7 +78,7 @@ impl SandboxConfig for NoSandboxConfig {
 pub struct DispatchRegistry {
     dispatch: Arc<Dispatch>,
     containers: Arc<Mutex<HashMap<String, SandboxContainer>>>,
-    pub(crate) deletion: Option<OnceLock<(SandboxToolParams, Container)>>,
+    pub(crate) deletion: Option<Mutex<Option<(SandboxToolParams, Container)>>>,
 }
 
 impl DispatchRegistry {
@@ -111,7 +111,7 @@ impl DispatchRegistry {
         Self {
             dispatch: Arc::clone(&self.dispatch),
             containers: Arc::clone(&self.containers),
-            deletion: Some(OnceLock::new()),
+            deletion: Some(Mutex::default()),
         }
     }
 
@@ -215,7 +215,9 @@ impl SandboxRegistry for DispatchRegistry {
         container: &Container,
     ) -> Result<(), Self::Error> {
         if let Some(pending) = &self.deletion {
-            pending.get_or_init(|| (params.clone(), container.clone()));
+            let mut slot = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.get_or_insert_with(|| (params.clone(), container.clone()));
+            drop(slot);
             return Ok(());
         }
         let created = self.created(container)?;

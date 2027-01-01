@@ -100,15 +100,16 @@ fn resolve_pass(
     let names = BTreeSet::new();
     let context = target.rows.context(&snapshot, &names, lookup);
     let prepared = target.pick_with(request, Some(&context));
-    let mut bridged = Ok(());
     // The async SDK infers the original provider before applying an Azure override.
-    if let Ok(picked) = &prepared
+    let bridged = if let Ok(picked) = &prepared
         && !azure_override(request)
         && !picked.api_base.is_empty()
         && let slug @ ("openai" | "azure" | "azure_ai") = Provider::slug(picked)
     {
-        bridged = bridge_arguments(target, request, picked, slug, &context);
-    }
+        bridge_arguments(target, request, picked, slug, &context)
+    } else {
+        Ok(())
+    };
     (bridged.map(|()| prepared), managed.missed.take())
 }
 

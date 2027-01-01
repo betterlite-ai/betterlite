@@ -58,12 +58,9 @@ pub(super) async fn delete(
         .as_ref()
         .is_none_or(|key| key.expose_secret().is_empty())
         .then(|| resolve_auth_environment(auth.auth.clone(), &sources.server.shared.environment));
-    sources.values = SecretSnapshot::prepare(
-        &sources,
-        auth_environment.as_ref(),
-        auth.azure_ad_token.as_ref(),
-    )
-    .await;
+    let token = auth.azure_ad_token.as_ref();
+    let prepared = SecretSnapshot::prepare(&sources, auth_environment.as_ref(), token).await;
+    sources.values = prepared;
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || open(&sources.server, call, auth, &sources).map_err(open_error));
     let joined = tasks.join_next().await;
