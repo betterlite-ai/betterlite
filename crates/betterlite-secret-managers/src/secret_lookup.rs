@@ -191,6 +191,21 @@ impl SecretLookup {
             .and_then(SecretValue::into_text))
     }
 
+    // get_secret_str in the given read mode, with an empty text read as unset
+    async fn live_str(
+        &self,
+        environment: &Environment,
+        name: &str,
+        mode: ReadMode,
+    ) -> Result<Option<SecretString>, SecretLookupError> {
+        let value = self
+            .resolve_with_mode(ManagerSource::Live, environment, name, mode)
+            .await?;
+        Ok(value
+            .and_then(SecretValue::into_text)
+            .filter(|text| !text.expose_secret().is_empty()))
+    }
+
     pub async fn get_secret_bool(
         &self,
         env: &Environment,

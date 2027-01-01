@@ -8,7 +8,7 @@ use tokio::time::error::Elapsed;
 use tokio::time::{Instant, timeout_at};
 
 use super::error::SecretLookupError;
-use super::{Environment, ManagerSource, ReadMode, SecretLookup, SecretValue};
+use super::{ReadMode, SecretLookup, SecretValue};
 use error::SecretTextError;
 
 pub mod error;
@@ -21,22 +21,6 @@ mod tests;
 pub struct LiveSecrets {
     pub lookup: Arc<SecretLookup>,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-}
-
-impl SecretLookup {
-    async fn live_str(
-        &self,
-        environment: &Environment,
-        name: &str,
-        mode: ReadMode,
-    ) -> Result<Option<SecretString>, SecretLookupError> {
-        let value = self
-            .resolve_with_mode(ManagerSource::Live, environment, name, mode)
-            .await?;
-        Ok(value
-            .and_then(SecretValue::into_text)
-            .filter(|text| !text.expose_secret().is_empty()))
-    }
 }
 
 impl LiveSecrets {
@@ -56,16 +40,17 @@ impl LiveSecrets {
         let lookup = async {
             let environment = self.environment.lock().await.clone();
             // timeout_at polls its future first, even if the lock became available after expiry.
-            if Instant::now() < deadline {
-                let result = self
-                    .lookup
-                    .live_str(&environment, name, ReadMode::Bounded)
-                    .await;
-                if Instant::now() < deadline {
-                    return result;
-                }
+            if Instant::now() >= deadline {
+                return pending().await;
             }
-            pending().await
+            let result = self
+                .lookup
+                .live_str(&environment, name, ReadMode::Bounded)
+                .await;
+            if Instant::now() >= deadline {
+                return pending().await;
+            }
+            result
         };
         timeout_at(deadline, lookup).await
     }

@@ -262,10 +262,10 @@ impl CustomSecretManager for NestedRead {
 
     fn sync_read_secret(
         &self,
-        name: &str,
+        secret_name: &str,
         _params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        Ok(Some(SecretString::from(name)))
+        Ok(Some(SecretString::from(secret_name)))
     }
 }
 
