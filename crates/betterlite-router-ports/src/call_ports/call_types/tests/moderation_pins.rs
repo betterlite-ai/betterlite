@@ -94,7 +94,7 @@ fn gated_table(gate: &Arc<MemberGate>) -> (Arc<RouterCallTypes>, Arc<RoutingAdap
         assistants: Arc::new(Fake),
         embeddings: Arc::new(Fake),
     };
-    let routes = call_types(
+    let calls = call_types(
         source,
         generic,
         &ports,
@@ -102,7 +102,7 @@ fn gated_table(gate: &Arc<MemberGate>) -> (Arc<RouterCallTypes>, Arc<RoutingAdap
         owners,
     )
     .unwrap();
-    (routes, routing)
+    (calls, routing)
 }
 
 #[tokio::test]

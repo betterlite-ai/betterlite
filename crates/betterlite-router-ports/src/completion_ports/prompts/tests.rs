@@ -121,8 +121,7 @@ async fn factory_reaches_prompt_calls(
     assert_eq!(*body, text(answer));
 }
 
-#[tokio::test]
-async fn prompt_call_keeps_deployment() {
+fn direct_prompt() -> (RouterCompletion, Arc<Target>, JsonObject) {
     let target = Arc::new(Target::default());
     let router = completion(
         named_like_a_model(),
@@ -132,6 +131,12 @@ async fn prompt_call_keeps_deployment() {
     );
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
+    (router, target, request)
+}
+
+#[tokio::test]
+async fn prompt_call_keeps_deployment() {
+    let (router, target, request) = direct_prompt();
     let scope = AttemptScope::default();
     let calls = PromptCalls(&router, &scope);
     router.parts.prompts.factory(calls, request).await.unwrap();
@@ -154,18 +159,10 @@ async fn prompt_call_keeps_deployment() {
 // _prompt_management_factory lends kwargs to async_get_available_deployment, so the hook's pins reach the sent call
 #[tokio::test]
 async fn the_hooks_pins_reach_the_prompt_call() {
-    let target = Arc::new(Target::default());
-    let router = completion(
-        named_like_a_model(),
-        Arc::clone(&target),
-        Arc::new(Walks::default()),
-        Arc::new(Renamed("openai/direct")),
-    );
+    let (router, target, mut request) = direct_prompt();
     let mut prompts = prompts_over(named_like_a_model());
     prompts.routing = Arc::new(routed(named_like_a_model(), PinsTier(Some("team-a"))));
     prompts.compiler = Arc::new(Renamed("openai/direct"));
-    let mut request = chat_request("chat");
-    request.insert(String::from("prompt_id"), text("greeting"));
     // record_pre_routing_selection stamps only a metadata bucket the caller sent
     request.insert(String::from("metadata"), Json::Object(JsonObject::new()));
     request.insert(

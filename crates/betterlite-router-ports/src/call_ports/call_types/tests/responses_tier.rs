@@ -35,11 +35,10 @@ impl GenericCallExecutor for TierModelFails {
         let Some(Json::Text(model)) = request.args.get("model") else {
             panic!("the attempt sends the deployment's model");
         };
-        {
-            let mut seen = lock(&self.0);
-            assert!(!seen.contains(model), "unexpected retry of {model}");
-            seen.push(model.clone());
-        }
+        let mut seen = lock(&self.0);
+        assert!(!seen.contains(model), "unexpected retry of {model}");
+        seen.push(model.clone());
+        drop(seen);
         if request.args.get("stream") == Some(&Json::Bool(true)) {
             let frame = if model == "openai/gpt-4o-mini" {
                 b"pre-output".as_slice()

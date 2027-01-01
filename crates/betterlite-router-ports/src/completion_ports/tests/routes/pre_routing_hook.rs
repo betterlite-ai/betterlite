@@ -33,11 +33,15 @@ use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::applied::install_applied;
 use crate::proxy_router::router::ProxyRouter;
 
-// stands in for B021's service: it records each model it saw and whether the call's handle came with it, arms the call when told to, and answers or refuses
+pub(crate) enum ArmTarget {
+    Requested,
+    Registered(&'static str),
+}
+
+// Record the model and compaction handle that B021's service receives.
 pub(crate) struct TierHook {
     answer: Option<PreRoutingResponse>,
-    // None arms nothing; Some carries the name the hook arms with, as B021 arms with the strategy's registered name
-    arms: Option<Option<&'static str>>,
+    arms: Option<ArmTarget>,
     refuses: bool,
     pub(crate) marker_timeout: Option<Json>,
     pub(crate) models: Mutex<Vec<(String, bool)>>,
@@ -63,7 +67,11 @@ impl PreRoutingHook for TierHook {
                 details,
             ))));
         }
-        if let (Some(name), Some(handle)) = (self.arms, arm) {
+        if let (Some(target), Some(handle)) = (&self.arms, arm) {
+            let name = match target {
+                ArmTarget::Requested => None,
+                ArmTarget::Registered(group) => Some(*group),
+            };
             handle.arm(name, call.messages).await?;
         }
         if let Some(timeout) = &self.marker_timeout
@@ -118,7 +126,7 @@ impl CallCompaction for Arms {
     }
 }
 
-pub(crate) fn tier_hook(params: Option<&str>, arms: Option<Option<&'static str>>) -> Arc<TierHook> {
+pub(crate) fn tier_hook(params: Option<&str>, arms: Option<ArmTarget>) -> Arc<TierHook> {
     Arc::new(TierHook {
         answer: Some(PreRoutingResponse {
             model: String::from("tier"),
@@ -228,23 +236,23 @@ async fn only_async_selectors_run_the_hook_before_lookup(
 
 // the hook arms the call by its own pick, the arming table only arms a router with no hook, and either way once
 #[rstest]
-#[case::hook_arming_by_the_requested_group(true, Some(None), &["chat"])]
-#[case::hook_arming_by_its_router_name(true, Some(Some("router-name")), &["router-name"])]
+#[case::hook_arming_by_the_requested_group(true, Some(ArmTarget::Requested), &["chat"])]
+#[case::hook_arming_by_its_router_name(true, Some(ArmTarget::Registered("router-name")), &["router-name"])]
 #[case::silent_hook(true, None, &[])]
 #[case::no_hook(false, None, &["chat"])]
 #[tokio::test]
 async fn the_call_is_armed_once_by_the_hook_or_else_by_the_table(
     #[case] registered: bool,
-    #[case] arms: Option<Option<&'static str>>,
+    #[case] arms: Option<ArmTarget>,
     #[case] expected: &[&str],
 ) {
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
     let hook = registered.then(|| tier_hook(None, arms));
-    let routing = match &hook {
-        Some(found) => routed(tiers(), Hooked(Arc::clone(found))),
-        None => routed(tiers(), Services),
-    };
+    let routing = hook.as_ref().map_or_else(
+        || routed(tiers(), Services),
+        |found| routed(tiers(), Hooked(Arc::clone(found))),
+    );
     let handle = Arms::default();
     let selection = Selection("chat", &messages, None, &request, None, Some(&handle));
     let picked = routing.select_editing(&selection).await.unwrap();
@@ -321,9 +329,7 @@ impl GenericCallExecutor for TierFails {
     }
 }
 
-// Router.atext_completion's attempt hands the walk the tier its hook picked, so the chain configured only for the tier runs
-#[tokio::test]
-async fn a_text_completion_falls_back_along_the_failed_tiers_chain() {
+fn text_calls(hook: Arc<TierHook>, executor: Arc<dyn GenericCallExecutor>) -> RouterSingleCalls {
     let entries = vec![
         entry("chat", "dep-marker", "openai/gpt-4o"),
         entry("tier", "dep-tier", "openai/gpt-4o-mini"),
@@ -347,15 +353,17 @@ async fn a_text_completion_falls_back_along_the_failed_tiers_chain() {
         Arc::new(walk),
         Arc::new(UnmanagedPrompts),
     );
-    let mut built = Arc::into_inner(gateway.parts).unwrap();
+    Arc::get_mut(&mut gateway.parts).unwrap().routing = Arc::new(routed(router, Hooked(hook)));
+    let executors = vec![(String::from("atext_completion"), executor)];
+    RouterSingleCalls::new(gateway, Arc::new(blocking), Arc::new(checks), executors).unwrap()
+}
+
+// Router.atext_completion hands the walk the tier its hook picked, so the tier's chain runs.
+#[tokio::test]
+async fn a_text_completion_falls_back_along_the_failed_tiers_chain() {
     let hook = tier_hook(None, None);
-    built.routing = Arc::new(routed(router, Hooked(Arc::clone(&hook))));
-    gateway.parts = Arc::new(built);
     let executor = Arc::new(TierFails::default());
-    let shared: Arc<dyn GenericCallExecutor> = Arc::<TierFails>::clone(&executor);
-    let executors = vec![(String::from("atext_completion"), shared)];
-    let calls =
-        RouterSingleCalls::new(gateway, Arc::new(blocking), Arc::new(checks), executors).unwrap();
+    let calls = text_calls(Arc::clone(&hook), Arc::<TierFails>::clone(&executor));
     let request: RequestMap = from_str(r#"{"metadata": {}}"#).unwrap();
     let call = AsyncCall::TextCompletion("hello");
     let scope = AttemptScope::default();

@@ -110,14 +110,17 @@ enum Failure {
     Pin(#[from] TierPlacementError),
 }
 
-// what one route saw: the model it keyed off and the messages the hook handed it, if any
-type Seen = (String, Option<Option<usize>>);
+#[derive(Debug, PartialEq, Eq)]
+enum SeenMessages {
+    Caller,
+    Hooked(Option<Vec<Message>>),
+}
 
 // a router over "smart" and "tier", whose routing group sends "tier" least-busy while the router shuffles
 struct FixtureRoute {
     fixture: Fixture,
     groups: RoutingGroups,
-    seen: Mutex<Vec<Seen>>,
+    seen: Mutex<Vec<(String, SeenMessages)>>,
 }
 
 fn router() -> FixtureRoute {
@@ -176,8 +179,8 @@ impl SelectionRoute for FixtureRoute {
 
     async fn route(&self, routed: Routed<'_>) -> Result<AttemptResult, Failure> {
         let messages = match routed.messages {
-            RoutedMessages::Caller => None,
-            RoutedMessages::Hooked(rows) => Some(rows.map(<[Message]>::len)),
+            RoutedMessages::Caller => SeenMessages::Caller,
+            RoutedMessages::Hooked(rows) => SeenMessages::Hooked(rows.map(<[Message]>::to_vec)),
         };
         self.seen
             .lock()
@@ -258,9 +261,10 @@ async fn replaced_model_resolves_its_own_group_and_strategy() {
         *fake.calls.lock().unwrap(),
         vec![(String::from("smart"), false)]
     );
+    let replaced = SeenMessages::Hooked(Some(from_str(TIER_TURN).unwrap()));
     assert_eq!(
         *router.seen.lock().unwrap(),
-        vec![(String::from("tier"), Some(Some(1)))]
+        vec![(String::from("tier"), replaced)]
     );
     assert_eq!(
         request,
@@ -282,7 +286,7 @@ async fn no_answer_keeps_the_group_and_the_router_strategy() {
     assert_eq!(fake.calls.lock().unwrap().len(), 1);
     assert_eq!(
         *router.seen.lock().unwrap(),
-        vec![(String::from("smart"), None)]
+        vec![(String::from("smart"), SeenMessages::Caller)]
     );
     assert_eq!(request, before);
 }
@@ -313,7 +317,7 @@ async fn an_answer_without_messages_hands_the_route_none() {
         .unwrap();
     assert_eq!(
         *router.seen.lock().unwrap(),
-        vec![(String::from("tier"), Some(None))]
+        vec![(String::from("tier"), SeenMessages::Hooked(None))]
     );
 }
 
