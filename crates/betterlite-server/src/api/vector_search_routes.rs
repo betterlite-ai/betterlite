@@ -116,8 +116,8 @@ pub(super) fn timeout_response() -> Response {
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
-    let state = Routes::new(Arc::clone(server), options);
-    let files = state.files.clone();
+    let mut state = Routes::new(Arc::clone(server), options);
+    let files = state.files.take();
     let collection = get(handle).post(handle);
     let item = collection.clone().delete(handle);
     let app = Router::new()

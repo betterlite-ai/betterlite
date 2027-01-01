@@ -169,17 +169,34 @@ async fn a_read_only_index_key_lists_but_cannot_create() {
 }
 
 #[rstest]
+#[case::list("/vector_stores/vs_a/files", "POST")]
+#[case::retrieve("/vector_stores/vs_a/files/file_a", "GET")]
+#[case::content("/vector_stores/vs_a/files/file_a/content", "GET")]
 #[tokio::test]
-async fn head_on_a_file_path_is_refused_before_any_provider_call(
+async fn head_on_a_file_path_is_refused_with_allow_before_any_provider_call(
+    #[case] path: &str,
+    #[case] allowed: &str,
     #[values("/v1", "")] prefix: &str,
+    #[values(true, false)] permitted: bool,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
     let state = server((mock.address, mock.address), "", "").await;
     let app = vector_search_routes::routes(&state, ProcessorSettings::default());
-    let uri = format!("{prefix}/vector_stores/vs_a/files");
     let denied = r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#;
-    let (status, _body) = send(&app, ("HEAD", &uri), "", Some(context(denied))).await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let caller = if permitted {
+        master_caller()
+    } else {
+        context(denied)
+    };
+    let request = Request::builder()
+        .method("HEAD")
+        .uri(format!("{prefix}{path}"))
+        .extension(caller)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()["allow"], allowed);
     assert!(matches!(finish(mock).await, Err(FixtureError::NoRequest)));
 }
 
@@ -244,7 +261,7 @@ async fn a_registered_store_goes_to_its_own_base_with_its_own_key() {
 
 #[rstest]
 #[tokio::test]
-async fn a_post_ending_in_search_is_a_search_and_other_methods_reach_the_file_named_search(
+async fn a_post_ending_in_search_is_a_search_of_the_path_valued_store(
     #[values("/v1", "")] prefix: &str,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, SEARCHED), Duration::ZERO).unwrap();
@@ -259,10 +276,13 @@ async fn a_post_ending_in_search_is_a_search_and_other_methods_reach_the_file_na
     let sent = finish(mock).await.unwrap();
     assert_eq!(
         sent.line,
-        "POST /vector_stores/region/files/search HTTP/1.1"
+        "POST /vector_stores/region%2Ffiles/search HTTP/1.1"
     );
+    assert!(sent.body.contains("hello"), "{}", sent.body);
 }
 
+// the production admission stage refuses these two methods on a path ending in search
+// (auth/route_match.rs), so this reaches the mount without it
 #[rstest]
 #[case::retrieve("GET")]
 #[case::delete("DELETE")]
@@ -272,19 +292,34 @@ async fn a_file_named_search_is_reached_by_get_and_delete(
     #[values("/v1", "")] prefix: &str,
 ) {
     let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
-    let state = server((mock.address, mock.address), "", ADMIN).await;
-    let app = with_key_auth(
-        vector_search_routes::routes(&state, ProcessorSettings::default()),
-        &state,
-    );
+    let state = server((mock.address, mock.address), "", "").await;
+    let app = vector_search_routes::routes(&state, ProcessorSettings::default());
     let uri = format!("{prefix}/vector_stores/vs_a/files/search");
-    let (status, body) = send(&app, (method, &uri), "", None).await;
+    let (status, body) = send(&app, (method, &uri), "", Some(master_caller())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sent = finish(mock).await.unwrap();
     assert_eq!(
         sent.line,
         format!("{method} /vector_stores/vs_a/files/search HTTP/1.1")
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn without_a_master_key_the_admitted_key_reaches_the_file_handlers(
+    #[values("/v1", "")] prefix: &str,
+) {
+    let mock = serve(reply("200 OK", &JSON_HEADERS, FILE), Duration::ZERO).unwrap();
+    let state = server((mock.address, mock.address), "", "").await;
+    let app = with_key_auth(
+        vector_search_routes::routes(&state, ProcessorSettings::default()),
+        &state,
+    );
+    let uri = format!("{prefix}/vector_stores/vs_a/files");
+    let (status, body) = send(&app, ("GET", &uri), "", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = finish(mock).await.unwrap();
+    assert_eq!(sent.line, "GET /vector_stores/vs_a/files HTTP/1.1");
 }
 
 #[tokio::test]
@@ -315,7 +350,10 @@ async fn echo(Path(store): Path<String>, parts: Parts) -> String {
 
 #[tokio::test]
 async fn the_inner_router_keeps_the_peer_the_original_uri_and_the_task_tracker() {
-    let state = state_for(&empty_config());
+    let mut loading = JoinSet::new();
+    loading.spawn_blocking(empty_config);
+    let config = loading.join_next().await.unwrap().unwrap();
+    let state = state_for(&config);
     let files = Router::new().route("/vector_stores/{vector_store_id}/files", get(echo));
     let gate = Arc::new(FileGate {
         server: state,

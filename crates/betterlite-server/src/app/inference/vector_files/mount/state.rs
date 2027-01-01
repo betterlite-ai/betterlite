@@ -3,11 +3,15 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, OriginalUri, Request, State};
+use axum::http::header::ALLOW;
+use axum::http::request::Parts;
 use axum::http::{Extensions, Method};
 use axum::middleware::{Next, from_fn_with_state};
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
@@ -118,6 +122,32 @@ fn carry<Kept: Clone + Send + Sync + 'static>(from: &mut Extensions, to: &mut Ex
     }
 }
 
+// a proxy without a master key admits its internal user as a key only, and the file handlers read the request's principal
+fn with_caller(server: &ServerState, parts: &mut Parts) {
+    if parts.extensions.get::<AuthContext>().is_some() {
+        return;
+    }
+    let Some(key) = parts.extensions.get::<UserAPIKeyAuth>() else {
+        return;
+    };
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip().to_string());
+    let request = PrincipalRequest {
+        peer: peer.as_deref(),
+        scheme: "http",
+        headers: &parts.headers,
+        trusted_proxy_ranges: server
+            .trusted_network
+            .settings
+            .trusted_proxy_ranges
+            .as_ref(),
+    };
+    let principal = resolve_request_principal(&request, key);
+    let _previous = parts.extensions.insert(AuthContext { principal });
+}
+
 // runs ahead of the wildcard's handler, so a file body reaches its handler without the wildcard's 2 MiB extractor limit
 pub(crate) async fn route_files(
     State(gate): State<Arc<FileGate>>,
@@ -136,12 +166,24 @@ pub(crate) async fn route_files(
     }
     // axum sends HEAD to the GET handlers and the index permissions would not see it as a read, where LiteLLM answers 405
     if request.method() == Method::HEAD {
-        return detail_response(405, "Method Not Allowed");
+        // LiteLLM's first route on the path answers the mismatch: the create on a list path, the read elsewhere
+        let lists = [
+            vector_file_routes::LIST_PATH,
+            vector_file_routes::V1_LIST_PATH,
+        ];
+        let allow = if check_route_access(&path, &lists) {
+            "POST"
+        } else {
+            "GET"
+        };
+        return ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response();
     }
     // axum appends the wildcard's own `tail` to the path parameters, which breaks the file handlers' Path extractors, so the inner router starts from what the handlers and the pre-call step read
     let (mut parts, body) = request.into_parts();
+    with_caller(&gate.server, &mut parts);
     let mut kept = Extensions::new();
     carry::<AuthContext>(&mut parts.extensions, &mut kept);
+    carry::<UserAPIKeyAuth>(&mut parts.extensions, &mut kept);
     carry::<ConnectInfo<SocketAddr>>(&mut parts.extensions, &mut kept);
     carry::<OriginalUri>(&mut parts.extensions, &mut kept);
     carry::<TaskTracker>(&mut parts.extensions, &mut kept);
