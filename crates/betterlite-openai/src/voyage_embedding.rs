@@ -7,6 +7,7 @@ use thiserror::Error;
 pub const VOYAGE_API_KEY: &str = "VOYAGE_API_KEY";
 pub const VOYAGE_AI_API_KEY: &str = "VOYAGE_AI_API_KEY";
 pub const VOYAGE_AI_TOKEN: &str = "VOYAGE_AI_TOKEN";
+pub const VOYAGE_KEY_NAMES: [&str; 3] = [VOYAGE_API_KEY, VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoyageEmbeddingVariant {

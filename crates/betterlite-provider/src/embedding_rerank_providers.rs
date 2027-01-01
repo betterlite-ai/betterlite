@@ -18,9 +18,7 @@ use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::infinity_embedding::InfinityEmbeddingResponse;
 use betterlite_openai::jina_embedding;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object as BaseObject};
-use betterlite_openai::voyage_embedding::{
-    VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN, VOYAGE_API_KEY, VoyageEmbeddingVariant,
-};
+use betterlite_openai::voyage_embedding::{VOYAGE_KEY_NAMES, VoyageEmbeddingVariant};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use betterlite_tokenizer::engine::Engine;
@@ -53,7 +51,6 @@ pub struct EmbeddingRerank {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EmbeddingRerankRequest;
 
-// The two config sections the family's leaves read once per request.
 #[derive(Debug, Clone)]
 pub struct FamilySettings {
     pub provider: Settings,
@@ -195,19 +192,14 @@ impl Adapter for EmbeddingRerank {
         _request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        if self.provider != ProviderId::Voyage || deployment.api_key.is_some() {
-            return Ok(());
-        }
-        let Some(runtime) = deployment.regional.clone() else {
+        let voyage = self.provider == ProviderId::Voyage && deployment.api_key.is_none();
+        let Some(runtime) = deployment.regional.clone().filter(|_| voyage) else {
             return Ok(());
         };
-        let names = [VOYAGE_API_KEY, VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN];
-        deployment.api_key = runtime.secrets.first_str(&names).await.map_err(|source| {
-            read_failure(SecretTextError::Lookup {
-                name: names.join(" or "),
-                source,
-            })
-        })?;
+        let answer = runtime.secrets.first_str(&VOYAGE_KEY_NAMES).await;
+        let name = VOYAGE_KEY_NAMES.join(" or ");
+        deployment.api_key =
+            answer.map_err(|source| read_failure(SecretTextError::Lookup { name, source }))?;
         Ok(())
     }
 
