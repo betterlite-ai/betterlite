@@ -149,23 +149,26 @@ async fn fallback_probe_plans_on_the_router() {
 #[tokio::test]
 async fn fallback_probe_checks_the_agent() {
     let server = network::server("http://127.0.0.1:1");
-    let silent: AgentResponse = serde_json::from_str(
+    let agents = [
+        r#"{"agent_id":"agent-1","agent_name":"support","agent_card_params":{"url":"http://agent.example/a2a","name":"support"}}"#,
         r#"{"agent_id":"agent-3","agent_name":"silent","agent_card_params":{"name":"silent"}}"#,
-    )
-    .unwrap();
-    server.shared.agents.registry.register_agent(silent);
+    ];
+    let registry = &server.shared.agents.registry;
+    agents
+        .iter()
+        .map(|wire| serde_json::from_str::<AgentResponse>(wire).unwrap())
+        .for_each(|agent| registry.register_agent(agent));
     let source = ModelSource {
         state: &server,
         rule: None,
         route: PATH,
     };
-    let absent = source.probe("a2a/missing").await.unwrap_err();
-    assert!(
-        absent.0.message.contains("a2a/missing"),
-        "{}",
-        absent.0.message
-    );
-    source.probe("a2a/silent").await.unwrap_err();
+    source.probe("a2a/support").await.unwrap();
+    let absent = source.probe("a2a/missing").await.unwrap_err().0.message;
+    assert!(absent.contains("a2a/missing"), "{absent}");
+    let silent = source.probe("a2a/silent").await.unwrap_err().0.message;
+    assert!(silent.contains("a2a/silent"), "{silent}");
+    assert!(!silent.contains("not allowed"), "{silent}");
 }
 
 // the model read-through installs the first router during the probe's refresh, and the retry plans on it

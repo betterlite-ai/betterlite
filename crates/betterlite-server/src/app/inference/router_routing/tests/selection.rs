@@ -147,7 +147,7 @@ async fn served_for(origin: &str) -> (String, Option<Json>) {
         data: &data,
         caller: None,
     };
-    let picked = served(&state, &calls, dial).await.unwrap();
+    let picked = Box::pin(served(&state, &calls, dial)).await.unwrap();
     let id = text(&picked.row.model_info, "id").unwrap();
     (id, picked.request.get("input").cloned())
 }

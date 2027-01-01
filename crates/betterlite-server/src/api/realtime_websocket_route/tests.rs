@@ -116,6 +116,29 @@ impl ModelReadThrough for Installs {
     }
 }
 
+// startup installs the router the session selects through, unless the read-through is to install it on the first miss
+fn routed(state: &mut Arc<ServerState>, late: bool) -> Option<Arc<Installs>> {
+    if !late {
+        let construction = RouterConstruction::default();
+        let installed = &state.shared.router;
+        assert!(
+            installed
+                .install_from_config(&state.config, false, construction)
+                .unwrap()
+        );
+        return None;
+    }
+    let installs = Arc::new(Installs {
+        router: Arc::clone(&state.shared.router),
+        config: Config::clone(&state.config),
+        asked: Mutex::default(),
+    });
+    let dynamic: Arc<dyn ModelReadThrough> = Arc::<Installs>::clone(&installs);
+    let slot = &mut Arc::get_mut(state).unwrap().model_read_through;
+    slot.read_through = Some(dynamic);
+    Some(installs)
+}
+
 struct Gateway {
     listener: TcpListener,
     app: Router,
@@ -139,27 +162,7 @@ impl Gateway {
         let base = provider.local_addr().unwrap();
         let config = gateway_config(base);
         let mut state = state_for(&config);
-        let reader = late.then(|| {
-            Arc::new(Installs {
-                router: Arc::clone(&state.shared.router),
-                config: state.config.clone(),
-                asked: Mutex::default(),
-            })
-        });
-        if let Some(installs) = &reader {
-            let dynamic: Arc<dyn ModelReadThrough> = Arc::<Installs>::clone(installs);
-            let slot = &mut Arc::get_mut(&mut state).unwrap().model_read_through;
-            slot.read_through = Some(dynamic);
-        } else {
-            // startup installs the router the session selects through
-            let construction = RouterConstruction::default();
-            let installed = &state.shared.router;
-            assert!(
-                installed
-                    .install_from_config(&state.config, false, construction)
-                    .unwrap()
-            );
-        }
+        let reader = routed(&mut state, late);
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {

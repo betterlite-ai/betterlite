@@ -89,7 +89,7 @@ pub(super) fn late(base: &str) -> Arc<ServerState> {
     let mut state = configured(&source(base));
     let reader = FirstRouter {
         handle: Arc::clone(&state.shared.router),
-        config: state.config.clone(),
+        config: Config::clone(&state.config),
     };
     Arc::get_mut(&mut state)
         .unwrap()

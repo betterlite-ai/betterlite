@@ -712,10 +712,12 @@ async fn preview_batches_a_comma_model_on_the_router() {
     );
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], stream);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let source = SOURCE
+    // beta is a second router group whose provider refuses the connection, so only demo answers
+    let mut source = SOURCE
         .replace("127.0.0.1:9", &upstream.address.to_string())
         .replace(", mock_response: hi", "");
-    let data = r#"{"dotprompt_content":"---\nmodel: nope,demo\nfastest_response: true\n---\nUser: hello"}"#;
+    source.push_str("  - model_name: beta\n    litellm_params: {model: openai/gpt-4o-mini, api_base: 'http://127.0.0.1:9/v1', api_key: dummy}\n");
+    let data = r#"{"dotprompt_content":"---\nmodel: beta,demo\nfastest_response: true\n---\nUser: hello"}"#;
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
