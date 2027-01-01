@@ -107,7 +107,7 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
             return RouteMatchError::Unrecognized.into_response();
         }
         // A2A signals dispatch after backend auth and push URL checks, so agent calls keep their own timeouts.
-        return Box::pin(admit_pass_through(Intake::Accepted, request, next, route)).await;
+        return Box::pin(admit_intake(Intake::Accepted, request, next, route)).await;
     }
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
@@ -120,9 +120,8 @@ async fn admit_route(request: Request, next: Next, route: &str) -> Response {
         return RouteMatchError::Unrecognized.into_response();
     }
     if matched.is_some_and(|path| {
-        let pattern = path.as_str();
-        matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(route), pattern)
+        matches!(path.as_str(), LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(route), path.as_str())
     }) {
         return next.run(mark_admitted(request)).await;
     }
@@ -187,18 +186,15 @@ fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
 
 async fn admit_intake(intake: Intake, mut request: Request, next: Next, route: &str) -> Response {
     if let Intake::WrongMethod(allow) = intake {
-        let refusal = detail_response(405, "Method Not Allowed");
-        return ([(ALLOW, allow)], refusal).into_response();
+        return ([(ALLOW, allow)], detail_response(405, "Method Not Allowed")).into_response();
     }
     let method = request.method().as_str().to_owned();
-    // A mount that already started intake must receive the completion signal itself.
-    let needs_deadline = request.extensions().get::<IntakeDone>().is_none();
-    let done = needs_deadline.then(|| {
-        let signal = Arc::new(Notify::new());
-        let mark = IntakeDone(Arc::clone(&signal));
+    let fresh = request.extensions().get::<IntakeDone>().is_none();
+    let done = fresh.then(|| Arc::new(Notify::new()));
+    if let Some(signal) = &done {
+        let mark = IntakeDone(Arc::clone(signal));
         request.extensions_mut().insert(mark);
-        signal
-    });
+    }
     let serving = async {
         if matches!(intake, Intake::Native)
             && let Err(refusal) = pass_through::buffer_request(&mut request).await
@@ -224,16 +220,12 @@ async fn dispatch_admitted(
     retain_headers(&mut admitted, route);
     match (route, method) {
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
-        (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
+        (CHAT_PATH, "POST") => match before_auth(admitted).await {
+            Ok(resolved) => next.run(resolved).await,
+            Err(response) => *response,
+        },
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,
-    }
-}
-
-async fn cursor_auth(request: Request, next: Next) -> Response {
-    match before_auth(request).await {
-        Ok(resolved) => next.run(resolved).await,
-        Err(response) => *response,
     }
 }
 
