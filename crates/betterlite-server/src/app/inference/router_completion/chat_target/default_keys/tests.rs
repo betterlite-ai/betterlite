@@ -430,7 +430,7 @@ async fn pick(state: &ServerState, mut request: RequestMap) -> ChatDeployment {
     };
     let info = serde_json::from_str(r#"{"id":"startup"}"#).unwrap();
     request.insert("model_info".to_owned(), info);
-    let (ready, arguments) = picker.prepare(&request).await.unwrap();
+    let (ready, arguments) = picker.prepare(request).await.unwrap();
     ready.pick(&arguments).unwrap()
 }
 

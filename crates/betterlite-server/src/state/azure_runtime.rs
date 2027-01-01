@@ -171,7 +171,7 @@ pub(crate) fn uses_host(env: &Env, mi: &Managed, ty: Option<Kind>) -> Result<boo
     let kind = pick.unwrap_or_else(|| env.infer_credential_type());
     let identity = || valid(select(mi, env.client_id.as_deref(), false));
     if kind == Kind::DefaultAzureCredential {
-        if let Selection::All = valid(selection(&env.token_credentials))? {
+        if matches!(valid(selection(&env.token_credentials))?, Selection::All) {
             identity()?;
         }
         return Ok(true);
@@ -247,7 +247,7 @@ pub(crate) fn issue<G>(request: &ProviderRequest<'_, '_, G>) -> Built<'static>
 where
     G: Grants,
 {
-    let provider = get_azure_ad_token_provider(request).map_err(construction)?;
+    let provider = get_azure_ad_token_provider(request).map_err(|error| construction(&error))?;
     let token = sdk_token(provider.inner);
     Ok(Arc::new(TokenGrant(move || token.clone())))
 }
@@ -269,11 +269,11 @@ where
     result.ok().map(|reply| reply.token)
 }
 
-fn construction(error: ChainError) -> SourceFailure {
+fn construction(error: &ChainError) -> SourceFailure {
     // NativeGrants stores only the display form of certificate failures in the chain error.
     let passwords = [PasswordRequired, PasswordUnexpected].map(|kind| kind.to_string());
     let read = "unable to read the certificate file ";
-    let class = match &error {
+    let class = match error {
         ChainError::Construction { message } if passwords.contains(message) => "TypeError",
         ChainError::Construction { message } if message.starts_with(read) => "OSError",
         ChainError::InvalidFilter { .. } | ChainError::Construction { .. } => "ValueError",
