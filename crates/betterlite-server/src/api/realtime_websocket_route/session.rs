@@ -2,11 +2,12 @@ use super::Routes;
 use super::provider::{Provider, RelayError};
 use super::resources::Resources;
 use super::socket::Client;
+use crate::app::inference::router_routing::realtime::request_calls;
+use crate::app::inference::router_routing::selection::{DialCall, served};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
-use crate::routing::simple_shuffle::pick_deployment;
 use axum::extract::ws::WebSocket;
 use axum::http::{HeaderMap, HeaderValue, request::Parts};
 use betterlite_config::sections::settings::JsonValue;
@@ -25,9 +26,21 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
-use std::{ptr::addr_eq, sync::Arc};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use std::sync::Arc;
 use tokio::sync::Mutex;
+
+// the transport the generic call's kwargs carry, the row's litellm_params under the request's keys
+#[derive(Deserialize)]
+struct RowTransport {
+    api_key: Option<SecretString>,
+    api_base: Option<String>,
+    api_version: Option<String>,
+    azure_ad_token: Option<SecretString>,
+    timeout: Option<f64>,
+    realtime_protocol: Option<String>,
+}
 
 pub(super) struct Session {
     pub(super) routes: Arc<Routes>,
@@ -162,13 +175,7 @@ impl Session {
         query: &IndexMap<String, String>,
     ) -> Result<(Cleanup, Result<(), RealtimeSessionError>), RelayError> {
         let server = &self.routes.server;
-        let target = output
-            .data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .unwrap_or(&self.model);
-        let deployment = pick_deployment(&server.executor, target)?;
-        let params = self.parameters(&output.data, deployment)?;
+        let (deployment, params) = Box::pin(self.connect_setup(&output.data)).await?;
         let mut logged = output.logging.litellm_params.clone();
         let info = JsonObject::from([("id".to_owned(), Json::Text(deployment.model_id.clone()))]);
         logged.insert("model_info".to_owned(), Json::Object(info));
@@ -189,28 +196,45 @@ impl Session {
         Ok((cleanup, result))
     }
 
+    // route_request's plan and the router's pick, then the connect params: _arealtime reads {**row, **kwargs}, so a value the router's defaults put in the kwargs wins over the row's
+    async fn connect_setup(
+        &self,
+        data: &Object,
+    ) -> Result<(ChatDeployment, RealtimeConnectParams), RelayError> {
+        let server = &self.routes.server;
+        let target = data.get("model").and_then(JsonValue::as_str);
+        let calls = request_calls(server).await?;
+        let dial = DialCall {
+            route_type: "_arealtime",
+            model: target.unwrap_or(&self.model),
+            data,
+            caller: Some(&self.resources.key),
+        };
+        let picked = Box::pin(served(server, &calls, dial)).await?;
+        let mut kwargs = picked.row.litellm_params;
+        // the row's own key reaches the deployment resolved, so only a key the kwargs set replaces it
+        kwargs.shift_remove("api_key");
+        kwargs.extend(picked.request);
+        let transport: RowTransport = serde_json::from_value(serde_json::to_value(&kwargs)?)?;
+        let params = self.parameters(data, &picked.deployment, transport)?;
+        Ok((picked.deployment, params))
+    }
+
     fn parameters(
         &self,
         data: &Object,
         deployment: &ChatDeployment,
+        row: RowTransport,
     ) -> Result<RealtimeConnectParams, RelayError> {
         let mut params = connection_options(data)?;
-        let server = &self.routes.server;
-        let entry = server
-            .executor
-            .deployments
-            .iter()
-            .position(|row| addr_eq(row, deployment))
-            .and_then(|index| server.config.model_list.get(index));
-        params.api_key.clone_from(&deployment.api_key);
-        if let Some(row) = entry {
-            let config = &row.litellm_params;
-            if params.api_base.is_none() {
-                params.api_base.clone_from(&config.api_base);
-            }
-            params.api_version.clone_from(&config.api_version);
-            params.timeout = params.timeout.or(config.timeout);
+        params.api_key = row.api_key.or_else(|| deployment.api_key.clone());
+        if params.api_base.is_none() {
+            params.api_base = row.api_base;
         }
+        params.api_version = row.api_version;
+        params.azure_ad_token = row.azure_ad_token;
+        params.timeout = params.timeout.or(row.timeout);
+        params.realtime_protocol = row.realtime_protocol;
         params.user_api_key_dict = Some(serde_json::from_value(serde_json::to_value(
             &self.resources.key,
         )?)?);

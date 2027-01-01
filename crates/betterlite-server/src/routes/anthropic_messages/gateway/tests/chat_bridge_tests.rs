@@ -94,3 +94,25 @@ async fn the_gateway_takes_the_server_chat_calls() {
     let chat = dispatch.parts.chat.as_ref().unwrap();
     assert!(Arc::ptr_eq(&chat.calls, &state.chat_calls().unwrap()));
 }
+
+// no startup row serves the request's model, so the call dials the request's own endpoint with its own key
+#[tokio::test]
+async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let config = load(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/other-model\n      api_base: http://127.0.0.1:1/v1\n      api_key: config-key\n",
+    );
+    let state = state_for(&config);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#","api_base":"{api_base}","api_key":"sk-request""#
+    ));
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/chat/completions"));
+    let head = request.head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer sk-request"), "{head}");
+    assert!(!head.contains("config-key"), "{head}");
+}

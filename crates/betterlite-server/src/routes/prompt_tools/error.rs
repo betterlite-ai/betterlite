@@ -113,12 +113,6 @@ impl ToolError {
     fn execution_error(&self, error: &ExecutionError) -> Response {
         let mut status = StatusCode::INTERNAL_SERVER_ERROR;
         match error {
-            ExecutionError::Parameter { name } => {
-                return self.invalid(StatusCode::BAD_REQUEST, name, "400");
-            }
-            ExecutionError::Request { name, .. } => {
-                return self.invalid(StatusCode::BAD_REQUEST, name, "400");
-            }
             ExecutionError::PreCall(source) => {
                 if let PreCallFailure::Http { status: code, .. } = &source.failure {
                     status = StatusCode::from_u16(*code).unwrap_or(status);
@@ -127,9 +121,9 @@ impl ToolError {
             ExecutionError::Calls(_)
             | ExecutionError::Envelope(_)
             | ExecutionError::Setup(_)
-            | ExecutionError::Key(_)
-            | ExecutionError::Encode(_)
-            | ExecutionError::MissingId => {}
+            | ExecutionError::Hooks(_)
+            | ExecutionError::Router(_)
+            | ExecutionError::Encode(_) => {}
         }
         ModelError::Detail(status, self.to_string()).into_response()
     }
