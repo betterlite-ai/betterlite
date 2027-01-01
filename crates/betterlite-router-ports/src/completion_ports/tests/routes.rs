@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingGroupsSettings};
@@ -12,6 +13,7 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::ports::{DeploymentClients as _, Routing as _};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 
@@ -54,6 +56,9 @@ fn provider_and_retry_candidates() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
+        grants: None,
+        access_model: Default::default(),
+        now: (plain_config().clock)(),
         tag_group: None,
         indexes: &router.indexes_snapshot(),
         router: &router,
@@ -221,4 +226,59 @@ fn slot_without_a_limit_or_router() {
         panic!("a missing router cannot grant a slot");
     };
     assert_eq!(error.to_string(), NO_ROUTER);
+}
+
+#[rstest]
+#[case::key(r#"{"models":["green"]}"#, "a")]
+#[case::team(r#"{"team_models":["red"]}"#, "b")]
+#[tokio::test]
+async fn authenticated_grants_screen_candidates(#[case] auth: &str, #[case] expected: &str) {
+    let rows = [("a", "green"), ("b", "red")].map(|(id, group)| {
+        let mut row = entry("chat", id, "openai/gpt-4o");
+        row.model_info
+            .insert("access_groups".to_owned(), Json::List(vec![text(group)]));
+        row
+    });
+    let router = Arc::new(ProxyRouter::build(parts(Vec::from(rows))).unwrap());
+    let adapter = RoutingAdapter {
+        source: Arc::new(router),
+        config: Arc::new(plain_config()),
+    };
+    let caller =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(auth).unwrap())).unwrap();
+    let mut request = chat_request("chat");
+    let messages = request["messages"].clone();
+    let forged = if expected == "a" { "red" } else { "green" };
+    let metadata = IndexMap::from([(
+        "user_api_key_models".to_owned(),
+        Json::List(vec![text(forged)]),
+    )]);
+    request.insert("metadata".to_owned(), Json::Object(metadata));
+    let selection = Selection("chat", &messages, None, &request, Some(&caller), None);
+    let result = adapter.select(&selection).await.unwrap();
+    assert_eq!(picked_id(&result), Some(&text(expected)));
+}
+
+#[tokio::test]
+async fn reservation_uses_the_selection_clock_and_model() {
+    let mut row = entry("team-chat", "only", "openai/gpt-4o");
+    let window = r#"[{"start":"00:00","end":"00:30","timezone":"UTC","team_ids":["blue"]}]"#;
+    row.model_info.insert(
+        "access_windows".to_owned(),
+        serde_json::from_str(window).unwrap(),
+    );
+    let router = Arc::new(ProxyRouter::build(parts(vec![row])).unwrap());
+    let error = pick(Arc::clone(&router), plain_config(), "team-chat")
+        .await
+        .unwrap_err();
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert_eq!(error.class.metadata().model.as_deref(), Some("team-chat"));
+    assert_eq!(
+        error.to_string(),
+        "Deployment team-chat is reserved for another team until 00:30 UTC"
+    );
+    let mut later = plain_config();
+    later.clock = Box::new(|| DateTime::from_timestamp_secs(1800).unwrap());
+    let row_after = pick(router, later, "team-chat").await.unwrap();
+    assert_eq!(picked_id(&row_after), Some(&text("only")));
 }

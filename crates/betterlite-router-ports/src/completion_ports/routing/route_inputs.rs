@@ -3,6 +3,7 @@ use super::eligibility::SyncRouteServices;
 use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
+use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::router_weights::Group;
@@ -13,6 +14,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::model_group_usage::access_filter::KeyGrants;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::pipeline::Resolved;
 use betterlite_router::router_core::route::{
@@ -25,6 +27,7 @@ use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use std::cell::Cell;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
 pub(super) struct RouteShape<'route> {
@@ -35,6 +38,7 @@ pub(super) struct RouteShape<'route> {
 }
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
+    pub(super) grants: Option<KeyGrants>,
     authority: Authority<'route>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
@@ -48,6 +52,10 @@ pub(super) struct RouteInputs<'route> {
     services: Option<SyncRouteServices>,
 }
 impl RouteInputs<'_> {
+    pub(super) fn tag_group(&self) -> Option<Cell<String>> {
+        let async_route = self.shape.kind != RouteKind::Blocking;
+        async_route.then(|| Cell::new(self.model.to_owned()))
+    }
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {
             model: self.model,
@@ -87,6 +95,10 @@ pub(super) async fn prepared_route<'route>(
         .then(|| SyncRouteServices(Arc::clone(&adapter.config.services)));
     let mut inputs = RouteInputs {
         model: selection.0,
+        grants: selection.4.map(GrantToken::of).map(|key| KeyGrants {
+            models: key.models,
+            team_models: key.team_models,
+        }),
         authority: Authority {
             team_id: selection.4.and_then(team_id),
             proxy_admin: selection.4.is_some_and(auth_is_proxy_admin),

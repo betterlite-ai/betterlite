@@ -1,4 +1,9 @@
-use std::cell::Cell;
+use betterlite_router::access_windows::reservation::reserved_deployments;
+use betterlite_router::model_group_usage::access_filter::{
+    AccessFilterRequest, KeyGrants, filter_by_access_groups,
+};
+use chrono::{DateTime, Utc};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
@@ -32,6 +37,9 @@ use crate::proxy_router::router::ProxyRouter;
 const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
+    pub(super) grants: Option<&'router KeyGrants>,
+    pub(super) access_model: RefCell<String>,
+    pub(super) now: DateTime<Utc>,
     pub(super) tag_group: Option<Cell<String>>,
     pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
@@ -56,19 +64,40 @@ impl CandidateView for RoutingView<'_> {
 
     fn filter_access_groups(
         &self,
-        _model: &str,
+        model: &str,
         deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
+        team_id: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        deployments
+        model.clone_into(&mut self.access_model.borrow_mut());
+        let Some(key) = self.grants else {
+            return deployments;
+        };
+        let queries = self.router.catalog_queries(self.snapshot, self.indexes);
+        let filter = AccessFilterRequest {
+            team_id,
+            metadata: Some(key),
+            litellm_metadata: None,
+            model,
+            deployments: &deployments,
+        };
+        filter_by_access_groups(&filter, queries.access_groups, &queries.lookup)
+            .inspect_err(|error| tracing::warn!(%error, "deployment access group lookup failed"))
+            .unwrap_or_default()
     }
 
     fn filter_reserved(
         &self,
         deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
+        team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(deployments)
+        let group = self.access_model.borrow();
+        reserved_deployments(
+            &group,
+            &deployments,
+            team_id,
+            self.now,
+            &self.router.timezones,
+        )
     }
 
     fn default_fallback(&self) -> Option<String> {
