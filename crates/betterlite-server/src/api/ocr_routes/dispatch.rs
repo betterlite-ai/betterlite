@@ -92,54 +92,12 @@ fn routed_connection(data: &Object, connection: &mut OcrConnectionInputs) {
     }
 }
 
-// the headers a provider answered a failed call with, and none for a failure that no provider answered
+// the headers a provider answered a failed call with; every other failure has none
 pub(crate) fn provider_headers(error: &OcrError) -> Option<&[(String, String)]> {
-    match error {
-        OcrError::Provider { headers, .. } => Some(headers),
-        OcrError::FileRead { .. }
-        | OcrError::RequestField { .. }
-        | OcrError::TooLarge { .. }
-        | OcrError::ResponseField { .. }
-        | OcrError::InvalidModel { .. }
-        | OcrError::DocumentTask(_)
-        | OcrError::InvalidMimeType(_)
-        | OcrError::MissingField(_)
-        | OcrError::Pages(_)
-        | OcrError::OperationStatus(_)
-        | OcrError::NumericRange(_)
-        | OcrError::Unsupported(_)
-        | OcrError::InvalidProvider(_)
-        | OcrError::InvalidRequest(_)
-        | OcrError::InvalidResponse(_)
-        | OcrError::Secret(_)
-        | OcrError::Auth(_)
-        | OcrError::Transport(_)
-        | OcrError::Params(_)
-        | OcrError::Headers(_)
-        | OcrError::Http(_)
-        | OcrError::EmptyFile
-        | OcrError::CohereImageOnly
-        | OcrError::RequestFormat
-        | OcrError::MissingDocumentUrl
-        | OcrError::InvalidDataUri
-        | OcrError::ReductoSource
-        | OcrError::InlineDocumentTooLarge
-        | OcrError::BlockedDocumentUrl
-        | OcrError::DownloadDisabled
-        | OcrError::DownloadTooLarge
-        | OcrError::TooManyRedirects
-        | OcrError::Features
-        | OcrError::DotModel
-        | OcrError::EmptyContent
-        | OcrError::MissingRedirectLocation
-        | OcrError::InvalidRedirect
-        | OcrError::PollLocation
-        | OcrError::PollOrigin
-        | OcrError::PollTimeout
-        | OcrError::MissingAzureAiCredentials
-        | OcrError::MissingDocIntelCredentials
-        | OcrError::MissingReductoApiKey => None,
-    }
+    let OcrError::Provider { headers, .. } = error else {
+        return None;
+    };
+    Some(headers)
 }
 
 // the config row of the deployment the router picked, whose model_info id names it
