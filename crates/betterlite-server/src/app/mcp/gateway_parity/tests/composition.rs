@@ -221,6 +221,12 @@ async fn connect_sse(app: &Router) -> (BodyDataStream, String) {
     (events, target)
 }
 
+// the legacy message endpoint takes the message and answers on the open stream
+async fn accepted(app: &Router, target: &str, body: &'static str) {
+    let posted = send(app, mcp_post(target).body(Body::from(body)).unwrap()).await;
+    assert_eq!(posted.status, StatusCode::ACCEPTED, "{}", posted.body);
+}
+
 // the message endpoint refuses once the client's disconnect has drained its session
 async fn refused(app: &Router, target: &str) -> String {
     let polling = async {
@@ -244,19 +250,11 @@ async fn sse_session_lifetime() {
     booted.warmed().await;
     let (mut events, target) = connect_sse(&booted.app).await;
     let mut seen = String::new();
-    for (body, needle) in [
-        (INITIALIZE, r#""id":1"#),
-        (INITIALIZED, ""),
-        (CALL, FINISHED),
-    ] {
-        let posted = send(
-            &booted.app,
-            mcp_post(&target).body(Body::from(body)).unwrap(),
-        )
-        .await;
-        assert_eq!(posted.status, StatusCode::ACCEPTED, "{}", posted.body);
-        read_until(&mut events, &mut seen, needle).await;
-    }
+    accepted(&booted.app, &target, INITIALIZE).await;
+    read_until(&mut events, &mut seen, r#""id":1"#).await;
+    accepted(&booted.app, &target, INITIALIZED).await;
+    accepted(&booted.app, &target, CALL).await;
+    read_until(&mut events, &mut seen, FINISHED).await;
     assert!(seen.contains(r#""id":3"#), "{seen}");
     assert!(!seen.contains(FAILED), "{seen}");
     drop(events);
