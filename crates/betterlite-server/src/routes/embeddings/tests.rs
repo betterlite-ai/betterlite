@@ -980,6 +980,7 @@ async fn post(router: Router, body: &str, expected: StatusCode) -> Vec<u8> {
     bytes
 }
 mod call_hooks;
+mod credentials;
 mod custom_providers;
 mod deployment_defaults;
 mod expansion;

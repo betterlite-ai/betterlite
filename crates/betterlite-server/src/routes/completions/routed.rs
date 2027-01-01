@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::message_utilities::response_streams::StreamError;
-use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_core::operation::text_stream::{TextStreamFailure, TextStreamResult};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::Utc;
@@ -14,7 +14,7 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use super::error::{FailureAnswer, internal_failure};
 use super::failed::{call_failed, step_failure};
-use super::stepped::StepRequest;
+use super::stepped::{StepRequest, text_fields};
 use super::{CompletionState, StreamExits, answer, hook_answer, provider, stream_exits, streaming};
 
 use crate::api::response_tail::header_cost;
@@ -39,8 +39,8 @@ pub(super) async fn completion(
     request: StepRequest<'_>,
     step: Hooked,
     id: String,
-    fields: JsonMap,
 ) -> Response {
+    let fields = text_fields(&request.data, &step.data);
     let streamed = matches!(fields.get("stream"), Some(JsonValue::Bool(true)));
     let include = state.include_call_id;
     let exit = match SuccessExit::for_step(&state.state, Some(&step.logging), streamed).await {
@@ -159,7 +159,7 @@ async fn render(
                 .items
                 .map(|item| match item {
                     Ok(StreamItem::Chunk(chunk)) => Ok(Json::Object(chunk.body)),
-                    _ => Err(StreamError::NotAnObject),
+                    _ => Err(TextStreamFailure::from(StreamError::NotAnObject)),
                 })
                 .boxed();
             let stream = TextStreamResult {

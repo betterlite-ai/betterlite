@@ -6,11 +6,11 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
-use crate::app::mcp::server_admin;
+use crate::app::mcp::{server_admin, user_routes};
 use crate::app::pass_through;
 use crate::app::pass_through::configured::matching::RouteMatch;
-use crate::app::pass_through::routes::aws_speech;
 use crate::app::pass_through::routes::saas_vgw::vgw::registration as vgw;
+use crate::app::pass_through::routes::{aws_speech, saas_vgw, vertex_azure};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -25,6 +25,7 @@ use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern}
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
+use betterlite_server_mcp::mcp::submission_review::REVIEW_PATHS;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -88,6 +89,7 @@ fn method_error(route: &str, request: &Request) -> Option<Response> {
         .or_else(|| credential_routes::method_error(route, request.method()))
         .or_else(|| agents::method_error(route, request.method()))
         .or_else(|| vgw::method_error(route, request))
+        .or_else(|| saas_vgw::method_error(route, request))
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {
@@ -100,13 +102,17 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = method_error(&route, &request) {
         return response;
     }
+    admit_route(request, next, &route).await
+}
+
+async fn admit_route(request: Request, next: Next, route: &str) -> Response {
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(admission) = pass_through_admission(&request) {
-        return Box::pin(admit_pass_through(admission, request, next, &route)).await;
+    if let Some(admission) = pass_through_admission(&request, route) {
+        return Box::pin(admit_pass_through(admission, request, next, route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
@@ -114,18 +120,28 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_some_and(|path| {
         let pattern = path.as_str();
         matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+            && route_matches_pattern(&RouteValue::Text(route), pattern)
     }) {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+    if admit(route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
-        server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
-    });
-    dispatch_admitted(request, next, &route, &method, deadline).await
+    if matched.and_then(saas_vgw::matched_root).is_some() {
+        return Box::pin(dispatch_intake(request, next, route, &method)).await;
+    }
+    let deadline = matched.is_none_or(|path| auth_deadline(path.as_str(), &method));
+    dispatch_admitted(request, next, route, &method, deadline).await
+}
+
+fn auth_deadline(pattern: &str, method: &str) -> bool {
+    server_admin::is_admin_write(pattern, method)
+        || REVIEW_PATHS.contains(&pattern)
+        || matches!((pattern, method), ("/v1/mcp/server/health", "DELETE"))
+        || pass_through::PATHS.contains(&pattern)
+        || user_routes::SERVER_PATHS.contains(&pattern)
+        || user_routes::LIST_PATHS.contains(&pattern)
 }
 
 enum Intake {
@@ -133,13 +149,13 @@ enum Intake {
     WrongMethod(String),
 }
 
-fn pass_through_admission(request: &Request) -> Option<Intake> {
+fn pass_through_admission(request: &Request, route: &str) -> Option<Intake> {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let allowed = aws_speech::methods(path)?;
+        let allowed = aws_speech::methods(path).or_else(|| vertex_azure::methods(path))?;
         return Some(if allowed.contains(&request.method().as_str()) {
             Intake::Accepted
         } else {
-            Intake::WrongMethod(allowed.join(", "))
+            Intake::WrongMethod(vertex_azure::allow_header(route, allowed))
         });
     }
     let server = request.extensions().get::<Arc<ServerState>>()?;
@@ -155,7 +171,7 @@ fn pass_through_admission(request: &Request) -> Option<Intake> {
 
 async fn admit_pass_through(
     admission: Intake,
-    mut request: Request,
+    request: Request,
     next: Next,
     route: &str,
 ) -> Response {
@@ -164,10 +180,14 @@ async fn admit_pass_through(
         return ([(ALLOW, allow)], refusal).into_response();
     }
     let method = request.method().as_str().to_owned();
+    dispatch_intake(request, next, route, &method).await
+}
+
+async fn dispatch_intake(mut request: Request, next: Next, route: &str, method: &str) -> Response {
     let done = Arc::new(Notify::new());
     let mark = pass_through::IntakeDone(Arc::clone(&done));
     request.extensions_mut().insert(mark);
-    let serving = dispatch_admitted(request, next, route, &method, false);
+    let serving = dispatch_admitted(request, next, route, method, false);
     pass_through::within_intake(serving, &done).await
 }
 

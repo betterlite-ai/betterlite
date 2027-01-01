@@ -1,11 +1,12 @@
+pub(super) mod executor;
 pub(super) mod projection;
 mod provider;
 mod reply;
 mod sdk;
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, Uri, header::ALLOW, request::Parts};
@@ -25,16 +26,19 @@ use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
+use self::executor::Action;
 use self::provider::Provider;
-use self::sdk::Arguments;
+use self::reply::Reply;
+use self::sdk::{Arguments, prepare};
 use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
-use super::vector_file_routes::failure::detail_response;
+use super::vector_file_routes::failure::{detail_response, internal_error};
 use super::vector_management_read::query::QueryError;
+use super::vector_search_routes::router_port::store::route_store;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::PreCallInput;
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation<'path> {
@@ -69,15 +73,15 @@ impl<'path> Operation<'path> {
         key: &UserAPIKeyAuth,
         parts: &Parts,
         body: &[u8],
-    ) -> Result<(RouteType, Object), Box<Response>> {
+    ) -> Result<(Action, Object), Box<Response>> {
         let (id, route, mut data) = match self {
             Self::List => {
                 return list(&parts.uri)
-                    .map(|data| (RouteType::VectorStoreList, data))
+                    .map(|data| (Action::List, data))
                     .map_err(|error| Box::new(error.into_response()));
             }
-            Self::Retrieve(id) => (id, RouteType::VectorStoreRetrieve, Object::new()),
-            Self::Delete(id) => (id, RouteType::VectorStoreDelete, Object::new()),
+            Self::Retrieve(id) => (id, Action::Retrieve, Object::new()),
+            Self::Delete(id) => (id, Action::Delete, Object::new()),
             Self::Update(id) => {
                 let data = update(body).map_err(|error| Box::new(body_failure(&error)))?;
                 if let Some(field) = ACCOUNT_FIELDS
@@ -87,7 +91,7 @@ impl<'path> Operation<'path> {
                     return Err(Box::new(reserved_account(field)));
                 }
                 validate_destination(&data)?;
-                (id, RouteType::VectorStoreUpdate, data)
+                (id, Action::Update, data)
             }
         };
         // A body id (even null) selects the SDK target, while the path still selects the access check.
@@ -147,7 +151,7 @@ impl Call<'_> {
         Source: ClientSource<Client: WriteTransport>,
     {
         let request_data = operation.data(self.stores, self.key, self.request, body);
-        let (route_type, data) = match request_data.await {
+        let (action, data) = match request_data.await {
             Ok(pair) => pair,
             Err(response) => return *response,
         };
@@ -155,27 +159,50 @@ impl Call<'_> {
             request: self.request,
             key: self.key,
             data,
-            route_type,
+            route_type: RouteType::from(action),
             version: self.state.version.as_deref(),
             model: None,
             skip_guardrails: false,
         };
-        let mut prepared = match self.state.step.pre_call(input).await {
+        let prepared = match self.state.step.pre_call(input).await {
             Ok(output) => output,
             Err(error) => return pre_call_failure(error),
         };
-        let args = match Arguments::parse(self, &prepared.data) {
+        Box::pin(self.execute(action, prepared, source)).await
+    }
+
+    async fn execute<Source>(
+        &self,
+        action: Action,
+        mut prepared: PreCallOutput,
+        source: Source,
+    ) -> Response
+    where
+        Source: ClientSource<Client: WriteTransport>,
+    {
+        let fields = match prepare(self, action, &prepared.data) {
             Ok(args) => args,
             Err(response) => return *response,
         };
-        let logging = Mutex::new(prepared.logging);
-        let provider = Provider {
-            server: &self.state.server,
-            source,
+        let logging = Arc::new(Mutex::new(prepared.logging));
+        let routed = route_store(self, action, &logging, &prepared.data, &fields);
+        let reply = if let Some(result) = Box::pin(routed).await {
+            Reply::Routed(result)
+        } else {
+            let provider = Provider {
+                server: &self.state.server,
+                source,
+            };
+            Reply::Direct(match Arguments::parse(JsonValue::Object(fields)) {
+                Ok(args) => Box::pin(args.invoke(&provider, action, &logging)).await,
+                Err(error) => Err(error),
+            })
         };
-        let result = Box::pin(args.invoke(&provider, operation, &logging)).await;
-        prepared.logging = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
-        reply::respond(self, route_type, &prepared, result)
+        let Some(owned) = Arc::into_inner(logging) else {
+            return internal_error();
+        };
+        prepared.logging = owned.into_inner().unwrap_or_else(PoisonError::into_inner);
+        reply.respond(self, RouteType::from(action), &prepared)
     }
 }
 

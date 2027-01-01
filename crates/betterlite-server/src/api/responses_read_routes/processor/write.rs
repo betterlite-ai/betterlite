@@ -2,43 +2,34 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_lifecycle_write::call::{
     LifecycleOperation, LifecycleWriteParams, ResponsesLifecycleWriteCall,
 };
+use betterlite_core::api::responses_lifecycle_write::error::LifecycleWriteError;
 use betterlite_core::api::responses_lifecycle_write::service::ResponsesLifecycleWrite;
 use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
+use betterlite_core::api::responses_write_http::error::WriteError;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
-    ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ServerProcessor, answered, extra_headers, provider_label, text,
+    ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
+    ServerProcessor, extra_headers, provider_label, text,
 };
+use crate::api::vector_search_routes::router_port::text_headers;
 
 pub(super) async fn write(
-    processor: &ServerProcessor,
-    request: ProviderRequest,
+    calls: &ProviderCalls,
+    request: ProviderRequest<'_>,
     deployment: &ChatDeployment,
-) -> Result<ProviderOutcome, Box<ProviderFailure>> {
+) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let operation = lifecycle_operation(request.operation)?;
-    let body = run_write(processor, operation, request, deployment).await?;
-    Ok(answered(deployment, body))
-}
-
-async fn run_write(
-    processor: &ServerProcessor,
-    operation: LifecycleOperation,
-    request: ProviderRequest,
-    deployment: &ChatDeployment,
-) -> Result<ProviderBody, Box<ProviderFailure>> {
-    let redactor = processor.state.redactor.as_ref();
+    let redactor = calls.redactor.as_ref();
     let env = ServerProcessor::env(redactor);
-    let config = OpenAiResponsesConfig::new(
-        &processor.credentials,
-        LiteLlmGlobals::default(),
-        None,
-        None,
-    );
-    let source = processor.proxied();
+    let config =
+        OpenAiResponsesConfig::new(&calls.credentials, LiteLlmGlobals::default(), None, None);
+    let source = calls.proxied();
     let lifecycle = ResponsesLifecycleWrite {
         deps: WriteDeps {
             config: &config,
@@ -46,34 +37,49 @@ async fn run_write(
             supplied: None,
             shared_session: None,
         },
-        request_timeout: processor.request_timeout,
+        request_timeout: calls.request_timeout,
     };
     let call = write_call(&request.data, deployment, operation);
-    let mut logging = request.logging;
+    let logging = request.logging;
     let body = match operation {
         LifecycleOperation::Delete => lifecycle
-            .adelete_responses(&call, &mut logging, &env)
+            .adelete_responses(&call, &mut *logging, &env)
             .await
-            .map(ProviderBody::Delete),
+            .map(|result| (ProviderBody::Delete(result), AdditionalHeaders::new())),
         LifecycleOperation::Cancel => lifecycle
-            .acancel_responses(&call, &mut logging, &env)
+            .acancel_responses(&call, &mut *logging, &env)
             .await
-            .map(|reply| ProviderBody::Response(Box::new(reply.response))),
+            .map(|reply| {
+                let body = ProviderBody::Response(Box::new(reply.response));
+                (body, reply.additional_headers)
+            }),
     };
-    body.map_err(|error| Box::new(ProviderFailure::from_class(&error.error_class(redactor))))
+    body.map_err(|error| {
+        let headers =
+            if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
+                Some(Box::new(text_headers(&provider.headers)))
+            } else {
+                None
+            };
+        Box::new(ProviderCallFailure {
+            class: error.error_class(redactor),
+            headers,
+        })
+    })
 }
 
 fn lifecycle_operation(
     operation: ProviderOperation,
-) -> Result<LifecycleOperation, Box<ProviderFailure>> {
+) -> Result<LifecycleOperation, Box<ProviderCallFailure>> {
     match operation {
         ProviderOperation::Delete => Ok(LifecycleOperation::Delete),
         ProviderOperation::Cancel => Ok(LifecycleOperation::Cancel),
         ProviderOperation::Get | ProviderOperation::InputItems => {
-            Err(Box::new(ProviderFailure::status(
+            let failure = ProviderFailure::status(
                 500,
                 String::from("the read operation reached the write lifecycle"),
-            )))
+            );
+            Err(Box::new(ProviderCallFailure::api(failure, None)))
         }
     }
 }

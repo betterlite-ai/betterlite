@@ -4,7 +4,11 @@ use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
-use super::mcp_calls;
+use super::{
+    file_search::{self, RouteSearches},
+    mcp_calls,
+};
+use crate::shared_ports::vector_search::ServerVectorSearch;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -14,14 +18,17 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
+use betterlite_core::api::responses_create::execute::has_file_search_tool;
 use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
-use betterlite_core::api::responses_create_call::error::AsyncCreateError;
+use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
     CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
 };
+use betterlite_core::api::responses_json::value_from_prompt;
+use betterlite_core::api::responses_mcp_dispatch::gateway_ports::GatewayFollowUp;
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -37,11 +44,14 @@ use betterlite_models::resolution::{
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use uuid::Uuid;
 
 use self::configs::RouteConfigs;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::responses::policy_callbacks;
+use crate::app::mcp::transport::responses::{Caller, discover};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
@@ -53,6 +63,7 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
+    pub(super) caller: Option<Caller>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -130,40 +141,69 @@ impl Provider {
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
-        // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
-        let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
-            && self
-                .server
-                .subscription_runtime
-                .copilot_responses_supported(&self.deployment.litellm_model)
-                .await;
-        let configs = self.route_configs(copilot_native);
+        let configs = self.route_configs().await;
         let continuation = Continuation {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let gateway = mcp_calls::interception(self).await;
-        let admitted = mcp_calls::admitted(call, &gateway);
-        let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
-        aresponses(
+        let gateway = self.interception(call).await;
+        let admitted = mcp_calls::admitted(call, gateway.as_ref());
+        let request = admitted.as_ref().unwrap_or(call);
+        let discovery = discover(&self.server, request, self.caller.as_ref(), Uuid::new_v4)
+            .boxed()
+            .await
+            .map_err(|error| AsyncCreateError {
+                cause: Box::new(AsyncCreateCause::Create(error)),
+                provider: call.custom_llm_provider.clone().unwrap_or_default(),
+                model: call.model.clone(),
+            })?;
+        let deps = self.create_deps(&configs, &continuation, &policy, gateway.as_ref());
+        let answer = aresponses(
             &AsyncCreateDeps {
                 resolver: self,
                 lookup: &configs,
                 prompts: None,
             },
             &CreateExecution { deps: &deps },
-            admitted.as_ref().unwrap_or(call),
+            discovery.as_ref().map_or(request, |app| &app.call),
             (),
             log,
         )
-        .await
+        .await?;
+        Ok(match discovery {
+            Some(app) => app.interleave(answer),
+            None => answer,
+        })
     }
 
-    fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
+    async fn interception(
+        &self,
+        call: &ResponsesCreateCall,
+    ) -> Box<dyn CreateInterception<()> + '_> {
+        let mut tools = call.tools.iter().flatten();
+        if tools.any(|tool| has_file_search_tool(Some(&[value_from_prompt(&tool.0)]))) {
+            let pair = (
+                GatewayFollowUp { create: self },
+                RouteSearches {
+                    server: &self.server,
+                    search: ServerVectorSearch::from_state(&self.server),
+                },
+            );
+            Box::new(file_search::interception(self, pair).await)
+        } else {
+            Box::new(mcp_calls::interception(self).await)
+        }
+    }
+
+    async fn route_configs(&self) -> RouteConfigs<'_> {
+        let model = &self.deployment.litellm_model;
+        let subscription = &self.server.subscription_runtime;
+        let copilot_native = model.starts_with("github_copilot/")
+            && subscription.copilot_responses_supported(model).await;
         let core = ResponsesConfigs {
-            environment: &self.server.shared.environment,
-            subscription: &self.server.subscription_runtime,
+            secrets: &self.server.shared.live_secrets,
+            subscription,
             copilot_native,
             normalize: |data| {
                 let params = transcode(&data).map_err(ConfigFailure::new)?;

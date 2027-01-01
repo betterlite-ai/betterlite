@@ -9,7 +9,7 @@ use crate::otel::model::metadata::wire::MetadataMap;
 use crate::otel::model::utils::coercion::OtelModelValue;
 
 // LiteLLM keeps the markers on the shared kwargs dict; betterlite keeps them per request key instead.
-const MAX_TRACKED_REQUESTS: usize = 10_000;
+pub(super) const MAX_TRACKED_REQUESTS: usize = 10_000;
 
 pub struct RequestDedupe {
     handler: HandlerIdentity,

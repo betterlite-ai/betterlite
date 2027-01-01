@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use betterlite_core::message_utilities::response_streams::StreamError;
+use betterlite_core::operation::text_stream::TextStreamFailure;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -9,7 +9,7 @@ use futures_util::stream::{self, BoxStream};
 use super::failed;
 
 pub(super) struct TextChunks {
-    pub(super) body: BoxStream<'static, Result<Json, StreamError>>,
+    pub(super) body: BoxStream<'static, Result<Json, TextStreamFailure>>,
     pub(super) hidden: HiddenParams,
     pub(super) model: Option<String>,
 }

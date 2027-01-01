@@ -28,7 +28,7 @@ use serde_json::Number;
 
 use self::stream::TextChunks;
 use super::error::RouterCallsError;
-use super::{CallExecutors, RouterSeam, text_target};
+use super::{CallExecutors, RouterSeam, chat_target};
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::{FailureExit, call_exception};
 use crate::app::inference::google_sdk_call::converted;
@@ -57,7 +57,7 @@ pub(super) fn text_executors(
         .map_err(|error| RouterCallsError::Logging(Box::new(ServerError::from(error))))?;
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(TextExecutor {
         state: Arc::downgrade(state),
-        target: text_target(state, seam),
+        target: chat_target(state, seam),
         clock: Arc::clone(&completion.parts.clock),
         metadata: Arc::clone(&completion.parts.metadata),
         failure,

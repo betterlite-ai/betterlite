@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -9,19 +9,19 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::operation::CallResult;
 use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
-    TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
+    TextCompletionFailure, TextCompletionResult,
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
@@ -35,15 +35,17 @@ use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
+use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
 use self::answer::completion_answer;
 use self::blocked::hook_answer;
-use self::bridge::{chat_bridge, text_answer, text_stream};
+use self::bridge::{text_answer, text_stream};
 use self::cached::{store_completion, storing};
 use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
+use self::provider::dispatch_operation;
 use self::stepped::{StepRequest, stepped_completion};
 use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
 
@@ -51,6 +53,7 @@ mod answer;
 mod blocked;
 mod bridge;
 mod cached;
+mod defaults;
 mod error;
 mod failed;
 mod options;
@@ -74,6 +77,7 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
     let executor = Arc::clone(&state.executor);
     CompletionState {
         state: Arc::clone(state),
+        catalog_keys: Arc::default(),
         execution: Arc::new(CompletionExecutor::new(
             executor.client.clone(),
             Arc::clone(&executor.model_cost),
@@ -89,7 +93,6 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
             .error_body_call_id
             .include_call_id_in_error_body,
         counter: None,
-        anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
         cache: Arc::new(OnceCell::new()),
         failure: Arc::new(OnceCell::new()),
@@ -100,10 +103,10 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
 struct CompletionState {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
+    catalog_keys: Arc<KeyCache>,
     dispatch: Arc<Dispatch>,
     include_call_id: bool,
     counter: Option<Arc<Counter>>,
-    anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     cache: CacheStepSlot,
     // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
@@ -114,6 +117,7 @@ struct CompletionState {
 struct CompletionCalls {
     state: Arc<ServerState>,
     execution: Arc<CompletionExecutor>,
+    catalog_keys: Arc<KeyCache>,
     counter: Option<Arc<Counter>>,
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     // a logged stream's chat chunks, which its end of stream assembles, and the steps a broken stream runs
@@ -161,7 +165,7 @@ impl TextCompletionCall for CompletionCalls {
             Provider::OpenAi { .. } => None,
         };
         let Some(model) = codestral else {
-            let bridged = chat_bridge(self, &call, mode).await?;
+            let bridged = Box::pin(stepped::chat(self, call, mode)).await?;
             return Ok(recorded_chat(bridged, self.exits.as_ref()));
         };
         let prompts = &self.anthropic()?.prompt_factory;
@@ -182,12 +186,16 @@ async fn completions(
     state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let started = Instant::now();
     let path_model = model_in_path.map(|Path(model)| model);
-    // the step runs where the server put itself on the request; a route test without it stays bare
-    let stepped = caller
-        .server
-        .as_ref()
-        .and_then(|_server| request_data(&body));
-    if let Some(data) = stepped {
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
+    // both routes count the text collections in the raw body, before a hook or a typed request copies them
+    if let Err(error) = Layout::BODY.check(&body) {
+        let raised = exception(error.to_string(), 400);
+        return exception_response(&raised, Some(&call_id), state.include_call_id);
+    }
+    if caller.server.is_some()
+        && let Some(data) = request_data(&body)
+    {
         let request = StepRequest {
             parts: &parts,
             path_model,
@@ -196,14 +204,12 @@ async fn completions(
         };
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
-    let header = caller.headers.get("x-litellm-call-id");
-    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
-    let model = path_model.or_else(|| request.model.clone());
-    let deployment = match provider::direct(&state.state, model.as_deref()).await {
+    let model = path_model.as_deref().or(request.model.as_deref());
+    let deployment = match provider::direct(&state.state, model).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
@@ -263,35 +269,4 @@ async fn execute(
         result.response.model = Some(model);
     }
     Box::pin(completion_answer(result, endpoint, deployment, call)).await
-}
-
-// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
-fn dispatch_operation(
-    state: &CompletionState,
-    request: CompletionRequest,
-    deployment: &ChatDeployment,
-    (id, logging): (&str, Option<Arc<Mutex<LoggingState>>>),
-    exits: Option<Arc<StreamExits>>,
-) -> Operation {
-    let calls = Arc::new(CompletionCalls {
-        state: Arc::clone(&state.state),
-        execution: Arc::clone(&state.execution),
-        counter: state.counter.clone(),
-        anthropic: state.anthropic.clone(),
-        exits,
-    });
-    let streaming = request.stream == Some(true);
-    let operation = TextCompletionRequest {
-        call_id: id.to_owned(),
-        model_id: deployment.model_id.clone(),
-        request: Box::new(request),
-        dispatch: Arc::clone(&state.dispatch),
-        calls,
-        logging,
-    };
-    if streaming {
-        Operation::TextStream(operation)
-    } else {
-        Operation::TextCompletion(operation)
-    }
 }

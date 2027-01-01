@@ -17,7 +17,8 @@ use opentelemetry::{Context, context::FutureExt as _};
 
 use super::failure::{class_failure, generic_failure, stream_failure};
 use super::{
-    RouterRouting, RouterViews, SPECIFIC_DEPLOYMENT, SharedSource, StreamItem, converted, routed,
+    RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, SharedSource, StreamItem,
+    converted, routed,
 };
 use crate::app::inference::router_calls::text_executors::{COMPLETION, EMBEDDING};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
@@ -114,7 +115,7 @@ fn parts(
             views: RouterViews {
                 handle: Arc::clone(handle),
             },
-            generic: calls.generic,
+            target: RouterTarget::Generic(calls.generic),
             single: Some(Single {
                 calls: calls.single,
                 scope,
