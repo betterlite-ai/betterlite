@@ -231,7 +231,7 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
 
 // Router.__init__ registers its strategy selectors, adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; all come after load_config's callbacks and before the proxy hooks
 fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
-    let loggers = SelectorLoggers::of_server(state);
+    let mut loggers = SelectorLoggers::of_server(state);
     loggers.register(registry);
     if let Some(runtime) = &state.token_limits {
         LiveSelectors::attach(state, runtime, loggers);

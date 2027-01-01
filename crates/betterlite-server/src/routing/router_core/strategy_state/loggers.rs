@@ -5,15 +5,16 @@ pub mod selectors;
 pub(super) mod tests;
 pub mod usage;
 
+use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router::router_predicates::JsonMap;
@@ -101,20 +102,21 @@ impl SelectorLoggers {
     }
 
     // Router.__init__ registers the default selector first, then each routing group's, before deployment_callback_on_success and the budget limiter
-    pub fn register(&self, registry: &mut CallbackRegistry) {
-        for kind in &self.order {
-            self.register_kind(registry, *kind);
+    pub fn register(&mut self, registry: &mut CallbackRegistry) {
+        for kind in take(&mut self.order) {
+            self.register_kind(registry, kind);
         }
     }
 
     // a kind whose service was never built has no logger to register
-    pub fn register_kind(&self, registry: &mut CallbackRegistry, kind: RoutingStrategy) {
+    pub fn register_kind(&mut self, registry: &mut CallbackRegistry, kind: RoutingStrategy) {
         let Some(logger) = self.logger(kind) else {
             return;
         };
         let Some((name, lists)) = lists(kind) else {
             return;
         };
+        let mut joined = false;
         for list in lists {
             let identity = CallbackIdentity {
                 class_name: name.to_owned(),
@@ -122,40 +124,28 @@ impl SelectorLoggers {
             };
             let sink = CallbackSink::Logger(Arc::clone(&logger));
             let registration = registry.register(identity, sink, *list);
-            tracing::debug!(
-                ?registration,
-                callback = name,
-                "router selector callback registration"
-            );
+            joined |= registration == Registration::Registered;
+        }
+        // Only a logger that joined a list owns its removal or a pre-call reservation.
+        if joined {
+            self.order.push(kind);
+        } else if kind == RoutingStrategy::UsageBasedRoutingV2 {
+            self.usage_v2 = None;
         }
     }
 
     fn logger(&self, kind: RoutingStrategy) -> Option<Arc<dyn CallbackLogger>> {
-        match kind {
-            RoutingStrategy::LeastBusy => self
-                .least_busy
-                .as_ref()
-                .map(|logger| -> Arc<dyn CallbackLogger> { Arc::<LeastBusyLogger>::clone(logger) }),
-            RoutingStrategy::LatencyBasedRouting => self
-                .latency
-                .as_ref()
-                .map(|logger| -> Arc<dyn CallbackLogger> { Arc::<LatencyLogger>::clone(logger) }),
-            RoutingStrategy::UsageBasedRouting => self
-                .usage
-                .as_ref()
-                .map(|logger| -> Arc<dyn CallbackLogger> { Arc::<UsageLogger>::clone(logger) }),
-            RoutingStrategy::UsageBasedRoutingV2 => self
-                .usage_v2
-                .as_ref()
-                .map(|logger| -> Arc<dyn CallbackLogger> { Arc::<UsageV2Logger>::clone(logger) }),
-            RoutingStrategy::CostBasedRouting => self
-                .cost
-                .as_ref()
-                .map(|logger| -> Arc<dyn CallbackLogger> { Arc::<CostLogger>::clone(logger) }),
+        let logger: Arc<dyn CallbackLogger> = match kind {
+            RoutingStrategy::LeastBusy => self.least_busy.clone()?,
+            RoutingStrategy::LatencyBasedRouting => self.latency.clone()?,
+            RoutingStrategy::UsageBasedRouting => self.usage.clone()?,
+            RoutingStrategy::UsageBasedRoutingV2 => self.usage_v2.clone()?,
+            RoutingStrategy::CostBasedRouting => self.cost.clone()?,
             RoutingStrategy::SimpleShuffle
             | RoutingStrategy::Lar1
-            | RoutingStrategy::ProviderBudgetRouting => None,
-        }
+            | RoutingStrategy::ProviderBudgetRouting => return None,
+        };
+        Some(logger)
     }
 }
 

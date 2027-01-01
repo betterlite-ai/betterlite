@@ -145,7 +145,6 @@ impl LiveSelectors {
             if kept.insert(selector.strategy) {
                 self.prepare(strategies, selector, latency);
                 self.loggers.register_kind(&mut registry, selector.strategy);
-                self.loggers.order.push(selector.strategy);
             }
         }
         drop(registry);

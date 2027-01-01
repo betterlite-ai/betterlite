@@ -14,15 +14,18 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
 use betterlite_router::cost_routing::keys::minute_label;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_routing::window::window_keys;
+use betterlite_router::usage_v2_accounting::keys::window_keys as v2_window_keys;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::Selection;
 use futures_util::future::{Either, select};
@@ -335,6 +338,48 @@ async fn switch_loggers_usage_rebuild_applies_the_new_window_ttl() {
         assert_eq!(live.loggers.usage.as_ref().unwrap().ttl_seconds, 31);
     }
     assert_eq!(listed(&state), (vec![USAGE_NAME.to_owned()], vec![]));
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
+}
+
+#[rstest]
+#[case::full("external", 1)]
+#[case::duplicate(USAGE_V2_NAME, 2)]
+#[tokio::test]
+async fn switch_loggers_skipped_v2_never_reserves_rpm(
+    #[case] existing: &str,
+    #[case] capacity: usize,
+) {
+    let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
+    let identity = CallbackIdentity {
+        class_name: existing.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let mut registry = CallbackRegistry::new(capacity);
+    let list = CallbackList::Callbacks;
+    let added = registry.register(identity.clone(), CallbackSink::Tracing, list);
+    assert_eq!(added, Registration::Registered);
+    *state.shared.callbacks.write().unwrap() = registry;
+    publish(&state, "usage-based-routing-v2", JsonValue::Null);
+    let routing = &completion.parts.routing;
+    let request = chat_request();
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let mut deployment = routing.select(&selection).await.unwrap();
+    deployment
+        .litellm_params
+        .insert("rpm".to_owned(), Json::Number(Number::from(1_i64)));
+    let services = strategies(&state);
+    let counters = &services.usage_v2_service().unwrap().counters;
+    let key = v2_window_keys("dep-a", "openai/gpt-4o", (services.clock)()).rpm;
+    routing.check(&deployment, &request).await.unwrap();
+    routing.check_sync(&deployment, &request).await.unwrap();
+    assert_eq!(counters.read(&key), None);
+    assert!(services.active_v2().is_none());
+    publish(&state, "simple-shuffle", JsonValue::Null);
+    pick(&completion).await;
+    assert_eq!(
+        state.shared.callbacks.read().unwrap().list_identities(list),
+        [identity]
+    );
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 

@@ -487,7 +487,7 @@ async fn a_least_busy_pre_call_counts_only_an_attempt_with_a_logging_handle(
     let state = installed(upstream.address);
     let hooks = InputHooks::of_server(&state);
     let in_flight = hooks.least_busy.as_ref().map(Arc::clone).unwrap();
-    let loggers = SelectorLoggers {
+    let mut loggers = SelectorLoggers {
         least_busy: Some(Arc::clone(&in_flight)),
         latency: None,
         usage: None,

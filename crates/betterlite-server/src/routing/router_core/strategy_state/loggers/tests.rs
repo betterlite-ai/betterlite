@@ -124,7 +124,7 @@ fn in_flight(logger: &LeastBusyLogger) -> Option<i64> {
 // the pre-call hooks over a registry whose input list holds the least-busy selector, or holds nothing
 fn hooks(logger: &Arc<LeastBusyLogger>, listed: bool) -> InputHooks {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(8)));
-    let loggers = SelectorLoggers {
+    let mut loggers = SelectorLoggers {
         least_busy: Some(Arc::clone(logger)),
         latency: None,
         usage: None,
@@ -241,7 +241,7 @@ fn input_hooks_count_from_a_server_started_under_simple_shuffle() {
     let logger = pre_call.least_busy.as_ref().map(Arc::clone).unwrap();
     pre_call.log_pre_api_call(&routed(ROUTED));
     assert_eq!(in_flight(&logger), None);
-    let loggers = SelectorLoggers {
+    let mut loggers = SelectorLoggers {
         least_busy: Some(Arc::clone(&logger)),
         latency: None,
         usage: None,
@@ -656,7 +656,7 @@ async fn register_lists_the_selectors_in_registration_order() {
         tracker: TaskTracker::new(),
     };
     let config = strategy_config("cost-based-routing", &groups(&["latency-based-routing"]));
-    let loggers = SelectorLoggers {
+    let mut loggers = SelectorLoggers {
         least_busy: None,
         latency: Some(Arc::new(latency())),
         usage: None,
@@ -901,7 +901,7 @@ async fn least_busy_redis_release_waits_for_the_queued_increment(#[case] outcome
     let redis = FakeRedis::try_start().await.unwrap();
     let settings = format!("  redis_host: 127.0.0.1\n  redis_port: {}\n", redis.port());
     let state = loaded_state(&strategy_config("least-busy", &settings), &BTreeMap::new());
-    let loggers = SelectorLoggers::of_server(&state);
+    let mut loggers = SelectorLoggers::of_server(&state);
     loggers.register(&mut state.shared.callbacks.write().unwrap());
     let logger = loggers.least_busy.as_ref().unwrap();
     let keys = [request_count_key(GROUP, DEPLOYMENT).unwrap()];
