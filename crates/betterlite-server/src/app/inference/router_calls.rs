@@ -50,11 +50,11 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
-use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
+use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
-use self::image_executors::{ImageExecutor, image_executors};
+use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
-use self::upload_handoff::executors::{Uploads, upload_executors};
+use self::upload_handoff::executors::{Uploads, upload_calls};
 use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
@@ -160,12 +160,8 @@ fn assemble(
     unwrapped.extend(decisions_executors(&decisions));
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
-    let (audio, media) = audio_executors(state, seam, Arc::clone(&picker))?;
-    unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
-    let (images, image_calls) = image_executors(state, seam, &attempts, picker)?;
-    unwrapped.extend(image_calls);
-    let uploads = upload_executors(state, &mut unwrapped)?;
+    let (audio, images, uploads) = upload_calls(state, seam, &attempts, picker, &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
@@ -214,10 +210,10 @@ fn bind_generic(
     Ok(generic)
 }
 
-// the embedding cache's executor, and the deployment picker a routed attempt reads its row with over the seam's calls and the config's rows
-fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
+// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
+fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
     let runtimes = state.embedding_runtimes();
-    let deployments = Arc::new(ChatTarget {
+    ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
         rows: Arc::new(RowInputs::new(
             seam.config,
@@ -226,12 +222,16 @@ fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<
             Arc::clone(runtimes.azure),
         )),
         leg: Leg::Async,
-    });
+    }
+}
+
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
+    let deployments = Arc::new(chat_target(state, seam));
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
         Arc::clone(&seam.calls.executor),
         state.shared.cache_reinit.deps.vertex.clone(),
-        runtimes,
+        state.embedding_runtimes(),
     );
     let embedding = CacheEmbedding {
         gateway: calls,
