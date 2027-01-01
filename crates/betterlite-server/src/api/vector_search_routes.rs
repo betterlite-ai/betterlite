@@ -36,7 +36,7 @@ use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::inference::pre_call::step_over;
 use crate::app::inference::route_ports::vector_store::vector_store_router;
-use crate::app::inference::vector_files::mount::state::{file_router, forward, is_file_path};
+use crate::app::inference::vector_files::mount::state::{file_router, with_files};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -117,15 +117,17 @@ pub(super) fn timeout_response() -> Response {
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
     let state = Routes::new(Arc::clone(server), options);
+    let files = state.files.clone();
     let collection = get(handle).post(handle);
     let item = collection.clone().delete(handle);
-    Router::new()
+    let app = Router::new()
         .route("/v1/vector_stores", collection.clone())
         .route("/vector_stores", collection.clone())
         .route("/v1/vector_stores/{*tail}", item.clone())
         .route("/vector_stores/{*tail}", item)
         .route(INDEX_PATH, collection)
-        .with_state(Arc::new(state))
+        .with_state(Arc::new(state));
+    with_files(app, server, files)
 }
 
 pub(crate) fn search_id(path: &str) -> Option<&str> {
@@ -138,9 +140,6 @@ async fn handle(State(state): State<Arc<Routes>>, parts: Parts, body: Bytes) -> 
     let Some(path) = decoded_route_path(parts.uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(files) = state.files.as_ref().filter(|_| is_file_path(&path)) {
-        return forward(files, parts, body).await;
-    }
     if let Some(response) = search_method_error(&path, &parts.method) {
         return response;
     }

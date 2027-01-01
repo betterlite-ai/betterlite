@@ -1,26 +1,34 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
-use axum::http::request::Parts;
-use axum::http::{Extensions, Request};
+use axum::extract::{ConnectInfo, OriginalUri, Request, State};
+use axum::http::{Extensions, Method};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::tables::ProviderEndpointTables;
-use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
+use crate::api::file_content_route::catalog::ContentGrants;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
+use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_search_routes::registry::{FileAccess, Stores};
+use crate::api::vector_search_routes::search_id;
 use crate::api::{vector_file_mutation_routes, vector_file_routes};
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::vector_files::calls::catalog::{FileCatalog, with_resolution};
 use crate::app::inference::vector_files::pipeline::VectorFileProcessor;
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match::decoded_route_path;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build::GatewayCache;
 
@@ -41,12 +49,8 @@ pub(crate) fn file_router(
         credentials: Arc::clone(&stores.registry.credentials),
     };
     let files = Arc::new(VectorFileRoutesState {
-        catalog: server
-            .shared
-            .router
-            .get()
-            .map(|router| Arc::new(ConfigCatalog { router })),
-        grants: Arc::new(ContentGrants::<'static, ConfigCatalog>::Configured {
+        catalog: FileCatalog::from_state(server).map(Arc::new),
+        grants: Arc::new(ContentGrants::<'static, FileCatalog>::Configured {
             max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
         }),
         managed_files: None,
@@ -67,33 +71,82 @@ pub(crate) fn file_router(
         request_body: sections.request_body,
         limits: ApiLimits::default(),
     });
-    Some(vector_file_routes::routes(files).merge(vector_file_mutation_routes::routes(mutations)))
+    let routes =
+        vector_file_routes::routes(files).merge(vector_file_mutation_routes::routes(mutations));
+    Some(with_request_timeout(routes))
 }
 
-// the twelve attached-file paths: /{store}/files, /{store}/files/{file} and /{store}/files/{file}/content
-pub(crate) fn is_file_path(path: &str) -> bool {
-    let Some(rest) = path
-        .strip_prefix("/v1/vector_stores/")
-        .or_else(|| path.strip_prefix("/vector_stores/"))
-    else {
-        return false;
+// the six templates the twelve routes share: a create is the list path and an update or delete is the retrieve path
+const FILE_PATHS: [&str; 6] = [
+    vector_file_routes::LIST_PATH,
+    vector_file_routes::V1_LIST_PATH,
+    vector_file_routes::RETRIEVE_PATH,
+    vector_file_routes::V1_RETRIEVE_PATH,
+    vector_file_routes::CONTENT_PATH,
+    vector_file_routes::V1_CONTENT_PATH,
+];
+
+// the decoded store id of an attached-file path
+fn file_store_id(path: &str) -> Option<&str> {
+    if !check_route_access(path, &FILE_PATHS) {
+        return None;
+    }
+    let route = path.strip_prefix("/v1").unwrap_or(path);
+    route.strip_prefix("/vector_stores/")?.split('/').next()
+}
+
+pub(crate) struct FileGate {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) files: Router,
+}
+
+// matchit refuses a {vector_store_id} route beside the vector store wildcard, so the wildcard's routes hand file paths to this router
+pub(crate) fn with_files(app: Router, server: &Arc<ServerState>, files: Option<Router>) -> Router {
+    let Some(files) = files else {
+        return app;
     };
-    let tail: Vec<&str> = rest.split('/').skip(1).collect();
-    match tail.as_slice() {
-        ["files"] => true,
-        ["files", file] | ["files", file, "content"] => !file.is_empty(),
-        _ => false,
+    let gate = Arc::new(FileGate {
+        server: Arc::clone(server),
+        files,
+    });
+    app.layer(from_fn_with_state(gate, route_files))
+}
+
+fn carry<Kept: Clone + Send + Sync + 'static>(from: &mut Extensions, to: &mut Extensions) {
+    if let Some(value) = from.remove::<Kept>() {
+        let _previous = to.insert(value);
     }
 }
 
-// axum carries the wildcard's own `tail` parameter in the request's extensions, which breaks the file handlers' Path extractors, so only the caller goes along
-pub(crate) async fn forward(files: &Router, mut parts: Parts, body: Bytes) -> Response {
-    let caller = parts.extensions.remove::<AuthContext>();
-    parts.extensions = Extensions::new();
-    if let Some(identity) = caller {
-        let _previous = parts.extensions.insert(identity);
+// runs ahead of the wildcard's handler, so a file body reaches its handler without the wildcard's 2 MiB extractor limit
+pub(crate) async fn route_files(
+    State(gate): State<Arc<FileGate>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(path) = decoded_route_path(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Some(store) = file_store_id(&path) else {
+        return next.run(request).await;
+    };
+    // LiteLLM registers the path-valued search route first, so a POST ending in /search is a search
+    if request.method() == Method::POST && search_id(&path).is_some() {
+        return next.run(request).await;
     }
-    let request = Request::from_parts(parts, Body::from(body));
-    let Ok(response) = files.clone().oneshot(request).await;
+    // axum sends HEAD to the GET handlers and the index permissions would not see it as a read, where LiteLLM answers 405
+    if request.method() == Method::HEAD {
+        return detail_response(405, "Method Not Allowed");
+    }
+    // axum appends the wildcard's own `tail` to the path parameters, which breaks the file handlers' Path extractors, so the inner router starts from what the handlers and the pre-call step read
+    let (mut parts, body) = request.into_parts();
+    let mut kept = Extensions::new();
+    carry::<AuthContext>(&mut parts.extensions, &mut kept);
+    carry::<ConnectInfo<SocketAddr>>(&mut parts.extensions, &mut kept);
+    carry::<OriginalUri>(&mut parts.extensions, &mut kept);
+    carry::<TaskTracker>(&mut parts.extensions, &mut kept);
+    parts.extensions = kept;
+    let routed = gate.files.clone().oneshot(Request::from_parts(parts, body));
+    let Ok(response) = with_resolution(&gate.server, store, routed).await;
     response
 }
