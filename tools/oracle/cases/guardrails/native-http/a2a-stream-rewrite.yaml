@@ -53,7 +53,7 @@ request:
         kind: message
         role: user
         messageId: msg-1
-        parts: [{kind: text, text: "Who should I call?"}]
+        parts: [{kind: text, text: "Who should I call?", metadata: {channel: chat}}]
 upstream:
   - status: 200
     headers: {content-type: text/event-stream}
