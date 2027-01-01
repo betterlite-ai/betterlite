@@ -20,7 +20,7 @@ use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
 use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::app::inference::json_tail::{TailCall, finish_json};
 use crate::app::inference::router_routing::router_routing;
-use crate::app::inference::router_routing::user_config::user_config_direct;
+use crate::app::inference::router_routing::user_config::UserConfigRouter;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -143,7 +143,12 @@ fn agent_steps(
             read_through: None,
             mock: state.config.sections.mock_testing_params,
             user_model: None,
-            user_config: user_config_direct(state, direct),
+            // Router.acreate_agent and the other agent methods call litellm.interactions.agents directly once the Router is built
+            user_config: Arc::new(UserConfigRouter {
+                state: Arc::clone(state),
+                caller: None,
+                direct: Some(direct),
+            }),
         },
     )
 }

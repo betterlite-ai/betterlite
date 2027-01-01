@@ -35,11 +35,11 @@ const ACOMPLETION: &str = "acompletion";
 
 type Routed = Result<MessagesOutcome, MessagesCallError>;
 
-struct UserConfigRouter {
-    state: Arc<ServerState>,
-    caller: Option<Arc<UserAPIKeyAuth>>,
+pub(crate) struct UserConfigRouter {
+    pub(crate) state: Arc<ServerState>,
+    pub(crate) caller: Option<Arc<UserAPIKeyAuth>>,
     // the route's own call for the functions a Router method runs with no deployment, the managed-agent ones
-    direct: Option<Arc<dyn MessagesDispatch>>,
+    pub(crate) direct: Option<Arc<dyn MessagesDispatch>>,
 }
 
 // The router lives only for the call: it and its services drop once the answer is built, and a stream owns what it reads
@@ -52,19 +52,6 @@ pub fn user_config_router(
         state: Arc::clone(state),
         caller,
         direct: None,
-    })
-}
-
-// Router.acreate_agent and the other agent methods call litellm.interactions.agents directly once the Router is built
-#[must_use]
-pub fn user_config_direct(
-    state: &Arc<ServerState>,
-    direct: Arc<dyn MessagesDispatch>,
-) -> Arc<dyn UserConfigRouting> {
-    Arc::new(UserConfigRouter {
-        state: Arc::clone(state),
-        caller: None,
-        direct: Some(direct),
     })
 }
 
