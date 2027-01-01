@@ -5,6 +5,7 @@ pub mod clients;
 pub mod compaction;
 pub(crate) mod error_classes;
 pub(crate) mod errors;
+pub mod fallback_cooldown;
 mod fallback_helpers;
 pub(crate) mod fallback_support;
 pub mod fallbacks;
