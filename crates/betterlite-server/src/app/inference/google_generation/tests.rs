@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod a2a_keys;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;

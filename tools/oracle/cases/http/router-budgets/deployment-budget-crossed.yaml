@@ -1,0 +1,22 @@
+name: router-budgets-deployment-budget-crossed
+config: |
+  general_settings:
+    master_key: sk-oracle-master
+  model_list:
+    - model_name: budgeted
+      model_info: {id: budgeted-deployment}
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key, timeout: 30, max_budget: -1, budget_duration: 1d}
+  router_settings: {num_retries: 0, retry_after: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer sk-oracle-master, x-litellm-call-id: oracle-call-deployment-budget}
+  body: {model: budgeted, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the crossed-budget list is printed with Rust's Debug quotes where Python prints repr}
