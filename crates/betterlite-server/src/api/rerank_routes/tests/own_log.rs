@@ -22,6 +22,8 @@ use crate::routes::rerank::routes as routed_routes;
 
 const CALL_ID: &str = "rerank-call";
 const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+// cohere prices the search unit it bills, so a miss costs something and a hit nothing
+const BILLED: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"meta":{"billed_units":{"search_units":1}},"usage":{"total_tokens":5}}"#;
 
 #[tokio::test]
 async fn own_log_a_routed_rerank_logs_once_with_the_call_id_deployment_and_key_hash() {
@@ -65,14 +67,14 @@ async fn own_log_a_direct_rerank_logs_once_with_the_call_id() {
 
 // the same rerank twice with the local cache on: the miss logs once with its input, model and timing, the hit logs at no cost
 #[rstest]
-#[case::direct(false, "hosted_vllm/rerank-model")]
+#[case::direct(false, "cohere/rerank-english-v3.0")]
 #[case::routed(true, "hosted_vllm/test-rerank")]
 #[tokio::test(flavor = "multi_thread")]
 async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     #[case] routed: bool,
     #[case] model: &str,
 ) {
-    let upstream = serve(reply("200 OK", &HEADERS, UPSTREAM), Duration::ZERO).unwrap();
+    let upstream = serve(reply("200 OK", &HEADERS, BILLED), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1/rerank", upstream.address);
     let (state, body) = if routed {
         let (_app, state, _test) = gateway(upstream.address);
@@ -82,7 +84,7 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
         )
     } else {
         let direct = format!(
-            r#"{{"model":"hosted_vllm/rerank-model","query":"q","documents":["a","b"],"api_base":"{base}"}}"#
+            r#"{{"model":"cohere/rerank-english-v3.0","query":"q","documents":["a","b"],"api_key":"sk-test","api_base":"{base}"}}"#
         );
         (server("model_list: []\n"), direct)
     };
@@ -128,6 +130,8 @@ async fn own_log_a_cached_rerank_logs_the_miss_once_and_its_hit_at_no_cost(
     assert_eq!(miss.model_name.as_deref(), Some(model));
     assert!(miss.overhead);
     assert!(miss.response_time > Decimal::ZERO);
+    // the hosted_vllm deployment has no price, so only the cohere miss costs anything
+    assert_eq!(miss.cost > Decimal::ZERO, !routed, "{}", miss.cost);
     assert_eq!(hit.call_id.as_deref(), Some(CALL_ID));
     assert_eq!(hit.call_type, "arerank");
     assert_eq!(hit.cost, Decimal::ZERO);

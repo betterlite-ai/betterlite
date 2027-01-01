@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -15,10 +17,16 @@ use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::handler_hooks::{CALL_ID, PROVIDER_FAILURE, Route, SPEECH, TRANSCRIPTION, request};
+use super::support::{authenticated_request, config_with, transcription_form};
 use crate::api::audio_routes::upload::NoFiles;
 use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own, said};
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::chat::call_hooks::tests::{Exchanged, drain_tasks, exchanged, hooked_app};
+use crate::routes::tests::{router, state_for};
+
+// a model no provider serves, so get_llm_provider refuses it after the object is built
+const UNSERVED: &str = "mystery-audio-model";
+const UNSERVED_SPEECH: &str = r#"{"model":"mystery-audio-model","input":"hello","voice":"alloy"}"#;
 
 // the booted deployment named routed gets an id, the master key authenticates, and a failed attempt is not retried
 const EXTRA: &str = "    model_info: {id: routed-one}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings: {num_retries: 0}\n";
@@ -193,4 +201,36 @@ async fn own_log_a_cached_transcription_logs_its_hit_at_no_cost() {
     assert_eq!(hit_event.cost, Decimal::ZERO);
     assert_eq!(hit_event.call_id.as_deref(), Some(CALL_ID));
     assert_eq!(hit_event.call_type, "atranscription");
+}
+
+// with no router the handler calls the SDK directly, whose @client builds the object before the provider lookup refuses the model
+#[rstest]
+#[case::speech("/v1/audio/speech", "aspeech")]
+#[case::transcription("/v1/audio/transcriptions", "atranscription")]
+#[tokio::test]
+async fn own_log_a_direct_call_no_provider_serves_logs_one_failure(
+    #[case] path: &str,
+    #[case] call_type: &str,
+) {
+    let config = config_with("general_settings: {master_key: sk-test}", &[]);
+    let state = state_for(&config);
+    let logged = record_own(&state);
+    let mut request = authenticated_request(path, Some("Bearer sk-test"));
+    let body = if call_type == "aspeech" {
+        UNSERVED_SPEECH.as_bytes().to_vec()
+    } else {
+        transcription_form(UNSERVED).1
+    };
+    *request.body_mut() = Body::from(body);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let response = app.oneshot(request).await.unwrap();
+    assert!(!response.status().is_success(), "{}", response.status());
+    let header = response.headers()["x-litellm-call-id"].to_str().unwrap();
+    let id = header.to_owned();
+    drain_tasks(&state).await;
+    let failures = logged.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].call_id.as_deref(), Some(id.as_str()));
+    assert_eq!(failures[0].call_type, call_type);
+    assert!(logged.successes().is_empty());
 }

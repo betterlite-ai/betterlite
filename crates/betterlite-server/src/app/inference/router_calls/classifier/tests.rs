@@ -18,6 +18,7 @@ use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion as _,
 };
 use betterlite_router_ports::classifier_ports::{ClassifierRouter as _, RouterClassifier};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -131,7 +132,10 @@ async fn classifier_upstream_failure_is_called_once_and_never_falls_back() {
     assert_one_attempt(&state);
 }
 
-struct Responses;
+// the Responses leg's executor, which answers the verdict or fails like a provider would
+struct Responses {
+    fail: bool,
+}
 
 #[async_trait]
 impl GenericCallExecutor for Responses {
@@ -145,6 +149,9 @@ impl GenericCallExecutor for Responses {
             request.args.get("_require_encrypted_task_support"),
             Some(&Json::Bool(true))
         );
+        if self.fail {
+            return Err(GenericError::from(plain_error("responses exploded")));
+        }
         let body = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"native verdict"}]}]}"#;
         Ok(GenericOutcome::Json(serde_json::from_str(body).unwrap()))
     }
@@ -152,10 +159,16 @@ impl GenericCallExecutor for Responses {
 
 // the parent's turn_off_message_logging rides on the call, so the classifier's own object redacts the input it logs
 #[rstest]
-#[case::public(None, "agent_message")]
-#[case::private(Some(true), "redacted-by-litellm")]
+#[case::served_public(false, None, "agent_message")]
+#[case::served_private(false, Some(true), "redacted-by-litellm")]
+#[case::failed_public(true, None, "agent_message")]
+#[case::failed_private(true, Some(true), "redacted-by-litellm")]
 #[tokio::test]
-async fn classifier_responses_table(#[case] private: Option<bool>, #[case] logged_input: &str) {
+async fn own_log_classifier_responses_table(
+    #[case] fail: bool,
+    #[case] private: Option<bool>,
+    #[case] logged_input: &str,
+) {
     let primary = upstream("200 OK", ANSWER);
     let backup = upstream("200 OK", ANSWER);
     let state = installed(primary.address, backup.address);
@@ -163,8 +176,11 @@ async fn classifier_responses_table(#[case] private: Option<bool>, #[case] logge
     let mut calls = calls_over(&state, &seam, router_completion(&state).unwrap()).unwrap();
     // Only the call-type table knows this executor, so direct generic dispatch would fail.
     let table = Arc::get_mut(&mut calls.call_types).unwrap();
-    table.executors =
-        GenericExecutors::new(vec![("aresponses".to_owned(), Arc::new(Responses))]).unwrap();
+    table.executors = GenericExecutors::new(vec![(
+        "aresponses".to_owned(),
+        Arc::new(Responses { fail }),
+    )])
+    .unwrap();
     state.shared.router_calls.get_or_init(|| calls);
     let logged = record_own(&state);
     let mut request = call();
@@ -179,14 +195,18 @@ async fn classifier_responses_table(#[case] private: Option<bool>, #[case] logge
     });
     let reply = router_classifier(&state).complete(&request).await;
     let sent = capture_primary(primary, backup).await;
-    assert_eq!(reply.unwrap().content, "native verdict");
+    let content = reply.map(|answer| answer.content).ok();
+    assert_eq!(content.as_deref(), (!fail).then_some("native verdict"));
     assert_one_attempt(&state);
     assert!(matches!(sent, Err(FixtureError::NoRequest)));
     drain_tasks(&state).await;
     let successes = logged.successes();
-    assert_eq!(successes.len(), 1);
-    assert_eq!(successes[0].call_type, "aresponses");
-    let messages = &successes[0].messages;
+    let failures = logged.failures();
+    let counts = (successes.len(), failures.len());
+    assert_eq!(counts, (usize::from(!fail), usize::from(fail)));
+    let events: Vec<&OwnEvent> = successes.iter().chain(failures.iter()).collect();
+    assert_eq!(events[0].call_type, "aresponses");
+    let messages = &events[0].messages;
     assert!(messages.contains(logged_input), "{messages}");
     assert!(
         !messages.contains("item-1") || private.is_none(),
