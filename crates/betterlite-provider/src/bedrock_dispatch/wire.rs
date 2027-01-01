@@ -1,5 +1,6 @@
 use super::converse::Identity;
 use super::gateway::{provider_error, rejected, unavailable};
+use super::request::attempt_settings;
 use super::runtime::{call_values, mantle_globals, regions, signing_options, signing_settings};
 use super::transform::{Body, Inputs, Payload};
 use super::urls;
@@ -138,8 +139,8 @@ impl SignCall<'_> {
     pub(super) async fn send(self) -> Result<Signed, OperationError> {
         let inputs = self.inputs;
         let runtime = inputs.runtime;
-        let deployments = &runtime.settings.deployments;
-        let settings = deployments.get(inputs.index).ok_or_else(unavailable)?;
+        let settings = attempt_settings(runtime, inputs.index, inputs.deployment);
+        let settings = settings.ok_or_else(unavailable)?;
         let region_inputs = regions(settings, call_values(runtime, settings, inputs.deployment));
         if matches!(inputs.call.tag, Tag::AgentCore | Tag::InvokeAgent) {
             return self.agent(settings, region_inputs).await;
