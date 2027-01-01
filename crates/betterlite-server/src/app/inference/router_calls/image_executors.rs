@@ -1,6 +1,6 @@
 use std::mem;
 use std::sync::{Arc, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_core::api::image_generation_call::error::provider_failure;
@@ -21,7 +21,6 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
-use uuid::Uuid;
 
 use super::upload_handoff::UploadHandoff;
 use super::{CallExecutors, RouterCallsError, chat_target};
@@ -96,8 +95,6 @@ fn provider(state: &Arc<ServerState>, seam: &RouterSeam<'_>) -> ImageProvider {
         }),
         dispatch: Arc::new(dispatch),
         server: Arc::downgrade(state),
-        now: SystemTime::now,
-        id: Uuid::new_v4,
     }
 }
 

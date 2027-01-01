@@ -7,11 +7,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::dispatch::Dispatch;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::operation::{CallResult, Entry, Operation};
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -23,23 +27,19 @@ use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
 use indexmap::IndexMap;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use super::edit::Uploads;
 use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
 use crate::api::llm_api_exception::convert::RouteCallError;
-use crate::api::llm_api_exception::{
-    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
-};
 use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
-use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::router_routing::images::steps;
 use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
 use crate::state::ServerState;
 
@@ -73,6 +73,12 @@ pub(crate) struct PassthroughHooks;
 impl ImageHooks for PassthroughHooks {}
 
 pub(crate) type Logging = Arc<Mutex<LoggingState>>;
+
+pub(super) struct Answer<'call> {
+    pub(super) incoming: &'call Incoming,
+    pub(super) data: JsonMap,
+    pub(super) logging: Option<Logging>,
+}
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct ImageMetadata {
@@ -117,53 +123,29 @@ pub(super) async fn execute(
         Ok(Stream { .. }) => detail_response(500, "unexpected image stream"),
         Err(error) => {
             let failure = RouteCallError { route_type, error };
-            Box::pin(failed(state, server, &calls, answer, failure)).await
+            Box::pin(error::failed(state, server, &calls, answer, failure)).await
         }
     }
 }
 
-struct Answer<'call> {
-    incoming: &'call Incoming,
-    data: JsonMap,
-    logging: Option<Logging>,
-}
-
-async fn failed(
-    state: &ImageState,
-    server: &ServerState,
-    calls: &RouterCalls,
-    answer: Answer<'_>,
-    failure: RouteCallError,
-) -> Response {
-    let incoming = answer.incoming;
-    let call_id = &incoming.call_id;
-    if let Some(logging) = &answer.logging {
-        let model_id = logged_model_id(&logging.lock().unwrap_or_else(PoisonError::into_inner));
-        let call = FailureCall {
-            key: &incoming.auth,
-            data: answer.data,
-            call_id: Some(call_id),
-            model_id: model_id.as_deref(),
-            version: Some(env!("CARGO_PKG_VERSION")),
-            redactor: &server.redactor,
-            notices: &server.proxy_diagnostics.notices,
-            timing: state.detailed_timing,
-            logging: Some(calls.images.attempts.exit.logging(logging)),
-        };
-        let caught = LlmApiFailure::from(failure);
-        let result = handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await;
-        return result.response(state.include_call_id);
-    }
-    let image = error::generation_failure(&failure.error);
-    let error = ProxyHookError::from(&LlmApiFailure::from(failure));
-    let hook = HookStep {
-        data: &answer.data,
-        error: &error,
-        key: &incoming.auth,
-        route: Some(incoming.parts.uri.path()),
+pub(super) async fn dispatch_image(
+    dispatch: &Dispatch,
+    operation: Operation,
+) -> Result<Json, DispatchError> {
+    let context = CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    });
+    let kind = operation.entry();
+    let result = dispatch.execute(operation, &context).await?;
+    let reply = match (kind, result) {
+        (Entry::ImageGeneration, CallResult::ImageGeneration(generated)) => generated.body,
+        (Entry::ImageEdit, CallResult::ImageEdit(edited)) => edited.body,
+        _other => return Err(DispatchError::NotBuilt { entry: "image" }),
     };
-    let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
-    failure_response(state, &answer.data, &image, call_id).await
+    Ok(reply)
 }
 
 async fn complete(

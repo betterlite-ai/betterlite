@@ -1,15 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, Weak};
-use std::time::SystemTime;
 
-use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::image_generation_call::call::GenericParams;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::operation::Operation;
 use betterlite_core::operation::image_edit::ImageEditRequest;
 use betterlite_core::operation::image_generation::{ImageGenerationRequest, ImageRouteFailure};
-use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::compatible_wire::header_map;
@@ -17,9 +15,9 @@ use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
-use uuid::Uuid;
 
 use super::error::{dispatch_failure, provider_failure};
+use super::success::dispatch_image;
 use super::{ImageCalls, edit::Uploads, transport::RecordingClient};
 use crate::api::rerank_routes::direct::environment;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
@@ -33,8 +31,6 @@ pub(crate) struct ImageProvider {
     pub(crate) calls: Arc<ImageCalls>,
     pub(crate) dispatch: Arc<Dispatch>,
     pub(crate) server: Weak<ServerState>,
-    pub(crate) now: fn() -> SystemTime,
-    pub(crate) id: fn() -> Uuid,
 }
 
 pub(super) struct Attempt<C> {
@@ -50,12 +46,6 @@ impl ImageProvider {
         files: Option<&Uploads>,
         mut client: RecordingClient,
     ) -> Result<Json, ImageRouteFailure> {
-        let context = CallContext::start(CallInputs {
-            now: self.now,
-            id: self.id,
-            deadline: None,
-            privacy: false,
-        });
         let model = &deployment.litellm_model;
         let provider = model.split_once('/').map_or("", |(name, _)| name);
         let mut options = args.clone();
@@ -68,12 +58,9 @@ impl ImageProvider {
             client,
         });
         let operation = operation(calls, deployment, options, files);
-        match dispatch.execute(operation, &context).await {
-            Ok(CallResult::ImageGeneration(result)) => Ok(result.body),
-            Ok(CallResult::ImageEdit(result)) => Ok(result.body),
-            Ok(_other) => Err(provider_failure(500, "unexpected image result".to_owned())),
-            Err(source) => Err(dispatch_failure(&source)),
-        }
+        dispatch_image(&dispatch, operation)
+            .await
+            .map_err(|source| dispatch_failure(&source))
     }
 
     // Vertex bypasses the route's SDK adapters, so its media port needs the same attempt transport.
