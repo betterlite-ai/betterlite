@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use secrecy::SecretString;
@@ -46,7 +48,7 @@ impl CompletionCall {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddingCall {
     pub model: String,
     pub input: EmbeddingInput,
@@ -57,6 +59,16 @@ pub struct EmbeddingCall {
     pub headers: Option<BTreeMap<String, String>>,
     pub timeout: Duration,
     pub aembedding: bool,
+}
+
+impl fmt::Debug for EmbeddingCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingCall")
+            .field("model", &self.model)
+            .field("api_base", &self.api_base)
+            .field("headers", &self.headers.clone().map(SecretHeaders))
+            .finish_non_exhaustive()
+    }
 }
 
 // the request fields an operation's config reads; B5834 builds each Perplexity resource config from it
