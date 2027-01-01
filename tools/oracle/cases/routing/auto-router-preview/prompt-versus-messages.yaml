@@ -346,8 +346,6 @@ probes:
     operation:
       auto_router_preview:
         body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm_v2","classifier_llm_config":{"model":"judge"},"tiers":{"SIMPLE":"fast","REASONING":"strong"},"llm_v2_config":{"efficient_profile":"Fast","capable_profile":"Strong","harness":"Tools","max_quality_gap":0.5},"classifier_fallback":"default_model"},"saved_model_id":"saved-id"}'
-compare:
-  ignore: []
   - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
     samples: []
     operation:
@@ -448,3 +446,5 @@ compare:
     operation:
       auto_router_preview:
         body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{"NON_REASONING":[{"model_name":"fast","litellm_params":{"temperature":0.2}}]}},"saved_model_id":"saved-id"}'
+compare:
+  ignore: []

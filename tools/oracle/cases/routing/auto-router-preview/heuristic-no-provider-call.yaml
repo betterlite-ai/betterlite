@@ -103,8 +103,7 @@ steps:
           stall_escalation_repeat_threshold: 2
           tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
     compare: *exact
-  - name: custom-tool-without-function
-    request:
+  - request:
       method: POST
       path: /auto_router/test_routing
       headers: {authorization: Bearer sk-test, content-type: application/json}
@@ -117,8 +116,7 @@ steps:
           tiers: {SIMPLE: fast, MEDIUM: strong}
           keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
     compare: *exact
-  - name: stall-on-repeated-functions-without-ids
-    request:
+  - request:
       method: POST
       path: /auto_router/test_routing
       headers: {authorization: Bearer sk-test, content-type: application/json}
