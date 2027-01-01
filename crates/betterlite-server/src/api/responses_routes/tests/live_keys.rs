@@ -4,8 +4,8 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
@@ -13,8 +13,9 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
-use super::{JSON_TYPE, RESPONSE, answer_for, install};
+use super::{JSON_TYPE, RESPONSE, install};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::router;
 use crate::server::chat_setup::chat_executor;
@@ -25,6 +26,7 @@ const KEY: &str = "OPENAI_API_KEY";
 const BASE_URL: &str = "OPENAI_BASE_URL";
 const API_BASE: &str = "OPENAI_API_BASE";
 const PRISM: &str = "PRISM_API_KEY";
+const BODY: &str = r#"{"model":"resp-model","input":"hello"}"#;
 
 // the Responses application over one routed row, with the recording reader as the Vault manager in Shared.secrets
 struct Served {
@@ -76,8 +78,13 @@ fn authorization(head: &str) -> Option<&str> {
         .map(|(_, value)| value)
 }
 
-async fn create(routed: &Served) {
-    let response = answer_for(routed.app.clone(), "resp-model").await;
+async fn create(routed: &Served, body: &str) {
+    let request = Request::post("/v1/responses")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = routed.app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{}", from_utf8(&bytes).unwrap());
@@ -98,9 +105,9 @@ async fn live_keys_manager_key_reaches_each_request(
     let params = format!("model: {model}, api_base: 'http://{}/v1'", upstream.address);
     let routed = served(&params, startup, &[name]);
     answer(&routed.reader, name, "manager-key");
-    create(&routed).await;
+    create(&routed, BODY).await;
     answer(&routed.reader, name, "rotated-key");
-    create(&routed).await;
+    create(&routed, BODY).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].line, "POST /v1/responses HTTP/1.1");
@@ -118,7 +125,7 @@ async fn live_keys_row_key_reads_no_default_key() {
     );
     let routed = served(&params, &[], &[KEY]);
     answer(&routed.reader, KEY, "manager-key");
-    create(&routed).await;
+    create(&routed, BODY).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(authorization(&sent.head), Some("Bearer row-key"));
     {
@@ -135,7 +142,7 @@ async fn live_keys_manager_base_sets_the_destination() {
     let routed = served("model: openai/gpt-4o", &[], &[KEY, BASE_URL, API_BASE]);
     answer(&routed.reader, KEY, "manager-key");
     answer(&routed.reader, BASE_URL, &base);
-    create(&routed).await;
+    create(&routed, BODY).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /managed/responses HTTP/1.1");
     assert_eq!(authorization(&sent.head), Some("Bearer manager-key"));
@@ -153,7 +160,7 @@ async fn live_keys_missing_json_provider_key_sends_no_authorization() {
     );
     let startup = [(PRISM, "startup-key")];
     let routed = served(&params, &startup, &[PRISM]);
-    create(&routed).await;
+    create(&routed, BODY).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(authorization(&sent.head), None, "{}", sent.head);
     {
@@ -163,17 +170,22 @@ async fn live_keys_missing_json_provider_key_sends_no_authorization() {
     drain_tasks(&routed.state).await;
 }
 
+#[rstest]
+#[case::plain(BODY)]
+#[case::over_the_client_header(
+    r#"{"model":"resp-model","input":"hello","extra_headers":{"authorization":"Bearer client-key"}}"#
+)]
 #[tokio::test]
-async fn live_keys_manager_base_userinfo_sends_basic_authorization() {
+async fn live_keys_manager_base_userinfo_sends_basic_authorization(#[case] body: &str) {
     let upstream = serve(reply("200 OK", &JSON_TYPE, RESPONSE), Duration::ZERO).unwrap();
     let base = format!("http://user:pass@{}/v1", upstream.address);
     let routed = served("model: openai/gpt-4o", &[], &[KEY, BASE_URL]);
     answer(&routed.reader, KEY, "manager-key");
     answer(&routed.reader, BASE_URL, &base);
-    create(&routed).await;
+    create(&routed, body).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
     assert_eq!(authorization(&sent.head), Some("Basic dXNlcjpwYXNz"));
-    assert!(!sent.head.contains("manager-key"), "{}", sent.head);
+    assert!(!sent.head.contains("-key"), "{}", sent.head);
     drain_tasks(&routed.state).await;
 }
