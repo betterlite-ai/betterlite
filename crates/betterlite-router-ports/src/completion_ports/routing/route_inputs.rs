@@ -3,7 +3,6 @@ use super::eligibility::SyncRouteServices;
 use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
-use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::router_weights::Group;
@@ -27,7 +26,6 @@ use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
-use std::cell::Cell;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
 pub(super) struct RouteShape<'route> {
@@ -52,12 +50,6 @@ pub(super) struct RouteInputs<'route> {
     services: Option<SyncRouteServices>,
 }
 impl RouteInputs<'_> {
-    pub(super) fn tag_group(&self) -> Option<Cell<String>> {
-        match self.shape.kind {
-            RouteKind::Blocking => None,
-            RouteKind::Selection | RouteKind::HealthProbe => Some(Cell::new(self.model.to_owned())),
-        }
-    }
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {
             model: self.model,
@@ -97,10 +89,7 @@ pub(super) async fn prepared_route<'route>(
         .then(|| SyncRouteServices(Arc::clone(&adapter.config.services)));
     let mut inputs = RouteInputs {
         model: selection.0,
-        grants: selection.4.map(GrantToken::of).map(|key| KeyGrants {
-            models: key.models,
-            team_models: key.team_models,
-        }),
+        grants: routing_helpers::caller_grants(selection),
         authority: Authority {
             team_id: selection.4.and_then(team_id),
             proxy_admin: selection.4.is_some_and(auth_is_proxy_admin),

@@ -25,6 +25,7 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -517,6 +518,17 @@ fn router_direct_invalid_secret(#[case] field: &str) {
         panic!("credential must be a string");
     };
     assert!(error.to_string().contains(field));
+    assert!(!format!("{error:?}").contains("123456789"));
+}
+
+#[test]
+fn router_routed_invalid_secret() {
+    let settings = Settings::direct(&JsonObject::new(), &BTreeMap::new()).unwrap();
+    let params = serde_json::from_str(r#"{"aws_session_token":123456789}"#).unwrap();
+    let Err(error) = settings.routed(&params) else {
+        panic!("credential must be a string");
+    };
+    assert!(error.to_string().contains("aws_session_token"));
     assert!(!format!("{error:?}").contains("123456789"));
 }
 

@@ -1,3 +1,4 @@
+use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
@@ -36,6 +37,8 @@ use crate::proxy_router::router::ProxyRouter;
 
 // the request field the proxy's pre-call step writes the key's or team's validated router weights into
 const ROUTER_WEIGHTS: &str = "_router_weights";
+
+pub(super) type SelectionClock = dyn Fn() -> DateTime<Utc> + Send + Sync;
 
 pub(super) struct RoutingView<'router> {
     pub(super) grants: Option<&'router KeyGrants>,
@@ -92,23 +95,16 @@ impl CandidateView for RoutingView<'_> {
         team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
         let group = self.access_model.take();
+        let model = group.as_str();
         // Direct ID resolution skips the group filter and names the backend in its refusal.
         let name = match deployments.as_slice() {
-            [row]
-                if row.id() == Some(group.as_str())
-                    && !self.snapshot.model_names.contains(group.as_str()) =>
-            {
+            [row] if row.id() == Some(model) && !self.snapshot.model_names.contains(model) => {
                 litellm_model(row)
             }
-            _ => group.as_str(),
+            _ => model,
         };
-        reserved_deployments(
-            name,
-            &deployments,
-            team_id,
-            self.now,
-            &self.router.timezones,
-        )
+        let zones = &self.router.timezones;
+        reserved_deployments(name, &deployments, team_id, self.now, zones)
     }
 
     fn default_fallback(&self) -> Option<String> {
@@ -123,6 +119,14 @@ impl CandidateView for RoutingView<'_> {
     fn inferred_provider(&self, model: &str) -> Option<String> {
         (self.router.inferred)(model)
     }
+}
+
+pub(super) fn caller_grants(selection: &Selection<'_>) -> Option<KeyGrants> {
+    let token = GrantToken::of(selection.4?);
+    Some(KeyGrants {
+        models: token.models,
+        team_models: token.team_models,
+    })
 }
 
 pub(super) fn group_deployments(snapshot: &DeploymentCatalog, model: &str) -> Vec<DeploymentSpec> {

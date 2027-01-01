@@ -160,10 +160,8 @@ pub(super) async fn direct(
 }
 
 pub(super) fn not_found(state: &ServerState, missing: ProxyModelNotFoundError) -> FailureAnswer {
-    let detail = state
-        .executor
-        .redactor
-        .redact_internal_details(&missing.detail.error);
+    let redactor = &state.executor.redactor;
+    let detail = redactor.redact_internal_details(&missing.detail.error);
     let status = ProxyModelNotFoundError::STATUS.as_u16();
     FailureAnswer {
         status,

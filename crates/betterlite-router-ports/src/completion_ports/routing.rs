@@ -39,7 +39,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
-use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::cell::Cell;
@@ -85,7 +84,7 @@ impl From<NoRouter> for GenericError {
     }
 }
 pub struct RoutingConfig {
-    pub clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    pub clock: Box<routing_helpers::SelectionClock>,
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
     pub params: Arc<dyn ParamSupport + Send + Sync>,
@@ -117,25 +116,27 @@ impl RoutingAdapter {
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
+        let snapshot = inputs.snapshot.as_ref();
         let aliases = indexes.alias_targets();
         let view = RoutingView {
             grants: inputs.grants.as_ref(),
             now: (self.config.clock)(),
             access_model: Cell::new(inputs.model.to_owned()),
-            tag_group: inputs.tag_group(),
+            tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
+                .then(|| Cell::new(inputs.model.to_owned())),
             router,
-            snapshot: &inputs.snapshot,
+            snapshot,
             indexes,
         };
         let catalog = CatalogResolver {
-            catalog: view.snapshot,
+            catalog: snapshot,
             model_group_alias: &aliases,
             model_alias_map: &BTreeMap::new(),
             view: &view,
         };
         let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let (groups, shadowing) = routing_scope(indexes, view.snapshot, &mut dispatch, &aliases)?;
+        let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,

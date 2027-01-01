@@ -8,8 +8,7 @@ use crate::routes::completions::{completion_state, completions};
 use crate::state::ServerState;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::http::request::Parts;
+use axum::http::{HeaderMap, request::Parts};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -211,10 +210,8 @@ pub(super) fn not_found(
     missing: ProxyModelNotFoundError,
     id: &str,
 ) -> Response {
-    let detail = state
-        .executor
-        .redactor
-        .redact_internal_details(&missing.detail.error);
+    let redactor = &state.executor.redactor;
+    let detail = redactor.redact_internal_details(&missing.detail.error);
     let mut route = embedding::EmbeddingRoute::internal(detail.clone());
     route.failure.status = ProxyModelNotFoundError::STATUS.as_u16();
     "invalid_request_error".clone_into(&mut route.failure.error_type);

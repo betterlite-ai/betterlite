@@ -10,6 +10,7 @@ use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_semantic::{EmbedError, Embedder as _};
+use rstest::rstest;
 
 use super::{EMBEDDING, Intake, parameters, text_executors};
 
@@ -19,27 +20,36 @@ use crate::app::inference::router_calls::tests::{
     EMBED_CONFIG, answering_upstream, caller, installed,
 };
 use crate::app::inference::router_calls::{completion_parts, proxy_seam};
+use crate::server::chat_setup::provider_call::embedding::tests::AZURE_ANSWER;
 
-fn embedding_fields(routed: bool) -> JsonMap {
-    let raw = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
+const INTAKE: &str = r#"{"model":"embed","input":"hi","api_key":"provider-key","azure_ad_token":"entra-token",
         "aws_access_key_id":"access","aws_secret_access_key":"private","aws_session_token":"session",
         "aws_web_identity_token":"identity","client_secret":"client","azure_password":"password",
         "secret_fields":{"raw_headers":{"authorization":"Bearer intake-header"}},
         "proxy_server_request":{"method":"POST","url":"http://localhost/v1/embeddings",
             "body":{"model":"embed","input":"hi","aws_access_key_id":"snapshot-id",
                 "aws_secret_access_key":"snapshot-secret"}}}"#;
+
+#[rstest]
+#[case::direct(false)]
+#[case::routed(true)]
+fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool) {
     let mut request = GenericRequest {
         call_type: EMBEDDING.to_owned(),
-        args: serde_json::from_str(raw).unwrap(),
+        args: serde_json::from_str(INTAKE).unwrap(),
         logging: None,
         caller: None,
     };
     if routed {
         let info = serde_json::from_str(r#"{"id":"embed-one"}"#).unwrap();
         request.args.insert("model_info".to_owned(), info);
+        request.args.insert(
+            "aws_session_token".to_owned(),
+            Json::Text("attempt-token".to_owned()),
+        );
     }
     let intake = Intake {
-        data: serde_json::from_str(raw).unwrap(),
+        data: serde_json::from_str(INTAKE).unwrap(),
         id: "call".to_owned(),
         logging: logging(0.0).state,
     };
@@ -51,29 +61,42 @@ fn embedding_fields(routed: bool) -> JsonMap {
         assert!(!debug.contains("intake-header"));
         assert!(!debug.contains("snapshot-id"));
         assert!(!debug.contains("snapshot-secret"));
+        assert!(!debug.contains("attempt-token"));
     }
     assert_eq!(data.len(), 2);
     assert_eq!(data["model"], "embed");
     assert_eq!(data["input"], "hi");
     assert_eq!(fields["input"], "hi");
-    fields
-}
-
-#[test]
-fn embedding_secrets_stay_out_of_provider_and_cache_fields() {
-    let fields = embedding_fields(false);
     assert_eq!(fields.len(), 1);
 }
 
-#[test]
-fn routed_embedding_keeps_sdk_credentials_only_in_provider_fields() {
-    let fields = embedding_fields(true);
-    assert_eq!(fields["aws_access_key_id"], "access");
-    assert_eq!(fields["aws_secret_access_key"], "private");
-    assert_eq!(fields["aws_session_token"], "session");
-    assert_eq!(fields["aws_web_identity_token"], "identity");
-    assert_eq!(fields["azure_ad_token"], "entra-token");
-    assert_eq!(fields.len(), 6);
+async fn call_embedding(config: &str, args: &str) {
+    let state = installed(config);
+    let seam = proxy_seam(&state).unwrap();
+    let completion = completion_parts(&state).unwrap().completion;
+    let registered = text_executors(&state, &seam, &completion);
+    let request = GenericRequest {
+        call_type: EMBEDDING.to_owned(),
+        args: serde_json::from_str(args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let _answer = registered[1].1.call(request).await.unwrap();
+}
+
+#[tokio::test]
+async fn routed_azure_token_reaches_only_the_transport() {
+    let upstream = answering_upstream(AZURE_ANSWER);
+    let config = format!(
+        "model_list:\n  - model_name: embed\n    model_info: {{id: azure-one}}\n    litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: deployment-token}}",
+        upstream.address
+    );
+    let args = r#"{"model":"azure/embed-up","model_info":{"id":"azure-one"},"input":"hello","azure_ad_token":"call-token"}"#;
+    call_embedding(&config, args).await;
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Bearer call-token"));
+    assert!(!sent.head.contains("deployment-token"));
+    assert!(!sent.body.contains("call-token"));
 }
 
 pub(in crate::app::inference::router_calls) async fn check_rows(response: &str) {
@@ -225,19 +248,12 @@ pub(in crate::app::inference::router_calls) async fn check_marengo() {
         "model_list:\n  - model_name: video\n    model_info: {{id: marengo}}\n    litellm_params: {{model: 'bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
         upstream.address
     );
-    let state = installed(&config);
-    let seam = proxy_seam(&state).unwrap();
-    let completion = completion_parts(&state).unwrap().completion;
-    let registered = text_executors(&state, &seam, &completion);
-    let args = r#"{"model":"bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0","model_info":{"id":"marengo"},"input":"hello","model_id":"sdk-target","output_s3_uri":"s3://bucket/sdk","textTruncate":"none","embeddingOption":["visual-text"],"num_retries":2}"#;
-    let request = GenericRequest {
-        call_type: String::from("aembedding"),
-        args: serde_json::from_str(args).unwrap(),
-        logging: None,
-        caller: None,
-    };
-    let _answer = registered[1].1.call(request).await.unwrap();
+    let args = r#"{"model":"bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0","model_info":{"id":"marengo"},"input":"hello","model_id":"sdk-target","output_s3_uri":"s3://bucket/sdk","textTruncate":"none","embeddingOption":["visual-text"],"num_retries":2,"aws_access_key_id":"attempt-access","aws_session_token":"attempt-session"}"#;
+    call_embedding(&config, args).await;
     let sent = upstream.finish().unwrap();
+    assert!(sent.head.contains("Credential=attempt-access/"));
+    assert!(sent.head.contains("x-amz-security-token: attempt-session"));
+    assert!(!sent.body.contains("attempt-session"));
     let fields: JsonMap = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(fields["modelId"], "sdk-target");
     assert_eq!(
