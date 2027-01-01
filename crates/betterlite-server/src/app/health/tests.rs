@@ -1,11 +1,14 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
@@ -63,4 +66,53 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
     drop(lock);
     drop(state);
     database.close().await;
+}
+
+const POINTFIVE_HEALTH: &str =
+    "litellm_settings:\n  pointfive_params:\n    api_url: http://127.0.0.1:9\n";
+const MISSING_KEY: &str = "pointfive logging requires an api key. Set POINTFIVE_API_KEY, or litellm_settings.pointfive_params.api_key in config.yaml";
+
+#[derive(Deserialize)]
+struct HealthAnswer {
+    status: String,
+    message: Option<String>,
+}
+
+async fn pointfive_health(app: &axum::Router) -> HealthAnswer {
+    let mut request = Request::get("/health/services?service=pointfive")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(master_caller());
+    let answer = timeout(Duration::from_secs(30), app.clone().oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+// LiteLLM's health route builds PointFiveLogger over the same reads, so a key written after startup reaches the next check
+#[tokio::test]
+async fn pointfive_health_reads_the_live_secrets() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(POINTFIVE_HEALTH)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(!state.shared.environment.contains_key("POINTFIVE_API_KEY"));
+    let app = mount(axum::Router::new(), &state);
+    let missing = pointfive_health(&app).await;
+    assert_eq!(missing.status, "unhealthy");
+    assert_eq!(missing.message.as_deref(), Some(MISSING_KEY));
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("POINTFIVE_API_KEY".to_owned(), "pf-live-key".to_owned());
+    let pinged = pointfive_health(&app).await;
+    assert_ne!(pinged.message.as_deref(), Some(MISSING_KEY));
 }

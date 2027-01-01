@@ -138,5 +138,10 @@ fn humanloop(
         .map_err(ArmError::HumanloopSettings)?;
     let transport =
         HttpPromptTransport::new(&factory.http.policy).map_err(ArmError::HumanloopTransport)?;
-    Ok(HumanloopLogger::new(settings, transport, SystemClock))
+    Ok(HumanloopLogger::new(
+        settings,
+        transport,
+        SystemClock,
+        factory.live_secrets.clone(),
+    ))
 }

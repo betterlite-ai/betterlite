@@ -7,6 +7,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory as _, PromptCheckError};
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::humanloop::logger::HumanloopError;
 use betterlite_logging::registry::catalog::CatalogInputs;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{PromptIgnoreFlags, PromptParams};
@@ -15,6 +16,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
     ChatCompletionPromptRequest, PromptOrchestrationError,
 };
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio_util::sync::CancellationToken;
@@ -24,6 +26,7 @@ use super::error::PromptFactoryError;
 use super::{INIT_ERROR, PromptLoggerFactory};
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 const REPOSITORIES: &str = "litellm_settings:\n  global_gitlab_config:\n    project: group/prompts\n    access_token: glpat-test\n  global_bitbucket_config:\n    workspace: team\n    repository: prompts\n    access_token: bb-test\n";
 const UNREACHABLE: &str = "litellm_settings:\n  global_gitlab_config:\n    project: group/prompts\n    access_token: glpat-test\n    base_url: http://127.0.0.1:9/api/v4\n  global_bitbucket_config:\n    workspace: team\n    repository: prompts\n    access_token: bb-test\n    \"\": http://127.0.0.1:9/2.0\n";
@@ -40,7 +43,10 @@ fn loaded(source: &str) -> Config {
 // LANGFUSE_MOCK keeps the Langfuse arm off the network
 fn factory(source: &str) -> PromptLoggerFactory {
     let config = loaded(source);
-    let state = state_for(&config);
+    factory_over(&config, &state_for(&config))
+}
+
+fn factory_over(config: &Config, state: &ServerState) -> PromptLoggerFactory {
     let environment = BTreeMap::from([("LANGFUSE_MOCK".to_owned(), "true".to_owned())]);
     let catalog_inputs = CatalogInputs {
         config: Arc::new(config.clone()),
@@ -52,7 +58,7 @@ fn factory(source: &str) -> PromptLoggerFactory {
         aws: Arc::new(state.shared.aws_credentials.clone()),
     };
     PromptLoggerFactory::new(
-        &config,
+        config,
         &state.shared,
         Arc::new(LitellmAgentResolver),
         catalog_inputs,
@@ -239,6 +245,35 @@ async fn humanloop_runs_only_its_sync_hook() {
             .should_run(Some("prompt-1"), None, &dynamic)
             .unwrap()
     );
+}
+
+// the arm builds over Shared.live_secrets, so the manager installed there answers the key read
+#[tokio::test]
+async fn humanloop_reads_its_key_through_the_shared_live_secrets() {
+    let config = loaded("");
+    let state = state_for(&config);
+    let reader = Arc::new(RecordingReader::default());
+    let installed = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["HUMANLOOP_API_KEY".to_owned()]),
+        Arc::default(),
+    );
+    let manager = installed.lookup.manager.read().unwrap().clone();
+    *state.shared.live_secrets.lookup.manager.write().unwrap() = manager;
+    let factory = factory_over(&config, &state);
+    let humanloop = factory.init("humanloop").unwrap();
+    let dynamic = Json::Object(IndexMap::new());
+    let Err(PromptOrchestrationError::Compile { source, .. }) = humanloop
+        .get_chat_completion_prompt(chat_request("gpt-4o", None, &dynamic, IndexMap::new()))
+        .await
+    else {
+        panic!("Humanloop's sync hook needs a prompt id");
+    };
+    assert!(matches!(
+        source,
+        PromptFactoryError::Humanloop(HumanloopError::MissingPromptId)
+    ));
+    assert_eq!(*reader.reads.lock().unwrap(), ["HUMANLOOP_API_KEY"]);
 }
 
 #[tokio::test]

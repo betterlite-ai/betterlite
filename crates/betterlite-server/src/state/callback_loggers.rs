@@ -259,7 +259,9 @@ fn catalog(
     });
     let exporters = shared.trace_exporters.clone();
     let runtime = telemetry::build(&sources.inputs, enabled, exporters).map_err(Arc::new);
-    let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
+    let mut catalog = LoggerCatalog::new(sources)
+        .with_zerobus(shared.live_secrets.clone())
+        .with_pointfive(shared.live_secrets.clone());
     if let Ok(Some(active)) = &runtime {
         catalog = catalog.with_runtime(Arc::clone(active));
     }
