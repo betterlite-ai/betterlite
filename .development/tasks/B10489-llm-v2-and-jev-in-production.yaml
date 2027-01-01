@@ -97,6 +97,7 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite-server-ops/src/server_registries/mcp/tests/config_load.rs"
   - "crates/betterlite-router/src/automatic_router_pipeline/complexity.rs"
   - "crates/betterlite-router/src/pre_routing_registry/support.rs"
   - "tools/oracle/src/router_probes/strategy_registration.rs"
