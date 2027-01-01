@@ -1,11 +1,25 @@
+use std::sync::Arc;
+
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericRequest;
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_generic::RouterGeneric;
 
+use super::audio::Audio;
 use super::failure::generic_failure;
-use super::{RouterRouting, RouterTarget, routed};
+use super::{RouterRouting, routed};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
+
+pub(super) enum RouterTarget {
+    Audio(Audio),
+    Generic(Arc<RouterGeneric>),
+    Table {
+        call_type: &'static str,
+        call_types: Arc<RouterCallTypes>,
+    },
+}
 
 impl RouterRouting {
     pub(super) async fn dispatch(
