@@ -135,10 +135,10 @@ impl LiveSelectors {
                 kept.insert(kind);
             } else {
                 retire(&mut registry, kind);
-                if kind == RoutingStrategy::UsageBasedRoutingV2 {
-                    self.loggers.usage_v2 = None;
-                }
             }
+        }
+        if !kept.contains(&RoutingStrategy::UsageBasedRoutingV2) {
+            self.loggers.usage_v2 = None;
         }
         self.loggers.order.retain(|kind| kept.contains(kind));
         for selector in &state.callbacks {
