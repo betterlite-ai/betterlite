@@ -467,13 +467,8 @@ fn the_merged_map_reaches_only_the_branches_main_py_gives_it(
     #[case] kept: bool,
 ) {
     let body = r#"{"input":"a","headers":{"x-shared":"base","x-base":"1"},"extra_headers":{"x-shared":"extra","x-call":"1"}}"#;
-    let row = EmbeddingRow {
-        default_headers: Some(Headers::from([(
-            String::from("x-default"),
-            String::from("1"),
-        )])),
-        ..EmbeddingRow::default()
-    };
+    let row: EmbeddingRow =
+        serde_json::from_str(r#"{"default_headers":{"x-default":"1"}}"#).unwrap();
     let (mut merged, mut transport) = merged_request(&request(body), row).unwrap();
     assert!(!merged.passthrough.contains_key("extra_headers"));
     transport.route(slug, &mut merged).unwrap();
@@ -724,10 +719,7 @@ fn lm_studio_checks_a_rows_free_text_format_before_the_adapter(
     #[case] dropping: bool,
 ) {
     assert!(Supported::should_check("lm_studio", NEWER, false));
-    let row = EmbeddingRow {
-        encoding_format: Some(String::from("int8")),
-        ..EmbeddingRow::default()
-    };
+    let row: EmbeddingRow = serde_json::from_str(r#"{"encoding_format":"int8"}"#).unwrap();
     let (merged, _) = merged_request(&request(body), row).unwrap();
     assert!(merged.passthrough.contains_key("encoding_format"));
     match checked_request(&merged, "lm_studio", &deployment(NEWER)) {

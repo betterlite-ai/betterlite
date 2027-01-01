@@ -97,10 +97,12 @@ fn cohere(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     call(leaf.common, ("cohere", &endpoint), &headers, &body, decode)
 }
 
-fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
-    let variant = VoyageEmbeddingVariant::for_model(leaf.common.model);
+// llm_http_handler.py pops extra_body before the transform and merges it over the finished body
+fn voyage_body(
+    leaf: &Leaf<'_, '_>,
+    variant: VoyageEmbeddingVariant,
+) -> Result<BaseObject, FamilyError> {
     let mut options = voyage_options(leaf.non_default, variant)?;
-    // llm_http_handler.py pops extra_body before the transform and merges it over the finished body
     let extra = options.remove("extra_body").map(serde_json::from_value);
     let mut body: BaseObject = serde_json::from_value(voyage_embedding::request(
         leaf.common.model,
@@ -110,6 +112,12 @@ fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     ))?;
     let overrides: Option<BaseObject> = extra.transpose()?;
     body.extend(overrides.unwrap_or_default());
+    Ok(body)
+}
+
+fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
+    let variant = VoyageEmbeddingVariant::for_model(leaf.common.model);
+    let body = voyage_body(leaf, variant)?;
     // LiteLLM's Voyage handler receives no caller headers, and its validate_environment clears them
     let headers = text_headers(voyage_embedding::voyage_headers(
         BaseObject::new(),
