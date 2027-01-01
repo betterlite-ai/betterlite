@@ -4,8 +4,11 @@ use betterlite_config::loader::ConfigLoader;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
+use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
 
@@ -28,6 +31,32 @@ async fn strategy_boots_the_chat_router(#[case] strategy: &str) {
     assert!(install_router(&state, false));
     let configured = strategy_from_config(state.config.router_settings.routing_strategy);
     assert_eq!(configured.wire_name(), strategy);
+}
+
+// Configuration references are resolved before the proxy applies its YAML environment exports.
+#[rstest]
+#[case::seconds("5", 5_i64)]
+#[case::zero("0", 0_i64)]
+#[case::empty_uses_default("", 60_i64)]
+#[tokio::test]
+async fn strategy_usage_group_keeps_the_ttl_from_before_exports(
+    #[case] initial: &str,
+    #[case] expected: i64,
+) {
+    let source = format!(
+        "{DEPLOYMENT}environment_variables: {{USAGE_TTL: '30'}}\nrouter_settings:\n  routing_strategy: simple-shuffle\n  routing_groups:\n    - group_name: pool\n      models: [chat]\n      routing_strategy: usage-based-routing\n      routing_strategy_args: {{ttl: os.environ/USAGE_TTL}}\n"
+    );
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([("USAGE_TTL".to_owned(), initial.to_owned())]),
+    };
+    let config = loader.load(&source).unwrap();
+    let exported = config.environment_variables["USAGE_TTL"].as_ref().unwrap();
+    assert_eq!(exported.expose_secret(), "30");
+    let environment =
+        BTreeMap::from([("USAGE_TTL".to_owned(), exported.expose_secret().to_owned())]);
+    let state = loaded_state(&config, &environment);
+    let logger = SelectorLoggers::of_server(&state).usage.unwrap();
+    assert_eq!(logger.ttl_seconds, expected);
 }
 
 // Router.__init__ builds a usage group's LowestTPMLoggingHandler, whose RoutingArgs refuse a ttl that isn't seconds
