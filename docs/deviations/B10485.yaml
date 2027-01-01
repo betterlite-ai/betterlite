@@ -1,0 +1,9 @@
+task: B10485
+deviations:
+  - what: Vector store file calls exclude provider keys and tokens from SDK logging parameters and model call details.
+    why: The generic parameter dump can expose credentials to logging callbacks. The OpenAI client receives the selected key separately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_store_files/main.py#L265-L280
+  - what: A vector store file list through the proxy fails with the provider's status, message and headers when the upstream answers 400 or more, where LiteLLM returns the error body as the list response.
+    why: LiteLLM's async list handler never checks the status, so the error object comes back as a successful list and the router can't fall back. The calls reuse B1072's StatusCheckedFilesConfig, the same fix B1072 records for the SDK.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L10955-L10960
+kept_bugs: []
