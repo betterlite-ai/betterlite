@@ -432,6 +432,7 @@ const TTL_GROUP: &str = "  routing_groups:\n    - group_name: pool-usage\n      
 #[rstest]
 #[case::environment_reference("os.environ/USAGE_TTL", "5", 5_i64)]
 #[case::padded_variable("os.environ/USAGE_TTL", " 12 ", 12_i64)]
+#[case::zero_variable("os.environ/USAGE_TTL", "0", 0_i64)]
 #[case::empty_variable("os.environ/USAGE_TTL", "", 60_i64)]
 #[case::null_ttl("null", "5", 60_i64)]
 #[case::quoted_seconds("'8'", "5", 8_i64)]
@@ -472,12 +473,27 @@ fn usage_ttl_refuses_a_ttl_that_is_not_seconds(#[case] ttl: &str, #[case] messag
     assert_eq!(error.to_string(), message);
 }
 
-// a group of another strategy keeps its args unread, so its ttl can't stop startup
-#[test]
-fn usage_ttl_skips_the_args_of_other_groups() {
-    let latency = "  routing_groups:\n    - group_name: pool-latency\n      models: [chat]\n      routing_strategy: latency-based-routing\n      routing_strategy_args:\n        ttl: soon\n";
-    let config = strategy_config("simple-shuffle", latency);
-    assert_eq!(usage_ttl(&config, &BTreeMap::new()).unwrap(), 60_i64);
+// a group of another strategy keeps its args unread, and a later usage group's ttl is still checked under its own index
+#[rstest]
+#[case::later_seconds("7", Ok(7_i64))]
+#[case::later_word(
+    "soon",
+    Err(
+        "router_settings.routing_groups.1.routing_strategy_args.ttl must be a whole number of seconds, not negative"
+    )
+)]
+fn usage_ttl_skips_the_args_of_other_groups(
+    #[case] ttl: &str,
+    #[case] expected: Result<i64, &str>,
+) {
+    let latency = "    - group_name: pool-latency\n      models: [chat]\n      routing_strategy: latency-based-routing\n      routing_strategy_args:\n        ttl: soon\n";
+    let later = TTL_GROUP
+        .replace("GIVEN", ttl)
+        .replace("  routing_groups:\n", latency);
+    let listed = format!("  routing_groups:\n{later}");
+    let config = strategy_config("simple-shuffle", &listed);
+    let read = usage_ttl(&config, &BTreeMap::new()).map_err(|error| error.to_string());
+    assert_eq!(read, expected.map_err(str::to_owned));
 }
 
 // Router.__init__ registers the default strategy, then each group's once, in config order, skipping a name it can't build
