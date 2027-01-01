@@ -6,15 +6,20 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, Uri};
+use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_redis::request_batch::lock;
 use betterlite_server_mcp::lens_billing::completion::{BillingError, ChatAnswer, ChatRunner};
 use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, InternalRequest};
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
+use opentelemetry::Context;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::billing::{Identities, header_map};
+use super::billing::{Identities, OutboundError, header_map};
+use super::worker_call::WorkerCall;
 use crate::state::ServerState;
+use crate::virtual_key_auth::ports::PrincipalProjection as _;
 
 pub(crate) const COST_HEADER: &str = "x-litellm-response-cost";
 // 16 MiB: a non-streaming completion capped at 4096 tokens stays far below this
@@ -37,11 +42,11 @@ pub struct LoopbackChat {
     pub identities: Arc<Identities>,
 }
 
-pub(crate) fn outbound(request: &InternalRequest) -> Request<Body> {
+pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, OutboundError> {
     let mut outbound = Request::new(Body::from(request.body.clone()));
     *outbound.method_mut() = Method::POST;
     *outbound.uri_mut() = Uri::from_static(CHAT_PATH);
-    *outbound.headers_mut() = header_map(request);
+    *outbound.headers_mut() = header_map(request)?;
     let peer = request.client.as_ref().and_then(|(address, port)| {
         address
             .parse::<IpAddr>()
@@ -51,7 +56,9 @@ pub(crate) fn outbound(request: &InternalRequest) -> Request<Body> {
     if let Some(address) = peer {
         outbound.extensions_mut().insert(ConnectInfo(address));
     }
-    outbound
+    // inherit_message_logging_privacy(True) set this cell for the chat call, as the compaction child carries its own
+    outbound.extensions_mut().insert(*lock(&request.privacy.0));
+    Ok(outbound)
 }
 
 fn failed(status: u16, body: &[u8]) -> BillingError {
@@ -75,12 +82,46 @@ impl ChatRunner for LoopbackChat {
                 detail: "the analysis key was not authorized for this request".to_owned(),
             });
         };
-        let mut call = outbound(request);
+        let mut call = outbound(request)?;
+        // a recovered token comes back without a principal, so the hooks get the restricted identity projected from it
+        let principal = match authorized.principal {
+            Some(projected) => projected,
+            None => {
+                let principal_request = PrincipalRequest {
+                    peer: request
+                        .client
+                        .as_ref()
+                        .map(|(address, _port)| address.as_str()),
+                    scheme: &request.scheme,
+                    headers: call.headers(),
+                    trusted_proxy_ranges: self
+                        .server
+                        .trusted_network
+                        .settings
+                        .trusted_proxy_ranges
+                        .as_ref(),
+                };
+                self.server
+                    .virtual_key_auth
+                    .principal
+                    .project(&principal_request, &authorized.token)
+                    .map_err(|error| BillingError::Http {
+                        status: 500,
+                        detail: error.to_string(),
+                    })?
+            }
+        };
+        let worker = Context::map_current(|context| context.get::<WorkerCall>().cloned());
+        let (target, root_path) = worker.map_or((None, None), |held| (held.target, held.root_path));
+        if let Some(found) = target {
+            call.extensions_mut().insert(found);
+        }
+        if let Some(found) = root_path {
+            call.extensions_mut().insert(found);
+        }
         call.extensions_mut().insert(Arc::clone(&self.server));
         call.extensions_mut().insert(authorized.token);
-        if let Some(principal) = authorized.principal {
-            call.extensions_mut().insert(principal);
-        }
+        call.extensions_mut().insert(principal);
         let Ok(reply) = Router::clone(&self.chat).oneshot(call).await;
         let status = reply.status();
         let billed_cost = reply

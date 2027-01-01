@@ -42,7 +42,15 @@ pub(crate) fn store_error(hashed_token: &str, error: &IdentityStoreError) -> Aut
             AuthError::NoDatabaseConnection
         }
         IdentityStoreError::PrincipalMissingSourceKey => AuthError::PrincipalMissingSourceKey,
-        IdentityStoreError::KeyLookup(_)
+        IdentityStoreError::KeyLookup(
+            KeyLookupError::Read(_)
+            | KeyLookupError::Lookup(_)
+            | KeyLookupError::Row(_)
+            | KeyLookupError::NotAnObject
+            | KeyLookupError::Json(_)
+            | KeyLookupError::Permission(_)
+            | KeyLookupError::CacheWrite(_),
+        )
         | IdentityStoreError::Cache(_)
         | IdentityStoreError::MissingPorts { .. } => {
             // the Lens error has no variant for a failed read, and LiteLLM answers one with a 500 as this one maps

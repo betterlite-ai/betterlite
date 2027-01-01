@@ -5,7 +5,6 @@ use betterlite_auth::reservation_cost::ModelInfoSource;
 use betterlite_auth::reservation_cost::error::ModelInfoError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
@@ -19,6 +18,10 @@ use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use crate::pass_through_logging::response_costing::{
+    ResponseCostRequest, ResponseCostService as _,
+};
+use crate::passthrough_runtime::cost::slot_costs::SlotCosts;
 use crate::proxy_router::handle::RouterHandle;
 
 pub struct SystemClock;
@@ -112,7 +115,7 @@ impl ModelCatalog for RouterModels {
     }
 }
 
-// litellm.get_model_info over the installed router's cost map, and the per-token part of completion_cost
+// litellm.get_model_info over the installed router's cost map
 pub struct RouterPrices {
     pub router: Arc<RouterHandle>,
 }
@@ -135,37 +138,44 @@ impl ModelInfoSource for RouterPrices {
     }
 }
 
-fn published_rate(info: &JsonObject, key: &str) -> Result<Decimal, CostError> {
-    let Some(Json::Number(number)) = info.get(key) else {
-        return Err(CostError::Unavailable);
-    };
-    parse_decimal_lexeme(&number.to_string()).map_err(|_error| CostError::Unavailable)
+// litellm.completion_cost: the server's own cost service prices the reply, or the one deployment's custom rates do
+pub struct ProviderCosts {
+    pub costs: SlotCosts,
 }
 
-impl CostCalculator for RouterPrices {
+impl CostCalculator for ProviderCosts {
     fn completion_cost(
         &self,
         response: &ChatResponse,
         custom: Option<&CustomRates<'_>>,
     ) -> Result<Decimal, CostError> {
-        let (input, output) = match custom {
-            Some(rates) => (rates.input_cost_per_token, rates.output_cost_per_token),
-            None => {
-                let info = self
-                    .get_model_info(&response.model)
-                    .map_err(|_error| CostError::Unavailable)?
-                    .ok_or(CostError::Unavailable)?;
-                (
-                    published_rate(&info, "input_cost_per_token")?,
-                    published_rate(&info, "output_cost_per_token")?,
-                )
-            }
+        if let Some(rates) = custom {
+            // custom_cost_per_token with only these two rates prices cached and cache-write prompt tokens at the input rate
+            let prompt =
+                Decimal::from(response.usage.prompt_tokens).checked_mul(rates.input_cost_per_token);
+            let completion = Decimal::from(response.usage.completion_tokens)
+                .checked_mul(rates.output_cost_per_token);
+            return prompt
+                .zip(completion)
+                .and_then(|(prompt_cost, completion_cost)| prompt_cost.checked_add(completion_cost))
+                .ok_or(CostError::Unavailable);
+        }
+        let reply: Json = serde_json::to_string(response)
+            .and_then(|text| serde_json::from_str(&text))
+            .map_err(|error| {
+                tracing::error!(%error, "the Lens analysis reply could not be read for pricing");
+                CostError::Unavailable
+            })?;
+        let request = ResponseCostRequest {
+            response: &reply,
+            model: &response.model,
+            custom_llm_provider: None,
+            custom_pricing: None,
+            router_model_id: None,
         };
-        let prompt = Decimal::from(response.usage.prompt_tokens).checked_mul(input);
-        let completion = Decimal::from(response.usage.completion_tokens).checked_mul(output);
-        prompt
-            .zip(completion)
-            .and_then(|(prompt_cost, completion_cost)| prompt_cost.checked_add(completion_cost))
-            .ok_or(CostError::Unavailable)
+        self.costs.completion_cost(&request).map_err(|error| {
+            tracing::error!(%error, model = %response.model, "the Lens analysis reply could not be priced");
+            CostError::Unavailable
+        })
     }
 }

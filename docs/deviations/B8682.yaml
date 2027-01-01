@@ -1,18 +1,36 @@
 task: B8682
 deviations:
   - what: With CLICKHOUSE_URL and general_settings.tracing set, the Lens routes still behave as if tracing were off, so availability and agents answer empty and preview and the worker sample answer 501.
-    why: No task builds the ClickHouse trace storage or its Lens queries yet (LiteLLM's litellm-rust traces crate), so the mounted state carries no storage. The analysis scope the Lens worker hands its model call is not shared with a trace receiver for the same reason.
+    why: No task builds the ClickHouse trace storage or its Lens queries yet (LiteLLM's litellm-rust traces crate), so the mounted state carries no storage.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L30-L32
+  - what: With the ClickHouse spend logger configured, the spend row of a Lens analysis call carries litellm_lens_internal false where LiteLLM marks it true.
+    why: The production spend logger builds its own LensAnalysis at startup (crates/betterlite/src/lifespan/production/tracing.rs through app/callbacks/telemetry/receiver.rs), and ServerState holds no marker the Lens analysis could share; both files are outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L151
   - what: When authorizing the worker's analysis key fails, the model route answers 401 with a generic detail, also where LiteLLM answers 402 for a key or owner over its budget or the status the key check raised.
     why: authorize_internal_virtual_key's failure is private to the virtual_key_auth module (InternalJobError.failure is pub(super)), so the Lens authorizer cannot tell a budget refusal from any other; exposing it needs a change in crates/betterlite-server/src/virtual_key_auth/internal_job.rs, outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L68-L94
+  - what: The analysis key's authorization checks general_settings.allowed_ips against no client address, so a worker from an allowed address is refused where LiteLLM admits it.
+    why: internal_job::Job carries no client address and the preflight passes client_host None (crates/betterlite-server/src/virtual_key_auth.rs and internal_job.rs), both outside this task's scope; the Lens authorizer hands over the scheme and server it can.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L41-L69
   - what: A budget reservation the analysis key's admission makes travels only on the key (UserAPIKeyAuth.budget_reservation) into the chat call, so the Lens billing's release in its finally block finds nothing to release.
-    why: internal_job::admit_job stages its admission request without a ReservationSlot, so reserve_after_common_checks stamps the reservation on no request state; when the chat call fails before it binds the reservation, the reservation lapses with its own expiry instead of being released at once. Giving admit_job a slot needs a change in crates/betterlite-server/src/virtual_key_auth/internal_job.rs, outside this task's scope.
+    why: internal_job::admit_job stages its admission request without a ReservationSlot and Authorized carries no handle, so reserve_after_common_checks stamps the reservation on no request state; when the chat call fails before it binds the reservation, the reservation lapses with its own expiry instead of being released at once. Giving admit_job a slot needs a change in crates/betterlite-server/src/virtual_key_auth/internal_job.rs, outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L95-L99
-  - what: The analysis charge without a deployment price is the published input and output per-token rate times the prompt and completion tokens, and a model the cost map does not know or an overflow leaves the charge unavailable.
-    why: completion_cost's full pricing (tiers, cache and reasoning tokens, provider-specific cost functions) has no reusable Rust entry point that takes a ChatResponse; the per-token part covers the json_object completion the Lens analysis sends.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L175-L183
+  - what: A chat failure inside the analysis answers the worker with the failure's status and message only, where LiteLLM's proxy exception handler also returns its type, param, code and headers.
+    why: BillingError::Http carries only a status and a detail (lens_billing/completion.rs, B4504), and the worker route's error type lives in lens_worker_routes/error.rs; both are outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L89-L92
+  - what: The message-logging privacy the analysis sets reaches the chat call as a PrivacyContext extension, but the chat pipeline does not read it, so callbacks can still log the Lens prompt and reply.
+    why: The chat route's call setup passes PrivacyContext::default() (crates/betterlite-sdk/src/call_setup/function_setup.rs) and reads no request privacy, the same gap the compaction loopback child has; the reader is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L151
+  - what: A deployment whose litellm_params do not decode is logged and left out of the analysis catalog, where LiteLLM's Deployment.model_validate stops the analysis.
+    why: ModelCatalog::deployments returns a Vec and has no error (lens_inference/ports.rs, B4504), outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L100-L103
+  - what: A Lens database checkout that fails without a driver error (a closed pool, no runtime, a failed creation hook) is logged and reported as a query timeout.
+    why: The Lens DatabaseError only wraps tokio_postgres::Error (crates/betterlite-db/src/lens_repository/database.rs, B4501), so it cannot carry the pool's own error; that file is outside this task's scope.
+    link: ""
   - what: An analysis key lookup that fails on a database read, a cache error or a malformed key row answers as a missing database connection.
     why: The KeyResolver port's AuthError has no variant for a failed read; LiteLLM surfaces such a failure as an unhandled 500 and the mapped error answers a 500 too.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L19-L31
+  - what: Every Lens worker request is bounded at 150 s and answers 408 past it, where LiteLLM sets no inbound deadline.
+    why: Rule bounded-inputs asks for a finite deadline, and 150 s leaves the model route LiteLLM's 120 s analysis call plus its repository work.
+    link: ""
 kept_bugs: []

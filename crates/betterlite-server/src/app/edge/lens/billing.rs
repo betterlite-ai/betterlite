@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
+use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
@@ -46,17 +47,49 @@ impl Identities {
     }
 }
 
-pub(crate) fn header_map(request: &InternalRequest) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    for (name, value) in &request.headers {
-        if let (Ok(header), Ok(text)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
-        ) {
-            headers.append(header, text);
+// the error names the header but never carries its value, since a header can hold a credential
+#[derive(Debug, thiserror::Error)]
+pub enum OutboundError {
+    #[error("the in-process request header name {name:?} is not a valid HTTP header name")]
+    Name {
+        name: String,
+        #[source]
+        source: InvalidHeaderName,
+    },
+    #[error("the in-process request header {name} has a value HTTP cannot carry")]
+    Value {
+        name: String,
+        #[source]
+        source: InvalidHeaderValue,
+    },
+    #[error("the in-process request URI could not be built")]
+    Uri(#[source] axum::http::Error),
+}
+
+impl From<OutboundError> for BillingError {
+    fn from(error: OutboundError) -> Self {
+        Self::Http {
+            status: 500,
+            detail: error.to_string(),
         }
     }
-    headers
+}
+
+pub(crate) fn header_map(request: &InternalRequest) -> Result<HeaderMap, OutboundError> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in &request.headers {
+        let header =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|source| OutboundError::Name {
+                name: name.clone(),
+                source,
+            })?;
+        let text = HeaderValue::from_str(value).map_err(|source| OutboundError::Value {
+            name: name.clone(),
+            source,
+        })?;
+        headers.append(header, text);
+    }
+    Ok(headers)
 }
 
 // authorize_internal_virtual_key: the stored key hash, the in-process request and its body
@@ -83,8 +116,15 @@ impl InternalAuthorizer for JobAuthorizer {
             .master_key
             .clone()
             .unwrap_or_else(|| SecretString::from(String::new()));
-        let headers = header_map(request);
-        let uri = Uri::from_static(CHAT_PATH);
+        let headers = header_map(request)?;
+        // the scheme and server LiteLLM's internal Request carries, so the principal projection reads the worker's scheme
+        let (host, port) = &request.server;
+        let uri = Uri::builder()
+            .scheme(request.scheme.as_str())
+            .authority(format!("{host}:{port}"))
+            .path_and_query(CHAT_PATH)
+            .build()
+            .map_err(OutboundError::Uri)?;
         let job = Job {
             key_hash: &key_hash,
             request_data,
