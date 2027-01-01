@@ -1,3 +1,5 @@
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::generic_prompt_api::initializer::GenericPromptInitializerError;
 use betterlite_prompts::bitbucket::initializer::BitBucketInitializerError;
 use betterlite_prompts::dotprompt_compilation::init::factory::DotpromptInitializerError;
@@ -21,6 +23,10 @@ pub enum PromptRuntimeError {
     Generic(#[from] GenericPromptInitializerError),
     #[error("the prompt's params could not be fingerprinted: {0}")]
     Fingerprint(#[from] serde_json::Error),
-    #[error(transparent)]
+    #[error("invalid prompt arguments")]
+    Arguments(#[from] ResponseRewriteError),
+    #[error("could not initialize prompt logging")]
+    Logging(#[from] LoggingStateError),
+    #[error("the prompt could not be compiled")]
     Compile(#[from] PromptOrchestrationError<PromptFactoryError>),
 }

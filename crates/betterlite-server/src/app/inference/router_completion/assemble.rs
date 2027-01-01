@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use crate::app::inference::prompt_runtime::PromptRuntime;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
@@ -9,7 +10,7 @@ use betterlite_router_ports::completion_ports::compaction::summary::RouterSummar
 use betterlite_router_ports::completion_ports::fallback_cooldown::LoggedFallbacks;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
-use betterlite_router_ports::completion_ports::prompts::{PromptsAdapter, UnmanagedPrompts};
+use betterlite_router_ports::completion_ports::prompts::PromptsAdapter;
 use betterlite_router_ports::completion_ports::reasoning::ReasoningAdapter;
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
@@ -110,7 +111,7 @@ fn base_adapters(
         source: Arc::clone(&source),
         routing: Arc::<RoutingAdapter>::clone(&routing),
         clients: Arc::clone(&clients),
-        compiler: Arc::new(UnmanagedPrompts),
+        compiler: Arc::<PromptRuntime>::clone(PromptRuntime::for_server(state)),
     });
     Ok(Base {
         scheduler: Arc::new(SchedulerAdapter {

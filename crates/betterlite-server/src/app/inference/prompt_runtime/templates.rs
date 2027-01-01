@@ -1,3 +1,4 @@
+use super::pre_call::Selected;
 use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest,
@@ -5,9 +6,10 @@ use betterlite_core::api::prompt_hook_dispatch::hook_call::{
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
+use opentelemetry::Context;
 
-use super::PromptRuntime;
 use super::error::PromptRuntimeError;
+use super::{Hook, PromptRuntime};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
 
@@ -21,10 +23,17 @@ impl PromptTemplates for PromptRuntime {
         environment: Option<&str>,
     ) -> Option<PromptSpec> {
         let registry = self.registry.try_read().ok()?;
-        registry.resolve_prompt_spec(prompt_id, version, environment)
+        let spec = registry.resolve_prompt_spec(prompt_id, version, environment)?;
+        if let Some(snapshot) = Context::current().get::<Selected>() {
+            let _selected = snapshot.set(registry.get_prompt_callback_for_prompt(&spec));
+        }
+        Some(spec)
     }
 
     fn prompt_callback(&self, spec: &PromptSpec) -> Option<PromptManagementClient> {
+        if let Some(snapshot) = Context::current().get::<Selected>() {
+            return snapshot.get().cloned().flatten();
+        }
         let registry = self.registry.try_read().ok()?;
         registry.get_prompt_callback_for_prompt(spec)
     }
@@ -63,7 +72,7 @@ impl PromptTemplates for PromptRuntime {
                 injected_for_every_deployment: true,
             };
             let hook = AsyncPromptCallRequest { call, tools: None };
-            let prompt = self.async_prompt(logging, hook).await?;
+            let prompt = self.dispatch(logging, Hook::Async(hook)).await?;
             Ok::<ChatCompletionPrompt, PromptRuntimeError>(prompt)
         };
         compiled

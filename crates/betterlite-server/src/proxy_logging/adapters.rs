@@ -3,6 +3,7 @@ pub mod limiter;
 pub mod prompt_cache;
 pub mod skills;
 
+use crate::app::inference::prompt_runtime::pre_call as logged_hook;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use crate::guardrails::post_call_hooks::success::post_call_success_hook;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::guardrails::pre_call_hook::walk::ports::{
-    AlertHooks, EndpointPreCallHook, PreCallMode, PreCallRequest, PreCallServiceLogging,
+    AlertHooks, EndpointPreCallHook, PreCallMode, PreCallServiceLogging,
 };
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
@@ -220,17 +221,7 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        Box::pin(self.pre_call.run(
-            Some(call.key),
-            call.data,
-            call.callbacks,
-            PreCallRequest {
-                call_type: call.call_type,
-                mode: PreCallMode::Full,
-                endpoint_type: call.endpoint_type,
-                logging: None,
-            },
-        ))
+        Box::pin(logged_hook::run(&self.pre_call, call, PreCallMode::Full))
     }
 
     fn during_call_hook<'call>(

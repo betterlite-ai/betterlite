@@ -10,6 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::prompt_dispatch::ports::{
     CompilePromptCall, CompiledPrompt, PromptPorts as _, PromptSelection,
 };
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
 use betterlite_sdk::router_completion::types::{
@@ -34,7 +35,11 @@ struct Renamed(&'static str);
 
 #[async_trait]
 impl PromptCompiler for Renamed {
-    async fn compile(&self, call: CompilePromptCall<'_>) -> Result<CompiledPrompt, RouterError> {
+    async fn compile(
+        &self,
+        call: CompilePromptCall<'_>,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CompiledPrompt, RouterError> {
         Ok(CompiledPrompt {
             model: self.0.to_owned(),
             messages: call.messages.to_vec(),
@@ -53,16 +58,19 @@ async fn unmanaged_returns_inputs() {
     let request = JsonObject::new();
     let prompt_id = text("greeting");
     let compiled = UnmanagedPrompts
-        .compile(CompilePromptCall {
-            model: "openai/gpt-4o",
-            messages: &messages,
-            non_default_params: &params,
-            prompt_id: Some(&prompt_id),
-            prompt_variables: None,
-            prompt_label: None,
-            request: &request,
-            injected_for_every_deployment: true,
-        })
+        .compile(
+            CompilePromptCall {
+                model: "openai/gpt-4o",
+                messages: &messages,
+                non_default_params: &params,
+                prompt_id: Some(&prompt_id),
+                prompt_variables: None,
+                prompt_label: None,
+                request: &request,
+                injected_for_every_deployment: true,
+            },
+            None,
+        )
         .await
         .unwrap();
     let expected = CompiledPrompt {

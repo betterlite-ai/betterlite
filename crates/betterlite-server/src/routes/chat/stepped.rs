@@ -19,6 +19,9 @@ use crate::api::request_intake::{IntakeCaller, replay};
 use crate::app::inference::chat_stream::DeploymentSlot;
 use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::inference::prompt_runtime::error::PromptRuntimeError;
+use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::request_body_safety::scan_object;
 use crate::pre_call::route_type::RouteType;
@@ -80,9 +83,17 @@ pub(super) async fn called_chat(
     state: &ChatRouteState,
     request: StepRequest,
     (hooks, failure): (RouteHooks, Arc<FailureExit>),
-    output: PreCallOutput,
+    mut output: PreCallOutput,
     started: Instant,
 ) -> Response {
+    if let Err(error) = prepare_prompts(&request.server, &mut output).await {
+        let call_id = &output.logging.litellm_call_id;
+        return exception_response(
+            &exception(error.to_string(), 400),
+            Some(call_id),
+            state.include_call_id,
+        );
+    }
     let (call_id, attached) = hooks.attach(output);
     let mut stepped_call = CallContext {
         id: &call_id,
@@ -103,6 +114,28 @@ pub(super) async fn called_chat(
         Ok(prepared) => Box::pin(routed_chat(state, prepared, &stepped_call)).await,
         Err(response) => *response,
     }
+}
+
+// RouterCompletion owns the synchronous prompt hook for a managed group, including the direct continuation.
+async fn prepare_prompts(
+    server: &Arc<ServerState>,
+    output: &mut PreCallOutput,
+) -> Result<(), PromptRuntimeError> {
+    let Some(model) = output.data.get("model").and_then(JsonValue::as_str) else {
+        return Ok(());
+    };
+    if let Ok(router) = router_completion(server)
+        && router
+            .completion
+            .parts
+            .prompts
+            .is_prompt_management_model(model)
+    {
+        return Ok(());
+    }
+    PromptRuntime::for_server(server)
+        .prepare_chat(&mut output.logging, &mut output.data)
+        .await
 }
 
 // B8801's pre-call step over the request's data; a rejection is the answer

@@ -2,7 +2,7 @@ pub mod prompts;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::prompt_factory::PromptLoggerFactory;
@@ -11,6 +11,7 @@ use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::TelemetryError;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::app::inference::prompt_runtime::PromptRuntime;
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
@@ -67,6 +68,7 @@ pub struct Slot {
     pub(crate) limiters: Arc<LimiterHandlers>,
     // the prompt managers' one factory, so every inference path reuses the managers it built
     pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
+    pub(crate) prompts: Arc<OnceLock<Arc<PromptRuntime>>>,
     server: Arc<ServerLoggers>,
 }
 
@@ -164,6 +166,7 @@ impl Slot {
             catalog,
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             prompt_factory,
+            prompts: Arc::default(),
             server: Arc::new(ServerLoggers {
                 callbacks,
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
@@ -185,6 +188,7 @@ impl Slot {
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
             prompt_factory: Arc::clone(&self.prompt_factory),
+            prompts: Arc::clone(&self.prompts),
             server: Arc::clone(&self.server),
         })
     }

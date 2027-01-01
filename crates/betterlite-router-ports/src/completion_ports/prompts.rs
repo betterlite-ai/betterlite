@@ -13,6 +13,7 @@ use betterlite_router::prompt_dispatch::ports::{
 };
 use betterlite_router::prompt_dispatch::predicate::is_prompt_model;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, Picked, PromptCalls, RouterError, Selection,
@@ -26,7 +27,11 @@ use crate::router_source::RouterSource;
 // The logging object's compile step: what the prompt factory asks the logging object for.
 #[async_trait]
 pub trait PromptCompiler: Send + Sync {
-    async fn compile(&self, call: CompilePromptCall<'_>) -> Result<CompiledPrompt, RouterError>;
+    async fn compile(
+        &self,
+        call: CompilePromptCall<'_>,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CompiledPrompt, RouterError>;
 }
 
 // get_chat_completion_prompt when no prompt management logger claims the call: the inputs come back as they went in.
@@ -34,7 +39,11 @@ pub struct UnmanagedPrompts;
 
 #[async_trait]
 impl PromptCompiler for UnmanagedPrompts {
-    async fn compile(&self, call: CompilePromptCall<'_>) -> Result<CompiledPrompt, RouterError> {
+    async fn compile(
+        &self,
+        call: CompilePromptCall<'_>,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CompiledPrompt, RouterError> {
         Ok(CompiledPrompt {
             model: call.model.to_owned(),
             messages: call.messages.to_vec(),
@@ -127,7 +136,10 @@ impl PromptPorts for AdapterPorts<'_> {
         &self,
         call: CompilePromptCall<'_>,
     ) -> Result<CompiledPrompt, Self::Error> {
-        self.adapter.compiler.compile(call).await
+        self.adapter
+            .compiler
+            .compile(call, self.calls.1.logging.as_ref())
+            .await
     }
 
     fn has_deployments(&self, model: &str) -> bool {

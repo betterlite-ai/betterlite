@@ -2,6 +2,7 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
+use crate::app::inference::prompt_runtime::pre_call as logged_hook;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -21,12 +22,13 @@ use super::compression::ArmingState;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
+use crate::guardrails::pre_call_hook::walk::ports::PreCallMode;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::PreCallHooks;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::step::{finish_video_guardrails, is_video_prompt_route};
+use crate::proxy_logging::ports::PreCall;
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
 use crate::proxy_logging::stream_guardrails::stream_parts;
 
@@ -84,22 +86,23 @@ where
         let Some((hook, listed)) = self.active_hooks().await? else {
             return Ok(data);
         };
-        let request = PreCallRequest {
-            call_type: hook_call_type(route_type),
-            mode: if skip_guardrails {
-                PreCallMode::SkipGuardrails
-            } else {
-                PreCallMode::Full
-            },
-            endpoint_type: EndpointType::Generic,
-            logging: None,
+        let mode = if skip_guardrails {
+            PreCallMode::SkipGuardrails
+        } else {
+            PreCallMode::Full
         };
-        let auth: &UserAPIKeyAuth = key.borrow();
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
-        hook.run(Some(auth), Some(data), &listed, request)
+        let call = PreCall {
+            key: key.borrow(),
+            data: Some(data),
+            call_type: hook_call_type(route_type),
+            endpoint_type: EndpointType::Generic,
+            callbacks: &listed,
+        };
+        logged_hook::run(&hook, call, mode)
             .await
             .map(Option::unwrap_or_default)
             .map_err(|error| route_failure(error, route_type, call_id, &self.logging))
