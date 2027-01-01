@@ -88,42 +88,43 @@ impl MessagesDispatch for Direct {
 }
 
 fn steps(
-    calls: &RouterCalls,
-    route_type: &'static str,
     state: &Arc<ServerState>,
-    caller: &Arc<UserAPIKeyAuth>,
+    route_type: &'static str,
+    caller: Arc<UserAPIKeyAuth>,
+    calls: &RouterCalls,
 ) -> Result<MessagesCallSteps, MessagesCallError> {
     let executor = calls
         .call_types
         .executors
         .executor(route_type)
         .map_err(generic_failure)?;
-    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(Direct {
-        route_type,
-        executor,
-    });
-    let routing = if matches!(route_type, "_arealtime" | "_aresponses_websocket") {
-        AgentRoute {
-            services: state.jwt_team_authorization.agents.clone(),
-            key: Some(UserAPIKeyAuth::clone(caller)),
-            bridge: Arc::clone(&dispatch),
-        }
-        .routing(&state.shared, route_type, Arc::clone(&calls.generic), None)
-    } else {
-        state
-            .shared
-            .router_views
-            .current()
-            .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), calls))
-    };
-    let parts = MessagesCallParts {
-        dispatch,
+    let socket = matches!(route_type, "_arealtime" | "_aresponses_websocket");
+    let routing = state
+        .shared
+        .router_views
+        .current()
+        .filter(|_| !socket)
+        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), calls));
+    let key = socket.then(|| UserAPIKeyAuth::clone(&caller));
+    let mut parts = MessagesCallParts {
+        dispatch: Arc::new(Direct {
+            route_type,
+            executor,
+        }),
         routing,
         read_through: None,
         mock: state.config.sections.mock_testing_params,
         user_model: state.shared.cli.user_model.clone(),
-        user_config: user_config_router(state, Some(Arc::clone(caller))),
+        user_config: user_config_router(state, Some(caller)),
     };
+    if socket {
+        parts.routing = AgentRoute {
+            services: state.jwt_team_authorization.agents.clone(),
+            key,
+            bridge: Arc::clone(&parts.dispatch),
+        }
+        .routing(&state.shared, route_type, Arc::clone(&calls.generic), None);
+    }
     Ok(MessagesCallSteps::new(route_type, parts))
 }
 
@@ -168,15 +169,17 @@ pub(crate) async fn route(
     let server = Arc::clone(state);
     let request = data.clone();
     let proxy_admin = auth_is_proxy_admin(auth);
-    let shared_log = Arc::clone(logging);
     let caller = Arc::new(auth.clone());
-    // Read-through can install the first router, so rebuild the steps on the retry.
+    let shared_log = Arc::clone(logging);
+    // the AsyncFn bound cannot prove Send for a captured reference, so each attempt owns its reads
     let retry = move || {
         let body = request.clone();
         let attempt_log = Arc::clone(&shared_log);
-        let steps = steps(&calls, route_type, &server, &caller);
+        let attempt_key = Arc::clone(&caller);
+        let steps = steps(&server, route_type, attempt_key, &calls);
         async move { steps?.call(body, proxy_admin, Some(&attempt_log)).await }
     };
+    // A read-through can install the first router, so rebuild the steps on the retry.
     route_with_read_through(model, reader, retry).boxed().await
 }
 
