@@ -48,24 +48,20 @@ use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::attempt_executor::attempt_executors;
-use self::batch_calls::batch_calls;
-use self::containers::container_sdk;
-use self::decisions::executors::decisions_executors;
-use self::decisions::{ServerDecisions, server_decisions};
-use self::error::RouterCallsError;
-use self::executors::passthrough;
+use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::ports::{CallPorts, call_ports};
 use self::realtime_executors::realtime_executors;
 use self::responses_executors::responses_executors;
 use self::responses_read_executors::responses_read_executors;
+use self::{batch_calls::batch_calls, containers::container_sdk};
+use self::{error::RouterCallsError, executors::passthrough};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
-use crate::app::inference::google_sdk_call::GoogleSdkCall;
-use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
 use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
 // The batch builders also need the settings and counters kept alongside the shared parts.
@@ -83,22 +79,22 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
 pub struct RouterCalls {
-    pub batch: Arc<RouterBatchCalls>,
-    pub completion: Arc<RouterCompletion>,
-    pub containers: Arc<dyn ContainerSdk>,
+    pub(crate) batch: Arc<RouterBatchCalls>,
+    pub(crate) completion: Arc<RouterCompletion>,
+    pub(crate) containers: Arc<dyn ContainerSdk>,
     // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
-    pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
+    pub(crate) agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
-    pub decisions: Arc<ServerDecisions>,
+    pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
-    pub genai: Arc<GoogleSdkCall>,
-    pub generic: Arc<RouterGeneric>,
-    pub call_types: Arc<RouterCallTypes>,
+    pub(crate) genai: Arc<GoogleSdkCall>,
+    pub(crate) generic: Arc<RouterGeneric>,
+    pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
-    pub single: Arc<RouterSingleCalls>,
+    pub(crate) single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
-    pub semantic: Arc<dyn RoutedEmbeddings>,
-    pub embedding: Arc<dyn GenericCallExecutor>,
+    pub(crate) semantic: Arc<dyn RoutedEmbeddings>,
+    pub(crate) embedding: Arc<dyn GenericCallExecutor>,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -157,10 +153,7 @@ fn assemble(
     let attempts = attempt_logging(state, seam)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
+    install_fallbacks(&mut ports);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
@@ -183,6 +176,13 @@ fn assemble(
         semantic,
         embedding,
     })
+}
+
+fn install_fallbacks(ports: &mut CallPorts) {
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
 }
 
 fn bind_generic(
