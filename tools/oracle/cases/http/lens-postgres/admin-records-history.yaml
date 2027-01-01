@@ -117,7 +117,7 @@ steps:
         - {pointer: /end, why: *clock}
   - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/missing", headers: *admin, body: null}
     compare:
-      headers: [content-type]
+      headers: [content-type, www-authenticate]
       headers_present: []
       upstream_headers: []
       ignore:

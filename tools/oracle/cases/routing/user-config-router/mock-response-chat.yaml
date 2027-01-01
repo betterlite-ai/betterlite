@@ -1,0 +1,39 @@
+# The request's user_config lists client-model, so the per-request router answers it from the row's mock_response and config.yaml's upstream gets nothing
+name: routing-user-config-router-mock-response-chat
+config: |
+  general_settings:
+    master_key: oracle-master
+    allow_client_side_credentials: true
+  model_list:
+    - model_name: proxy-model
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-proxy-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: client-model
+    messages:
+      - {role: user, content: Say hello.}
+    user_config:
+      model_list:
+        - model_name: client-model
+          litellm_params:
+            model: openai/client-model
+            api_key: oracle-client-key
+            mock_response: from the client router
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /id, why: each proxy generates the id of the mocked response}
+    - {pointer: /created, why: each proxy stamps the mocked response with its own clock}

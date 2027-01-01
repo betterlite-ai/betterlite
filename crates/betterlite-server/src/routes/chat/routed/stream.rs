@@ -119,7 +119,8 @@ fn stream_deployment(
     let id = text("model_id").unwrap_or_default();
     let mut rows = state.executor.deployments.iter().enumerate();
     if let Some((index, row)) = rows.find(|(_, row)| row.model_id == id) {
-        return Ok((row.clone(), Some(DeploymentSlot(index))));
+        let replay = hidden.get("cache_hit") == Some(&JsonValue::Bool(true));
+        return Ok((row.clone(), (!replay).then_some(DeploymentSlot(index))));
     }
     let model = text("litellm_model_name");
     let lookup = ProviderLookup {

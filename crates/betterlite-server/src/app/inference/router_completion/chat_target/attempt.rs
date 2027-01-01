@@ -14,6 +14,7 @@ use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick 
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
 use crate::app::inference::prompt_runtime::sdk::prompt_context;
 use crate::app::inference::router_completion::deadlines::record_deadline;
+use crate::app::inference::router_routing::user_config::cache;
 use crate::app::inference::sdk_hooks::{SdkHooks, chat::GatewayContinuation};
 use opentelemetry::context::FutureExt as _;
 
@@ -33,14 +34,8 @@ impl LoggedTarget {
         let selected = logging.or(own.as_ref().map(|opened| &opened.handle));
         let context = prompt_context(&self.server, selected);
         let Some(handle) = selected else {
-            if routed {
-                return Box::pin(self.dispatch(request, None, attempt))
-                    .with_context(context)
-                    .await;
-            }
             return self
-                .picker
-                .invoke(request, None, attempt)
+                .unlogged(request, routed, attempt)
                 .with_context(context)
                 .await;
         };
@@ -56,10 +51,25 @@ impl LoggedTarget {
         let outcome = Box::pin(self.logged_attempt(request, handle, attempt, clock))
             .with_context(context)
             .await;
-        if let (Some(opened), Ok(reply)) = (&own, &outcome) {
-            opened.served(reply);
+        if let (Some(opened), Ok(reply)) = (&own, &outcome)
+            && !matches!(reply, CallOutcome::ChatStream(chat) if chat.model_response == Json::Null)
+        {
+            let replay = cache::buffered_hit(reply, &opened.handle);
+            opened.served(replay.as_ref().unwrap_or(reply));
         }
         outcome
+    }
+
+    async fn unlogged(
+        &self,
+        request: RequestMap,
+        routed: bool,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        if routed {
+            return Box::pin(self.dispatch(request, None, attempt)).await;
+        }
+        self.picker.invoke(request, None, attempt).await
     }
 
     pub(in crate::app::inference::router_completion) async fn logged_attempt(
@@ -110,6 +120,6 @@ impl LoggedTarget {
             clock,
         };
         let modified = gateway.pre_call(&arguments).await?;
-        Box::pin(gateway.send(modified, attempt)).await
+        Box::pin(cache::send(&gateway, modified, attempt, self.now)).await
     }
 }

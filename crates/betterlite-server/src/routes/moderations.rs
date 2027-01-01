@@ -7,7 +7,6 @@ use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
@@ -128,8 +127,7 @@ async fn serve(
 ) -> Result<Response, Failure> {
     call.prepare(state, caller, body).await?;
     let route_type = <&'static str>::from(RouteType::Moderation);
-    let admin = auth_is_proxy_admin(call.key);
-    let outcome = route_request(&state.server, route_type, call.data.clone(), admin, None)
+    let outcome = route_request(&state.server, route_type, call.data.clone(), call.key, None)
         .boxed()
         .await
         .map_err(|error| Failure::Call(routed_failure(&error)))?;

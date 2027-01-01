@@ -1,8 +1,5 @@
 task: B10178
 deviations:
-  - what: A request whose data carries user_config gets a 400 with "user_config is not supported on agenerate_content", where LiteLLM builds a Router from it and runs the call.
-    why: B9800 does not build per-request routers; /v1/messages answers the same way.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
   - what: A model starting with a2a/ that no deployment serves gets the error naming A2A agent routing as not built, where LiteLLM looks the agent up and calls agenerate_content with its URL.
     why: B10196's router routing answers a2a/ models that way until B4788 adds agent routing to it; /v1/messages answers the same way.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_routing.py#L17-L80
