@@ -443,3 +443,5 @@ fn merge_header_entries_overlays_matching_names_in_place() {
         ]
     );
 }
+
+pub(crate) mod text_headers;

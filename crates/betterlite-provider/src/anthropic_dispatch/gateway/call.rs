@@ -15,14 +15,16 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::text_completion_execution::http::headers::{HeaderSecret, Headers};
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_tokenizer::engine::Engine;
 use chrono::Utc;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
+use crate::anthropic_dispatch::AnthropicPrepared;
 use crate::anthropic_dispatch::base::Surface;
 use crate::anthropic_dispatch::completion;
 use crate::anthropic_dispatch::completion::{CompletionCall, CompletionSettings};
@@ -61,6 +63,29 @@ pub(crate) async fn execute(
         .anthropic
         .as_deref()
         .ok_or_else(error::unavailable)?;
+    let call_id = Uuid::new_v4().to_string();
+    let (mut state, env) = logging::state(
+        &TracingSink,
+        &runtime.redactor,
+        &deployment.model,
+        &call_id,
+        Utc::now().fixed_offset(),
+    )
+    .map_err(|source| error::internal(source.to_string()))?;
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
+    execute_logged(client, inner, deployment, runtime, &mut log).await
+}
+
+pub(crate) async fn execute_logged(
+    client: &ProxiedClient,
+    inner: &AnthropicPrepared,
+    deployment: &Deployment,
+    runtime: &AnthropicRuntime,
+    log: &mut LogContext<'_, '_>,
+) -> Result<Upstream, OperationError> {
     let fields = chat_request_fields(&inner.chat.request)?;
     let messages = serde_json::to_value(fields.messages)
         .and_then(serde_json::from_value)
@@ -69,7 +94,16 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    let supplied_headers = live_credentials::caller_headers(entries)
+    let protected = chat_request.text_headers.as_ref().map_or_else(
+        || {
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, HeaderSecret(SecretString::from(value))))
+                .collect()
+        },
+        |text| text.merged.clone(),
+    );
+    let supplied_headers = live_credentials::caller_headers(protected)
         .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {
         messages,
@@ -77,7 +111,7 @@ pub(crate) async fn execute(
         stream: inner.stream,
         supplied_headers,
     };
-    let outcome = run(runtime, client, deployment, request).await?;
+    let outcome = run(runtime, client, deployment, request, log).await?;
     let headers = provider_headers(&outcome);
     Ok(Upstream::Anthropic(Box::new(AnthropicUpstream {
         headers,
@@ -90,6 +124,7 @@ async fn run(
     client: &ProxiedClient,
     deployment: &Deployment,
     request: Request,
+    log: &mut LogContext<'_, '_>,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
     let loaded = context::catalogs(runtime, runtime.catalog_store.load());
     let resolution = loaded.resolution();
@@ -123,7 +158,7 @@ async fn run(
         effort_used: parameters.effort_used,
     });
     let call = completion_call(runtime, deployment, &messages, stream, &parameters);
-    send(&mut native, call, runtime, &credentials, &deployment.model).await
+    send(&mut native, call, runtime, &credentials, log).await
 }
 
 // The borrowing handler structs are built from &runtime once per call, after the parameter mapping has released them.
@@ -175,7 +210,7 @@ async fn send(
     call: CompletionCall<ClientHandle<ProxiedClient>, Engine>,
     runtime: &AnthropicRuntime,
     credentials: &CallCredentials,
-    model: &str,
+    log: &mut LogContext<'_, '_>,
 ) -> Result<ChatOutcome<StreamFailure, Counter>, OperationError> {
     // The messages surface is always the provider's own config; selected_config needs it named.
     let settings = CompletionSettings {
@@ -185,20 +220,7 @@ async fn send(
         disable_suffix: credentials.disable_suffix,
         selection: Some(ChatConfigTag::Anthropic),
     };
-    let call_id = Uuid::new_v4().to_string();
-    let (mut state, env) = logging::state(
-        &TracingSink,
-        &runtime.redactor,
-        model,
-        &call_id,
-        Utc::now().fixed_offset(),
-    )
-    .map_err(|source| error::internal(source.to_string()))?;
-    let mut log = LogContext {
-        state: &mut state,
-        env: &env,
-    };
-    match completion::complete(Surface::Messages, call, &settings, native, &mut log).await {
+    match completion::complete(Surface::Messages, call, &settings, native, log).await {
         Ok(Reply::Messages(outcome)) => Ok(outcome),
         Ok(Reply::Legacy(_)) => Err(error::unsupported()),
         Err(source) => Err(error::dispatch(source)),

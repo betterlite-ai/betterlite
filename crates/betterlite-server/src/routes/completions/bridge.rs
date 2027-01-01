@@ -28,7 +28,7 @@ use futures_util::stream::{StreamExt as _, TryStreamExt as _};
 use super::CompletionCalls;
 use super::error::chat_call_failure;
 use super::hidden::DumpLog;
-use super::options::chat_input;
+use super::options::call_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{Origin, chat_stream_answer, frames_answer};
 use super::streaming::system_first::system_messages_first;
@@ -99,7 +99,7 @@ pub(super) async fn chat_bridge(
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    let mut chat = chat_input(call.request)?;
+    let mut chat = call_input(calls, call)?;
     let control = ControlOptions::default();
     let content = &calls.state.config.sections.openai_chat_content;
     let runtimes = Runtimes {

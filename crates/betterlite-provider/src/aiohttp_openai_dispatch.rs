@@ -5,6 +5,8 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::request::is_credential_header;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -17,7 +19,7 @@ use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
     success,
 };
-use crate::prepared::body::{authorization_value, chat_fields, chat_request_fields, encode};
+use crate::prepared::body::{authorization_value, chat_fields, encode, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -197,9 +199,7 @@ fn chat_request(
             .entry(String::from("stream"))
             .or_insert(JsonValue::Bool(false));
     }
-    if let Some(legacy) = &deployment.legacy {
-        apply_legacy(&mut fields, chat, legacy)?;
-    }
+    apply_legacy(&mut fields, chat, deployment.legacy.as_ref())?;
     // the aiohttp transformation answers Bearer {api_key} and never reads an environment key
     let bearer = deployment.api_key.as_ref().map_or_else(
         || String::from("Bearer None"),
@@ -232,19 +232,30 @@ fn chat_request(
 fn apply_legacy(
     fields: &mut IndexMap<String, JsonValue>,
     chat: &ChatOperation,
-    legacy: &LegacyInputs,
+    legacy: Option<&LegacyInputs>,
 ) -> Result<(), OperationError> {
-    if legacy.settings.http2 {
+    if legacy.is_some_and(|inputs| inputs.settings.http2) {
         tracing::warn!(
             "litellm.http2 is enabled but aiohttp_openai/ always uses aiohttp, which has no HTTP/2 client; this request stays on HTTP/1.1"
         );
     }
-    let mut params = chat_request_fields(&chat.request)?.params;
-    if let Some(extra) = params
-        .shift_remove("extra_headers")
-        .filter(|value| !matches!(value, JsonValue::Null))
-    {
-        fields.insert(String::from("extra_headers"), extra);
+    let extra = if let Some(text) = &chat.request.text_headers {
+        text.extra.as_ref().map(TextHeaders::public_values)
+    } else if legacy.is_some() {
+        let mut caller = chat.request.extra_headers().map_err(supplied_error)?;
+        if let Some(supplied) = &mut caller {
+            supplied.retain(|name, _| !is_credential_header(&name.to_ascii_lowercase()));
+        }
+        caller
+    } else {
+        None
+    };
+    if let Some(supplied) = extra {
+        let options = supplied
+            .into_iter()
+            .map(|(name, value)| (name, JsonValue::Text(value)))
+            .collect();
+        fields.insert(String::from("extra_headers"), JsonValue::Object(options));
     }
     Ok(())
 }

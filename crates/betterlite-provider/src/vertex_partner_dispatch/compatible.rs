@@ -36,7 +36,7 @@ pub(super) async fn compatible_chat(
     let optional_params = convert(options)?;
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
-    let stream_headers = llama_stream.then(|| without_authorization(&call.headers));
+    let stream_headers = llama_stream.then(|| without_authorization(call));
     let execution = CompatibleChatExecution {
         model: &call.model,
         messages: &call.messages,
@@ -73,8 +73,8 @@ pub(super) async fn compatible_chat(
     }
 }
 
-fn without_authorization(headers: &Headers) -> Headers {
-    let mut filtered = headers.clone();
+fn without_authorization(call: &HandlerCall) -> Headers {
+    let mut filtered: Headers = call.wire_headers().into_iter().collect();
     filtered.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
     filtered
 }

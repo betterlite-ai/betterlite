@@ -175,8 +175,13 @@ pub(super) fn headers(
     deployment: &Deployment,
     chat: &ChatOperation,
 ) -> Result<HeaderMap, OperationError> {
-    let mut headers =
-        header_map(&supplied_headers(chat)?).map_err(|error| failed(error.to_string()))?;
+    let mut headers = if let Some(text) = &chat.request.text_headers {
+        let mut wire = HeaderMap::new();
+        body_headers::insert_sources(&mut wire, body_headers::text_sources(text))?;
+        wire
+    } else {
+        header_map(&supplied_headers(chat)?).map_err(|error| failed(error.to_string()))?
+    };
     if let Some(key) = deployment.credential() {
         headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
         return Ok(headers);
