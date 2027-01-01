@@ -21,18 +21,18 @@ use crate::state::ServerState;
 
 // What asend_message and asend_message_streaming read from the process, built once at mount and shared by both ports
 pub struct A2aRuntime {
-    pub(crate) http: ProxiedClient,
-    pub(crate) environment: BTreeMap<String, String>,
-    pub(crate) tls: TlsPolicy,
-    pub(crate) counter: Arc<Counter>,
-    pub(crate) redactor: Arc<Redactor>,
-    pub(crate) providers: A2aProviders,
-    pub(crate) source: Sources,
-    pub(crate) success: SuccessExit,
+    pub(super) http: ProxiedClient,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) tls: TlsPolicy,
+    pub(super) counter: Arc<Counter>,
+    pub(super) redactor: Arc<Redactor>,
+    pub(super) providers: A2aProviders,
+    pub(super) source: Sources,
+    pub(super) success: SuccessExit,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Sources {
+pub(super) struct Sources {
     pub(super) uuid: fn() -> Uuid,
     pub(super) wall: fn() -> DateTime<Utc>,
     pub(super) monotonic: fn() -> Instant,
@@ -78,13 +78,12 @@ impl A2aRuntime {
 pub(crate) fn a2a_runtime(state: &Arc<ServerState>) -> Result<A2aRuntime, A2aStateError> {
     let shared = &state.shared;
     let calls = state.chat_calls().map_err(A2aStateError::Counter)?;
-    let tls =
-        TlsPolicy::resolve(&state.config, &shared.environment, None).map_err(A2aStateError::Tls)?;
+    let environment = &shared.environment;
+    let tls = TlsPolicy::resolve(&state.config, environment, None).map_err(A2aStateError::Tls)?;
     let providers = a2a_providers(state)?;
     Ok(A2aRuntime {
         http: shared.http.clone(),
-        environment: shared
-            .environment
+        environment: environment
             .get_key_value(A2A_TIMEOUT_ENV)
             .map(|(name, value)| (name.clone(), value.clone()))
             .into_iter()

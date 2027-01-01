@@ -65,10 +65,10 @@ const NAMED_ARGUMENTS: [&str; 9] = [
 // litellm.google_genai's SDK call on the server: one session for every call, and the chat executor its adapter sends through.
 pub struct GoogleSdkCall {
     // B10197's countTokens translator reads the same session
-    pub session: GenaiSession,
+    pub(crate) session: GenaiSession,
     // the router seam's: the adapter finds the picked row among that router's own deployments, never config.yaml's
-    pub executor: Arc<ChatExecutor>,
-    pub a2a: A2aCompletion,
+    pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) a2a: A2aCompletion,
 }
 
 impl GoogleSdkCall {
