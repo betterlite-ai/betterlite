@@ -476,7 +476,7 @@ async fn bridged_stream(events: &str) -> (Response, Serving) {
     "500",
     JsonValue::Null
 )]
-#[case::rate_limited_response(RATE_LIMITED, "429", JsonValue::String("throttling_error".to_owned()))]
+#[case::rate_limited_response(RATE_LIMITED, "429", JsonValue::Null)]
 #[tokio::test]
 async fn bridge_failure_event_never_ends_as_a_completed_interaction(
     #[case] failure: &str,
@@ -507,7 +507,37 @@ async fn bridge_failure_before_the_first_event_answers_a_json_429() {
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     let answered: JsonValue = serde_json::from_str(&text(response).await).unwrap();
     assert_eq!(answered["error"]["code"], "429");
-    assert_eq!(answered["error"]["type"], "throttling_error");
+    assert!(answered["error"]["type"].is_null(), "{answered}");
+    responses.finish().unwrap();
+}
+
+const DELTA: &str = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"partial"}"#;
+
+#[tokio::test]
+async fn bridge_stream_cut_before_a_terminal_event_ends_with_an_error_frame() {
+    let events = format!("data: {CREATED}\n\ndata: {DELTA}\n\n");
+    let (response, responses) = bridged_stream(&events).await;
+    let answered = text(response).await;
+    assert!(!answered.contains("interaction.completed"), "{answered}");
+    let frames = frames(&answered);
+    let error = &frames[frames.len() - 1]["error"];
+    assert_eq!(error["code"], "500", "{answered}");
+    assert!(error["type"].is_null(), "{answered}");
+    responses.finish().unwrap();
+}
+
+#[tokio::test]
+async fn bridge_skips_payloads_that_are_not_events_between_valid_ones() {
+    let events = format!("data: {CREATED}\n\ndata: null\n\ndata: {{bad\n\n{RESPONSES_EVENTS}");
+    let (response, responses) = bridged_stream(&events).await;
+    let answered = text(response).await;
+    let frames = frames(&answered);
+    let last = &frames[frames.len() - 1];
+    assert_eq!(last["event_type"], "interaction.completed", "{answered}");
+    assert!(
+        frames.iter().all(|frame| frame["error"].is_null()),
+        "{answered}"
+    );
     responses.finish().unwrap();
 }
 

@@ -1,3 +1,5 @@
+mod tests;
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,17 +9,18 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use chrono::{DateTime, FixedOffset};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::calls::{InteractionCalls, SetupError};
 use super::lend::{Lend, fresh_logging, text};
 use super::stream::{Answer, InteractionStream, framed};
 use crate::api::interaction_routes::processing::Operation;
-use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
@@ -76,14 +79,13 @@ pub(crate) fn interaction_executors(
 
 #[async_trait]
 impl GenericCallExecutor for Executor {
-    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.runtime.now();
-        let handle = request.logging.clone();
-        if let Some(held) = &handle {
-            record_attempt(held, &request.args).map_err(|error| GenericError::from(error.class))?;
-        }
         let fresh = fresh_logging(&self.state, &request.call_type, &request.args)?;
-        let lend = Lend::new(handle.as_ref().map(|held| held.state.as_ref()), fresh);
+        let lend = Lend::new(
+            request.logging.as_ref().map(|held| held.state.as_ref()),
+            fresh,
+        );
         let data: Object = converted(request.args.clone())?;
         let answer = Box::pin(self.calls.call(self.operation, data, lend, request.caller))
             .await
@@ -94,11 +96,14 @@ impl GenericCallExecutor for Executor {
                     None => error,
                 }
             })?;
-        let mut body = match answer {
+        match answer {
             Answer::Json { body, hidden } => {
-                let mut fields: RequestMap = converted(body)?;
-                fields.insert(HIDDEN_PARAMS.to_owned(), converted(hidden)?);
-                Json::Object(fields)
+                let call = JsonCall {
+                    handle: request.logging.as_ref(),
+                    args: request.args,
+                    start,
+                };
+                self.json(body, hidden, call).await
             }
             Answer::Stream {
                 items,
@@ -109,28 +114,44 @@ impl GenericCallExecutor for Executor {
                     items: items.map_ok(framed).boxed(),
                     hidden: converted(hidden)?,
                 };
-                return Ok(GenericOutcome::Stream(Box::new(InteractionStream {
+                Ok(GenericOutcome::Stream(Box::new(InteractionStream {
                     source,
                     class,
-                })));
+                })))
             }
-        };
-        if let Some(held) = &handle {
-            record_attempt(held, &request.args).map_err(|error| GenericError::from(error.class))?;
         }
-        request.args.shift_remove("api_key");
+    }
+}
+
+struct JsonCall<'call> {
+    handle: Option<&'call LoggingHandle>,
+    args: RequestMap,
+    start: DateTime<FixedOffset>,
+}
+
+impl Executor {
+    async fn json(
+        &self,
+        body: Object,
+        hidden: Object,
+        mut call: JsonCall<'_>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let mut fields: RequestMap = converted(body)?;
+        fields.insert(HIDDEN_PARAMS.to_owned(), converted(hidden)?);
+        let mut answer = Json::Object(fields);
+        call.args.shift_remove("api_key");
         let update = MetadataUpdate {
-            logging: handle.as_ref(),
+            logging: call.handle,
             call_type: self.name,
-            model: text(&request.args, "model").as_deref(),
-            request: &request.args,
+            model: text(&call.args, "model"),
+            request: &call.args,
             times: CallTimes {
-                start,
+                start: call.start,
                 end: self.runtime.now(),
             },
             answer: None,
         };
-        update_answer(self.metadata.as_ref(), &mut body, update).await;
-        Ok(GenericOutcome::Json(body))
+        update_answer(self.metadata.as_ref(), &mut answer, update).await;
+        Ok(GenericOutcome::Json(answer))
     }
 }

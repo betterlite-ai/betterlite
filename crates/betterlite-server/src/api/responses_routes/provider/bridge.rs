@@ -42,8 +42,8 @@ pub(crate) enum LoggingFailure {
     State(LoggingStateError),
     #[error("the gateway clock is outside the logging timestamp range")]
     Timestamp,
-    #[error("the logging step reported a continuation failure: {0}")]
-    Continuation(String),
+    #[error("the logging step reported a continuation failure")]
+    Continuation(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl From<ContinuationError> for LoggingFailure {
@@ -54,7 +54,7 @@ impl From<ContinuationError> for LoggingFailure {
             ContinuationError::Timestamp => Self::Timestamp,
             ContinuationError::Dispatch(_)
             | ContinuationError::Answer
-            | ContinuationError::Anthropic => Self::Continuation(error.to_string()),
+            | ContinuationError::Anthropic => Self::Continuation(Box::new(error)),
         }
     }
 }

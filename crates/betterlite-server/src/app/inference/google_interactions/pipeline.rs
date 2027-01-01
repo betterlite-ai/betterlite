@@ -15,13 +15,14 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::{TryFutureExt as _, future::try_join};
 
 use self::direct::InteractionDirect;
-use self::tail::{Caller, StreamTail, json_tail, stream_tail};
+use self::tail::{Caller, json_tail, stream_tail};
 use crate::api::interaction_routes::processing::{
     InteractionCall, InteractionProcessing, Operation,
 };
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiFailure, convert::RouteCallError, handle_llm_api_exception, logged_model_id,
 };
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_routing::{RouterRouting, table_call_type};
 use crate::failure_hook::ports::RequestStatus;
@@ -70,8 +71,9 @@ impl InteractionProcessor {
             request,
             client_model,
             version,
+            logging: &logging,
         };
-        match Box::pin(self.attempt(&caller, operation, &mut data, &logging)).await {
+        match Box::pin(self.attempt(&caller, operation, &mut data)).await {
             Ok(response) => response,
             Err(failure) => Box::pin(self.failed(failure, data, key, Some(&logging))).await,
         }
@@ -91,6 +93,8 @@ impl InteractionProcessor {
             .map(str::to_owned);
         let model_id = logging
             .and_then(|held| logged_model_id(&held.lock().unwrap_or_else(PoisonError::into_inner)));
+        let exit = FailureExit::for_server(state).ok();
+        let adapter = logging.zip(exit).map(|(held, exit)| exit.logging(held));
         let call = FailureCall {
             key,
             data,
@@ -100,7 +104,7 @@ impl InteractionProcessor {
             redactor: &state.executor.redactor,
             notices: &state.proxy_diagnostics.notices,
             timing: state.config.sections.detailed_timing,
-            logging: None,
+            logging: adapter,
         };
         let answer = handle_llm_api_exception(failure, call, &state.shared.proxy_logging).await;
         answer.response(
@@ -117,14 +121,14 @@ impl InteractionProcessor {
         caller: &Caller<'_>,
         operation: Operation,
         data: &mut JsonMap,
-        logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<Response, LlmApiFailure> {
-        let call_id = logging
+        let call_id = caller
+            .logging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .litellm_call_id
             .clone();
-        let outcome = Box::pin(self.call_steps(caller, operation, data, logging)).await?;
+        let outcome = Box::pin(self.call_steps(caller, operation, data)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         match outcome {
@@ -132,12 +136,7 @@ impl InteractionProcessor {
                 json_tail(&self.state, caller, data, &call_id, body, hidden).await
             }
             MessagesOutcome::Stream { source, hidden } => {
-                let tail = StreamTail {
-                    caller,
-                    call_id: &call_id,
-                    logging,
-                };
-                stream_tail(&self.state, &tail, data, source, hidden).await
+                stream_tail(&self.state, caller, data, &call_id, (source, hidden)).await
             }
         }
     }
@@ -180,8 +179,8 @@ impl InteractionProcessor {
         caller: &Caller<'_>,
         operation: Operation,
         data: &mut JsonMap,
-        logging: &Arc<Mutex<LoggingState>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
+        let logging = caller.logging;
         let route_type = <&'static str>::from(operation.route());
         let source = data.clone();
         let admin = auth_is_proxy_admin(caller.key);

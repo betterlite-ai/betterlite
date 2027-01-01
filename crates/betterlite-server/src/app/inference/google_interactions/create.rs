@@ -7,7 +7,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::interactions::create::{
-    CreateAnswer, acreate,
+    AsyncAnswer, CreateAnswer, acreate,
     request::{
         AsyncInteractionCreateDeps, InteractionCreateRequest, InteractionEndpoint,
         InteractionEnvironment, PollingDeps,
@@ -15,6 +15,7 @@ use betterlite_core::api::interactions::create::{
 };
 use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
 use betterlite_http::interactions::base::{Logging, Params};
+use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_interactions::types::tools::Tool;
@@ -90,10 +91,65 @@ impl Creation {
     }
 }
 
+type Created<Release> = (AsyncAnswer<Configs, ResponsesBridge>, Registry<Release>);
+
+async fn attempt<Release>(
+    calls: &InteractionCalls<Release>,
+    (handles, lend): (StreamHandles, Lend<'_>),
+    configs: &Configs,
+    bridge: &ResponsesBridge,
+    (request, endpoint, settings): (
+        &InteractionCreateRequest<'_>,
+        &InteractionEndpoint,
+        PollSettings,
+    ),
+) -> Result<Created<Release>, Failure>
+where
+    Release: ReservationRelease + Clone + 'static,
+{
+    let mut registry = Registry::default();
+    let snapshot = calls.google.tables.model_cost.load();
+    let deps = AsyncInteractionCreateDeps {
+        clients: &mut calls.clients(),
+        http: &mut Logging::default(),
+        logging: &handles.state,
+        callbacks: &handles.callbacks,
+        release: calls.release.clone(),
+        redactor: &calls.state.executor.redactor,
+        resolution: &calls.google.tables.context(&snapshot),
+        endpoint,
+        now: &SystemTime::now,
+        ids: &UuidV4,
+        zone: &TimeZone::UTC,
+        limits: ApiLimits::default(),
+        polling: PollingDeps {
+            registry: &mut registry,
+            fetch: calls.fetch(configs),
+            settings,
+        },
+    };
+    let (logging, slot) = lend.lent();
+    let held = Arc::clone(&handles.state);
+    *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(InteractionLoggingState {
+        logging,
+        correlation: CorrelationContext::default(),
+    });
+    match Box::pin(acreate(deps, configs, bridge, (), request)).await {
+        Ok(answer) => Ok((answer, registry)),
+        Err(failure) => {
+            let returned = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(state) = returned {
+                give_back(slot, state.logging);
+            }
+            Err(Failure::from(failure))
+        }
+    }
+}
+
 pub(super) async fn create<Release>(
     calls: &InteractionCalls<Release>,
     data: Object,
-    (handles, lend): (StreamHandles, Lend<'_>),
+    handover: (StreamHandles, Lend<'_>),
     configs: &Configs,
     caller: Option<Arc<UserAPIKeyAuth>>,
 ) -> Result<Answer, Failure>
@@ -107,49 +163,14 @@ where
     };
     let settings = calls.polling.clone()?;
     let request = fields.request(calls.state.config.sections.routing_timeouts.global)?;
-    let mut registry = Registry::default();
-    let snapshot = calls.google.tables.model_cost.load();
-    let deps = AsyncInteractionCreateDeps {
-        clients: &mut calls.clients(),
-        http: &mut Logging::default(),
-        logging: &handles.state,
-        callbacks: &handles.callbacks,
-        release: calls.release.clone(),
-        redactor: &calls.state.executor.redactor,
-        resolution: &calls.google.tables.context(&snapshot),
-        endpoint: &endpoint,
-        now: &SystemTime::now,
-        ids: &UuidV4,
-        zone: &TimeZone::UTC,
-        limits: ApiLimits::default(),
-        polling: PollingDeps {
-            registry: &mut registry,
-            fetch: calls.fetch(configs),
-            settings,
-        },
-    };
     let bridge = ResponsesBridge {
         state: Arc::clone(&calls.state),
         rows: Arc::clone(&calls.rows),
         caller,
+        clock: Arc::clone(&calls.callbacks.clock),
     };
-    let (logging, slot) = lend.lent();
-    let held = Arc::clone(&handles.state);
-    *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(InteractionLoggingState {
-        logging,
-        correlation: CorrelationContext::default(),
-    });
-    let created = Box::pin(acreate(deps, configs, &bridge, (), &request)).await;
-    let answer = match created {
-        Ok(answer) => answer,
-        Err(failure) => {
-            let returned = held.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(state) = returned {
-                give_back(slot, state.logging);
-            }
-            return Err(Failure::from(failure));
-        }
-    };
+    let inputs = (&request, &endpoint, settings);
+    let (answer, registry) = attempt(calls, handover, configs, &bridge, inputs).await?;
     match answer {
         CreateAnswer::Complete(response) => {
             if let Some(id) = &response.id {

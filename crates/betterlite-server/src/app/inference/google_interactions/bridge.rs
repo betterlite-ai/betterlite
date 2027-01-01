@@ -11,11 +11,13 @@ use betterlite_core::api::responses_handler::operation::AsyncResponsesOperation;
 use betterlite_core::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer,
 };
+use betterlite_core::api::responses_stream_driver::fallback::context;
 use betterlite_core::api::responses_stream_driver::source::PayloadSource;
 use betterlite_core::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesStreamBaseState, StreamTimes, affinity,
     base_stream_state, identity,
     record::{ResponseTarget, response_target},
+    terminal::Terminal,
 };
 use betterlite_core::api::responses_stream_hooks::{
     ResponsesStreamHooks, failed::maybe_raise_for_error_event,
@@ -23,12 +25,11 @@ use betterlite_core::api::responses_stream_hooks::{
 use betterlite_core::api::responses_stream_primitives::state::ResponsesApiBase;
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_error::error::ErrorClass;
-use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::api_base_lookup::{ApiBaseError, ApiBaseParams};
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
 
@@ -43,6 +44,7 @@ pub(crate) struct ResponsesBridge {
     pub(super) state: Arc<ServerState>,
     pub(super) rows: Arc<RowInputs>,
     pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
+    pub(super) clock: Arc<dyn SuccessClock>,
 }
 
 struct NoApiBase;
@@ -65,17 +67,17 @@ struct LiveEvents {
 }
 
 impl LiveEvents {
-    fn new(live: CreateLive, state: Arc<ServerState>) -> Self {
+    fn new(live: CreateLive, state: Arc<ServerState>, clock: Arc<dyn SuccessClock>) -> Self {
         let CreateLive { setup, source } = live;
         Self {
             source,
             state,
-            stream: stream_state(&setup),
-            clock: Arc::new(SystemClock),
+            stream: stream_state(&setup, clock.now()),
+            clock,
         }
     }
 
-    fn event(&self, bytes: &[u8]) -> Result<Event, BridgedError> {
+    fn event(&mut self, bytes: &[u8]) -> Result<Event, BridgedError> {
         let mut event: Event = serde_json::from_slice(bytes).map_err(BridgedError::Decode)?;
         let hooks = ResponsesStreamHooks {
             cache: None,
@@ -88,9 +90,8 @@ impl LiveEvents {
             clock: Arc::clone(&self.clock),
             redactor: &self.state.executor.redactor,
         };
-        maybe_raise_for_error_event(&hooks, &self.stream, &event).map_err(|failure| {
-            BridgedError::Event(failure.original_exception.unwrap_or(failure.exception))
-        })?;
+        maybe_raise_for_error_event(&hooks, &self.stream, &event)
+            .map_err(|failure| BridgedError::Event(failure.exception))?;
         let provider = self.stream.custom_llm_provider.as_deref();
         let metadata = affinity::request_metadata(&self.stream);
         let rewritten = match response_target(&mut event) {
@@ -103,12 +104,31 @@ impl LiveEvents {
         rewritten.map_err(BridgedError::Rewrite)?;
         let model_id = self.stream.hidden_params.model_id.as_deref();
         identity::encode(&mut event, provider, model_id).map_err(BridgedError::Rewrite)?;
+        if Terminal::of(&event).is_some() {
+            self.stream.completed_response = Some(event.clone());
+        }
         Ok(event)
+    }
+
+    fn ended(&self) -> Option<Result<Event, BridgedError>> {
+        if self.stream.completed_response.is_some() {
+            return None;
+        }
+        let provider = self
+            .stream
+            .custom_llm_provider
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("provider");
+        let message = format!(
+            "litellm.APIConnectionError: {provider} closed the responses stream before any terminal event (response.completed, response.incomplete or response.failed)"
+        );
+        let class = ErrorClass::ApiConnection(Box::new(context(message, &self.stream)));
+        Some(Err(BridgedError::Event(class)))
     }
 }
 
-fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
-    let now = Utc::now().fixed_offset();
+fn stream_state(setup: &StreamSetup, now: DateTime<FixedOffset>) -> ResponsesStreamBaseState {
     base_stream_state(&BaseStreamStateInput {
         model: &setup.model,
         custom_llm_provider: Some(setup.custom_llm_provider.as_str()),
@@ -134,14 +154,20 @@ impl AsyncResponsesEventStream for LiveEvents {
     type Error = BridgedError;
 
     async fn next_event(&mut self) -> Option<Result<Event, BridgedError>> {
-        let bytes = match self.source.next_payload().await? {
-            Ok(bytes) => bytes,
-            Err(error) => return Some(Err(BridgedError::from(error))),
-        };
-        if bytes.as_slice() == DONE {
-            return None;
+        loop {
+            let bytes = match self.source.next_payload().await {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(error)) => return Some(Err(BridgedError::from(error))),
+                None => return self.ended(),
+            };
+            if bytes.as_slice() == DONE {
+                return self.ended();
+            }
+            match self.event(&bytes) {
+                Err(BridgedError::Decode(_)) => {}
+                decoded => return Some(decoded),
+            }
         }
-        Some(self.event(&bytes))
     }
 }
 
@@ -158,8 +184,9 @@ impl AsyncResponsesOperation for ResponsesBridge {
         match run(&self.state, &self.rows, self.caller.as_deref(), request).await? {
             Bridged::Response(response) => Ok(ResponsesAnswer::Complete(response)),
             Bridged::Live(live) => {
-                let events: Box<dyn AsyncResponsesEventStream<Error = BridgedError>> =
-                    Box::new(LiveEvents::new(*live, Arc::clone(&self.state)));
+                let events: Box<dyn AsyncResponsesEventStream<Error = BridgedError>> = Box::new(
+                    LiveEvents::new(*live, Arc::clone(&self.state), Arc::clone(&self.clock)),
+                );
                 Ok(ResponsesAnswer::Stream(events))
             }
         }

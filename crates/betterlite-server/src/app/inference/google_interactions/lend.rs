@@ -26,12 +26,9 @@ pub(crate) enum Lend<'slot> {
 }
 
 impl<'slot> Lend<'slot> {
-    pub(crate) fn new(slot: Option<&'slot Mutex<LoggingState>>, stand_in: LoggingState) -> Self {
-        match slot {
-            Some(held) => Self::Slot {
-                slot: held,
-                stand_in,
-            },
+    pub(crate) fn new(origin: Option<&'slot Mutex<LoggingState>>, stand_in: LoggingState) -> Self {
+        match origin {
+            Some(slot) => Self::Slot { slot, stand_in },
             None => Self::Fresh(stand_in),
         }
     }
@@ -39,8 +36,9 @@ impl<'slot> Lend<'slot> {
     pub(super) fn lent(self) -> (LoggingState, Option<&'slot Mutex<LoggingState>>) {
         match self {
             Self::Fresh(state) => (state, None),
-            Self::Slot { slot, stand_in } => {
+            Self::Slot { slot, mut stand_in } => {
                 let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                stand_in.litellm_params.clone_from(&held.litellm_params);
                 (replace(&mut *held, stand_in), Some(slot))
             }
         }
@@ -65,16 +63,21 @@ pub(crate) fn fresh_logging(
     if let Some(metadata) = args.get("litellm_metadata") {
         litellm_params.insert("metadata".to_owned(), metadata.clone());
     }
+    let mut kwargs = RequestMap::new();
+    if let Some(session) = args.get("litellm_session_id") {
+        kwargs.insert("litellm_session_id".to_owned(), session.clone());
+    }
     let init = LoggingInit {
-        model: text(args, "model").unwrap_or_default(),
+        model: text(args, "model").unwrap_or_default().to_owned(),
         call_type: call_type.to_owned(),
         start_time: runtime.now(),
-        litellm_call_id: text(args, "litellm_call_id").unwrap_or_else(|| runtime.next_call_id()),
+        litellm_call_id: text(args, "litellm_call_id")
+            .map_or_else(|| runtime.next_call_id(), str::to_owned),
         function_id: String::new(),
         messages: None,
         stream: Some(matches!(args.get("stream"), Some(Json::Bool(true)))),
-        litellm_trace_id: text(args, "litellm_trace_id"),
-        kwargs: args.clone(),
+        litellm_trace_id: text(args, "litellm_trace_id").map(str::to_owned),
+        kwargs,
         litellm_params,
         callback_dynamic_params: IndexMap::new(),
         trusted_callback_vars: Vec::new(),
@@ -99,9 +102,9 @@ pub(crate) fn fresh_logging(
     .map_err(|error| plain_error(&error.to_string()))
 }
 
-pub(crate) fn text(args: &RequestMap, key: &str) -> Option<String> {
+pub(crate) fn text<'args>(args: &'args RequestMap, key: &str) -> Option<&'args str> {
     let Some(Json::Text(value)) = args.get(key) else {
         return None;
     };
-    Some(value.clone())
+    Some(value.as_str())
 }
