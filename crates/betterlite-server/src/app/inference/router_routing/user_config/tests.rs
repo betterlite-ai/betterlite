@@ -82,20 +82,10 @@ fn chat(model: &str, stream: bool) -> JsonMap {
     ))
 }
 
-fn key(field: &str, value: JsonData) -> Arc<UserAPIKeyAuth> {
-    let fields = BTreeMap::from([(field.to_owned(), value)]);
-    Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
-}
-
-fn team_key(team: &str) -> Arc<UserAPIKeyAuth> {
-    key("team_id", JsonData::String(team.to_owned()))
-}
-
-fn models_key(group: &str) -> Arc<UserAPIKeyAuth> {
-    key(
-        "models",
-        JsonData::Array(vec![JsonData::String(group.to_owned())]),
-    )
+// a key whose fields are the JSON object given
+fn key(fields: &str) -> Arc<UserAPIKeyAuth> {
+    let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
+    Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).unwrap())
 }
 
 fn call_failure(answer: Result<MessagesOutcome, MessagesCallError>) -> (u16, String) {
@@ -145,7 +135,7 @@ async fn the_callers_team_picks_the_user_routers_rows(#[case] team: &str, #[case
         r#"{{"model_list":[{{"model_name":"client-model","model_info":{{"id":"user-one","team_id":"team-a"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key"}}}}]}}"#,
         upstream.address
     ));
-    let answer = user_config_router(&state, Some(team_key(team)))
+    let answer = user_config_router(&state, Some(key(&format!(r#"{{"team_id":"{team}"}}"#))))
         .route("acompletion", config, chat("client-model", false), None)
         .await;
     assert_eq!(answer.is_ok(), served);
@@ -259,10 +249,10 @@ async fn a_vector_file_create_reaches_the_users_vs_group_row() {
 
 // a table call selects on the user router under the caller: a team sees only its own row, and a key granted one access group only that group's row, so team-b and group-b reach the unreachable one
 #[rstest]
-#[case::team_owner(team_key("team-a"), true)]
-#[case::other_team(team_key("team-b"), false)]
-#[case::granted_group(models_key("group-a"), true)]
-#[case::other_group(models_key("group-b"), false)]
+#[case::team_owner(key(r#"{"team_id":"team-a"}"#), true)]
+#[case::other_team(key(r#"{"team_id":"team-b"}"#), false)]
+#[case::granted_group(key(r#"{"models":["group-a"]}"#), true)]
+#[case::other_group(key(r#"{"models":["group-b"]}"#), false)]
 #[tokio::test]
 async fn a_table_call_selects_the_user_rows_the_caller_may_use(
     #[case] caller: Arc<UserAPIKeyAuth>,
