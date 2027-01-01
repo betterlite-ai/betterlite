@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -10,6 +11,8 @@ use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router_ports::completion_ports::routing::RoutingAdapter;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use opentelemetry::Context;
 use rand::make_rng;
 use rand::rngs::StdRng;
 use tokio::time::Instant;
@@ -17,6 +20,10 @@ use tokio::time::Instant;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::automatic_router_pipeline::ServerHook;
 use crate::state::ServerState;
+
+// Scope counts to a single selection so a duplicate decision cannot hide a missing retry decision.
+type Observe = dyn Fn(&str, usize) + Send + Sync;
+pub(super) struct DecisionObserver(pub(super) Arc<Observe>);
 
 // B021's Router.async_pre_routing_hook for the proxy's RouterCompletion, built per call over the live strategy registration
 pub(super) struct ProxyPreRouting {
@@ -26,6 +33,20 @@ pub(super) struct ProxyPreRouting {
     pub(super) eligibility: Mutex<Weak<RoutingAdapter>>,
     // litellm_settings.request_timeout, the caller's deadline the placement probes stop at
     pub(super) timeout: Duration,
+}
+
+impl ProxyPreRouting {
+    fn services(&self) -> Result<(Arc<ProxyRouter>, Arc<RoutingAdapter>), HookError> {
+        let adapter = self
+            .eligibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade();
+        self.router
+            .get()
+            .zip(adapter)
+            .ok_or_else(|| unavailable("the proxy router is not running"))
+    }
 }
 
 #[async_trait]
@@ -43,37 +64,43 @@ impl PreRoutingHook for ProxyPreRouting {
         if live.shared.strategies.get().is_none() {
             return unrouted(call, arm).await;
         }
-        let adapter = self
-            .eligibility
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade();
-        let (Some(proxy), Some(selection)) = (self.router.get(), adapter) else {
-            return Err(unavailable("the proxy router is not running"));
-        };
-        let responses_call = call.input.is_some() && call.messages.is_none();
+        let (proxy, selection) = self.services()?;
+
+        let model = call.model;
+        let decisions = AtomicUsize::new(0);
         let deadline = Instant::now()
             .checked_add(self.timeout)
             .ok_or_else(|| unavailable("the request timeout has no deadline"))?;
         // LiteLLM's strategies draw from the random module, which the OS seeds
         let mut random = make_rng::<StdRng>();
-        let hook = ServerHook {
+        let result = ServerHook {
             state: &live,
             router: &proxy,
             caller: context.caller,
             eligibility: selection.as_ref(),
             // the selection's call shape names the surface, and the routing compression arms no model hop of its own
-            surface: if responses_call {
-                Surface::Responses
-            } else {
-                Surface::Chat
-            },
+            surface: surface_for(&call),
             compaction: context.compaction,
             model_hop_armed: false,
             deadline,
-            on_decision: None,
-        };
-        hook.hook(call, arm, &mut random).await
+            on_decision: Some(&|| {
+                decisions.fetch_add(1, Ordering::Relaxed);
+            }),
+        }
+        .hook(call, arm, &mut random)
+        .await;
+        if let Some(observer) = Context::current().get::<DecisionObserver>() {
+            (observer.0)(model, decisions.load(Ordering::Relaxed));
+        }
+        result
+    }
+}
+
+fn surface_for(call: &HookCall<'_>) -> Surface {
+    if call.input.is_some() && call.messages.is_none() {
+        Surface::Responses
+    } else {
+        Surface::Chat
     }
 }
 

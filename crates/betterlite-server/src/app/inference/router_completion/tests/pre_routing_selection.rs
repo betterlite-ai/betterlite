@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ptr;
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -23,6 +23,8 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_management::python_hooks::PythonHooks;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -36,6 +38,7 @@ use super::{
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::chat_target::tests::delivery;
+use crate::app::inference::router_completion::pre_routing::DecisionObserver;
 use crate::app::inference::router_routing::failure::router_failure;
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::messages_call::MessagesCallError;
@@ -352,6 +355,11 @@ async fn pre_routing_arms_once() {
     .unwrap();
     let state = tiered(&upstream.address.to_string(), "  num_retries: 1\n").await;
     let seen = delivery(&state);
+    let passes = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&passes);
+    let observer = DecisionObserver(Arc::new(move |model, count| {
+        recorded.lock().unwrap().push((model.to_owned(), count));
+    }));
     let completion = router_completion(&state).unwrap().completion;
     // four turns of about 400 tokens each against the tier's 1200 * 0.5 - 64 token budget
     let filler = "alpha ".repeat(400);
@@ -359,8 +367,24 @@ async fn pre_routing_arms_once() {
         r#"{{"model":"smart","metadata":{{}},"messages":[{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"latest question"}}]}}"#
     ));
     let handle = logging(0.0_f64);
-    let answer = completion.acompletion(request, Some(&handle), None).await;
+    let answer = completion
+        .acompletion(request, Some(&handle), None)
+        .with_context(Context::current_with_value(observer))
+        .await;
     let body = response_body(answer.unwrap());
+    let decisions = passes.lock().unwrap();
+    let attempts: Vec<_> = decisions
+        .iter()
+        .filter(|(model, _)| model == "smart")
+        .map(|(_, count)| *count)
+        .collect();
+    assert_eq!(attempts, [1, 1]);
+    assert!(
+        decisions
+            .iter()
+            .all(|(model, count)| model == "smart" || *count == 0)
+    );
+    drop(decisions);
     assert_eq!(
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
