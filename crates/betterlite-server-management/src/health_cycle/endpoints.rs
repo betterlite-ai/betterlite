@@ -7,7 +7,7 @@ use serde_json::Number;
 
 use crate::health::router::deployment_id;
 use crate::health_cycle::ports::{ProbeFailure, ProbeResponse};
-use crate::health_cycle::probe::{PreparedProbe, ProbeOutcome};
+use crate::health_cycle::probe::ProbeOutcome;
 use crate::health_probe_settings::display::clean_endpoint_data;
 
 // _perform_health_check's three answers: the display rows, and the live exceptions kept off the JSON for shared-cache readers
@@ -29,8 +29,8 @@ pub fn endpoint_id(endpoint: &JsonObject) -> Option<&str> {
 }
 
 // {**litellm_params, **result}, filtered to the approved display fields before the id is added
-fn endpoint_json(params: &JsonObject, result: &JsonObject, details: bool) -> JsonObject {
-    let mut merged = params.clone();
+fn endpoint_json(deployment: &DeploymentSpec, result: &JsonObject, details: bool) -> JsonObject {
+    let mut merged = deployment.litellm_params.clone();
     for (key, value) in result {
         merged.insert(key.clone(), value.clone());
     }
@@ -57,29 +57,30 @@ fn response_json(response: &ProbeResponse) -> JsonObject {
 
 // The exception object never enters the JSON: its status becomes the integer a shared cache can reconstruct the filter from
 fn separate_one(
-    params: &JsonObject,
-    id: Option<&str>,
+    deployment: &DeploymentSpec,
     outcome: &ProbeOutcome,
     details: bool,
     result: &mut HealthCheckResult,
 ) {
     let (mut row, failure) = match outcome {
         ProbeOutcome::Healthy(response) => {
-            let mut healthy = endpoint_json(params, &response_json(response), details);
-            if let Some(model_id) = id {
+            let mut healthy = endpoint_json(deployment, &response_json(response), details);
+            if let Some(model_id) = deployment_id(deployment) {
                 healthy.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
             }
             result.healthy_endpoints.push(healthy);
             return;
         }
-        ProbeOutcome::Failed(failure) => {
-            (endpoint_json(params, &failure.to_json(), details), failure)
-        }
-        ProbeOutcome::Raised(failure) => {
-            (endpoint_json(params, &JsonObject::new(), details), failure)
-        }
+        ProbeOutcome::Failed(failure) => (
+            endpoint_json(deployment, &failure.to_json(), details),
+            failure,
+        ),
+        ProbeOutcome::Raised(failure) => (
+            endpoint_json(deployment, &JsonObject::new(), details),
+            failure,
+        ),
     };
-    if let Some(model_id) = id {
+    if let Some(model_id) = deployment_id(deployment) {
         row.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
         row.insert(
             "exception_status".to_owned(),
@@ -101,38 +102,7 @@ pub fn separate_results(
 ) -> HealthCheckResult {
     let mut result = HealthCheckResult::default();
     for (deployment, outcome) in checked.iter().zip(outcomes) {
-        separate_one(
-            &deployment.litellm_params,
-            deployment_id(deployment),
-            outcome,
-            details,
-            &mut result,
-        );
-    }
-    result
-}
-
-// LiteLLM edits the copied litellm_params in place before the call and builds the row from that dict, so a probe that ran shows its prepared params
-#[must_use]
-pub fn separate_probed_results(
-    checked: &[DeploymentSpec],
-    prepared: &[PreparedProbe],
-    outcomes: &[ProbeOutcome],
-    details: bool,
-) -> HealthCheckResult {
-    let mut result = HealthCheckResult::default();
-    for ((deployment, probe), outcome) in checked.iter().zip(prepared).zip(outcomes) {
-        let params = match probe {
-            PreparedProbe::Ready { request, .. } => &request.params,
-            PreparedProbe::Skipped | PreparedProbe::Failed(_) => &deployment.litellm_params,
-        };
-        separate_one(
-            params,
-            deployment_id(deployment),
-            outcome,
-            details,
-            &mut result,
-        );
+        separate_one(deployment, outcome, details, &mut result);
     }
     result
 }
