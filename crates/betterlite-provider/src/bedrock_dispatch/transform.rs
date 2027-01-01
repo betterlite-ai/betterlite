@@ -175,7 +175,7 @@ async fn openai( input: &Inputs<'_>, shared: &AnthropicRuntime, models: &ModelCa
 }
 
 #[rustfmt::skip]
-pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicRuntime, ) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
+pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicRuntime, catalog: &'call ModelCatalog, ) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
     let call = input.call;
     Ok(ClaudeInvokeRequest {
         model: &call.model,
@@ -186,7 +186,7 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
             values: convert(&call.headers)?,
         },
         defaults: &shared.defaults,
-        catalog: &shared.catalogs.packaged_snapshot.catalog,
+        catalog,
         default_chat_max_tokens: shared.max_tokens,
         modify_params: shared.request_flags.modify_params,
         global_drop_params: input.deployment.global_drop_params,
@@ -195,8 +195,7 @@ pub(super) fn claude<'call>( input: &'call Inputs<'_>, shared: &'call AnthropicR
 
 #[rustfmt::skip]
 async fn invoke<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, settings: ConverseSettings<'_>, lookup: &CatalogLookup<'env>, ) -> Result<IndexMap<String, Json>, OperationError> {
-    let mut template = claude(input, shared)?;
-    template.catalog = env.metadata.resolution.catalog;
+    let template = claude(input, shared, env.metadata.resolution.catalog)?;
     let matrix = shared.beta.matrix().await;
     let prompts = PromptDeps {
         fetcher: &shared.fetcher,
