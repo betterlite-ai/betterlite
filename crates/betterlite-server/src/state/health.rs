@@ -34,7 +34,7 @@ pub struct HealthSlot {
     pub(crate) tasks: TaskTracker,
     pub(crate) results: Arc<HealthResultsCache>,
     pub(crate) background: OnceLock<JoinHandle<()>>,
-    probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
+    probes: OnceLock<HealthProbes>,
 }
 
 impl HealthSlot {
@@ -50,18 +50,27 @@ impl HealthSlot {
         }
     }
 
+    fn probes(&self, server: &Arc<ServerState>) -> HealthProbes {
+        self.probes
+            .get_or_init(|| {
+                let (provider, live) = native::probes(server);
+                HealthProbes { provider, live }
+            })
+            .clone()
+    }
+
     pub(crate) fn deployments(&self, server: &Arc<ServerState>) -> RouterDeployments {
-        let (provider, live) = self.probes.get_or_init(|| native::probes(server));
-        let cycle = health_cycle(server, Arc::<native::Provider>::clone(provider));
+        let probes = self.probes(server);
+        let cycle = health_cycle(server, probes.provider);
         RouterDeployments {
             cycle: Arc::new(ArcSwap::from_pointee(cycle)),
-            live: live.clone(),
+            live: probes.live,
             configured: configured_probes(&server.config),
         }
     }
 
     pub(crate) fn routes(&self, server: &Arc<ServerState>) -> Router {
-        let (provider, live) = self.probes.get_or_init(|| native::probes(server)).clone();
+        let HealthProbes { provider, live } = self.probes(server);
         let connection = connection::router(server, Arc::clone(&provider), live.clone());
         let status = health_status(server, provider, Arc::clone(&self.results));
         self.shared_status
@@ -72,6 +81,12 @@ impl HealthSlot {
             .merge(services::router(server))
             .merge(readiness::routes(server))
     }
+}
+
+#[derive(Clone)]
+struct HealthProbes {
+    provider: Arc<native::Provider>,
+    live: LiveHealth,
 }
 
 fn health_status(
