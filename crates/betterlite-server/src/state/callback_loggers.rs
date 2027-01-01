@@ -5,9 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::app::callbacks::catalog::ResolvedLogger::{
-    Datadog, GenericApi, LitellmAgent, NewRelicMetrics,
-};
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
@@ -57,6 +54,9 @@ struct ServerLoggers {
     _shutdown: DropGuard,
 }
 
+// ServerState construction is infallible. The server checks this result before resolving callbacks.
+type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
+type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 pub struct Slot {
     pub(crate) runtime: BuiltRuntime,
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
@@ -77,10 +77,10 @@ impl LoggerResolver for Slot {
         if let Some(resolved) = self.server.callbacks.resolve(name, params) {
             let logger: Arc<dyn CallbackLogger> = match resolved {
                 ResolvedLogger::Prometheus(hooks) => hooks,
-                Datadog(datadog) => datadog,
-                NewRelicMetrics(metrics) => metrics,
-                LitellmAgent(_) => Arc::clone(&self.server.agent),
-                GenericApi(generic) => generic,
+                ResolvedLogger::Datadog(datadog) => datadog,
+                ResolvedLogger::NewRelicMetrics(metrics) => metrics,
+                ResolvedLogger::LitellmAgent(_) => Arc::clone(&self.server.agent),
+                ResolvedLogger::GenericApi(generic) => generic,
             };
             return Ok(Some(logger));
         }
@@ -179,9 +179,13 @@ impl Slot {
     #[must_use]
     pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
         let callbacks = &self.server.callbacks;
-        match callbacks.resolve("prometheus", &BTreeMap::new())? {
+        let callback = callbacks.resolve("prometheus", &BTreeMap::new());
+        match callback? {
             ResolvedLogger::Prometheus(hooks) => Some(hooks),
-            Datadog(_) | NewRelicMetrics(_) | LitellmAgent(_) | GenericApi(_) => None,
+            ResolvedLogger::Datadog(_)
+            | ResolvedLogger::NewRelicMetrics(_)
+            | ResolvedLogger::LitellmAgent(_)
+            | ResolvedLogger::GenericApi(_) => None,
         }
     }
 }
@@ -222,10 +226,6 @@ fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
     let _task = shared.http.tracker.spawn_on(waiter, &handle);
     token.drop_guard()
 }
-
-// ServerState construction is infallible. The server checks this result before resolving callbacks.
-type BuiltRuntime = Result<Arc<LoggerRuntime>, Arc<TelemetryError>>;
-type LegacyLogger = Option<Arc<dyn CallbackLogger>>;
 
 fn catalog(
     sources: CatalogSources,
