@@ -21,7 +21,7 @@ use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInpu
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::RwLock;
 
-pub(in crate::app::mcp) struct LiveScope<'a>(pub(in crate::app::mcp) &'a Ports);
+pub(in crate::app::mcp) struct LiveScope<'ports>(pub(in crate::app::mcp) &'ports Ports);
 
 fn snapshot_for(live: &ServerRegistry, ip: Option<&str>) -> (ServerRegistry, BTreeSet<String>) {
     let ids = live.filtered_registry(ip).into_iter().map(|(id, _)| id);

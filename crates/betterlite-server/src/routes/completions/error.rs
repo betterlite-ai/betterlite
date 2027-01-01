@@ -11,6 +11,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::xai_mistral::NativeError;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_http::error::StreamReadError;
 use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
@@ -18,7 +19,7 @@ use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_request::CompletionRequestError;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
 use crate::pre_call::failure::PreCallError;
 use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception, failure_call_id};
@@ -205,7 +206,14 @@ pub(super) async fn chat_reply(
         let options = request.stream_options.as_ref();
         let include = options.is_some_and(|choice| choice.include_usage == Some(true));
         let direct = ChunkUsage::Direct(include, Origin::from(&call.deployment));
-        (response.body_stream(), headers, direct)
+        (
+            response
+                .body_stream()
+                .map_err(StreamReadError::from)
+                .boxed(),
+            headers,
+            direct,
+        )
     } else if request.stream == Some(true)
         && let OperationResult::OutputLimit { sent } = &result
     {

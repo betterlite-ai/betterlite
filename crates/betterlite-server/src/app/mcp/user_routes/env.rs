@@ -6,14 +6,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_user_env_vars::error::UserEnvVarsError;
-use betterlite_db::mcp_user_env_vars::postgres::{
-    PostgresUserEnvVarsStore, postgres_user_env_vars_store,
-};
 use betterlite_db::mcp_user_env_vars::store::UserEnvVars;
-use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
 use betterlite_server_mcp::mcp_user_env_routes::UserEnvRoutesState;
 use betterlite_server_mcp::mcp_user_env_routes::ports::{UserEnvVarsCache, UserEnvVarsStore};
@@ -22,18 +16,7 @@ use betterlite_server_mcp::mcp_user_env_routes::router::routes as env_routes;
 use super::Rows;
 use crate::app::mcp::identity::Callers;
 use crate::app::mcp::state::McpState;
-use crate::routes::team_create::engine::fresh_cipher;
 use crate::state::ServerState;
-
-impl Rows {
-    fn env_store(&self) -> Result<PostgresUserEnvVarsStore<'_>, McpTableError> {
-        postgres_user_env_vars_store(
-            self.credentials.stores.as_ref().map(RoutedStores::client),
-            redis_config_change_publisher(None),
-            fresh_cipher(&self.credentials.cipher.settings),
-        )
-    }
-}
 
 type Result<T, E = UserEnvVarsError> = result::Result<T, E>;
 
