@@ -11,6 +11,7 @@ use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::routing_timeouts::seconds::COMPLETION_FALLBACK;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::support::JsonStream;
@@ -52,7 +53,13 @@ pub(super) struct Single {
 
 #[async_trait]
 impl MessagesDispatch for Single {
-    async fn dispatch(&self, data: JsonMap, _logging: Option<Arc<Mutex<LoggingState>>>) -> Outcome {
+    async fn dispatch(
+        &self,
+        mut data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Outcome {
+        let global = self.state.config.litellm_settings.request_timeout;
+        direct_timeout(self.route, &mut data, global);
         let request = GenericRequest {
             call_type: self.route.to_owned(),
             args: converted(data).map_err(|error| class_failure(&error))?,
@@ -67,6 +74,22 @@ impl MessagesDispatch for Single {
         }
         routed(outcome)
     }
+}
+
+// text_completion hands request_timeout to CompletionTimeout.resolve, and embedding's own timeout defaults to 600
+pub(crate) fn direct_timeout(route: &str, data: &mut JsonMap, global: Option<f64>) {
+    if data.get("timeout").is_some_and(|value| !value.is_null()) {
+        return;
+    }
+    let given = data.get("request_timeout").filter(|value| !value.is_null());
+    let seconds = match route {
+        COMPLETION => given
+            .cloned()
+            .unwrap_or_else(|| JsonValue::from(global.unwrap_or(COMPLETION_FALLBACK.0))),
+        EMBEDDING => JsonValue::from(COMPLETION_FALLBACK.0),
+        _ => return,
+    };
+    data.insert("timeout".to_owned(), seconds);
 }
 
 pub(crate) async fn invoke(

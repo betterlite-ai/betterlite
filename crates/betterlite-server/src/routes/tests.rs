@@ -781,9 +781,9 @@ const CLI_MESSAGES: &str =
     r#"{"model":"openai/gpt-cli","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
 const CLI_MESSAGE_ANSWER: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-cli","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 const CLI_ROUTED: &str = "model_list:\n  - {model_name: known, litellm_params: {model: openai/known-model, api_base: 'http://127.0.0.1:9/v1', api_key: sk-known}}\n";
-const CLI_O_SERIES: &str =
-    r#"{"model":"client-model","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}"#;
 const CLI_EMBEDDING: &str = r#"{"model":"client-model","input":"hi"}"#;
+const CLI_PROMPT: &str = r#"{"model":"client-model","prompt":"hi"}"#;
+const CLI_TEXT_MODEL: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
 const CLI_SSE: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const CLI_CHUNKS: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-cli\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
@@ -801,37 +801,26 @@ async fn cli_app(
     cli: SharedCli,
     environment: BTreeMap<String, String>,
 ) -> (Router, Arc<ServerState>) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .unwrap();
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
     let (executor, mut shared) = executor_and_shared(&config, environment.clone(), None);
     // the direct branch reads provider keys through the live secrets, not the startup environment
-    shared
-        .live_secrets
-        .environment
-        .lock()
-        .await
-        .extend(environment);
+    let secrets = &shared.live_secrets.environment;
+    secrets.lock().await.extend(environment);
     shared.cli = cli;
     application(&config, executor, Arc::new(shared), &TaskTracker::new())
         .await
         .unwrap()
 }
 
-fn cli_values(
-    model: Option<&str>,
-    api_base: Option<String>,
-    temperature: Option<f64>,
-) -> SharedCli {
+fn cli_values(model: Option<&str>, base: Option<String>, temperature: Option<f64>) -> SharedCli {
     SharedCli {
         user_model: model.map(str::to_owned),
         cli_overrides: CliOverrides {
             temperature,
             request_timeout: None,
             max_tokens: None,
-            api_base,
+            api_base: base,
             headers: None,
         },
     }
@@ -865,19 +854,9 @@ async fn cli_sent(upstream: Serving) -> Result<FixtureRequest, FixtureError> {
 
 #[rstest]
 #[case::chat(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, (Some(0.25_f64), None, None))]
-#[case::o_series(("/v1/chat/completions", CLI_O_SERIES), "openai/o3", CLI_CHAT_ANSWER, (None, None, Some(64_i64)))]
-#[case::completions(
-    ("/v1/completions", r#"{"model":"client-model","prompt":"hi"}"#),
-    "text-completion-openai/gpt-3.5-turbo-instruct",
-    CLI_TEXT_ANSWER,
-    (None, None, None)
-)]
-#[case::embeddings(
-    ("/v1/embeddings", CLI_EMBEDDING),
-    "openai/text-embedding-3-small",
-    CLI_EMBEDDING_ANSWER,
-    (None, None, None)
-)]
+#[case::o_series(("/v1/chat/completions", r#"{"model":"client-model","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}"#), "openai/o3", CLI_CHAT_ANSWER, (None, None, Some(64_i64)))]
+#[case::completions(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, (None, None, None))]
+#[case::embeddings(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, (None, None, None))]
 #[case::messages(("/v1/messages", CLI_MESSAGES), "anthropic/claude-cli", CLI_MESSAGE_ANSWER, (None, Some(16_i64), None))]
 #[tokio::test]
 async fn cli_model_requests_take_the_direct_branch(
@@ -888,32 +867,35 @@ async fn cli_model_requests_take_the_direct_branch(
     #[values(true, false)] cli_base: bool,
 ) {
     let (path, request) = route;
-    let (temperature, max_tokens, max_completion_tokens) = expected;
     let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     // with a CLI api_base the plan takes the api_base branch, without one the user_model branch
-    let environment_base = (!cli_base).then_some(base.clone());
-    let cli_api_base = cli_base.then_some(base);
-    let cli = cli_values(Some(cli_model), cli_api_base, temperature);
+    let (cli_api_base, environment_base) = if cli_base {
+        (Some(base), None)
+    } else {
+        (None, Some(base))
+    };
+    let cli = cli_values(Some(cli_model), cli_api_base, expected.0);
     let (app, state) = cli_app("", cli, cli_environment(environment_base)).await;
     assert!(state.shared.router.get().is_none());
     let (status, body) = cli_answer(app, path, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let sent: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
+    let got: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
     let upstream_model = cli_model.split_once('/').map(|(_, name)| name);
-    assert_eq!(Some(sent.model.as_str()), upstream_model);
-    assert_eq!(sent.temperature, temperature);
-    assert_eq!(sent.max_tokens, max_tokens);
-    assert_eq!(sent.max_completion_tokens, max_completion_tokens);
+    assert_eq!(Some(got.model.as_str()), upstream_model);
+    let fields = (got.temperature, got.max_tokens, got.max_completion_tokens);
+    assert_eq!(fields, expected);
     drain_tasks(&state).await;
 }
 
 #[rstest]
 #[case::chat_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
 #[case::chat_without_a_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, StatusCode::OK)]
+#[case::stream_ignores_stream_timeout(("/v1/chat/completions", r#"{"model":"client-model","stream":true,"stream_timeout":5,"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
+#[case::text_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
 #[case::embedding_keeps_its_own_timeout(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, Some(0.5_f64), StatusCode::OK)]
 #[tokio::test]
-async fn cli_model_request_timeout_bounds_the_direct_chat_call(
+async fn cli_model_request_timeout_bounds_the_direct_calls(
     #[case] route: (&str, &str),
     #[case] cli_model: &str,
     #[case] answer: &str,
@@ -938,6 +920,7 @@ async fn cli_model_request_timeout_bounds_the_direct_chat_call(
 #[case::openai("openai/gpt-cli", false, &CLI_JSON, CLI_CHAT_ANSWER)]
 #[case::openai_stream("openai/gpt-cli", true, &CLI_SSE, CLI_CHUNKS)]
 #[case::anthropic("anthropic/claude-cli", false, &CLI_JSON, CLI_MESSAGE_ANSWER)]
+#[case::text_completion(CLI_TEXT_MODEL, false, &CLI_JSON, CLI_TEXT_ANSWER)]
 #[tokio::test]
 async fn cli_model_headers_reach_the_direct_chat_upstream(
     #[case] cli_model: &str,
@@ -954,7 +937,7 @@ async fn cli_model_headers_reach_the_direct_chat_upstream(
     ]));
     let (app, state) = cli_app("", cli, environment).await;
     let request = format!(
-        r#"{{"model":"client-model","stream":{stream},"messages":[{{"role":"user","content":"hi"}}],"extra_headers":{{"X-Shared":"client-value","x-client":"kept"}}}}"#
+        r#"{{"model":"client-model","stream":{stream},"messages":[{{"role":"user","content":"hi"}}],"headers":{{"X-Shared":"client-value"}},"extra_headers":{{"x-client":"kept"}}}}"#
     );
     let (status, body) = cli_answer(app, "/v1/chat/completions", &request).await;
     assert_eq!(status, StatusCode::OK, "{body}");

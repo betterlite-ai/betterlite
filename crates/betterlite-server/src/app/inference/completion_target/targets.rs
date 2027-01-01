@@ -12,6 +12,7 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
@@ -153,42 +154,51 @@ where
 
 // the SDK's chat body leaves the caller's headers out, so each provider request carries them in its header passthrough
 fn headed_calls(calls: &Arc<ChatCalls>, request: &RequestMap) -> Arc<dyn ChatCall> {
-    let mut headers = Vec::new();
+    let mut separate = Vec::new();
+    let mut merged = RequestMap::new();
     for name in ["headers", "extra_headers"] {
         if let Some(Json::Object(entries)) = request.get(name) {
-            headers.push((name, entries.clone()));
+            separate.push((name, entries.clone()));
+            merged.extend(entries.clone());
         }
     }
+    if separate.is_empty() {
+        return Arc::<ChatCalls>::clone(calls);
+    }
     let inner = Arc::clone(calls);
-    Arc::new(HeaderedCalls { inner, headers })
+    // text_completion takes one header map, the extra_headers updating the headers
+    let text_headers = [("extra_headers", merged)];
+    Arc::new(HeaderedCalls {
+        inner,
+        separate,
+        merged: text_headers,
+    })
 }
 
 type Answer<T> = Result<T, ChatFailure>;
+type Headers = [(&'static str, RequestMap)];
 
 struct HeaderedCalls {
     inner: Arc<ChatCalls>,
-    headers: Vec<(&'static str, RequestMap)>,
+    separate: Vec<(&'static str, RequestMap)>,
+    merged: [(&'static str, RequestMap); 1],
 }
 
-impl HeaderedCalls {
-    // the headed request lives in the caller's slot for as long as the call borrows it
-    fn headed<'call>(
-        &self,
-        call: ChatCallInput<'call>,
-        slot: &'call mut Option<ChatRequest>,
-    ) -> Answer<ChatCallInput<'call>> {
-        let mut headed = call.request.clone();
-        for (name, entries) in &self.headers {
-            // ChatRequest keeps an ordered header map as its JSON text
-            let text = serde_json::to_string(entries).and_then(serde_json::to_value);
-            let value = text.map_err(|error| ChatFailure::Internal {
-                message: error.to_string(),
-            })?;
-            headed.passthrough.insert((*name).to_owned(), value);
-        }
-        let request = slot.insert(headed);
-        Ok(ChatCallInput { request, ..call })
+// the headed request lives in the caller's slot for as long as the call borrows it
+fn headed<'call>(
+    call: ChatCallInput<'call>,
+    slot: &'call mut Option<ChatRequest>,
+    headers: &Headers,
+) -> Answer<ChatCallInput<'call>> {
+    let mut headed = call.request.clone();
+    for (name, entries) in headers {
+        // ChatRequest keeps an ordered header map as its JSON text
+        let text = serde_json::to_string(entries).and_then(serde_json::to_value);
+        let value = text.map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+        headed.passthrough.insert((*name).to_owned(), value);
     }
+    let request = slot.insert(headed);
+    Ok(ChatCallInput { request, ..call })
 }
 
 #[async_trait]
@@ -198,15 +208,15 @@ impl ChatCall for HeaderedCalls {
     }
 
     async fn complete(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Buffered> {
-        self.inner
-            .complete(self.headed(call, &mut None)?, control)
-            .await
+        let mut slot = None;
+        let input = headed(call, &mut slot, &self.separate)?;
+        self.inner.complete(input, control).await
     }
 
     async fn stream(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Streamed> {
-        self.inner
-            .stream(self.headed(call, &mut None)?, control)
-            .await
+        let mut slot = None;
+        let input = headed(call, &mut slot, &self.separate)?;
+        self.inner.stream(input, control).await
     }
 
     fn endpoint(&self, deployment: &ChatDeployment) -> ChatEndpoint {
@@ -214,7 +224,9 @@ impl ChatCall for HeaderedCalls {
     }
 
     async fn text(&self, call: ChatCallInput<'_>, mode: TextCallMode) -> Answer<ChatResult> {
-        self.inner.text(self.headed(call, &mut None)?, mode).await
+        let mut slot = None;
+        let input = headed(call, &mut slot, &self.merged)?;
+        self.inner.text(input, mode).await
     }
 }
 

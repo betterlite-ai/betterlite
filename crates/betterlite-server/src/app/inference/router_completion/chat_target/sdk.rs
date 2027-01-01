@@ -11,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::routing_timeouts::seconds::{COMPLETION_FALLBACK, Seconds};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
@@ -123,6 +124,10 @@ pub(super) fn apply_timeout(
     } else {
         return Ok(());
     };
+    set_timeout(deployment, value)
+}
+
+fn set_timeout(deployment: &mut ChatDeployment, value: Seconds) -> Result<(), CallError> {
     deployment.timeout = value
         .duration("timeout")
         .map_err(|_error| field_error("timeout", "a non-negative duration"))?;
@@ -195,8 +200,10 @@ pub(super) async fn direct(
         (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
     };
     let mut deployment = picker.pick(&request)?;
-    // CompletionTimeout.resolve reads timeout, then request_timeout, on a completion call only
-    apply_timeout(&request, &mut deployment)?;
+    // CompletionTimeout.resolve on a direct call reads timeout, then request_timeout, then the configured global or 600, never stream_timeout
+    let global = picker.rows.defaults.request_timeout.map(Seconds);
+    let resolved = ordinary_timeout(&request, None)?.or(global);
+    set_timeout(&mut deployment, resolved.unwrap_or(COMPLETION_FALLBACK))?;
     // the row's params came from this request, and the provider attempt below remaps them, as apply_model clears them on a routed call
     deployment.request_params = DeploymentRequestParams::default();
     // the OpenAI preparation a routed call gets (drops, reasoning, the provider hooks' inputs) rides in the context
