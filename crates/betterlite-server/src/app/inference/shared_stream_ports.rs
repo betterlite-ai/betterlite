@@ -245,17 +245,14 @@ impl MessagesStreams for ProxyMessagesStreams {
             }
             None => None,
         };
-        let (cleanup, parking) = match armed {
-            Some(ArmedStream { parking, cleanup }) => {
-                // Both the routed and direct iterators are already boxed. Bind only their polls to this request.
-                let context = Context::current_with_value(Arc::downgrade(&parking));
-                call.source.items = call.source.items.with_context(context).boxed();
-                (cleanup, Some(parking))
-            }
-            None => {
-                let id = call_id(&call.request_data);
-                (Self::unarmed_cleanup(&self.state, id), None)
-            }
+        let (cleanup, parking) = if let Some(ArmedStream { parking, cleanup }) = armed {
+            // Both the routed and direct iterators are already boxed. Bind only their polls to this request.
+            let context = Context::current_with_value(Arc::downgrade(&parking));
+            call.source.items = call.source.items.with_context(context).boxed();
+            (cleanup, Some(parking))
+        } else {
+            let id = call_id(&call.request_data);
+            (Self::unarmed_cleanup(&self.state, id), None)
         };
         let generator = shared_stream_generator(self, cleanup, reservation, parking, cost).await;
         generator.messages_stream(call, client_model)

@@ -34,14 +34,14 @@ const TOKEN_CACHE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023_usi
 
 // What asend_message and asend_message_streaming read from the process, built once at mount and shared by both ports
 pub struct A2aRuntime {
-    pub http: ProxiedClient,
-    pub environment: BTreeMap<String, String>,
-    pub tls: TlsPolicy,
-    pub counter: Arc<Counter>,
-    pub redactor: Arc<Redactor>,
-    pub providers: A2aProviders,
+    pub(super) http: ProxiedClient,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) tls: TlsPolicy,
+    pub(super) counter: Arc<Counter>,
+    pub(super) redactor: Arc<Redactor>,
+    pub(super) providers: A2aProviders,
     pub(super) source: Sources,
-    pub(crate) success: SuccessExit,
+    pub(super) success: SuccessExit,
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +91,8 @@ impl A2aRuntime {
 pub(crate) fn a2a_runtime(state: &Arc<ServerState>) -> Result<A2aRuntime, A2aStateError> {
     let shared = &state.shared;
     let calls = state.chat_calls().map_err(A2aStateError::Counter)?;
-    let tls =
-        TlsPolicy::resolve(&state.config, &shared.environment, None).map_err(A2aStateError::Tls)?;
+    let environment = &shared.environment;
+    let tls = TlsPolicy::resolve(&state.config, environment, None).map_err(A2aStateError::Tls)?;
     let client = Client::from_server(state).map_err(A2aStateError::Completion)?;
     // B142's provider configs over the server's pool, AWS chain and the direct completion client
     let providers = A2aProviders {
@@ -110,8 +110,7 @@ pub(crate) fn a2a_runtime(state: &Arc<ServerState>) -> Result<A2aRuntime, A2aSta
     };
     Ok(A2aRuntime {
         http: shared.http.clone(),
-        environment: shared
-            .environment
+        environment: environment
             .get_key_value(A2A_TIMEOUT_ENV)
             .map(|(name, value)| (name.clone(), value.clone()))
             .into_iter()
