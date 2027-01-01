@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::error::HookError;
 use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
+use betterlite_router::automatic_router_pipeline::{HookCall, unrouted};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
@@ -39,12 +39,9 @@ impl PreRoutingHook for ProxyPreRouting {
         let Some(live) = self.state.upgrade() else {
             return Err(unavailable("the proxy is not running"));
         };
-        // before the registration starts no strategy is selected, so the call arms by its own group and keeps it
+        // Before registration, arm by the requested group and clear stale routing metadata.
         if live.shared.strategies.get().is_none() {
-            if let Some(handle) = arm {
-                handle.arm(None, call.messages).await?;
-            }
-            return Ok(None);
+            return unrouted(call, arm).await;
         }
         let adapter = self
             .eligibility

@@ -145,7 +145,7 @@ where
 }
 
 // with no strategy the call still arms, with no compaction config, and records no decision
-async fn unrouted(
+pub async fn unrouted(
     call: HookCall<'_>,
     arm: Option<&dyn CompactionArm>,
 ) -> Result<Option<PreRoutingResponse>, HookError> {

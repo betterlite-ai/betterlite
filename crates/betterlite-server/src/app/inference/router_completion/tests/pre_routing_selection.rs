@@ -24,6 +24,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -97,7 +98,8 @@ router_settings:
 // the proxy's state over the config, with the tiered router installed
 async fn tiered(upstream: &str, settings: &str) -> Arc<ServerState> {
     let state = state_from(&config(upstream, settings), &environment());
-    install_tiers(&state).await;
+    install_tiers(&state);
+    start(&state).await.unwrap();
     state
 }
 
@@ -113,12 +115,13 @@ async fn booted(upstream: &str, settings: &str) -> (Router, Arc<ServerState>) {
     let (app, state) = application(&loaded, executor, shared, &TaskTracker::new())
         .await
         .unwrap();
-    install_tiers(&state).await;
+    install_tiers(&state);
+    start(&state).await.unwrap();
     (app, state)
 }
 
-// the router from the config, the fast tier's small window and the member marker's team, then the strategy registration over it
-async fn install_tiers(state: &Arc<ServerState>) {
+// the router from the config, the fast tier's small window and the member marker's team
+fn install_tiers(state: &ServerState) {
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     // betterlite-config declares no model_info token-limit or member keys, so the test hands the rows their values here
     for entry in &mut parts.entries {
@@ -147,7 +150,6 @@ async fn install_tiers(state: &Arc<ServerState>) {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
-    start(state).await.unwrap();
 }
 
 // the last attempt's metadata on the call's logging object, with the model group x-litellm-model-group reads from it
@@ -254,10 +256,17 @@ async fn pre_routing_responses_uses_the_failed_tiers_fallback() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn pre_routing_without_an_answer_keeps_the_group_and_restores_the_callers_ceiling() {
+async fn pre_routing_without_an_answer_keeps_the_group_and_restores_the_callers_ceiling(
+    #[values(false, true)] registered: bool,
+) {
     let upstream = serve_each(answers(&[("200 OK", ANSWER_JSON)])).unwrap();
-    let state = tiered(&upstream.address.to_string(), "").await;
+    let state = state_from(&config(&upstream.address.to_string(), ""), &environment());
+    install_tiers(&state);
+    if registered {
+        start(&state).await.unwrap();
+    }
     let completion = router_completion(&state).unwrap().completion;
     let request = json_request(
         r#"{"model":"strong","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"metadata":{"_client_output_ceiling":{"max_tokens":500},"routing_decision":{"router_type":"complexity"}}}"#,
