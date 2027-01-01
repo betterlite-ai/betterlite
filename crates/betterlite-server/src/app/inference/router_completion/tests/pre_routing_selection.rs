@@ -28,6 +28,7 @@ use super::{
     router_completion, state_from,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::chat_target::tests::delivery;
 use crate::app::inference::router_routing::failure::router_failure;
 use crate::messages_call::MessagesCallError;
 use crate::routes::chat::call_hooks::tests::posted;
@@ -241,6 +242,7 @@ async fn pre_routing_arms_once() {
     ]))
     .unwrap();
     let state = tiered(&upstream.address.to_string(), "  num_retries: 1\n").await;
+    let seen = delivery(&state);
     let completion = router_completion(&state).unwrap().completion;
     // four turns of about 400 tokens each against the tier's 1200 * 0.5 - 64 token budget
     let filler = "alpha ".repeat(400);
@@ -254,6 +256,18 @@ async fn pre_routing_arms_once() {
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
     );
+    // the failed tier call logs one failure attributed to its own decision; the compactor's answer logs none
+    let events = seen.asynchronous.lock().unwrap();
+    let [failed] = events.as_slice() else {
+        panic!("only the failed tier call should log a failure");
+    };
+    assert_eq!(failed.payload.model_id.as_deref(), Some("fast-id"));
+    let attributed = failed.payload.metadata.routing_decision.as_ref().unwrap();
+    assert_eq!(
+        object_fields(attributed).get("router_type"),
+        Some(&Json::Text(String::from("complexity")))
+    );
+    drop(events);
     // the retry's own selection writes one decision in place of the first attempt's
     let (_, metadata) = logged(&handle);
     let decision = object_fields(&metadata["routing_decision"]);
