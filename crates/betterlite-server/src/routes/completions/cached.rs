@@ -20,14 +20,16 @@ use chrono::Utc;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
+use crate::api::responses_routes::handler::deployment_hidden;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
-use crate::routes::chat::call_hooks::RouteCall;
+use crate::routes::chat::call_hooks::{Hooked, RouteCall};
+use crate::state::ServerState;
 
-use super::answer::{completion_answer, deployment_hidden};
+use super::answer::{Answered, Stamped, completion_answer, stamp_metadata};
 use super::error::internal_failure;
 use super::{CompletionState, execute, streaming};
 
@@ -86,12 +88,7 @@ async fn completion_attempt(
 }
 
 // The cache recorded the assembled answer before replay. Only the log gets its hidden cache verdict.
-fn log_hit(
-    exit: &SuccessExit,
-    logging: &Arc<Mutex<LoggingState>>,
-    hidden: JsonObject,
-    result: fn(Json) -> SuccessResult,
-) {
+fn cached_reply(logging: &Mutex<LoggingState>, hidden: JsonObject) -> Option<Json> {
     let original = logging
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -99,14 +96,37 @@ fn log_hit(
         .get("original_response")
         .cloned();
     let Some(Json::Object(mut body)) = original else {
-        return;
+        return None;
     };
     body.insert("_hidden_params".to_owned(), Json::Object(hidden));
-    let reply = FullReply {
-        result: result(Json::Object(body)),
-        answered_at: Utc::now().fixed_offset(),
+    Some(Json::Object(body))
+}
+
+// the caching handler answers a text hit as a TextCompletionResponse and runs update_response_metadata over it before its callbacks
+async fn log_text_hit(
+    exit: &SuccessExit,
+    step: &Hooked,
+    hidden: JsonObject,
+    deployment: &ChatDeployment,
+    server: &ServerState,
+) -> Result<(), serde_json::Error> {
+    let Some(mut body) = cached_reply(&step.logging, hidden) else {
+        return Ok(());
     };
-    exit.log_full_reply(logging, reply);
+    let answered_at = Utc::now().fixed_offset();
+    let stamped = Stamped {
+        step,
+        deployment,
+        model: None,
+        end: answered_at,
+    };
+    Box::pin(stamp_metadata(server, &mut body, stamped)).await?;
+    let reply = FullReply {
+        result: SuccessResult::Typed(body),
+        answered_at,
+    };
+    exit.log_full_reply(&step.logging, reply);
+    Ok(())
 }
 
 // A replay has no upstream stream to finish. Log its cached chat response only when the client drains it.
@@ -122,8 +142,14 @@ fn replay_stream(
             let item = Ok::<Json, TextStreamFailure>(Json::Object(chunk));
             return Some((item, (pending, exit, state, params)));
         }
-        if let (Some(success), Some(shared)) = (exit, state) {
-            log_hit(&success, &shared, params, SuccessResult::Chat);
+        if let (Some(success), Some(shared)) = (exit, state)
+            && let Some(body) = cached_reply(&shared, params)
+        {
+            let reply = FullReply {
+                result: SuccessResult::Chat(body),
+                answered_at: Utc::now().fixed_offset(),
+            };
+            success.log_full_reply(&shared, reply);
         }
         None
     });
@@ -138,7 +164,7 @@ fn replay_stream(
 async fn hit_response(
     answer: CachedAnswer,
     deployment: &ChatDeployment,
-    call: RouteCall<'_>,
+    mut call: RouteCall<'_>,
     asked_model: Option<String>,
     state: &CompletionState,
 ) -> Response {
@@ -155,33 +181,32 @@ async fn hit_response(
     };
     let decoded = serde_json::to_value(Json::Object(body))
         .and_then(serde_json::from_value::<CompletionResponse>);
-    let mut response = match decoded {
+    let response = match decoded {
         Ok(response) => response,
         Err(error) => return internal_failure(&error.to_string(), call.id, call.include_call_id),
     };
-    // common_request_processing._override_openai_response_model answers the model the client named
-    if let Some(model) = asked_model {
-        response.model = Some(model);
+    // the hit logs itself ahead of the post-call hook, so the answer path gets no exit to log on
+    if let Some(step) = &call.stepped
+        && let Some(exit) = call.exit.take()
+    {
+        let mut hidden = answer.hidden;
+        deployment_hidden(&mut hidden, deployment);
+        let logged = log_text_hit(&exit, step, hidden, deployment, &state.state);
+        if let Err(error) = Box::pin(logged).await {
+            return internal_failure(&error.to_string(), call.id, call.include_call_id);
+        }
     }
     let replayed = TextCompletionResult {
         response: Box::new(response),
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };
-    if let (Some(exit), Some(step)) = (&call.exit, &call.stepped) {
-        let mut hidden = answer.hidden;
-        deployment_hidden(&mut hidden, deployment);
-        // the caching handler answers a text hit as a TextCompletionResponse, so its hidden params reach the log
-        log_hit(exit, &step.logging, hidden, SuccessResult::Typed);
-    }
-    Box::pin(completion_answer(
-        replayed,
-        CompletionEndpoint::Text,
-        deployment,
-        call,
-        state,
-    ))
-    .await
+    let reply = Answered {
+        result: replayed,
+        alias: asked_model,
+    };
+    let endpoint = CompletionEndpoint::Text;
+    Box::pin(completion_answer(reply, endpoint, deployment, call, state)).await
 }
 
 // wrapper_async stores the call's result before the proxy names the client's model on it

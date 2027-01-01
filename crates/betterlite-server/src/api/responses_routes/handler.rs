@@ -18,6 +18,8 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
+use betterlite_models::decisions::Json;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use bytes::Bytes;
@@ -239,6 +241,21 @@ pub(super) fn placed(
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
     call
+}
+
+// the picked deployment's id and base, as the router stamps them, where the hidden params hold none
+pub(crate) fn deployment_hidden(hidden: &mut JsonObject, deployment: &ChatDeployment) {
+    hidden
+        .entry("model_id".to_owned())
+        .or_insert_with(|| Json::Text(deployment.model_id.clone()));
+    // a regional deployment resolves its base at call time, so it has none to stamp
+    if !deployment.api_base.is_empty() {
+        // an Anthropic or aiohttp deployment keeps its configured base, credentials included
+        let masked = mask_api_base(&deployment.api_base);
+        hidden
+            .entry("api_base".to_owned())
+            .or_insert(Json::Text(masked));
+    }
 }
 
 fn authorize(

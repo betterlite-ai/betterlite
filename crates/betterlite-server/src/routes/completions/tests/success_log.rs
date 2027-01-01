@@ -10,13 +10,16 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use futures_util::StreamExt as _;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
-use super::ANSWER;
 use super::text_defaults::with_local_cache;
+use super::{ANSWER, CHAT_ANSWER};
+use crate::api::responses_routes::handler::deployment_hidden;
+use crate::app::inference::response_cache::tests::deployment;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::failure_hook::proxy_only::is_proxy_only_error;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -159,10 +162,13 @@ async fn completions_log_pre_call_rejection_reaches_the_hook_as_a_proxy_only_err
 
 const DEPLOYMENT: &str = "    model_info:\n      id: text-deployment\n";
 const ASKED: &str = r#"{"model":"routed","prompt":"hi"}"#;
+// the text answer with hidden params that already carry a cost, far from the catalog's price
+const PRICED_ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},"_hidden_params":{"response_cost":0.42}}"#;
 
-// what one success log carried: the payload's hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
+// what one success log carried: the payload's response, hidden model id and cost, its cost and cache verdict, and the metadata's merged hidden params
 #[derive(Debug)]
 struct TextLogged {
+    response: Option<Json>,
     model_id: Option<String>,
     hidden_cost: Option<Json>,
     response_cost: Decimal,
@@ -182,6 +188,7 @@ impl CallbackLogger for TextLogs {
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let payload = &event.payload;
         let logged = TextLogged {
+            response: payload.response.clone(),
             model_id: payload.hidden_params.model_id.clone(),
             hidden_cost: payload.hidden_params.response_cost.clone(),
             response_cost: payload.response_cost,
@@ -207,12 +214,17 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
         "{}",
         exchange.body
     );
+    let client: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(client["model"], "routed");
     drain_tasks(&state).await;
     let logs = seen.0.lock().unwrap();
     let [logged] = logs.as_slice() else {
         panic!("expected one success log: {logs:?}");
     };
     assert_eq!(logged.model_id.as_deref(), Some("text-deployment"));
+    // the wrapper logs the provider's answer, before the proxy names the client's model on it
+    let response: JsonValue = serde_json::to_value(&logged.response).unwrap();
+    assert_eq!(response["model"], "gpt-3.5-turbo-instruct");
     // gpt-3.5-turbo-instruct's 1.5e-6 a prompt token and 2e-6 a completion token over 3 and 2 tokens
     let priced = Decimal::new(85, 7);
     assert_eq!(logged.response_cost, priced);
@@ -239,6 +251,89 @@ async fn completions_typed_log_full_reply_carries_the_deployment_and_its_cost() 
         panic!("the hidden params should carry the deployment's base: {merged:?}");
     };
     assert!(api_base.ends_with("/v1"), "{api_base}");
+    // the router hands the wrapper the deployment's model, never the client's alias
+    let deployed = exchange.headers["x-litellm-model-name"].to_str().unwrap();
+    assert_eq!(deployed, TEXT_MODEL);
+    let named = Json::Text(deployed.to_owned());
+    assert_eq!(merged.get("litellm_model_name"), Some(&named));
+}
+
+#[tokio::test]
+async fn completions_typed_log_carried_hidden_cost_beats_the_catalog_price() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        PRICED_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(TEXT_MODEL, upstream.address, DEPLOYMENT).await;
+    let seen = Arc::new(TextLogs::default());
+    record_successes(&state, &seen);
+    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    assert!(
+        !exchange.body.contains("_hidden_params"),
+        "{}",
+        exchange.body
+    );
+    drain_tasks(&state).await;
+    let logs = seen.0.lock().unwrap();
+    let [logged] = logs.as_slice() else {
+        panic!("expected one success log: {logs:?}");
+    };
+    let carried = Decimal::new(42, 2);
+    assert_eq!(logged.response_cost, carried);
+    let Some(Json::Object(merged)) = &logged.merged else {
+        panic!("the metadata should hold the hidden params: {logged:?}");
+    };
+    let Some(Json::Number(answered)) = merged.get("response_cost") else {
+        panic!("the answer's hidden params should keep their cost: {merged:?}");
+    };
+    assert_eq!(
+        parse_decimal_lexeme(&answered.to_string()).unwrap(),
+        carried
+    );
+    let deployment = Json::Text(String::from("text-deployment"));
+    assert_eq!(merged.get("model_id"), Some(&deployment));
+}
+
+#[tokio::test]
+async fn completions_typed_log_chat_answer_carries_its_provider_headers() {
+    let headers = [
+        ("content-type", "application/json"),
+        ("x-demo-trace", "trace-7"),
+    ];
+    let answer = reply("200 OK", &headers, CHAT_ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, state, _test) = hooked_app(CHAT_MODEL, upstream.address, DEPLOYMENT).await;
+    let seen = Arc::new(TextLogs::default());
+    record_successes(&state, &seen);
+    let exchange = exchanged(app, posted("/v1/completions", ASKED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    drain_tasks(&state).await;
+    let logs = seen.0.lock().unwrap();
+    let [logged] = logs.as_slice() else {
+        panic!("expected one success log: {logs:?}");
+    };
+    let Some(Json::Object(merged)) = &logged.merged else {
+        panic!("the metadata should hold the hidden params: {logged:?}");
+    };
+    let Some(Json::Object(additional)) = merged.get("additional_headers") else {
+        panic!("the hidden params should carry the provider headers: {merged:?}");
+    };
+    let trace = Json::Text(String::from("trace-7"));
+    assert_eq!(additional.get("llm_provider-x-demo-trace"), Some(&trace));
+}
+
+// an Anthropic or aiohttp deployment keeps its configured base, so both routes mask it before the callbacks see it
+#[test]
+fn completions_typed_log_masks_a_credential_bearing_base() {
+    let mut configured = deployment();
+    configured.api_base = String::from("https://user:secret1234@upstream.test/v1?key=secret5678");
+    let mut hidden = JsonObject::new();
+    deployment_hidden(&mut hidden, &configured);
+    let masked = Json::Text(String::from("https://upstream.test/v1?key=*****"));
+    assert_eq!(hidden.get("api_base"), Some(&masked));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -276,4 +371,12 @@ async fn completions_typed_log_cache_hit_merges_its_hidden_params() {
     assert_eq!(merged.get("cache_hit"), Some(&Json::Bool(true)));
     let deployment = Json::Text(String::from("text-deployment"));
     assert_eq!(merged.get("model_id"), Some(&deployment));
+    let call_id = Json::Text(String::from("client-call"));
+    assert_eq!(merged.get("litellm_call_id"), Some(&call_id));
+    // update_response_metadata runs before the success handler marks the call a hit, so it prices the cached answer
+    let Some(Json::Number(stamped)) = merged.get("response_cost") else {
+        panic!("the hit's hidden params should carry the stamped cost: {merged:?}");
+    };
+    let priced = Decimal::new(85, 7);
+    assert_eq!(parse_decimal_lexeme(&stamped.to_string()).unwrap(), priced);
 }

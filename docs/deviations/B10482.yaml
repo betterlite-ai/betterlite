@@ -1,0 +1,12 @@
+task: B10482
+deviations:
+  - what: >-
+      The deployment base that /v1/responses and /v1/completions stamp on a logged reply's
+      hidden params goes through mask_api_base, so userinfo and credential query values
+      never reach the success callbacks or the merged metadata.
+    why: >-
+      This security fix keeps secrets out of logs. Anthropic and aiohttp deployments keep
+      the configured base as written, and LiteLLM's get_api_base copies it into the hidden
+      params unmasked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L126
+kept_bugs: []

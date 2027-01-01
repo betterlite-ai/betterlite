@@ -1,5 +1,6 @@
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
+use super::handler::deployment_hidden;
 use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
@@ -123,15 +124,7 @@ impl RequestLog {
         let mut logged: JsonObject = transcode(response)?;
         let mut params: JsonObject = transcode(hidden)?;
         // the router stamps the picked deployment on its answer; this route picks it itself, so it fills what the answer lacks
-        params
-            .entry("model_id".to_owned())
-            .or_insert_with(|| LogValue::Text(deployment.model_id.clone()));
-        // a regional deployment resolves its base at call time, so it has none to stamp
-        if !deployment.api_base.is_empty() {
-            params
-                .entry("api_base".to_owned())
-                .or_insert_with(|| LogValue::Text(deployment.api_base.clone()));
-        }
+        deployment_hidden(&mut params, deployment);
         // only the logged copy carries the hidden params; the client body stays unchanged
         logged.insert("_hidden_params".to_owned(), LogValue::Object(params));
         Ok(FullReply {
