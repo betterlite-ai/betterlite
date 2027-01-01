@@ -152,7 +152,10 @@ checks:
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::handler_hooks::/) | test(/^routes::chat::call_hooks::/) | test(/^routes::chat::tests::call_hooks::/) | test(/^routes::completions::tests::call_hooks::/) | test(/^routes::embeddings::tests::call_hooks::/)'
 oracle_cases:
 - tools/oracle/cases/guardrails/unified-lifecycle/responses-read-post-call-block.yaml
-deviations: []
+deviations:
+- what: 'A DELETE on a Responses read builds the standard logging payload once, and the success callbacks and the rate limiters get it with the delete result. LiteLLM hands them the delete object with no standard_logging_object.'
+  why: 'Every betterlite logger event carries the payload as a required field (callback_logger/event.rs), and both limiter loggers settle their per-call stash from its litellm_call_id, so skipping the build would leak a stash on every delete. Making the payload optional changes about 70 logger files.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3518-L3523
 out_of_scope:
 - "HookCallType and the unified guardrail's skip of an Unlisted name: B10530."
 - "HandlerHooks and its audio impl: B10481; its moderation and rerank impls: B10504. The shared call hook sequence: B8803. The failure exit and its route step: B10353."
