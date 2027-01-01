@@ -305,7 +305,15 @@ async fn integration_services_forward_the_configured_credentials(
         url_variable.to_owned(),
         format!("http://{}", upstream.address),
     );
-    let state = state_in(&config(BTreeMap::new()), environment);
+    let state = state_in(&config(BTreeMap::new()), environment.clone());
+    // the test state's live map starts empty, and the pointfive check reads only that map
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment);
     let app = router(state, Router::new(), Router::new());
     let response = get_health(app, &format!("/health/services?service={service}")).await;
     assert_eq!(response.status(), StatusCode::OK);
