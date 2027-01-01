@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_sdk::completion_call::ports::{LocalTokenCountRequest, LocalTokenCounter as _};
 use betterlite_sdk::completion_request::call::PreparedTimeout;
 use betterlite_sdk::completion_request::error::CompletionRequestError;
@@ -31,8 +31,8 @@ fn counted(counter: &Counter, messages: &[Json]) -> usize {
 #[test]
 fn the_local_counter_counts_like_litellm_token_counter() {
     let client = Arc::new(outbound_client(&BTreeMap::new()).unwrap());
-    let catalog = BundledCatalog::default().get();
-    let counter = runtime_counter(&runtime_config(), &client, &catalog).unwrap();
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let counter = runtime_counter(&runtime_config(), &client, &model_cost).unwrap();
     let hello = [value(r#"{"role": "user", "content": "hello world"}"#)];
     // gpt-3.5-turbo: one message is 3 + "user" + "hello world", and token_counter adds 3 for the reply priming
     assert_eq!(counted(&counter, &hello), 9);

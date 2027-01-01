@@ -13,8 +13,8 @@ use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -265,7 +265,7 @@ async fn stream_estimate_exchange(seed_master: bool) -> Vec<Json> {
         runtime_counter(
             &config,
             &Arc::new(state.executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &Arc::new(CatalogStore::bundled()),
         )
         .unwrap(),
     );
