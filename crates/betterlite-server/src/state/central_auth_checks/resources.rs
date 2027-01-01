@@ -16,21 +16,18 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::session_auth::own_grant_view;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::database_failures::deadline::DbLookupError;
-use betterlite_db::database_failures::gate::SystemClock;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_error_types::{ProxyErrorTypes, VectorStoreObject};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use tokio_util::task::TaskTracker;
 
-use super::read_context::{read_context, session_fault};
+use super::read_context::session_fault;
 
 pub(super) struct ObjectPermissions {
     pub(super) stores: Option<RoutedStores>,
-    pub(super) deadline_seconds: f64,
-    pub(super) tasks: TaskTracker,
+    pub(super) reads: ReadContext,
 }
 
 #[async_trait]
@@ -56,8 +53,7 @@ impl ResourceGrantPort for ObjectPermissions {
             (VectorStoreObject::Team, team_permission),
         ] {
             if let Some(permission_id) = reference {
-                let context = read_context(self.deadline_seconds, &self.tasks);
-                let row = permission_row(&stores.writer, permission_id, context)
+                let row = permission_row(&stores.writer, permission_id, &self.reads)
                     .await?
                     .ok_or_else(|| missing_permission(object))?;
                 can_object_call_vector_stores(object, &store_ids, Some(&row))?;
@@ -80,7 +76,7 @@ fn missing_permission(object: VectorStoreObject) -> VectorStoreCheckError {
 async fn permission_row(
     writer: &PostgresStore,
     object_permission_id: &str,
-    context: ReadContext<SystemClock>,
+    context: &ReadContext,
 ) -> Result<Option<LiteLLMObjectPermissionTable>, VectorStoreLookupFailure> {
     let session = writer
         .session()
@@ -94,7 +90,11 @@ async fn permission_row(
         Arc::new(session),
         ObjectPermissionTable,
         AuthReadAdapter::ObjectPermission,
-        context,
+        ReadContext {
+            default_deadline_seconds: context.default_deadline_seconds,
+            tracker: Arc::clone(&context.tracker),
+            tasks: context.tasks.clone(),
+        },
     );
     rows.by_id(object_permission_id).await
 }
