@@ -44,7 +44,7 @@ use crate::auth::master_database_auth::resolve;
 use crate::budget_services::tests::support::{counter, redis_cache, services};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{auth_state, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -490,7 +490,7 @@ async fn reservation_counters_read_the_central_checks_cache(
     #[case] row_cache: RowCache,
     #[case] expected: &[&str],
 ) {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(KeyLookup::install(&state).await.is_some());
     let composed = KeyLookup::composed(&state.auth_key_lookup).expect("the key lookup composes");
     let central = ports(&state);
@@ -523,7 +523,7 @@ async fn reservation_counters_read_the_central_checks_cache(
 
 #[tokio::test]
 async fn reservation_counters_include_cached_membership_and_project_spend() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(KeyLookup::install(&state).await.is_some());
     let composed = KeyLookup::composed(&state.auth_key_lookup).unwrap();
     let central = ports(&state);
