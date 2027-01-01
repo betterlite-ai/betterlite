@@ -68,6 +68,9 @@ scope:
     - crates/betterlite-server/src/app/edge.rs
     - crates/betterlite-server/src/app/edge/lens.rs
     - crates/betterlite-server/src/app/edge/lens/**
+    - crates/betterlite-server-mcp/src/lens_access/state.rs
+    - crates/betterlite-server-mcp/src/lens_worker_routes.rs
+    - crates/betterlite-server-mcp/src/lens_worker_routes/model.rs
     - tools/oracle/cases/http/lens-admin-routes/**
     - tools/oracle/cases/http/lens-worker-routes/**
   lint_tables: false
