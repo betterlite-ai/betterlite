@@ -9,6 +9,8 @@ use crate::health_readiness::readiness_routes::{ReadinessPorts, ReadinessState};
 use crate::health_readiness::shutdown_state::InFlightCounter;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
+use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -19,10 +21,7 @@ use crate::health_readiness::readiness_routes;
 use crate::state::shared::Shared;
 
 pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
-    let database = Arc::new(Database {
-        store: shared.db.clone(),
-    });
-    let probe: Arc<dyn DatabaseProbe> = database;
+    let probe: Arc<dyn DatabaseProbe> = Arc::new(Database::from(shared));
     let stall: Arc<dyn StallTracker> = Arc::new(NoStall);
     let readiness_config = &config.sections.health_readiness;
     let db = Arc::new(DbReadiness::new(
@@ -62,8 +61,18 @@ pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
     readiness_routes(state)
 }
 
-struct Database {
+pub(super) struct Database {
     store: Option<Arc<PostgresStore>>,
+    reconnect: Option<Arc<ServingReconnect>>,
+}
+
+impl From<&Shared> for Database {
+    fn from(shared: &Shared) -> Self {
+        Self {
+            store: shared.db.as_ref().map(Arc::clone),
+            reconnect: shared.db_reconnect.as_ref().map(Arc::clone),
+        }
+    }
 }
 
 #[async_trait]
@@ -91,11 +100,16 @@ impl DatabaseProbe for Database {
 
     async fn attempt_reconnect(
         &self,
-        _reason: &str,
-        _timeout_seconds: f64,
-        _lock_timeout_seconds: f64,
+        reason: &str,
+        timeout_seconds: f64,
+        lock_timeout_seconds: f64,
     ) -> Result<bool, DbError> {
-        Ok(false)
+        let Some(mut reconnect) = self.reconnect.as_ref().map(Arc::clone) else {
+            return Ok(false);
+        };
+        reconnect
+            .attempt_db_reconnect(reason, timeout_seconds, lock_timeout_seconds)
+            .await
     }
 
     async fn live_worker_count(&self) -> Option<u32> {

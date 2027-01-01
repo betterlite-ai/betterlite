@@ -1,6 +1,10 @@
+#![cfg(test)]
+
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use rstest::rstest;
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,8 +12,72 @@ use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
+use crate::health_readiness::db_readiness::DatabaseProbe as _;
 use crate::routes::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{
+    CatalogDatabase, ServingDatabase, empty_config, executor_and_shared, state_for,
+};
+
+#[rstest]
+#[case::probe_timeout(-1.0_f64, 0.1_f64, "timeout -1")]
+#[case::lock_timeout(2.0_f64, -2.0_f64, "timeout -2")]
+#[tokio::test]
+async fn readiness_reconnect_validates_both_timeouts(
+    #[case] timeout: f64,
+    #[case] lock_timeout: f64,
+    #[case] expected: &str,
+) {
+    let mut config = empty_config();
+    config.sections.database_urls.config_url =
+        Some(SecretString::from("postgresql://localhost:1/unused"));
+    let serving = ServingDatabase::configured(&config, None).unwrap();
+    let (_executor, shared) = executor_and_shared(&config, BTreeMap::new(), serving);
+    let database = super::readiness::Database::from(&shared);
+    let error = database
+        .attempt_reconnect("health_readiness_check", timeout, lock_timeout)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains(expected));
+}
+
+#[tokio::test]
+async fn readiness_skips_reconnect_without_a_serving_client() {
+    let state = state_for(&empty_config());
+    let database = super::readiness::Database::from(state.shared.as_ref());
+    assert!(
+        !database
+            .attempt_reconnect("health_readiness_check", 2.0_f64, 0.1_f64)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn readiness_reconnect_uses_the_serving_policy() {
+    let fixture = CatalogDatabase::open(2).await;
+    let state = fixture.state(&empty_config());
+    let database = super::readiness::Database::from(state.shared.as_ref());
+    let (logs, guard) = capture_logs();
+    assert!(
+        database
+            .attempt_reconnect("readiness-test", 2.0_f64, 0.1_f64)
+            .await
+            .unwrap()
+    );
+    assert!(logs.text().contains("reason=\"readiness-test\""));
+    drop(guard);
+    let shared_reconnect = state.shared.db_reconnect.as_ref().unwrap();
+    let mut serving = Arc::clone(shared_reconnect);
+    use betterlite_db::database_faults::reconnect::DbReconnect as _;
+    assert!(
+        !serving
+            .attempt_db_reconnect("another-caller", 2.0_f64, 0.1_f64)
+            .await
+            .unwrap()
+    );
+    drop(state);
+    fixture.close().await;
+}
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
