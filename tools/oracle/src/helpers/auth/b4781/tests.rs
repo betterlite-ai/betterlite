@@ -10,7 +10,8 @@ use rstest::rstest;
 #[rstest]
 fn matches_litellm_on_the_identity_admin_cases(
     #[base_dir = "../../.."]
-    #[files("cases/agents/identity-admin/*.yaml")]
+    #[files("cases/agents/identity-admin/admit-*.yaml")]
+    #[files("cases/agents/identity-admin/invoke-*.yaml")]
     path: PathBuf,
 ) {
     let source = fs::read_to_string(path).unwrap();

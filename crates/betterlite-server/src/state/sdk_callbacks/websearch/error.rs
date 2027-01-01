@@ -7,6 +7,7 @@ use betterlite_sdk::call_setup::hooks::HookError;
 use betterlite_server_ops::search_call_routes::ports::SearchToolSourceError;
 use betterlite_websearch::anthropic_followup::AnthropicFollowupError;
 use betterlite_websearch::call_transformation::TransformationError;
+use betterlite_websearch::chat_responses_followup::error::FollowupError;
 use betterlite_websearch::loop_eligibility::LoopEligibilityError;
 use betterlite_websearch::websearch_request_hooks::WebSearchError;
 use thiserror::Error;
@@ -29,6 +30,10 @@ pub enum CallbackError {
     Plan(#[from] AnthropicFollowupError),
     #[error(transparent)]
     Transformation(#[from] TransformationError),
+    #[error(transparent)]
+    Followup(#[from] FollowupError),
+    #[error("the chat agentic loop's tools dict has no tool_calls")]
+    MissingToolCalls,
     #[error("invalid search parameter {path}")]
     Parameter { path: String },
     #[error("the search tool's timeout is not a valid duration")]

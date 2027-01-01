@@ -52,6 +52,8 @@ use crate::stream_chunks::StreamItem;
 
 pub(crate) const COMPLETION: &str = "atext_completion";
 pub(crate) const EMBEDDING: &str = "aembedding";
+const BLOCKING_EMBEDDING: &str = "embedding";
+const EMBEDDINGS: [&str; 2] = [EMBEDDING, BLOCKING_EMBEDDING];
 pub(crate) const INVALID_ROW: &str = "the embedding deployment could not be decoded";
 
 pub(crate) const CREDENTIALS: &str = "aws_access_key_id aws_secret_access_key aws_session_token aws_web_identity_token \
@@ -75,10 +77,8 @@ pub(super) fn text_executors(
         clock: Arc::clone(&completion.parts.clock),
         metadata: Arc::clone(&completion.parts.metadata),
     });
-    vec![
-        (COMPLETION.to_owned(), Arc::clone(&executor)),
-        (EMBEDDING.to_owned(), executor),
-    ]
+    let names = [COMPLETION, EMBEDDING, BLOCKING_EMBEDDING];
+    Vec::from(names.map(|name| (name.to_owned(), Arc::clone(&executor))))
 }
 
 pub(crate) struct ProviderCall<'call> {
@@ -158,7 +158,7 @@ fn excluded(key: &str, route: &str, callback_var: bool) -> bool {
     callback_var
         || key == TRUSTED_CALLBACK_VARS_FIELD
         || CONTROLS.split_whitespace().any(|name| name == key)
-        || (route == EMBEDDING && CREDENTIALS.split_whitespace().any(|name| name == key))
+        || (EMBEDDINGS.contains(&route) && CREDENTIALS.split_whitespace().any(|name| name == key))
 }
 
 pub(crate) fn intake_fields(source: &JsonMap, route: &str) -> JsonMap {
@@ -201,7 +201,6 @@ fn parameters(
         .into_iter()
         .chain(options.split_whitespace())
         .chain((route == COMPLETION).then_some("timeout"));
-
     // Keep the provider name until the route applies the client's naming policy.
     let fields = provider_body(&JsonMap::new(), &data, accepted);
     Ok((fields, data))
@@ -213,8 +212,9 @@ impl TextExecutor {
             .state
             .upgrade()
             .ok_or_else(|| plain_error("the server has stopped"))?;
+        let embedding = EMBEDDINGS.contains(&request.call_type.as_str());
         let row = self.target.pick(&request.args).map_err(|error| {
-            if request.call_type == EMBEDDING && request.args.contains_key("model_info") {
+            if embedding && request.args.contains_key("model_info") {
                 failed(500, INVALID_ROW)
             } else {
                 GenericError::from(error.class)
@@ -239,7 +239,7 @@ impl TextExecutor {
         };
         match request.call_type.as_str() {
             COMPLETION => Box::pin(call.complete()).await,
-            EMBEDDING => Box::pin(call.embed()).await,
+            EMBEDDING | BLOCKING_EMBEDDING => Box::pin(call.embed()).await,
             name => Err(GenericError::UnknownCallType(name.to_owned())),
         }
     }

@@ -3,10 +3,10 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::support::merge_metadata_into;
 use super::types::{Bound, Caching, CallType};
-use super::{CACHING, CLIENT, METADATA, PRIORITY, PROMPT};
+use super::{CACHING, CLIENT, DEPLOYMENT_ID, METADATA, MODEL_INFO, PRIORITY, PROMPT};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use crate::router_completion::types::RouterError;
+use crate::router_completion::types::{Deployment, RouterError};
 
 // {**data, main argument, caching?, client, **kwargs}, with kwargs bound and the later key winning.
 pub(crate) fn attempt_arguments(
@@ -28,15 +28,28 @@ pub(crate) fn attempt_arguments(
 
 // {**data, "prompt": prompt, "caching": self.cache_responses, **kwargs}, with no client.
 pub(crate) fn text_arguments(
-    params: &JsonObject,
+    mut deployment: Deployment,
     prompt: &str,
     caching: bool,
     request: RequestMap,
 ) -> RequestMap {
-    let mut args = params.clone();
+    let configured_key = !request.contains_key("api_key");
+    let mut args = deployment.litellm_params;
     args.insert(String::from(PROMPT), Json::Text(prompt.to_owned()));
     args.insert(String::from(CACHING), Json::Bool(caching));
     args.extend(request);
+    // Blocking text skips the deployment update, but stream callbacks need the selected ID.
+    if configured_key
+        && args.get("stream") == Some(&Json::Bool(true))
+        && let Some(id) = deployment.model_info.shift_remove(DEPLOYMENT_ID)
+    {
+        let info = args
+            .entry(String::from(MODEL_INFO))
+            .or_insert_with(|| Json::Object(JsonObject::new()));
+        if let Json::Object(fields) = info {
+            fields.insert(String::from(DEPLOYMENT_ID), id);
+        }
+    }
     args
 }
 

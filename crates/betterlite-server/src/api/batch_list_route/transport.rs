@@ -66,7 +66,6 @@ pub(crate) async fn list(
     xai_settings: &XaiSettings,
     mut input: ProviderInput,
 ) -> Result<BatchListRouteResult, ProviderError> {
-    validate_batch_list_limit(input.limit).map_err(ProviderError::Limit)?;
     let resolved = BatchProviderList {
         settings: settings.clone(),
         secrets: secrets.clone(),
@@ -79,35 +78,38 @@ pub(crate) async fn list(
         request.vertex_location = text_field(data, "vertex_location");
         request.vertex_credentials = text_field(data, "vertex_credentials").map(Json::Text);
     }
-    let result = resolved
-        .run(&request)
-        .await
-        .map_err(ProviderError::Prepare)?;
-    execute_call(client, xai_settings, secrets, result.call, vertex).await
+    let gateway = vertex.map(|(gateway, _fields)| gateway);
+    dispatch(client, xai_settings, &resolved, &request, gateway).await
 }
-async fn execute_call(
+
+pub(super) async fn dispatch(
     client: &ProxiedClient,
     xai_settings: &XaiSettings,
-    secrets: &LiveSecrets,
-    call: BatchProviderListCall,
-    vertex: Option<(Gateway, JsonObject)>,
+    resolved: &BatchProviderList,
+    request: &BatchProviderListInput,
+    vertex: Option<Gateway>,
 ) -> Result<BatchListRouteResult, ProviderError> {
+    validate_batch_list_limit(request.limit).map_err(ProviderError::Limit)?;
+    let result = resolved
+        .run(request)
+        .await
+        .map_err(ProviderError::Prepare)?;
     let BatchProviderListCall {
         window,
         provider: provider_call,
-    } = call;
+    } = result.call;
     match provider_call {
         BatchListProviderCall::OpenAiCompatible(provider) => {
             run_openai_list(client, window, *provider).await
         }
         BatchListProviderCall::Xai(provider) => {
-            run_xai_list(client, xai_settings, secrets, window, *provider).await
+            run_xai_list(client, xai_settings, &resolved.secrets, window, *provider).await
         }
         BatchListProviderCall::Azure(_) => Err(ProviderError::Unsupported {
             provider: BatchListProvider::Azure.name().to_owned(),
         }),
         BatchListProviderCall::VertexAi(provider) => {
-            let (gateway, _fields) = vertex.ok_or_else(|| ProviderError::Unsupported {
+            let gateway = vertex.ok_or_else(|| ProviderError::Unsupported {
                 provider: BatchListProvider::VertexAi.name().to_owned(),
             })?;
             Ok(gateway.list(window, *provider).await?)
@@ -258,8 +260,8 @@ pub(crate) enum ProviderError {
     #[error("the provider timeout is invalid: {0}")]
     Timeout(#[source] TimeoutError),
 }
-pub(crate) fn failure_response(error: &ProviderError) -> Response {
-    let status = match error {
+pub(crate) fn failure_status(error: &ProviderError) -> StatusCode {
+    match error {
         ProviderError::Vertex(failure) => {
             StatusCode::from_u16(failure.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
         }
@@ -277,7 +279,10 @@ pub(crate) fn failure_response(error: &ProviderError) -> Response {
         ProviderError::Page(_) | ProviderError::OpenAi(_) | ProviderError::Timeout(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
-    };
+    }
+}
+pub(crate) fn failure_response(error: &ProviderError) -> Response {
+    let status = failure_status(error);
     if let ProviderError::Limit(limit) = error {
         return super::response::limit_failure(limit);
     }

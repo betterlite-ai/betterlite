@@ -4,7 +4,6 @@ use axum::response::Response;
 use betterlite_auth::auth_prefetch::permission::lookup::{
     ObjectPermissionSource, PermissionError, PermissionStores, get_object_permission,
 };
-use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::auth_read::adapter::AuthReadAdapter;
 use betterlite_auth::auth_read::table::{AuthReadError, ReadContext};
 use betterlite_auth::auth_resource_grants::managed_rows::{
@@ -30,20 +29,20 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
-use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
+use betterlite_server_management::key_info::access_support::empty_team_lookup;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use jiff::tz::TimeZone;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
-use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
-use crate::state::central_auth_checks::build::{GatewayCache, stores::permission_store, tracker};
+use crate::state::central_auth_checks::build::{GatewayCache, serving_team_database};
 use crate::state::end_user_identity::{production_cache, user_lookup};
+use crate::state::health::lookup::tracked_lookup;
 
 mod credentials;
 pub(crate) use credentials::ConfigCredentials;
@@ -70,9 +69,28 @@ pub(crate) struct Stores {
     reads: ReadContext,
 }
 
+fn overlay_teams(
+    state: &ServerState,
+    db: Option<&RoutedStores>,
+    cache: &Arc<GatewayCache>,
+) -> Arc<TeamLookup> {
+    let mut teams = empty_team_lookup();
+    if let Some(stores) = db {
+        teams.database = Some(serving_team_database(
+            &state.end_user_identity.validation.settings,
+            stores,
+            &state.auth_key_lookup.tasks,
+        ));
+        teams.permission_cache = Arc::<GatewayCache>::clone(cache);
+    }
+    Arc::new(teams)
+}
+
 impl Stores {
-    #[rustfmt::skip]
-    pub(crate) fn new(state: &Arc<ServerState>, db: Option<RoutedStores>) -> Result<Self, RegistryError> {
+    pub(crate) fn new(
+        state: &Arc<ServerState>,
+        db: Option<RoutedStores>,
+    ) -> Result<Self, RegistryError> {
         let (registry, credentials) = load_registry(state)?;
         let tasks = &state.auth_key_lookup.tasks;
         let settings = &state.end_user_identity.validation.settings;
@@ -80,33 +98,27 @@ impl Stores {
             .map(|ports| Arc::clone(&ports.cache))
             .or_else(|| production_cache(&settings.cache))
             .ok_or(RegistryError::Access)?;
-        let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
-        let mut teams = empty_team_lookup();
-        if let Some(stores) = &db {
-            teams = team_lookup(stores, settings.deadline_seconds, tasks.clone());
-            if let Some(database) = &mut teams.database {
-                let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, false));
-                let writer: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, true));
-                database.permission_reader = reader;
-                database.permission_writer = writer;
-            }
-            teams.permission_cache = Arc::<GatewayCache>::clone(&cache);
-        }
+        let users =
+            user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
+        let teams = overlay_teams(state, db.as_ref(), &cache);
         Ok(Self {
             registry,
             clients: Clients::default(),
             studio: FileSearch {
                 settings: studio::settings(&state.config, &state.shared.environment),
-                local: LocalTimeContext { zone: TimeZone::UTC },
+                local: LocalTimeContext {
+                    zone: TimeZone::UTC,
+                },
             },
             database: db.map(|stores| PostgresVectorDatabase { stores }),
-            credentials: Arc::clone(&credentials),
+            credentials,
             next_id: state.executor.next_id,
-            deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
-            teams: Arc::new(teams),
+            deadline: Duration::try_from_secs_f64(settings.deadline_seconds)
+                .unwrap_or(Duration::MAX),
+            teams,
             users,
             cache,
-            reads: ReadContext { default_deadline_seconds: settings.deadline_seconds, tracker: Arc::new(tracker()), tasks: tasks.clone() },
+            reads: settings.reads(tasks),
         })
     }
 
@@ -122,7 +134,8 @@ impl Stores {
             cache: self.cache.as_ref(),
             rows: self,
         };
-        let managed = timeout(self.deadline, get_managed_vector_store(&lookup, id))
+        let read = get_managed_vector_store(&lookup, id);
+        let managed = tracked_lookup(&self.reads, "vector_store", read)
             .await
             .map_err(|_elapsed| Box::new(super::timeout_response()))?
             .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
@@ -136,7 +149,7 @@ impl Stores {
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
-            timeout(self.deadline, assertion)
+            tracked_lookup(&self.reads, "vector_store_access", assertion)
                 .await
                 .map_err(|_elapsed| Box::new(super::timeout_response()))?
                 .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
