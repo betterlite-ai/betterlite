@@ -97,8 +97,7 @@ fn provider_handoff(
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
     // names only, since a passthrough value can be a caller's secret
-    let params: Vec<&str> = chat.passthrough.keys().map(String::as_str).collect();
-    tracing::debug!(?params, "stream handed to its provider");
+    tracing::debug!(params = ?chat.passthrough.keys().collect::<Vec<_>>(), "stream handed to its provider");
     (inputs, chat)
 }
 
