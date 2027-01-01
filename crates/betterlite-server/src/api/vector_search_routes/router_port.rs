@@ -27,7 +27,7 @@ use super::TIMED_OUT;
 use super::processing::provider_headers;
 use super::registry::{RegistryError, Stores};
 use super::sdk::InvokeError;
-use crate::api::vector_store_routes::executor::{Action, read_executors, update_executor};
+use crate::api::vector_store_routes::executor::{Action, read_executors};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
@@ -124,7 +124,12 @@ pub(crate) fn vector_store_executors(
         named(CREATE, Endpoint::SearchCreate(RouteType::VectorStoreCreate)),
     ];
     calls.extend(read_executors(named));
-    calls.push(update_executor(named));
+    // Router.avector_store_update: a body model picks a deployment, and none calls the SDK with the same write
+    let update_executor = named(
+        <&str>::from(RouteType::VectorStoreUpdate),
+        Endpoint::Store(Action::Update),
+    );
+    calls.push(update_executor);
     Ok(calls)
 }
 

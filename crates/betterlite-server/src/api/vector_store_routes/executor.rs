@@ -46,15 +46,6 @@ where
     })
 }
 
-// Router.avector_store_update: a body model picks a deployment, and none calls the SDK with the same write
-pub(in crate::api) fn update_executor<Build>(named: Build) -> NamedExecutor
-where
-    Build: Fn(&str, Endpoint) -> NamedExecutor,
-{
-    let name = <&str>::from(RouteType::VectorStoreUpdate);
-    named(name, Endpoint::Store(Action::Update))
-}
-
 // the server the routed call writes through, and the stores whose configured credentials an update fills from
 pub(in crate::api) struct StoreRuntime<'call> {
     pub(in crate::api) server: &'call ServerState,
