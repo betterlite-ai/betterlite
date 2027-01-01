@@ -13,6 +13,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::mock::chat::answer;
 use betterlite_logging::spend_sanitize::REDACTED_BY_LITELM;
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
@@ -23,6 +24,7 @@ use betterlite_openai::text_completion_request::{
     CUSTOM_PROMPT_PARAMS, extra_body::EXTRA_BODY_PARAMS,
 };
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -33,6 +35,7 @@ use betterlite_server_ops::health_native_backend::seams::{
 };
 use opentelemetry::context::FutureExt as _;
 use secrecy::ExposeSecret as _;
+use tokio::time::sleep;
 
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::default_keys::{AttemptCall, attempt_deployment};
@@ -57,7 +60,27 @@ struct Stopped;
 
 #[async_trait]
 impl EmbeddingProbeCall for DirectProbes {
-    async fn embed(&self, call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
+    async fn embed(&self, mut call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
+        // Embedding resolves the original provider before selecting Azure. Only completion
+        // treats deployment_id as a replacement model.
+        let params = &mut call.parameters;
+        params.shift_remove("deployment_id");
+        if matches!(params.get("azure"), Some(Json::Bool(true)))
+            && let Some(model) = text(params, "model")
+        {
+            let original = ResolutionRequest {
+                model,
+                custom_llm_provider: text(params, "custom_llm_provider"),
+                api_base: text(params, "api_base"),
+                api_key: call.api_key.as_ref(),
+            };
+            let found = self
+                .target
+                .rows
+                .with_context(|context| resolve(&original, context))
+                .map_err(unclassified)?;
+            params.insert("model".to_owned(), Json::Text(found.model));
+        }
         let explicit_key = call
             .api_key
             .as_ref()
@@ -85,6 +108,12 @@ impl TextCompletionProbeCall for DirectProbes {
         let kind = AttemptCall::TextCompletion { execution };
         let (request, row) = self.prepare(COMPLETION, call, kind).await?;
         let mut provider = self.provider_call(&request, row)?;
+        if matches!(request.args.get("mock_timeout"), Some(Json::Bool(true))) {
+            sleep(provider.row.timeout).await;
+            return probe_reply(Err(
+                provider.provider_error(408, "This is a mock timeout error")
+            ));
+        }
         if let Some(mock) = completion_mock(&provider)? {
             return Ok(mock);
         }

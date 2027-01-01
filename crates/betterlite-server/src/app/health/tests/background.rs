@@ -20,7 +20,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use serde_json::Number;
 use tokio::task::yield_now;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
@@ -657,14 +657,14 @@ async fn background_loop_replaces_the_published_result_each_interval(
     "embedding",
     "text-embedding-3-small",
     "azure: true",
-    "/embeddings",
+    "text-embedding-3-small/embeddings",
     EMBEDDING
 )]
 #[case::completion(
     "completion",
     "gpt-4o-mini",
     "deployment_id: production",
-    "/production/chat/completions",
+    "production/chat/completions",
     CHAT
 )]
 #[tokio::test]
@@ -689,13 +689,67 @@ async fn background_loop_applies_azure_overrides(
     published(&state, 1).await;
     stop(&state).await;
     let sent = upstream.finish().unwrap();
-    assert!(sent.line.starts_with("POST /openai/deployments/"));
-    assert!(
-        sent.line
-            .ends_with(&format!("{suffix}?api-version=2024-06-01 HTTP/1.1"))
+    assert_eq!(
+        sent.line,
+        format!("POST /openai/deployments/{suffix}?api-version=2024-06-01 HTTP/1.1")
     );
     assert!(sent.head.to_ascii_lowercase().contains("api-key: own"));
     assert_eq!(state.health.results.snapshot().healthy_count, 1);
+}
+
+#[tokio::test]
+async fn background_loop_embedding_ignores_completion_deployment_id() {
+    let upstream = provider("200 OK", EMBEDDING);
+    let row = format!(
+        "  - model_name: original
+    litellm_params: {{model: openai/text-embedding-3-small, api_base: 'http://{}/v1', api_key: key-original}}
+    model_info: {{id: original, mode: embedding, health_check_params: {{deployment_id: unrelated}}}}",
+        upstream.address
+    );
+    let state = state_for(&config("background_health_checks: true", &row));
+    install_deployments(&state, &row);
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    stop(&state).await;
+    let body = sent(upstream, "embeddings", "original");
+    assert_eq!(
+        body["model"],
+        Json::Text("text-embedding-3-small".to_owned())
+    );
+    assert!(!body.contains_key("deployment_id"));
+    assert_eq!(state.health.results.snapshot().healthy_count, 1);
+}
+
+#[rstest]
+#[case::alone("")]
+#[case::before_mock_response(", mock_response: mocked")]
+#[tokio::test]
+async fn background_loop_mock_timeout_precedes_completion_response(#[case] response: &str) {
+    let upstream = provider("200 OK", TEXT);
+    let row = format!(
+        "  - model_name: timed
+    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{}/v1', api_key: key-mock}}
+    model_info: {{id: timed, mode: completion, health_check_params: {{mock_timeout: true, timeout: 0.05{response}}}}}",
+        upstream.address
+    );
+    let settings = "background_health_checks: true\n  health_check_details: true";
+    let state = state_for(&config(settings, &row));
+    install_deployments(&state, &row);
+    let started = Instant::now();
+    start(&state).await.unwrap();
+    published(&state, 1).await;
+    assert!(started.elapsed() >= Duration::from_millis(50));
+    stop(&state).await;
+    let result = state.health.results.snapshot();
+    assert_eq!(
+        result.unhealthy_endpoints[0]["exception_status"],
+        Json::Number(Number::from(408_u16))
+    );
+    let Json::Text(error) = &result.unhealthy_endpoints[0]["error"] else {
+        panic!("missing mock timeout error");
+    };
+    assert!(error.contains("mock timeout"));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[rstest]
