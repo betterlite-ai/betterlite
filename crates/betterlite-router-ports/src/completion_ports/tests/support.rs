@@ -11,6 +11,10 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::automatic_router_pipeline::error::HookError;
+use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::{SetCooldown, SetCooldownFuture};
@@ -22,6 +26,7 @@ use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_compaction::port::SummaryDispatch;
+use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
@@ -52,6 +57,7 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use serde_json::Number;
 use tokio::runtime::Handle;
 use tokio::time::Instant;
 
@@ -142,6 +148,45 @@ pub(crate) fn with_backup() -> Arc<ProxyRouter> {
         entry("backup", "dep-c", "openai/gpt-4.1"),
     ];
     Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// a group named like a provider model, next to the chat deployment whose litellm model it is
+pub(crate) fn named_like_a_model() -> Arc<ProxyRouter> {
+    let entries = vec![
+        entry("openai/gpt-4o", "dep-z", "openai/gpt-4.1-mini"),
+        entry("chat", "dep-a", "openai/gpt-4o"),
+    ];
+    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// a router whose pre-routing hook sends every call to the provider-named group with a pinned output ceiling
+pub(crate) struct PinsTier;
+
+#[async_trait]
+impl PreRoutingHook for PinsTier {
+    async fn pre_route(
+        &self,
+        _call: HookCall<'_>,
+        _arm: Option<&dyn CompactionArm>,
+        _context: CallContext<'_>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        Ok(Some(PreRoutingResponse {
+            model: String::from("openai/gpt-4o"),
+            messages: None,
+            routing_decision: None,
+            session_affinity_ttl_seconds: None,
+            litellm_params: Some(JsonObject::from([(
+                String::from("max_tokens"),
+                Json::Number(Number::from(64_u8)),
+            )])),
+        }))
+    }
+}
+
+impl RouteServices for PinsTier {
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
+        Some(self)
+    }
 }
 
 pub(crate) struct Absent;

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod moderation_pins;
 mod responses_resume;
 mod search_walk;
 mod weighted_passthrough;

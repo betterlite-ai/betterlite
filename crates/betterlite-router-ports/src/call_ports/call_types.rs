@@ -25,7 +25,7 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{
     Answer, Assistants, Container, EmbeddingFactory, Executor, Moderation,
 };
-use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use betterlite_sdk::router_completion::types::{Deployment, Picked, Selection};
 use betterlite_sdk::router_completion::{RouterCompletionParts, RouterSettings};
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use std::sync::Arc;
@@ -91,6 +91,11 @@ struct ModerationAdapter {
     source: Arc<dyn RouterSource>,
     parts: Arc<RouterCompletionParts>,
 }
+
+// the caller lends select the request it later hands update, so the pick's model_info carries the hook's writes in between
+const REQUEST_WRITES: &str = "_pre_routing_request_writes";
+const EDITS: &str = "edits";
+const REMOVED: &str = "removed";
 #[async_trait]
 impl Moderation for ModerationAdapter {
     fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError> {
@@ -107,21 +112,58 @@ impl Moderation for ModerationAdapter {
             .map(|rows| !rows.is_empty())
             .map_err(|error| GenericError::from(error.0.class))
     }
+    // _pass_through_moderation_endpoint_factory lends kwargs to async_get_available_deployment, so the hook's writes reach the call
     async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
-        self.parts
+        let selection = Selection(model, &Json::Null, None, request, None, None);
+        let picked = self
+            .parts
             .routing
-            .select(&Selection(model, &Json::Null, None, request, None, None))
+            .select_editing(&selection)
             .await
-            .map_err(|error| GenericError::from(error.class))
+            .map_err(|error| GenericError::from(error.class))?;
+        let removed = picked.removed.into_iter().map(Json::Text).collect();
+        let writes = RequestMap::from([
+            (String::from(EDITS), Json::Object(picked.edits)),
+            (String::from(REMOVED), Json::List(removed)),
+        ]);
+        let mut deployment = picked.deployment;
+        deployment
+            .model_info
+            .insert(String::from(REQUEST_WRITES), Json::Object(writes));
+        Ok(deployment)
     }
     fn update(
         &self,
         deployment: &Deployment,
         request: &mut RequestMap,
     ) -> Result<(), GenericError> {
+        let mut picked = Picked {
+            deployment: deployment.clone(),
+            edits: RequestMap::new(),
+            removed: Vec::new(),
+        };
+        let writes = picked.deployment.model_info.shift_remove(REQUEST_WRITES);
+        if let Some(Json::Object(mut carried)) = writes {
+            if let Some(Json::Object(edits)) = carried.shift_remove(EDITS) {
+                picked.edits = edits;
+            }
+            if let Some(Json::List(keys)) = carried.shift_remove(REMOVED) {
+                picked.removed = keys
+                    .into_iter()
+                    .filter_map(|key| {
+                        if let Json::Text(name) = key {
+                            Some(name)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+            }
+        }
+        let selected = picked.apply(request, &mut Json::Null);
         self.parts
             .clients
-            .update(deployment, request)
+            .update(&selected, request)
             .map_err(|error| GenericError::from(error.class))
     }
 }

@@ -6,15 +6,9 @@ use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::automatic_router_pipeline::HookCall;
-use betterlite_router::automatic_router_pipeline::error::HookError;
-use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
-use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::prompt_dispatch::ports::{
     CompilePromptCall, CompiledPrompt, PromptPorts as _,
 };
-use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
-use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
 use betterlite_sdk::router_completion::types::{
@@ -28,8 +22,8 @@ use super::{AdapterPorts, PromptCompiler, PromptsAdapter, UnmanagedPrompts};
 use crate::completion_ports::routing::RoutingAdapter;
 use crate::completion_ports::tests::routed;
 use crate::completion_ports::tests::support::{
-    Cooldowns, Target, Walks, chat_request, clients_over, completion, entry, lock, parts,
-    routing_config, text, two_deployments,
+    Cooldowns, PinsTier, Target, Walks, chat_request, clients_over, completion, entry, lock,
+    named_like_a_model, parts, routing_config, text, two_deployments,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -156,36 +150,6 @@ async fn prompt_call_keeps_deployment() {
     assert_eq!(call.get("model"), Some(&text("openai/direct")));
 }
 
-// a router whose pre-routing hook sends every call to the provider-named group with a pinned output ceiling
-struct PinsTier;
-
-#[async_trait]
-impl PreRoutingHook for PinsTier {
-    async fn pre_route(
-        &self,
-        _call: HookCall<'_>,
-        _arm: Option<&dyn CompactionArm>,
-        _context: CallContext<'_>,
-    ) -> Result<Option<PreRoutingResponse>, HookError> {
-        Ok(Some(PreRoutingResponse {
-            model: String::from("openai/gpt-4o"),
-            messages: None,
-            routing_decision: None,
-            session_affinity_ttl_seconds: None,
-            litellm_params: Some(JsonObject::from([(
-                String::from("max_tokens"),
-                Json::Number(Number::from(64_u8)),
-            )])),
-        }))
-    }
-}
-
-impl RouteServices for PinsTier {
-    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
-        Some(self)
-    }
-}
-
 // _prompt_management_factory lends kwargs to async_get_available_deployment, so the hook's pins reach the sent call
 #[tokio::test]
 async fn the_hooks_pins_reach_the_prompt_call() {
@@ -262,15 +226,6 @@ fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
         clients: Arc::new(clients_over(Arc::clone(&source), None)),
         compiler: Arc::new(UnmanagedPrompts),
     }
-}
-
-// a group named like a provider model, next to the chat deployment whose litellm model it is
-fn named_like_a_model() -> Arc<ProxyRouter> {
-    let entries = vec![
-        entry("openai/gpt-4o", "dep-z", "openai/gpt-4.1-mini"),
-        entry("chat", "dep-a", "openai/gpt-4o"),
-    ];
-    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
 }
 
 // _prompt_management_factory: specific_deployment is bool | None, and True picks the deployment by its litellm model
