@@ -17,12 +17,13 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
 use betterlite_openai::completion_chat_bridge::reasoning::KeyCache;
@@ -39,7 +40,7 @@ use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::context;
+use super::context::{self, CatalogLookup};
 use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::BedrockRuntime;
@@ -72,18 +73,47 @@ pub struct RequestFlags {
     pub modify_params: bool,
     pub disable_add_prefix_to_prompt: bool,
 }
+
+// LiteLLM's finalized litellm.model_cost, each alias a key of its own, and the case-folded key index it keeps until the next swap
+#[derive(Debug, Default)]
+pub struct LiveCostMap {
+    pub map: Arc<ModelCostMap>,
+    pub keys: Mutex<ModelCostKeys>,
+}
+
+pub struct CapabilityCatalogs {
+    pub raw: CatalogDerived<RawCatalog>,
+    pub cost: CatalogDerived<LiveCostMap>,
+    pub packaged: Arc<RawCatalog>,
+    pub packaged_snapshot: Arc<CatalogSnapshot>,
+}
+
+pub struct RuntimeCatalogs {
+    pub model_cost: Arc<CatalogStore>,
+    pub capabilities: Arc<CapabilityCatalogs>,
+}
+
+impl<Source: CatalogInput> From<Arc<Source>> for RuntimeCatalogs {
+    fn from(source: Arc<Source>) -> Self {
+        Self {
+            model_cost: source.into_store(),
+            capabilities: Arc::default(),
+        }
+    }
+}
+
 pub struct AnthropicRuntime {
     pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub beta: Arc<BetaConfigLoader>,
-    pub catalog: Arc<ModelCatalog>,
-    // Azure's case-insensitive lookup needs the declaration order of the active catalog.
-    pub catalog_store: Arc<CatalogStore>,
-    pub catalog_keys: KeyCache,
-    pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
-    pub source: RawCatalog,
+    pub catalog_store: Arc<CatalogStore>,
+    // Azure's case-insensitive lookup needs the declaration order of the active catalog.
+    pub catalog_keys: KeyCache,
+    pub catalogs: Arc<CapabilityCatalogs>,
+    // the Bedrock credentials stage routes on the map the runtime was built with (docs/deviations/B10413.yaml)
+    pub map: Arc<ModelCostMap>,
     pub provider_catalog: Catalog,
     pub environment: BTreeMap<String, String>,
     pub known_model_names: BTreeSet<String>,
@@ -115,60 +145,46 @@ impl fmt::Debug for AnthropicRuntime {
 
 impl AnthropicRuntime {
     #[rustfmt::skip]
-    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
-        let mut resolution = context::resolution(self);
+    pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, snapshot: &Arc<CatalogSnapshot>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
+        let loaded = context::catalogs(self, Arc::clone(snapshot));
+        let mut resolution = loaded.resolution();
         resolution.policies.mantle = mantle;
         let mut keys = ModelCostKeys::default();
-        let catalogs = context::catalogs(self);
-        let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
-        assemble(inputs, self, &mut capabilities, &catalogs).await
+        let lookup = CatalogLookup { sources: loaded.sources(), metadata: loaded.metadata(&resolution), hf: &self.hf, keys: &loaded.cost.keys };
+        let mut capabilities = loaded.capability_environment(&resolution, &mut keys);
+        assemble(inputs, self, &mut capabilities, &lookup).await
     }
 
-    pub fn new(
+    pub fn new<Source>(
         config: &Config,
         media_source: &dyn MediaSource,
-        catalog: Arc<ModelCatalog>,
+        catalog: Source,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
-    ) -> Result<Self, RuntimeError> {
-        Self::with_catalog_store(
-            config,
-            media_source,
-            Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)))),
-            beta,
-            secrets,
-        )
-    }
-
-    pub fn with_catalog_store(
-        config: &Config,
-        media_source: &dyn MediaSource,
-        catalog_store: Arc<CatalogStore>,
-        beta: Arc<BetaConfigLoader>,
-        secrets: LiveSecrets,
-    ) -> Result<Self, RuntimeError> {
-        let catalog = Arc::clone(&catalog_store.load().catalog);
+    ) -> Result<Self, RuntimeError>
+    where
+        RuntimeCatalogs: From<Source>,
+    {
         let media = media_source.media_client(config);
-        let (map, source, patterns) = bundled_catalogs()?;
+        let sources = RuntimeCatalogs::from(catalog);
         let options = &config.sections.anthropic_option_primitives;
-        let defaults = option_defaults(&options.litellm_settings);
+        let built = sources.model_cost.load();
         Ok(Self {
-            counter: runtime_counter(config, &media.client, &catalog)?,
+            counter: runtime_counter(config, &media.client, &built.catalog)?,
+            map: Arc::clone(&sources.capabilities.model_cost(&built).map),
             bedrock: None,
             bases: AnthropicBases::new(config),
             beta,
-            catalog,
-            catalog_store,
+            catalog_store: sources.model_cost,
             catalog_keys: KeyCache::default(),
-            map,
-            patterns,
-            source,
+            patterns: CandidatePatterns::new()?,
+            catalogs: sources.capabilities,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            defaults,
+            defaults: option_defaults(&options.litellm_settings),
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
             max_tokens: options.default_chat_max_tokens,
@@ -230,13 +246,6 @@ fn hf() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-fn bundled_catalogs() -> Result<(ModelCostMap, RawCatalog, CandidatePatterns), RuntimeError> {
-    let bytes = (BundledCatalog::default().asset)()?;
-    let source = serde_json::from_slice(&bytes)?;
-    let patterns = CandidatePatterns::new()?;
-    Ok((ModelCostMap::parse(&bytes)?, source, patterns))
-}
-
 fn engine() -> Result<Engine, RuntimeError> {
     let encoding = Encoding::Cl100kBase;
     let vocabulary = bundled(encoding).ok_or(RuntimeError::MissingVocabulary)?;
@@ -274,12 +283,6 @@ mod tests;
 pub enum RuntimeError {
     #[error(transparent)]
     Count(#[from] CountError),
-    #[error(transparent)]
-    CostMap(#[from] ModelCostMapError),
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
-    #[error(transparent)]
-    CatalogJson(#[from] serde_json::Error),
     #[error(transparent)]
     Patterns(#[from] CatalogLookupError),
     #[error(transparent)]
