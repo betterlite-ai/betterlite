@@ -25,6 +25,7 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use indexmap::IndexMap;
@@ -514,15 +515,20 @@ fn router_direct_invalid_secret(#[case] field: &str) {
     assert!(!format!("{error:?}").contains("123456789"));
 }
 
-#[test]
-fn router_routed_invalid_secret() {
+#[rstest]
+#[case::aws("aws_session_token")]
+#[case::token("azure_ad_token")]
+#[case::service_principal("client_secret")]
+#[case::password("azure_password")]
+fn router_routed_invalid_secret(#[case] field: &str) {
     let settings = Settings::direct(&JsonObject::new(), &BTreeMap::new()).unwrap();
-    let params = serde_json::from_str(r#"{"aws_session_token":123456789}"#).unwrap();
+    let invalid = Json::List(vec![Json::Text("secret-value".to_owned())]);
+    let params = JsonObject::from([(field.to_owned(), invalid)]);
     let Err(error) = settings.routed(&params) else {
         panic!("credential must be a string");
     };
-    assert!(error.to_string().contains("aws_session_token"));
-    assert!(!format!("{error:?}").contains("123456789"));
+    assert!(error.to_string().contains(field));
+    assert!(!format!("{error:?}").contains("secret-value"));
 }
 
 #[test]

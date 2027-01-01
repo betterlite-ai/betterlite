@@ -45,10 +45,8 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
     if routed {
         let info = serde_json::from_str(r#"{"id":"embed-one"}"#).unwrap();
         request.args.insert("model_info".to_owned(), info);
-        request.args.insert(
-            "aws_session_token".to_owned(),
-            Json::Text("attempt-token".to_owned()),
-        );
+        let token = Json::Text("attempt-token".to_owned());
+        request.args.insert("aws_session_token".to_owned(), token);
     }
     let intake = Intake {
         data: serde_json::from_str(INTAKE).unwrap(),
@@ -57,10 +55,8 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
     };
     let snapshot = intake_fields(&intake.data, EMBEDDING);
     let (fields, data) = parameters(&request, Some(&intake)).unwrap();
-    assert_eq!(
-        intake.data["litellm_trusted_callback_vars"]["langfuse_secret_key"],
-        "team-secret"
-    );
+    let callbacks = &intake.data["litellm_trusted_callback_vars"];
+    assert_eq!(callbacks["langfuse_secret_key"], "team-secret");
     for map in [&snapshot, &fields, &data] {
         assert!(!map.contains_key("secret_fields"));
         assert!(!map.contains_key("proxy_server_request"));

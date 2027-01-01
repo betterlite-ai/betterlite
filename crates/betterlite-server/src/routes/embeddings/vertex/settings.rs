@@ -89,12 +89,15 @@ impl Settings {
     pub(in super::super) fn routed(mut self, args: &JsonObject) -> Result<Self, GenericError> {
         let invalid = || failed(500, INVALID_ROW);
         let aws = self.aws.deployments.first_mut().ok_or_else(invalid)?;
+        let identity = self.azure.deployments.first_mut().ok_or_else(invalid)?;
         let mut token = None;
         for (name, slot) in [
             ("aws_access_key_id", &mut aws.access_key_id),
             ("aws_secret_access_key", &mut aws.secret_access_key),
             ("aws_session_token", &mut aws.session_token),
             ("aws_web_identity_token", &mut aws.web_identity_token),
+            ("client_secret", &mut identity.client_secret),
+            ("azure_password", &mut identity.azure_password),
             ("azure_ad_token", &mut token),
         ] {
             match args.get(name) {
@@ -105,7 +108,6 @@ impl Settings {
             }
         }
         if let Some(value) = token {
-            let identity = self.azure.deployments.first_mut().ok_or_else(invalid)?;
             identity.azure_ad_token = Some(value.clone());
             self.azure.explicit_token_rows.insert(0);
             self.row.token = Some(value);
