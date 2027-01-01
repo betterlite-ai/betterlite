@@ -17,13 +17,12 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Answer;
-use betterlite_sdk::router_completion::ports::FallbackRuns as _;
+use betterlite_sdk::router_completion::ports::FallbackRuns;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RetryFailure, RouterError,
 };
@@ -64,10 +63,7 @@ pub(super) fn session_calls(
 ) -> Arc<WebsocketHandoffs> {
     ports.generic.fallbacks = Arc::new(SessionWalks {
         owned: Arc::clone(&ports.generic.fallbacks),
-        engine: FallbacksAdapter {
-            source: Arc::clone(&ports.source),
-            config: Arc::clone(&ports.fallbacks),
-        },
+        engine: Arc::clone(&ports.generic.completion.parts.fallbacks),
     });
     let entries = Arc::new(WebsocketHandoffs::default());
     listed.extend(realtime_executors(state, attempts));
@@ -176,7 +172,7 @@ pub(crate) fn take_state(
 // Keep the deployment retry count when a websocket attempt fails without an HTTP status; every other call keeps the owned walks.
 struct SessionWalks {
     owned: Arc<dyn GenericFallbacks>,
-    engine: FallbacksAdapter,
+    engine: Arc<dyn FallbackRuns>,
 }
 struct SessionCall(Arc<dyn GenericAttempt>);
 
@@ -215,6 +211,10 @@ fn retry_failure(failure: AttemptFailure) -> RetryFailure {
 }
 #[async_trait]
 impl AsyncAttempt for SessionCall {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        self.0.logging()
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let outcome = self.call_for_retry(request).await;
         outcome.map_err(RouterError::from)
