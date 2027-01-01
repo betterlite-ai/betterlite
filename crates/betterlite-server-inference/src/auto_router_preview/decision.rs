@@ -75,14 +75,16 @@ pub enum DecisionError {
     Listing(#[from] Box<DependencyError>),
 }
 
-pub async fn preview<Run>(
+pub async fn preview<Route, Run, Visible>(
     request: &Request,
     actor: &UserAPIKeyAuth,
-    route: impl FnOnce(JsonObject) -> Run,
-    visible: impl Future<Output = Result<Vec<String>, DecisionError>>,
+    route: Route,
+    visible: Visible,
 ) -> Result<Response, DecisionError>
 where
+    Route: FnOnce(JsonObject) -> Run,
     Run: Future<Output = Result<Option<PreRoutingResponse>, DecisionError>>,
+    Visible: Future<Output = Result<Vec<String>, DecisionError>>,
 {
     let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
     let mut kwargs = request.body.clone();

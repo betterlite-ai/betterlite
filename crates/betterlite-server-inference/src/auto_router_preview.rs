@@ -15,9 +15,8 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, slice};
 
+use self::decision::DecisionError as Error;
 use crate::router_preview_validation::{self, error::PreviewError};
-
-use decision::DecisionError as Error;
 
 type Settings = IndexMap<String, TierParam>;
 
@@ -80,13 +79,16 @@ pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     if request.saved_model_id.as_deref() == Some("") {
         return Err(Error::EmptyId);
     }
-    let fail = |reason: &str| invalid(&["body"], reason);
+    let fail = |reason: &str| {
+        let issue = BodyError::value_error(&["body"], reason.to_owned());
+        Err(Error::Invalid(PreviewError::Body(issue)))
+    };
     if request.prompt.is_some() == request.messages.is_some() {
-        return Err(fail("provide exactly one of prompt or messages"));
+        return fail("provide exactly one of prompt or messages");
     }
     if let Some(prompt) = request.prompt.take() {
         if prompt.trim().is_empty() {
-            return Err(fail("prompt must not be blank"));
+            return fail("prompt must not be blank");
         }
         let row = [
             ("role".to_owned(), Json::Text("user".to_owned())),
@@ -97,16 +99,11 @@ pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     request.body = transcode(&request).map_err(Error::Messages)?;
     let rows = request.messages.as_deref_mut().unwrap_or_default();
     if rows.is_empty() {
-        return Err(fail("messages must not be empty"));
+        return fail("messages must not be empty");
     }
     project(rows).map_err(PreviewError::Body)?;
     request.check()?;
     Ok(request)
-}
-
-fn invalid(path: &[&str], message: &str) -> Error {
-    let issue = BodyError::value_error(path, message.to_owned());
-    Error::Invalid(PreviewError::Body(issue))
 }
 
 struct Document {
@@ -176,7 +173,10 @@ impl Request {
                 return Err(Error::Invalid(PreviewError::Plugin(field)));
             }
         }
-        let fail = |why: &str| invalid(&["body", CONFIG_FIELD], why);
+        let fail = |message| {
+            let issue = BodyError::value_error(&["body", CONFIG_FIELD], message);
+            Err(Error::Invalid(PreviewError::Body(issue)))
+        };
         merge_params(&mut self.config)?;
         let row = BTreeMap::from([("litellm_params", self.parameters())]);
         let input = BTreeMap::from([("model_list", [row])]);
@@ -186,14 +186,14 @@ impl Request {
         };
         let kind = document.validate()?;
         if let Some(error) = router_preview_validation::validate(self.fields()).error {
-            return Err(fail(&error));
+            return fail(error);
         }
         let has = |field: &str| self.config.contains_key(field);
         if kind == ClassifierType::Custom
             || (kind == ClassifierType::Capability) != has("capability_classifier_config")
             || (kind == ClassifierType::LlmV2) != has("llm_v2_config")
         {
-            return Err(fail("Classifier settings do not match classifier_type"));
+            return fail("Classifier settings do not match classifier_type".to_owned());
         }
         Ok(())
     }
