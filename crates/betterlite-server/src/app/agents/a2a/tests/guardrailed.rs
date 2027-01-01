@@ -95,8 +95,8 @@ async fn a_blocked_pre_call_scan_answers_400_before_the_agent_is_called() {
     let response = application.oneshot(send_request()).await.unwrap();
     let scan = capture(scanner).await.unwrap();
     assert_eq!(scan.line, SCAN);
-    let scanned: Scanned = serde_json::from_str(&scan.body).unwrap();
-    assert_eq!(scanned.texts, ["hi"]);
+    let sent: Scanned = serde_json::from_str(&scan.body).unwrap();
+    assert_eq!(sent.texts, ["hi"]);
     assert!(matches!(
         capture(upstream).await,
         Err(FixtureError::NoRequest)
@@ -146,7 +146,7 @@ async fn a_url_agent_stream_is_scanned_once_as_one_joined_text() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x4000).await.unwrap();
     let body = from_utf8(&bytes).unwrap();
     assert!(!body.contains("[DONE]"), "{body}");
     let frames: Vec<AgentJson> = body
@@ -160,6 +160,6 @@ async fn a_url_agent_stream_is_scanned_once_as_one_joined_text() {
     );
     let scan = capture(scanner).await.unwrap();
     assert_eq!(scan.line, SCAN);
-    let scanned: Scanned = serde_json::from_str(&scan.body).unwrap();
-    assert_eq!(scanned.texts, ["Call Ana at 555-0100."]);
+    let sent: Scanned = serde_json::from_str(&scan.body).unwrap();
+    assert_eq!(sent.texts, ["Call Ana at 555-0100."]);
 }
