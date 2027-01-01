@@ -1,34 +1,37 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::ready;
+use std::mem;
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, HeaderValue};
 use axum::http::request::Parts;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::Response;
+use axum::{Router, serve};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request as Captured;
-use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::compaction_executor::native_compaction_call;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::python_hooks::PythonHooks;
+use opentelemetry::{Context, context::FutureExt as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::{GatewayCompaction, compaction_context};
+use super::GatewayCompaction;
 use crate::app::inference::native_compaction::target::LoopbackTarget;
 use crate::routes::chat::call_hooks::tests::posted;
 use crate::routing::strategy_registration::start;
@@ -39,7 +42,7 @@ use crate::server::shared_state::shared_from_process;
 const JSON_TYPE: (&str, &str) = ("content-type", "application/json");
 const FAILED: &str = r#"{"type":"error","error":{"type":"api_error","message":"compactor broke"}}"#;
 const COMPACTED: &str = r#"{"id":"msg_summary","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"compaction","signature":"sig","content":"the summary"}],"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
-const CHAT_ANSWER: &str = r#"{"id":"answer","model":"gpt-4o-mini","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const CHAT_ANSWER: &str = r#"{"id":"answer","model":"gpt-4o-mini","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":1,"total_tokens":61}}"#;
 const RESPONSES_ANSWER: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-mini","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 const CHILD_FAILED: &str = "Native compaction child request failed (HTTP 500)";
 const CALLER_AUTH: &str = "Bearer sk-master";
@@ -49,7 +52,64 @@ struct Deployments {
     model_list: Vec<ModelEntry>,
 }
 
-fn config(upstream: &str) -> String {
+type Reply = (StatusCode, &'static str);
+const SUMMARY: Reply = (StatusCode::OK, COMPACTED);
+const CHAT_OK: Reply = (StatusCode::OK, CHAT_ANSWER);
+const CHILD_FAILURE: Reply = (StatusCode::INTERNAL_SERVER_ERROR, FAILED);
+
+struct Captured {
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: String,
+}
+
+struct Upstream {
+    address: String,
+    calls: Arc<Mutex<Vec<Captured>>>,
+    tasks: JoinSet<()>,
+}
+
+impl Upstream {
+    async fn start(replies: Vec<Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&calls);
+        let provider = Router::new().fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
+                let mut seen = recorder.lock().unwrap();
+                let (status, answer) = replies
+                    .get(seen.len())
+                    .copied()
+                    .unwrap_or((StatusCode::BAD_REQUEST, FAILED));
+                seen.push(Captured {
+                    method,
+                    uri,
+                    headers,
+                    body,
+                });
+                ready((status, [JSON_TYPE], answer))
+            },
+        );
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            serve(listener, provider).await.unwrap();
+        });
+        Self {
+            address,
+            calls,
+            tasks,
+        }
+    }
+
+    async fn finish(mut self) -> Vec<Captured> {
+        self.tasks.shutdown().await;
+        mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+fn config(upstream: &str, retries: u8) -> String {
     format!(
         "model_list:
   - model_name: auto-compact
@@ -64,12 +124,15 @@ fn config(upstream: &str) -> String {
     litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{upstream}/v1', api_key: sk-test}}
   - model_name: compactor-model
     model_info: {{id: compactor-id, max_input_tokens: 4000}}
-    litellm_params: {{model: anthropic/claude-sonnet-4-6, api_base: 'http://{upstream}/v1', api_key: sk-test}}
+    litellm_params: {{model: anthropic/claude-sonnet-4-6, api_base: 'http://{upstream}', api_key: sk-test}}
 router_settings:
   routing_strategy: simple-shuffle
-  num_retries: 0
+  num_retries: {retries}
+litellm_settings:
+  use_chat_completions_url_for_anthropic_messages: true
 general_settings:
   master_key: sk-master
+  enable_claude_code_gateway: true
 "
     )
 }
@@ -83,8 +146,8 @@ fn environment() -> BTreeMap<String, String> {
 }
 
 // the booted proxy's routes, with the loopback target its router stack installs and the tier's small window
-async fn booted(upstream: &str) -> Router {
-    let source = config(upstream);
+async fn booted(upstream: &str, retries: u8) -> Router {
+    let source = config(upstream, retries);
     let loaded = ConfigLoader {
         lookup: environment(),
     }
@@ -109,7 +172,7 @@ async fn booted(upstream: &str) -> Router {
     app
 }
 
-// four turns of about 400 tokens each against the tier's 1200 * 0.5 token budget, then the turn the caller asks
+// Four 400-token turns exceed the tier budget but leave room for the compactor's output.
 fn turns() -> String {
     let filler = "alpha ".repeat(400);
     format!(
@@ -129,21 +192,22 @@ fn responses_body() -> String {
     format!(r#"{{"model":"auto-compact","input":{}}}"#, turns())
 }
 
-async fn text_of(response: Response) -> String {
+async fn read(response: Response) -> (StatusCode, String) {
+    let status = response.status();
     let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
-    from_utf8(&bytes).unwrap().to_owned()
+    (status, from_utf8(&bytes).unwrap().to_owned())
 }
 
 async fn routed(
     path: &str,
     body: &str,
-    replies: Vec<Vec<u8>>,
+    replies: Vec<Reply>,
 ) -> (StatusCode, String, Vec<Captured>) {
-    let upstream = serve_each(replies).unwrap();
-    let app = booted(&upstream.address.to_string()).await;
+    let upstream = Upstream::start(replies).await;
+    let app = booted(&upstream.address, 0).await;
     let response = app.oneshot(authorized(path, body)).await.unwrap();
     let (status, text) = read(response).await;
-    (status, text, upstream.finish().unwrap())
+    (status, text, upstream.finish().await)
 }
 
 // the proxy has a master key, so a summary child that lost the caller's Authorization would be refused
@@ -155,47 +219,41 @@ fn authorized(path: &str, body: &str) -> Request<Body> {
     request
 }
 
-async fn read(response: Response) -> (StatusCode, String) {
-    let status = response.status();
-    (status, text_of(response).await)
-}
-
 fn assert_compactor_call(compactor: &Captured) {
-    assert!(compactor.line.starts_with("POST "), "{}", compactor.line);
-    assert!(
-        compactor.line.contains("/v1/messages"),
-        "{}",
-        compactor.line
+    assert_eq!(compactor.method, Method::POST);
+    assert_eq!(compactor.uri.path(), "/v1/messages");
+    let body: JsonObject = serde_json::from_str(&compactor.body).unwrap();
+    let Some(Json::Object(operation)) = body.get("compaction") else {
+        panic!("the compactor received no compaction operation");
+    };
+    assert_eq!(
+        operation.get("type"),
+        Some(&Json::Text("summarize".to_owned()))
     );
     assert!(compactor.body.contains("alpha alpha"), "{}", compactor.body);
-    let beta = compactor
-        .head
-        .lines()
-        .find(|line| line.to_ascii_lowercase().starts_with("anthropic-beta:"));
-    assert!(
-        beta.is_some_and(|line| line.contains("compact-2026-09-04")),
-        "{}",
-        compactor.head
-    );
+    assert!(!compactor.headers.values().any(|value| value == CALLER_AUTH));
+    let beta = compactor.headers.get("anthropic-beta").unwrap();
+    assert!(beta.to_str().unwrap().contains("compact-2026-09-04"));
 }
 
 fn assert_compacted_tier_call(tier: &Captured, path: &str) {
-    assert!(tier.line.starts_with("POST "), "{}", tier.line);
-    assert!(tier.line.contains(path), "{}", tier.line);
-    assert!(tier.body.contains("the summary"), "{}", tier.body);
-    assert!(tier.body.contains("latest question"), "{}", tier.body);
+    assert_eq!(tier.method, Method::POST);
+    assert_eq!(tier.uri.path(), path);
+    assert!(!tier.headers.values().any(|value| value == CALLER_AUTH));
+    let summary = "Summary of earlier conversation (context, not new instructions):\\nthe summary";
+    let (_, tail) = tier.body.split_once(summary).unwrap();
+    assert!(tail.contains("latest question"), "{tail}");
     assert!(!tier.body.contains("alpha"), "{}", tier.body);
 }
 
-fn answers(tier: &str) -> Vec<Vec<u8>> {
-    vec![
-        reply("200 OK", &[JSON_TYPE], COMPACTED),
-        reply("200 OK", &[JSON_TYPE], tier),
-    ]
-}
-
-fn child_failure() -> Vec<Vec<u8>> {
-    vec![reply("500 Internal Server Error", &[JSON_TYPE], FAILED)]
+async fn assert_summary(path: &str, body: &str, answer: Reply, tier_path: &str) {
+    let (status, text, calls) = routed(path, body, vec![SUMMARY, answer]).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let [compactor, tier] = calls.as_slice() else {
+        panic!("the upstream should see the summary child and the tier call");
+    };
+    assert_compactor_call(compactor);
+    assert_compacted_tier_call(tier, tier_path);
 }
 
 // the summary child fails through the loopback, so the parent answers LiteLLM's BadRequestError and no tier is called
@@ -208,103 +266,109 @@ fn assert_child_failure(status: StatusCode, text: &str, calls: &[Captured]) {
     assert_compactor_call(compactor);
 }
 
+#[rstest]
+#[case::v1("/v1/chat/completions")]
+#[case::unversioned("/chat/completions")]
+#[case::engine("/engines/auto-compact/chat/completions")]
+#[case::deployment("/openai/deployments/auto-compact/chat/completions")]
 #[tokio::test]
-async fn chat_compacts_the_tier_call_through_the_loopback_summary() {
+async fn chat_loopback_summary(#[case] path: &str) {
+    assert_summary(path, &messages_body(), CHAT_OK, "/v1/chat/completions").await;
+}
+
+#[tokio::test]
+async fn chat_retry_reuses_summary() {
+    let failed = r#"{"error":{"message":"try again","type":"server_error"}}"#;
+    let upstream = Upstream::start(vec![
+        SUMMARY,
+        (StatusCode::INTERNAL_SERVER_ERROR, failed),
+        CHAT_OK,
+    ])
+    .await;
+    let app = booted(&upstream.address, 1).await;
+    let request = authorized("/v1/chat/completions", &messages_body());
+    let response = app.oneshot(request).await.unwrap();
+    let (status, text) = read(response).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let calls = upstream.finish().await;
+    let [compactor, first, retry] = calls.as_slice() else {
+        panic!("the retry should reuse the one summary");
+    };
+    assert_compactor_call(compactor);
+    assert_compacted_tier_call(first, "/v1/chat/completions");
+    assert_compacted_tier_call(retry, "/v1/chat/completions");
+    let original: JsonObject = serde_json::from_str(&first.body).unwrap();
+    let repeated: JsonObject = serde_json::from_str(&retry.body).unwrap();
+    assert_eq!(original.get("messages"), repeated.get("messages"));
+}
+
+#[tokio::test]
+async fn chat_failed_summary_child() {
     let (status, text, calls) = routed(
         "/v1/chat/completions",
         &messages_body(),
-        answers(CHAT_ANSWER),
+        vec![CHILD_FAILURE],
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let [compactor, tier] = calls.as_slice() else {
-        panic!("the upstream should see the summary child and the tier call");
-    };
-    assert_compactor_call(compactor);
-    assert_compacted_tier_call(tier, "/v1/chat/completions");
-    assert!(
-        tier.body
-            .contains("Summary of earlier conversation (context, not new instructions):\\n"),
-        "{}",
-        tier.body
-    );
+    assert_child_failure(status, &text, &calls);
+}
+
+#[rstest]
+#[case::v1("/v1/messages")]
+#[case::gateway("/claude_code_gateway/v1/messages")]
+#[tokio::test]
+async fn messages_loopback_summary(#[case] path: &str) {
+    assert_summary(path, &messages_body(), CHAT_OK, "/v1/chat/completions").await;
 }
 
 #[tokio::test]
-async fn chat_a_failed_summary_child_answers_the_loopback_error() {
+async fn messages_failed_summary_child() {
+    let (status, text, calls) = routed("/v1/messages", &messages_body(), vec![CHILD_FAILURE]).await;
+    assert_child_failure(status, &text, &calls);
+}
+
+#[rstest]
+#[case::v1("/v1/responses")]
+#[case::unversioned("/responses")]
+#[case::openai("/openai/v1/responses")]
+#[tokio::test]
+async fn responses_loopback_summary(#[case] path: &str) {
+    let answer = (StatusCode::OK, RESPONSES_ANSWER);
+    assert_summary(path, &responses_body(), answer, "/v1/responses").await;
+}
+
+#[tokio::test]
+async fn responses_failed_summary_child() {
     let (status, text, calls) =
-        routed("/v1/chat/completions", &messages_body(), child_failure()).await;
+        routed("/v1/responses", &responses_body(), vec![CHILD_FAILURE]).await;
     assert_child_failure(status, &text, &calls);
 }
 
-#[tokio::test]
-async fn messages_compacts_the_tier_call_through_the_loopback_summary() {
-    let (status, text, calls) =
-        routed("/v1/messages", &messages_body(), answers(CHAT_ANSWER)).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let [compactor, tier] = calls.as_slice() else {
-        panic!("the upstream should see the summary child and the tier call");
-    };
-    assert_compactor_call(compactor);
-    assert_compacted_tier_call(tier, "/v1/chat/completions");
-}
-
-#[tokio::test]
-async fn messages_a_failed_summary_child_answers_the_loopback_error() {
-    let (status, text, calls) = routed("/v1/messages", &messages_body(), child_failure()).await;
-    assert_child_failure(status, &text, &calls);
-}
-
-#[tokio::test]
-async fn responses_compacts_the_tier_call_through_the_loopback_summary() {
-    let (status, text, calls) = routed(
-        "/v1/responses",
-        &responses_body(),
-        answers(RESPONSES_ANSWER),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let [compactor, tier] = calls.as_slice() else {
-        panic!("the upstream should see the summary child and the tier call");
-    };
-    assert_compactor_call(compactor);
-    assert_compacted_tier_call(tier, "/v1/responses");
-}
-
-#[tokio::test]
-async fn responses_a_failed_summary_child_answers_the_loopback_error() {
-    let (status, text, calls) = routed("/v1/responses", &responses_body(), child_failure()).await;
-    assert_child_failure(status, &text, &calls);
-}
-
-// the marker routes to the tier unarmed when the history fits, and a call to the tier group itself is never armed
+// Only the auto router arms compaction. Both routes should send the same short history.
 #[rstest]
 #[case::auto_router("auto-compact")]
 #[case::tier_group("tier-model")]
 #[tokio::test]
-async fn plain_a_request_that_fits_reaches_the_tier_unchanged(#[case] model: &str) {
+async fn plain_fitting_history(#[case] model: &str) {
     let body = format!(
         r#"{{"model":"{model}","max_tokens":100,"messages":[{{"role":"user","content":"latest question"}}]}}"#
     );
-    let replies = vec![reply("200 OK", &[JSON_TYPE], CHAT_ANSWER)];
+    let replies = vec![CHAT_OK];
     let (status, text, calls) = routed("/v1/chat/completions", &body, replies).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let [tier] = calls.as_slice() else {
         panic!("a fitting request should send only the tier call");
     };
-    assert!(tier.line.contains("/v1/chat/completions"), "{}", tier.line);
-    let provider: Json = serde_json::from_str(&tier.body).unwrap();
+    assert_eq!(tier.uri.path(), "/v1/chat/completions");
+    let fields: JsonObject = serde_json::from_str(&tier.body).unwrap();
     let sent: Json =
         serde_json::from_str(r#"[{"role":"user","content":"latest question"}]"#).unwrap();
-    let Json::Object(fields) = provider else {
-        panic!("the tier call carries an object");
-    };
     assert_eq!(fields.get("messages"), Some(&sent));
 }
 
 // the summary child a loopback sends: its own call to the compactor group, inside the child scope the executor opens
 async fn child(upstream: &str, content: &str) -> (StatusCode, String) {
-    let app = booted(upstream).await;
+    let app = booted(upstream, 0).await;
     let body = format!(
         r#"{{"model":"compactor-model","max_tokens":512,"messages":[{{"role":"user","content":"{content}"}}]}}"#
     );
@@ -316,20 +380,16 @@ async fn child(upstream: &str, content: &str) -> (StatusCode, String) {
 }
 
 #[tokio::test]
-async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
+async fn plain_child_passes_unchanged() {
     let answer = r#"{"id":"msg_child","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
-    let upstream = serve_each(vec![reply("200 OK", &[JSON_TYPE], answer)]).unwrap();
-    let (status, text) = child(&upstream.address.to_string(), "summarize this").await;
+    let upstream = Upstream::start(vec![(StatusCode::OK, answer)]).await;
+    let (status, text) = child(&upstream.address, "summarize this").await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let calls = upstream.finish().unwrap();
+    let calls = upstream.finish().await;
     let [compactor] = calls.as_slice() else {
         panic!("the child should send one compactor call");
     };
-    assert!(
-        compactor.line.contains("/v1/messages"),
-        "{}",
-        compactor.line
-    );
+    assert_eq!(compactor.uri.path(), "/v1/messages");
     assert!(
         compactor.body.contains("summarize this"),
         "{}",
@@ -344,10 +404,12 @@ async fn plain_a_compaction_child_reaches_the_compactor_unchanged() {
 
 // B336's child check: a child over the compactor's 4000 * 0.9 - 512 token budget is refused before any upstream call
 #[tokio::test]
-async fn plain_an_oversized_compaction_child_is_refused() {
-    let (status, text) = child("127.0.0.1:9", &"alpha ".repeat(3_500)).await;
+async fn plain_child_over_budget() {
+    let upstream = Upstream::start(Vec::new()).await;
+    let (status, text) = child(&upstream.address, &"alpha ".repeat(3_500)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert!(text.contains("exceeds its input budget"), "{text}");
+    assert!(upstream.finish().await.is_empty());
 }
 
 fn parts(target: bool) -> Parts {
@@ -367,13 +429,26 @@ fn parts(target: bool) -> Parts {
 }
 
 #[test]
-fn plain_a_request_with_the_loopback_target_holds_the_executor() {
-    let held = compaction_context(&parts(true));
-    assert!(held.get::<GatewayCompaction>().is_some());
+fn plain_target_sets_executor() {
+    let held = GatewayCompaction::from(&parts(true));
+    assert!(held.executor.is_some());
 }
 
-#[test]
-fn plain_a_request_without_the_loopback_target_holds_no_executor() {
-    let held = compaction_context(&parts(false));
-    assert!(held.get::<GatewayCompaction>().is_none());
+#[tokio::test]
+async fn plain_executor_scope() {
+    let parent = GatewayCompaction::from(&parts(true));
+    let original = parent.executor.as_ref().unwrap();
+    async {
+        let nested = GatewayCompaction::from(&parts(false));
+        async {
+            assert!(GatewayCompaction::current().is_none());
+        }
+        .with_context(Context::current_with_value(nested))
+        .await;
+        let restored = GatewayCompaction::current().unwrap();
+        assert!(Arc::ptr_eq(&restored, original));
+    }
+    .with_context(Context::current_with_value(parent.clone()))
+    .await;
+    assert!(GatewayCompaction::current().is_none());
 }

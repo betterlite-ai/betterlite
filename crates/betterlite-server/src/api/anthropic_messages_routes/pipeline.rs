@@ -8,7 +8,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_tokenizer::count::Counter;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
-use opentelemetry::context::FutureExt as _;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
@@ -16,7 +16,7 @@ use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
 use crate::app::agents::services::AgentServices;
-use crate::app::inference::gateway_compaction::compaction_context;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
@@ -70,6 +70,7 @@ struct AnswerInputs {
 struct RequestCall {
     client_model: Option<String>,
     steps: Arc<MessagesCallSteps>,
+    compaction: GatewayCompaction,
 }
 
 impl MessagesPipeline {
@@ -101,6 +102,7 @@ impl MessagesPipeline {
         let call = RequestCall {
             client_model,
             steps: Arc::new(steps),
+            compaction: GatewayCompaction::from(&parts),
         };
         let pipeline = Arc::clone(self);
         let produced = async move {
@@ -159,9 +161,7 @@ impl MessagesPipeline {
         }
         let logging = Arc::new(Mutex::new(output.logging));
         self.success.defer_for_guardrails(&logging, streaming).await;
-        let compaction = compaction_context(&request_parts);
-        let routed = run_call(&self, call.steps, caller.clone(), output.data, &logging);
-        let result = routed.with_context(compaction).await;
+        let result = run_call(&self, &call, caller.clone(), output.data, &logging).await;
         let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
             Err(failure) => {
@@ -257,7 +257,7 @@ impl MessagesPipeline {
 // LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
     pipeline: &MessagesPipeline,
-    calls: Arc<MessagesCallSteps>,
+    request: &RequestCall,
     key: MessagesKey,
     data: JsonMap,
     logging: &Arc<Mutex<LoggingState>>,
@@ -282,12 +282,14 @@ async fn run_call(
         }
     };
     let call = async move {
-        calls
+        request
+            .steps
             .call(data.clone(), is_proxy_admin, Some(logging))
             .await
             .map(|outcome| (outcome, pipeline.success.handler.clock.now()))
             .map_err(|error| MessagesFailure::from_call(error, data))
-    };
+    }
+    .with_context(Context::current_with_value(request.compaction.clone()));
     let (hooked, (outcome, answered_at)) = try_join(Box::pin(during), Box::pin(call)).await?;
     Ok((outcome, hooked, answered_at))
 }

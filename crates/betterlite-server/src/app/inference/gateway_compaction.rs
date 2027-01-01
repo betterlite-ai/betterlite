@@ -10,31 +10,41 @@ use crate::app::inference::native_compaction::request::executor_for;
 
 mod tests;
 
-// the executor carries the caller's Authorization header, so this type derives no Debug
-pub struct GatewayCompaction {
-    executor: Arc<dyn CompactionExecutor>,
+// The executor carries the caller's Authorization header, so this type derives no Debug.
+#[derive(Clone, Default)]
+pub(crate) struct GatewayCompaction {
+    executor: Option<Arc<dyn CompactionExecutor>>,
 }
 
-// with_proxy_compaction_executor: the routed call runs in this context, and a loopback child has no target to build one from
-#[must_use]
-pub fn compaction_context(parts: &Parts) -> Context {
-    executor_for(parts).map_or_else(Context::current, |found| {
-        Context::current_with_value(GatewayCompaction {
-            executor: Arc::new(found),
+// A child with no target must never inherit an outer request's executor.
+impl From<&Parts> for GatewayCompaction {
+    fn from(parts: &Parts) -> Self {
+        Self {
+            executor: executor_for(parts)
+                .map(|found| -> Arc<dyn CompactionExecutor> { Arc::new(found) }),
+        }
+    }
+}
+
+impl GatewayCompaction {
+    fn current() -> Option<Arc<dyn CompactionExecutor>> {
+        Context::map_current(|context| {
+            context
+                .get::<Self>()
+                .and_then(|held| held.executor.as_ref())
+                .map(Arc::clone)
         })
-    })
+    }
 }
 
-// the router's compaction port: each routed call's state takes the executor its client request set, for every retry and hop
-pub struct LoopbackCompaction {
-    pub adapter: CompactionAdapter,
+// The router is shared, but its per-call handle keeps this executor across retries and fallbacks.
+pub(super) struct LoopbackCompaction {
+    pub(super) adapter: CompactionAdapter,
 }
 
 impl Compaction for LoopbackCompaction {
     fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
-        let executor = Context::current()
-            .get::<GatewayCompaction>()
-            .map(|held| Arc::clone(&held.executor));
-        self.adapter.begin_with(surface, executor)
+        self.adapter
+            .begin_with(surface, GatewayCompaction::current())
     }
 }
