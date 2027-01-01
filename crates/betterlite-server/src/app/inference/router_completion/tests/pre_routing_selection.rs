@@ -11,6 +11,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -41,7 +42,7 @@ use super::{
     router_completion, state_from,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::chat_target::tests::delivery;
+use crate::app::inference::router_completion::chat_target::tests::{Delivery, delivery};
 use crate::app::inference::router_completion::pre_routing::{DecisionObserver, surface_for};
 use crate::app::inference::router_routing::failure::router_failure;
 use crate::auth_context::testing::caller_through_key_stage;
@@ -58,33 +59,34 @@ const FAILED: &str = r#"{"error":{"message":"upstream broke","type":"server_erro
 const COMPACTED: &str = r#"{"id":"msg_summary","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"compaction","signature":"sig","content":"the summary"}],"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
 const NOWHERE: &str = "127.0.0.1:9";
 
-// an auto-router marker over two tiers, the simple one pinning its output ceiling, and a member-only marker beside it
-fn config(upstream: &str, settings: &str) -> String {
-    format!(
-        "model_list:
+const MARKERS: &str = "model_list:
   - model_name: smart
-    model_info: {{id: smart-id}}
+    model_info: {id: smart-id}
     litellm_params:
       model: auto_router/complexity_router
       complexity_router_config:
         tiers:
-          SIMPLE: [{{model_name: fast, litellm_params: {{max_tokens: 64}}}}]
-          MEDIUM: [{{model_name: fast, litellm_params: {{max_tokens: 64}}}}]
-          COMPLEX: [{{model_name: fast, litellm_params: {{max_tokens: 64}}}}]
+          SIMPLE: [{model_name: fast, litellm_params: {max_tokens: 64}}]
+          MEDIUM: [{model_name: fast, litellm_params: {max_tokens: 64}}]
+          COMPLEX: [{model_name: fast, litellm_params: {max_tokens: 64}}]
           REASONING: strong
-        context_compaction: {{model: compactor, trigger_ratio: 0.5, max_tokens: 512}}
+        context_compaction: {model: compactor, trigger_ratio: 0.5, max_tokens: 512}
   - model_name: member
-    model_info: {{id: member-id}}
+    model_info: {id: member-id}
     litellm_params:
       model: auto_router/complexity_router
       complexity_router_config:
-        tiers: {{SIMPLE: fast, MEDIUM: strong}}
+        tiers: {SIMPLE: fast, MEDIUM: strong}
   - model_name: bound
-    model_info: {{id: bound-id}}
+    model_info: {id: bound-id}
     litellm_params:
       model: auto_router/complexity_router
       complexity_router_config:
-        tiers: {{SIMPLE: strong, MEDIUM: strong, COMPLEX: strong, REASONING: strong}}
+        tiers: {SIMPLE: strong, MEDIUM: strong, COMPLEX: strong, REASONING: strong}";
+
+fn config(upstream: &str, settings: &str) -> String {
+    format!(
+        "{MARKERS}
   - model_name: fast
     model_info: {{id: fast-id}}
     litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{upstream}/v1', api_key: sk-test}}
@@ -402,7 +404,16 @@ async fn pre_routing_arms_once() {
         .with_context(Context::current_with_value(observer))
         .await;
     let body = response_body(answer.unwrap());
-    let decisions = passes.lock().unwrap();
+    assert_eq!(
+        object_fields(&body).get("id"),
+        Some(&Json::Text(String::from("answer")))
+    );
+    assert_attempt_decisions(&passes.lock().unwrap());
+    assert_retry_attribution(&seen, &handle);
+    assert_compacted_calls(&upstream.finish().unwrap());
+}
+
+fn assert_attempt_decisions(decisions: &[(String, usize)]) {
     let attempts: Vec<_> = decisions
         .iter()
         .filter(|(model, _)| model == "smart")
@@ -414,12 +425,10 @@ async fn pre_routing_arms_once() {
             .iter()
             .all(|(model, count)| model == "smart" || *count == 0)
     );
-    drop(decisions);
-    assert_eq!(
-        object_fields(&body).get("id"),
-        Some(&Json::Text(String::from("answer")))
-    );
-    // the failed tier call logs one failure attributed to its own decision; the compactor's answer logs none
+}
+
+fn assert_retry_attribution(seen: &Delivery, handle: &LoggingHandle) {
+    // Only the failed tier call logs a failure attributed to its own decision.
     let events = seen.asynchronous.lock().unwrap();
     let [failed] = events.as_slice() else {
         panic!("only the failed tier call should log a failure");
@@ -432,14 +441,16 @@ async fn pre_routing_arms_once() {
     );
     drop(events);
     // the retry's own selection writes one decision in place of the first attempt's
-    let (_, metadata) = logged(&handle);
+    let (_, metadata) = logged(handle);
     let decision = object_fields(&metadata["routing_decision"]);
     assert_eq!(
         decision.get("router_type"),
         Some(&Json::Text(String::from("complexity")))
     );
-    let calls = upstream.finish().unwrap();
-    let [compactor, first, retry] = calls.as_slice() else {
+}
+
+fn assert_compacted_calls(calls: &[Captured]) {
+    let [compactor, first, retry] = calls else {
         panic!("the upstream should see one compactor call and two tier calls");
     };
     assert!(
