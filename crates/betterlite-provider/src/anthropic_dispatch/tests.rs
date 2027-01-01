@@ -4,6 +4,7 @@ pub(crate) mod gateway;
 mod live_keys;
 mod logging;
 mod send;
+mod text_headers;
 
 use super::fixtures::{Case, execute};
 use rstest::rstest;
@@ -148,27 +149,6 @@ fn single_chat_case() -> Calls {
     case.call.anthropic_provider.inputs.truncate(1);
     case.call.anthropic_provider.expected.truncate(1);
     case
-}
-
-#[tokio::test]
-async fn text_headers() {
-    use crate::prepared::tests::text_headers as fixture;
-
-    use crate::prepared::PreparedRequest;
-    use gateway::support;
-    let mut harness = support::Harness::start(vec![gateway::buffered()]).await;
-    let mut request = support::chat(&gateway::chat_body(""));
-    fixture::supply(&mut request);
-    let (prepared, _response) = support::upstream(&harness, request).await.unwrap();
-    let PreparedRequest::Anthropic(retained) = prepared else {
-        panic!("expected Anthropic")
-    };
-    fixture::private(&retained.chat.request);
-    let requests = harness.requests().await;
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].header("x-trace"), Some("visible"));
-    assert_eq!(requests[0].header("cookie"), Some("credential-sentinel"));
-    fixture::clean(&requests[0].body);
 }
 
 #[test]
