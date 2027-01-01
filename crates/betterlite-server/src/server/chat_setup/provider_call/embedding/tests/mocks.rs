@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use rstest::rstest;
 
-use super::{assert_refused, posted};
+use super::{AZURE_ANSWER, assert_refused, json_server, posted};
 
 async fn assert_mock_response(response: Response, expected: StatusCode, field: &str) {
     if expected == StatusCode::BAD_REQUEST {
@@ -110,4 +110,97 @@ async fn deployment_options_are_checked_before_answering_a_mock(
     let body = r#"{"model":"emb","input":"hello"}"#;
     let response = posted(&list, routed, body).await;
     assert_mock_response(response, expected, "user").await;
+}
+
+#[rstest]
+#[case::missing_base("api_key: own", "Missing API Base")]
+#[case::missing_key("api_base: 'http://127.0.0.1:9/v1'", "Missing API Key")]
+#[tokio::test]
+async fn openai_like_requires_both_settings_before_dispatch(
+    #[case] setting: &str,
+    #[case] missing: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let list =
+        format!("- model_name: emb\n  litellm_params: {{model: openai_like/embed, {setting}}}\n");
+    let body = r#"{"model":"emb","input":"hello","headers":{"x-api-key":"sensitive"}}"#;
+    let response = posted(&list, routed, body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    assert!(text.contains(missing), "{text}");
+    assert!(!text.contains("sensitive"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn hosted_vllm_sends_only_caller_headers_and_accepts_free_text(
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: hosted_vllm/embed-up, api_base: 'http://{}/v1', api_key: own, default_headers: {{x-internal: private}}, headers: {{x-row: keep, x-over: row}}, encoding_format: int8}}\n",
+        upstream.address
+    );
+    let body = r#"{"model":"emb","input":"hello","extra_headers":{"x-over":"call"}}"#;
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-row: keep"));
+    assert!(head.contains("x-over: call"));
+    assert!(!head.contains("x-internal"));
+    assert!(!sent.body.contains("headers"));
+    assert!(
+        sent.body.contains(r#""encoding_format":"int8""#),
+        "{}",
+        sent.body
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn mistral_extra_body_overrides_literal_none_and_keeps_the_selected_model(
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: mistral/mistral-embed, api_base: 'http://{}/v1', api_key: own}}\n",
+        upstream.address
+    );
+    let body = r#"{"model":"emb","input":"hello","encoding_format":"none","extra_body":{"encoding_format":"float","model":"other","truncate":true}}"#;
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert!(sent.contains(r#""model":"mistral-embed""#), "{sent}");
+    assert!(sent.contains(r#""encoding_format":"float""#), "{sent}");
+    assert!(sent.contains(r#""truncate":true"#), "{sent}");
+    assert!(!sent.contains("extra_body"));
+    assert!(!sent.contains("none"));
+}
+
+#[rstest]
+#[case::lm_studio("lm_studio", AZURE_ANSWER)]
+#[case::ollama("ollama", r#"{"embeddings":[[0.1]],"prompt_eval_count":1}"#)]
+#[tokio::test]
+async fn live_self_hosted_calls_reject_or_drop_free_text_before_dispatch(
+    #[case] provider: &str,
+    #[case] answer: &str,
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(answer);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: {provider}/embed-up, api_base: 'http://{}', api_key: own, encoding_format: int8}}\n",
+        upstream.address
+    );
+    let strict = r#"{"model":"emb","input":"strict"}"#;
+    let response = posted(&list, routed, strict).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let dropping = r#"{"model":"emb","input":"dropping","drop_params":true}"#;
+    assert_eq!(
+        posted(&list, routed, dropping).await.status(),
+        StatusCode::OK
+    );
+    let sent = upstream.finish().unwrap().body;
+    assert!(sent.contains("dropping"), "{sent}");
+    assert!(!sent.contains("encoding_format"));
+    assert!(!sent.contains("drop_params"));
 }

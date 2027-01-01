@@ -12,7 +12,7 @@ use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{
     EmbeddingCall, Mode, finish_embedding, plan_embedding, request_body, send_embedding,
 };
-use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::compatible_wire::{self, EndpointType, header_map};
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::passthrough_headers;
@@ -20,11 +20,11 @@ use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::de::Error as _;
 use url::Url;
 
-use crate::openai_dispatch::{
-    EMBEDDING_BODY_LIMIT, compose::NEVER_SENT, headers::embedding_headers,
-};
+use crate::compatible_providers::error::BindingError;
+use crate::openai_dispatch::{EMBEDDING_BODY_LIMIT, compose::NEVER_SENT};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::body::{convert, headers::supplied_error, parse};
 use crate::prepared::deployment::Deployment;
@@ -86,10 +86,10 @@ impl SharedEmbedding<'_> {
     }
 }
 
-pub(crate) fn openai_like_embedding(
+fn openai_like_call(
     operation: &EmbeddingOperation,
     deployment: &Deployment,
-) -> Result<PreparedRequest, OperationError> {
+) -> Result<EmbeddingCall, OperationError> {
     let request = &operation.request;
     let headers =
         passthrough_headers(&request.passthrough, None, [None, None]).map_err(supplied_error)?;
@@ -100,7 +100,7 @@ pub(crate) fn openai_like_embedding(
     let call = SharedEmbedding {
         model: &operation.model,
         input: &convert(&request.input)?,
-        api_base: Some(&deployment.api_base),
+        api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
         api_key: deployment.api_key.as_ref(),
         optional_params: &options,
         headers: Some(&headers),
@@ -109,11 +109,27 @@ pub(crate) fn openai_like_embedding(
         mode: Mode::Async,
     }
     .handler_call();
+    Ok(call)
+}
+
+pub(crate) fn openai_like_embedding(
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let call = openai_like_call(operation, deployment)?;
+    let (url, auth) = compatible_wire::validate_environment(
+        call.api_key.as_ref(),
+        call.api_base.as_deref(),
+        EndpointType::Embeddings,
+        call.headers,
+        call.custom_endpoint,
+    )
+    .map_err(|error| supplied_error(serde_json::Error::custom(error)))?;
     let data = request_body(call.model, &call.input, call.options);
     let http = PreparedHttp {
         method: Method::POST,
-        url: deployment.endpoint_for("embeddings"),
-        headers: embedding_headers(deployment, None)?,
+        url: Url::parse(&url).map_err(BindingError::from)?,
+        headers: header_map(&auth).map_err(BindingError::from)?,
         body: serde_json::to_vec(&data).map_err(|source| OperationError::Encode { source })?,
         deadline: call.timeout,
         body_limit: Some(EMBEDDING_BODY_LIMIT),
@@ -121,7 +137,7 @@ pub(crate) fn openai_like_embedding(
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http,
         retry: TransformRetry::DISABLED,
-        client_model: request.model.clone(),
+        client_model: operation.request.model.clone(),
     })))
 }
 

@@ -140,15 +140,19 @@ pub fn merged_request(
 }
 
 impl Transport {
-    // main.py passes the merged map as extra_headers to the Studio, Vertex, vLLM, OCI, Bedrock and OpenAI-like branches and only its extra_headers to the regional ones; the listed adapters merge it themselves and every other branch gets none.
+    // main.py passes the merged map as extra_headers to the Studio, Vertex, OCI, Bedrock and OpenAI-like branches and only its extra_headers to the regional ones; the listed adapters merge it themselves and every other branch gets none.
     pub fn route(
         &mut self,
         slug: &str,
         request: &mut EmbeddingRequest,
     ) -> Result<(), OperationError> {
         let map = match slug {
-            "gemini" | "vertex_ai" | "hosted_vllm" | "oci" | "bedrock" | "openai_like"
-            | "llamafile" | "lm_studio" => Some(&self.caller),
+            "hosted_vllm" => {
+                self.headers.clone_from(&self.caller);
+                None
+            }
+            "gemini" | "vertex_ai" | "oci" | "bedrock" | "openai_like" | "llamafile"
+            | "lm_studio" => Some(&self.caller),
             "volcengine" | "dashscope" | "qwencloud" | "qwen_ai_platform" => {
                 self.extra_headers.as_ref()
             }

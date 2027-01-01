@@ -463,7 +463,7 @@ fn row_dimensions_at_the_u32_bounds_are_kept() {
 #[rstest]
 #[case::gemini("gemini", true, true)]
 #[case::vertex("vertex_ai", true, true)]
-#[case::vllm("hosted_vllm", true, true)]
+#[case::vllm("hosted_vllm", false, true)]
 #[case::oci("oci", true, true)]
 #[case::bedrock("bedrock", true, true)]
 #[case::openai_like("openai_like", true, true)]
@@ -495,7 +495,10 @@ fn the_merged_map_reaches_only_the_branches_main_py_gives_it(
         as_extra_headers.then_some(encoded)
     );
     assert_eq!(transport.headers.is_empty(), !kept);
-    assert_eq!(transport.headers.contains_key("x-default"), kept);
+    assert_eq!(
+        transport.headers.contains_key("x-default"),
+        kept && slug != "hosted_vllm"
+    );
 }
 
 #[test]
