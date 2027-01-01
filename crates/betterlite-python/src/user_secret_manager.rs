@@ -68,10 +68,12 @@ pub(crate) fn session_lookup() -> SecretLookup {
         None
     });
     let lookup = SecretLookup::environment_only();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = state.map(Arc::new);
+    if let Some(manager) = state {
+        *lookup
+            .manager
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    }
     lookup
 }
 

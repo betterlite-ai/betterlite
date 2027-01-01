@@ -11,13 +11,13 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
 use super::calls::{ProviderCallFailure, ProviderCalls};
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderReply, ProviderRequest,
     ServerProcessor, extra_headers, provider_label, text,
 };
+use crate::api::vector_search_routes::router_port::text_headers;
 
 pub(super) async fn write(
     calls: &ProviderCalls,
@@ -57,7 +57,7 @@ pub(super) async fn write(
     body.map_err(|error| {
         let headers =
             if let LifecycleWriteError::Transport(WriteError::Provider(provider)) = &error.error {
-                Some(Box::new(ResponseHeaders::from(&provider.headers)))
+                Some(Box::new(text_headers(&provider.headers)))
             } else {
                 None
             };

@@ -117,10 +117,13 @@ impl ServerBatchRead for Rows {
     }
 }
 
-fn peer_transport<Endpoint: AuthPubSub + 'static>(
+fn peer_transport<Endpoint>(
     endpoint: Option<Arc<Endpoint>>,
     server: &TaskTracker,
-) -> Arc<PubSubTransport<Endpoint>> {
+) -> Arc<PubSubTransport<Endpoint>>
+where
+    Endpoint: AuthPubSub + 'static,
+{
     let peers = Arc::new(PubSubTransport {
         tasks: PublishTasks::default(),
         endpoint,
