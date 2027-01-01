@@ -87,12 +87,7 @@ pub(crate) enum Output {
     Stream(TextStreamResult),
 }
 
-pub(crate) struct Answer {
-    pub(crate) output: Output,
-    pub(crate) headers: HeaderMap,
-    pub(crate) time: Duration,
-    pub(crate) hidden: HiddenParams,
-}
+pub(crate) type Answer = (Output, HiddenParams);
 
 pub(crate) fn failed(status: u16, message: &str) -> GenericError {
     let facts = extract_facts(&[], Some(status));
@@ -103,6 +98,22 @@ pub(crate) fn failed(status: u16, message: &str) -> GenericError {
 }
 
 impl ProviderCall<'_> {
+    pub(crate) fn hidden(&self, headers: &HeaderMap, time: Duration) -> HiddenParams {
+        let row = &self.row;
+        let provider = ResponseHeaders::from(headers);
+        let additional = process_response_headers(HeaderSource::Upstream(&provider.0));
+        let millis = Number::from_f64(time.as_secs_f64().mul_add(1000.0, 0.0));
+        let group = Json::Text(row.model_group.clone());
+        let duration = millis.map_or(Json::Null, Json::Number);
+        HiddenParams::from([
+            ("model_id".to_owned(), Json::Text(row.model_id.clone())),
+            ("api_base".to_owned(), Json::Text(row.api_base.clone())),
+            ("model_group".to_owned(), group),
+            ("additional_headers".to_owned(), Json::Object(additional)),
+            ("_response_ms".to_owned(), duration),
+        ])
+    }
+
     pub(crate) fn attempt_dispatch(&self) -> Arc<Dispatch> {
         let log = Arc::new(TracingCallLog);
         let rows = vec![self.row.clone()];
@@ -128,7 +139,7 @@ impl ProviderCall<'_> {
 fn provider_option(name: &str) -> bool {
     const EMBEDDING_OPTIONS: &str = "task_type truncate output_dimensionality title auto_truncate \
         embeddingDimension embeddingPurpose embedding_dimension embeddingTypes embedding_types normalize wait_for_model use_cache top_k \
-        min_length max_length output_dimension max_time repetition_penalty";
+        min_length max_length output_dimension max_time repetition_penalty model_id output_s3_uri";
     name == "prompt"
         || EMBEDDING_PARAMETER_NAMES.contains(&name)
         || INFINITY_PARAMS.contains(&name)
@@ -173,10 +184,7 @@ fn parameters(
 }
 
 impl TextExecutor {
-    async fn dispatch(
-        &self,
-        request: &GenericRequest,
-    ) -> Result<(Answer, ChatDeployment), GenericError> {
+    async fn dispatch(&self, request: &GenericRequest) -> Result<Answer, GenericError> {
         let server = self
             .state
             .upgrade()
@@ -205,23 +213,21 @@ impl TextExecutor {
             data,
             intake,
         };
-        let answer = match request.call_type.as_str() {
-            COMPLETION => Box::pin(call.complete()).await?,
-            EMBEDDING => Box::pin(call.embed()).await?,
-            name => return Err(GenericError::UnknownCallType(name.to_owned())),
-        };
-        Ok((answer, call.row))
+        match request.call_type.as_str() {
+            COMPLETION => Box::pin(call.complete()).await,
+            EMBEDDING => Box::pin(call.embed()).await,
+            name => Err(GenericError::UnknownCallType(name.to_owned())),
+        }
     }
 
     async fn answered(
         &self,
         request: &GenericRequest,
         times: CallTimes,
-        answer: Answer,
-        row: ChatDeployment,
+        (output, mut hidden): Answer,
     ) -> Result<GenericOutcome, GenericError> {
         let model = text_of(&request.args, "model");
-        let (body, stream) = match answer.output {
+        let (body, stream) = match output {
             Output::Message(value) => (Some(value), None),
             Output::Stream(value) => (None, Some(value)),
         };
@@ -233,10 +239,14 @@ impl TextExecutor {
             times,
             answer: body.as_ref(),
         };
-        let mut hidden = hidden_params(&row, &answer.headers, answer.time);
-        hidden.extend(answer.hidden);
         self.metadata.update(Some(&mut hidden), update).await;
         if let Some(stream) = stream {
+            let group = hidden.get("model_group").cloned();
+            if let (Some(model_group), Some(Json::Object(headers))) =
+                (group, hidden.get_mut("additional_headers"))
+            {
+                headers.insert("x-litellm-model-group".to_owned(), model_group);
+            }
             return Ok(GenericOutcome::Stream(Box::new(TextChunks {
                 body: stream.body,
                 hidden,
@@ -255,26 +265,11 @@ impl TextExecutor {
 impl GenericCallExecutor for TextExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.clock.now();
-        let (answer, row) = Box::pin(self.dispatch(&request)).await?;
+        let answer = Box::pin(self.dispatch(&request)).await?;
         let times = CallTimes {
             start,
             end: self.clock.now(),
         };
-        self.answered(&request, times, answer, row).await
+        self.answered(&request, times, answer).await
     }
-}
-
-fn hidden_params(row: &ChatDeployment, headers: &HeaderMap, time: Duration) -> HiddenParams {
-    let provider = ResponseHeaders::from(headers);
-    let additional = process_response_headers(HeaderSource::Upstream(&provider.0));
-    let millis = Number::from_f64(time.as_secs_f64().mul_add(1000.0, 0.0));
-    let group = Json::Text(row.model_group.clone());
-    let duration = millis.map_or(Json::Null, Json::Number);
-    HiddenParams::from([
-        ("model_id".to_owned(), Json::Text(row.model_id.clone())),
-        ("api_base".to_owned(), Json::Text(row.api_base.clone())),
-        ("model_group".to_owned(), group),
-        ("additional_headers".to_owned(), Json::Object(additional)),
-        ("_response_ms".to_owned(), duration),
-    ])
 }

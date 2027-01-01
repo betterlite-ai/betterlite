@@ -10,7 +10,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::CallResult;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
@@ -68,7 +68,7 @@ impl ProviderCall<'_> {
         if let (Some(cache), Some(step)) = (&mut attempt, route)
             && let Found::Hit { answer, cache_key } = cache.found().await
         {
-            return Self::replay(step, answer, cache_key, logging.cloned());
+            return self.replay(step, answer, cache_key, logging.cloned());
         }
         let inputs = (id.as_str(), logging.cloned());
         let operation = dispatch_operation(&state, request, &self.row, inputs, exits);
@@ -77,6 +77,7 @@ impl ProviderCall<'_> {
     }
 
     fn replay(
+        &self,
         step: &TextStep,
         answer: CachedAnswer,
         key: Option<String>,
@@ -101,12 +102,9 @@ impl ProviderCall<'_> {
             )),
             AnswerShape::Events(_) => return Err(failed(500, "unexpected cached Messages events")),
         };
-        Ok(Answer {
-            output,
-            headers: HeaderMap::new(),
-            time: Duration::ZERO,
-            hidden,
-        })
+        let mut params = self.hidden(&HeaderMap::new(), Duration::ZERO);
+        params.extend(hidden);
+        Ok((output, params))
     }
 }
 
@@ -128,19 +126,13 @@ fn answered(
                         .map_err(|error| failed(500, &error.to_string()))?
                 }
             };
-            Ok(Answer {
-                output: Output::Message(body),
-                headers: result.upstream_headers,
-                time: result.upstream_time,
-                hidden: HiddenParams::new(),
-            })
+            let hidden = call.hidden(&result.upstream_headers, result.upstream_time);
+            Ok((Output::Message(body), hidden))
         }
-        Ok(CallResult::TextStream(mut stream)) => Ok(Answer {
-            headers: mem::take(&mut stream.upstream_headers),
-            time: stream.upstream_time,
-            output: Output::Stream(cached::storing(stream, attempt)),
-            hidden: HiddenParams::new(),
-        }),
+        Ok(CallResult::TextStream(stream)) => {
+            let hidden = call.hidden(&stream.upstream_headers, stream.upstream_time);
+            Ok((Output::Stream(cached::storing(stream, attempt)), hidden))
+        }
         Err(CallFailure::Call(error)) => {
             let raised = failure_answer(error);
             let failure = call.provider_error(raised.status, &raised.message);

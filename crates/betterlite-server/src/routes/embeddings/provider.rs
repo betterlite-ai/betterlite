@@ -11,7 +11,6 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::embedding::{
     self, EmbeddingCall, EmbeddingCallInput as Input, WireResponse,
 };
-use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::chat::{deployment::ChatDeployment, provider_error::rendered};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
@@ -114,12 +113,9 @@ impl ProviderCall<'_> {
             let mut result = step.result.lock().unwrap_or_else(PoisonError::into_inner);
             result.served = Some((served.logged, projected));
         }
-        Ok(Answer {
-            output: Output::Message(body),
-            headers: served.answer.upstream_headers,
-            time: served.answer.upstream_time,
-            hidden: HiddenParams::new(),
-        })
+        let answer = served.answer;
+        let hidden = self.hidden(&answer.upstream_headers, answer.upstream_time);
+        Ok((Output::Message(body), hidden))
     }
 
     // Resolve provider defaults from the registration of the selected deployment.
