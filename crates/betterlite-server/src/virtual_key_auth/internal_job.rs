@@ -41,7 +41,7 @@ pub struct Authorized {
 #[derive(Debug, thiserror::Error)]
 #[error("internal job authentication failed")]
 pub struct InternalJobError {
-    pub(super) failure: Box<StageFailure>,
+    pub(crate) failure: Box<StageFailure>,
 }
 
 pub async fn authorize(

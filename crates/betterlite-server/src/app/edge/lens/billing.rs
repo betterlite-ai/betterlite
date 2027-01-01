@@ -1,11 +1,18 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
-use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
+use axum::body::to_bytes;
+use axum::http::header::{
+    CONTENT_LENGTH, CONTENT_TYPE, InvalidHeaderName, InvalidHeaderValue, TRANSFER_ENCODING,
+};
 use axum::http::{Error as HttpError, HeaderMap, HeaderName, HeaderValue, Uri};
+use axum::response::Response;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
@@ -17,10 +24,75 @@ use betterlite_server_mcp::lens_billing::internal_request::{
 };
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use secrecy::SecretString;
+use serde::Deserialize;
 
+use crate::auth::failures::stage_failure_response;
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::{self, Authorized, Job};
+
+// 16 MiB: a non-streaming completion capped at 4096 tokens, or an error envelope, stays far below this
+pub(crate) const ANSWER_LIMIT: usize = 16_777_216;
+
+#[derive(Deserialize)]
+struct ErrorFields {
+    message: String,
+    #[serde(rename = "type")]
+    error_type: Option<String>,
+    param: Option<String>,
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ErrorEnvelope {
+    error: ErrorFields,
+}
+
+// openai_exception_handler wrote this reply, so its envelope and headers are the ProxyException the worker route writes again
+pub(crate) async fn refusal(reply: Response) -> BillingError {
+    let status = reply.status().as_u16();
+    let mut headers = BTreeMap::new();
+    for (name, value) in reply.headers() {
+        // the worker route writes the body again, so this body's entity headers would describe the wrong bytes
+        if [CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING].contains(name) {
+            continue;
+        }
+        let Ok(text) = value.to_str() else {
+            tracing::warn!(header = %name, "a refused chat call's header is not text and is left out");
+            continue;
+        };
+        headers.insert(name.as_str().to_owned(), text.to_owned());
+    }
+    let body = match to_bytes(reply.into_body(), ANSWER_LIMIT).await {
+        Ok(body) => body,
+        Err(error) => {
+            return BillingError::Http {
+                status: 500,
+                detail: error.to_string(),
+            };
+        }
+    };
+    let Ok(envelope) = serde_json::from_slice::<ErrorEnvelope>(&body) else {
+        return BillingError::Http {
+            status,
+            detail: String::from_utf8_lossy(&body).into_owned(),
+        };
+    };
+    let fields = envelope.error;
+    let exception = ProxyException {
+        message: fields.message,
+        error_type: fields.error_type.unwrap_or_default(),
+        param: fields.param,
+        code: fields.code.unwrap_or_else(|| status.to_string()),
+        openai_code: None,
+        headers,
+        provider_specific_fields: BTreeMap::new(),
+    };
+    BillingError::Proxy {
+        status,
+        exception: Box::new(exception),
+    }
+}
 
 // the Lens ports hand the runner no identity, so the authorizer parks it under the request's own privacy cell
 #[derive(Default)]
@@ -132,14 +204,20 @@ impl InternalAuthorizer for JobAuthorizer {
             headers: &headers,
             bytes: &request.body,
         };
-        let authorized = Box::pin(internal_job::authorize(&self.server, &master, job))
-            .await
-            .map_err(|error| BillingError::Http {
-                status: 401,
-                detail: error.to_string(),
-            })?;
-        self.identities.park(request, authorized);
-        Ok(())
+        let refused = match Box::pin(internal_job::authorize(&self.server, &master, job)).await {
+            Ok(authorized) => {
+                self.identities.park(request, authorized);
+                return Ok(());
+            }
+            Err(error) => refusal(stage_failure_response(&error.failure)).await,
+        };
+        // billing.py's except BudgetExceededError: only a key or owner over its budget turns into the 402
+        if let BillingError::Proxy { exception, .. } = &refused
+            && exception.error_type == ProxyErrorTypes::BudgetExceeded.to_string()
+        {
+            return Err(BillingError::BudgetExceeded);
+        }
+        Err(refused)
     }
 }
 

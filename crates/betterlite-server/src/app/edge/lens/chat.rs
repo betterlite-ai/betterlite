@@ -13,27 +13,14 @@ use betterlite_server_mcp::lens_billing::completion::{BillingError, ChatAnswer, 
 use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, InternalRequest};
 use betterlite_server_mcp::lens_inference::request_body::AnalysisBody;
 use opentelemetry::Context;
-use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::billing::{Identities, OutboundError, header_map};
+use super::billing::{ANSWER_LIMIT, Identities, OutboundError, header_map, refusal};
 use super::worker_call::WorkerCall;
 use crate::state::ServerState;
 use crate::virtual_key_auth::ports::PrincipalProjection as _;
 
 pub(crate) const COST_HEADER: &str = "x-litellm-response-cost";
-// 16 MiB: a non-streaming completion capped at 4096 tokens stays far below this
-const ANSWER_LIMIT: usize = 16_777_216;
-
-#[derive(Deserialize)]
-struct ErrorText {
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct ErrorEnvelope {
-    error: ErrorText,
-}
 
 // base_process_llm_request: the chat route's own pipeline, run in process for the identity the authorizer parked
 pub struct LoopbackChat {
@@ -59,14 +46,6 @@ pub(crate) fn outbound(request: &InternalRequest) -> Result<Request<Body>, Outbo
     // inherit_message_logging_privacy(True) set this cell for the chat call, as the compaction child carries its own
     outbound.extensions_mut().insert(*lock(&request.privacy.0));
     Ok(outbound)
-}
-
-fn failed(status: u16, body: &[u8]) -> BillingError {
-    let detail = serde_json::from_slice::<ErrorEnvelope>(body).map_or_else(
-        |_error| String::from_utf8_lossy(body).into_owned(),
-        |envelope| envelope.error.message,
-    );
-    BillingError::Http { status, detail }
 }
 
 #[async_trait]
@@ -123,7 +102,10 @@ impl ChatRunner for LoopbackChat {
         call.extensions_mut().insert(authorized.token);
         call.extensions_mut().insert(principal);
         let Ok(reply) = Router::clone(&self.chat).oneshot(call).await;
-        let status = reply.status();
+        // _handle_llm_api_exception raises the route's ProxyException, so the worker answers with the same error
+        if !reply.status().is_success() {
+            return Err(refusal(reply).await);
+        }
         let billed_cost = reply
             .headers()
             .get(COST_HEADER)
@@ -135,9 +117,6 @@ impl ChatRunner for LoopbackChat {
                 status: 500,
                 detail: error.to_string(),
             })?;
-        if !status.is_success() {
-            return Err(failed(status.as_u16(), &body));
-        }
         let response =
             serde_json::from_slice::<ChatResponse>(&body).map_err(|error| BillingError::Http {
                 status: 500,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_redis::request_batch::lock;
 use rust_decimal::Decimal;
@@ -22,6 +23,12 @@ pub enum BillingError {
     BudgetExceeded,
     #[error("{detail}")]
     Http { status: u16, detail: String },
+    // _handle_llm_api_exception's ProxyException, kept whole so the worker route writes it as the proxy's handler does
+    #[error("{exception}")]
+    Proxy {
+        status: u16,
+        exception: Box<ProxyException>,
+    },
     #[error("the in-process request could not be built: {0}")]
     Request(#[from] RequestBuildError),
     #[error("the billed cost header is not a decimal: {value}")]
@@ -33,7 +40,7 @@ impl BillingError {
     pub const fn status(&self) -> u16 {
         match self {
             Self::BudgetExceeded => 402,
-            Self::Http { status, .. } => *status,
+            Self::Http { status, .. } | Self::Proxy { status, .. } => *status,
             Self::Request(_) | Self::BilledCost { .. } => 500,
         }
     }
@@ -43,6 +50,7 @@ impl BillingError {
         match self {
             Self::BudgetExceeded => BUDGET_DETAIL.to_owned(),
             Self::Http { detail, .. } => detail.clone(),
+            Self::Proxy { exception, .. } => exception.message.clone(),
             Self::Request(_) | Self::BilledCost { .. } => self.to_string(),
         }
     }

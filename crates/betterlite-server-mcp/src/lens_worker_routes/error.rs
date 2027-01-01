@@ -2,16 +2,19 @@ use std::convert::Infallible;
 use std::error::Error as StdError;
 
 use axum::Json;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use betterlite_db::lens_repository::repository::LensRepositoryError;
 use betterlite_db::lens_repository::update::LensUpdateError;
 use betterlite_error::envelope::DetailBody;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_lens::sources::source_reader::SourceError;
+use betterlite_server_base::error_body::denial_response;
 use thiserror::Error;
 
 use crate::lens_access::error::{LensAccessError, failure_text};
 use crate::lens_admin_routes::body::{BodyFailure, Issue, QueryFailure};
+use crate::lens_billing::completion::BillingError;
 use crate::lens_inference::analyze::AnalyzeError;
 
 // the refusals the worker routes share, with LiteLLM's texts
@@ -158,6 +161,24 @@ fn bearer_refusal() -> Response {
     response
 }
 
+// openai_exception_handler: the exception's error body at the status it carries, with its own headers
+fn proxy_refusal(status: u16, exception: &ProxyException) -> Response {
+    let mut response = denial_response(exception);
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    for (name, value) in &exception.headers {
+        let (Ok(header), Ok(text)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            tracing::warn!(header = %name, "a proxy error header is not valid HTTP and is left out");
+            continue;
+        };
+        response.headers_mut().insert(header, text);
+    }
+    response
+}
+
 impl<E> IntoResponse for LensWorkerError<E>
 where
     E: StdError + Send + Sync + 'static,
@@ -167,6 +188,9 @@ where
             Self::NotAuthenticated => return bearer_refusal(),
             Self::Body(error) => return error.into_response(),
             Self::Query(error) => return error.into_response(),
+            Self::Analyze(AnalyzeError::Billing(BillingError::Proxy { status, exception })) => {
+                return proxy_refusal(status, &exception);
+            }
             other @ (Self::InvalidCredential
             | Self::Access(_)
             | Self::Repository(_)

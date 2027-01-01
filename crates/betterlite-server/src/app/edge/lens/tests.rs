@@ -82,6 +82,8 @@ use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 use crate::virtual_key_auth::internal_job::Authorized;
 
+mod refusals;
+
 const MASTER_AUTHORIZATION: &str = "Bearer sk-lens-master";
 const WORKER_AUTHORIZATION: &str = "Bearer lw-not-a-stored-token";
 // the team install_team_deployments gives its team rows
@@ -678,12 +680,6 @@ async fn lens_worker_call_scopes_the_gateway_parts_to_the_request() {
 }
 
 #[rstest]
-#[case::error_envelope(
-    StatusCode::TOO_MANY_REQUESTS,
-    r#"{"error":{"message":"slow down"}}"#,
-    429,
-    "slow down"
-)]
 #[case::plain_text(StatusCode::BAD_GATEWAY, "upstream down", 502, "upstream down")]
 #[case::not_a_completion(StatusCode::OK, r#"{"id":1}"#, 500, "")]
 #[tokio::test]
@@ -730,7 +726,7 @@ async fn lens_loopback_chat_reaches_the_production_chat_route() {
     assert!(
         matches!(
             &refused,
-            Some(BillingError::Http { status, .. }) if (400..500).contains(status) && *status != 401
+            Some(BillingError::Proxy { status, .. }) if (400..500).contains(status) && *status != 401
         ),
         "{refused:?}"
     );
@@ -801,7 +797,10 @@ async fn lens_job_authorizer_refuses_an_unknown_key_without_parking_it() {
         .authorize(HASHED, &request, &ANALYSIS)
         .await
         .unwrap_err();
-    assert!(matches!(refused, BillingError::Http { status: 401, .. }));
+    assert!(
+        matches!(&refused, BillingError::Proxy { status: 401, exception } if exception.message == "Authentication Error, No connected db."),
+        "{refused:?}"
+    );
     assert!(identities.take(&request).is_none());
     let mut listed = analysis_request();
     listed.body = b"[]".to_vec();
