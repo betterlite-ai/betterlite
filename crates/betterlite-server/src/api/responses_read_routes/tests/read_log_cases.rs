@@ -5,34 +5,43 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 
 use axum::http::Method;
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::response_id_codecs::response::build_response_id;
+use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::failure_cases::FailingPreCall;
 use super::harness::{
-    Answer, CANCEL_BODY, DELETE_BODY, GET_BODY, ITEMS_BODY, PROVIDER_BUSY, config, detail_text,
-    error_member, exchange, master_config, no_cache_store, polling_router, provider_request,
-    read_state, routed_state, router_for, send,
+    Answer, CANCEL_BODY, DELETE_BODY, GET_BODY, ITEMS_BODY, PROVIDER_BUSY, config, error_member,
+    exchange, master_config, no_cache_store, polling_router, provider_request, read_state,
+    routed_state, router_for, send,
 };
-use super::router_cases::by_id_rig;
-use crate::api::responses_read_routes::processor::{ResponsesProcessor, ServerProcessor};
-use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use super::router_cases::{by_id_router, by_id_server};
+use crate::api::responses_read_routes::processor::{
+    ProviderOperation, ProviderOutcome, ResponsesProcessor, ServerProcessor,
+};
+use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::guardrails::callback_caps::errors::HttpException;
-use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -40,11 +49,13 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
+const CALLER_METADATA: &str = r#"{"metadata":{"tag":"caller"}}"#;
 
-// the request's success logger, its failure logger and the proxy callback's failure hook
+type Shared = Arc<Mutex<LoggingState>>;
+
+// the request's callback logger for both outcomes and the proxy callback's failure hook
 struct Logs {
-    successes: Arc<SeenSuccesses>,
-    failures: Arc<Seen>,
+    seen: Arc<Seen>,
     hooks: Arc<RecordingProxyHooks>,
 }
 
@@ -53,6 +64,8 @@ struct Event {
     kind: &'static str,
     call_id: Option<String>,
     metadata: IndexMap<String, Json>,
+    response: Option<Json>,
+    api_base: String,
 }
 
 // each event the logger got, in the order it arrived
@@ -66,14 +79,18 @@ impl Seen {
             kind,
             call_id: event.payload.litellm_call_id.clone(),
             metadata: IndexMap::clone(&event.litellm_metadata),
+            response: event.payload.response.clone(),
+            api_base: event.payload.api_base.clone(),
         });
     }
 
-    fn events(&self) -> Vec<Event> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    fn of(&self, kind: &str) -> Vec<Event> {
+        let events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        events
+            .iter()
+            .filter(|event| event.kind == kind)
+            .cloned()
+            .collect()
     }
 }
 
@@ -94,8 +111,65 @@ impl CallbackLogger for Seen {
     }
 }
 
-// the proxy callback's failure hook and the failure logger, both on the server's wiring
-fn watch_failures(server: &Arc<ServerState>, seen: &Arc<Seen>) -> Arc<RecordingProxyHooks> {
+// ServerProcessor behind a recorder of the request state the handler shares with it
+struct Capturing {
+    inner: ServerProcessor,
+    states: Mutex<Vec<Shared>>,
+}
+
+impl Capturing {
+    fn over(server: &Arc<ServerState>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: ServerProcessor {
+                state: Arc::clone(server),
+            },
+            states: Mutex::default(),
+        })
+    }
+
+    fn only(&self) -> Shared {
+        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(states.len(), 1, "one request state per read");
+        Arc::clone(&states[0])
+    }
+}
+
+#[async_trait]
+impl ResponsesProcessor for Capturing {
+    async fn invoke(
+        &self,
+        operation: ProviderOperation,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: Shared,
+    ) -> Result<ProviderOutcome, Box<Response>> {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        states.push(Arc::clone(&logging));
+        drop(states);
+        self.inner.invoke(operation, data, auth, logging).await
+    }
+
+    async fn rejected(&self, error: PreCallError, auth: &UserAPIKeyAuth) -> Response {
+        self.inner.rejected(error, auth).await
+    }
+
+    async fn denied(
+        &self,
+        error: ResponsesIdSecurityError,
+        data: JsonMap,
+        auth: &UserAPIKeyAuth,
+        logging: Shared,
+    ) -> Response {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        states.push(Arc::clone(&logging));
+        drop(states);
+        self.inner.denied(error, data, auth, logging).await
+    }
+}
+
+fn record(server: &Arc<ServerState>) -> Logs {
+    let seen = Arc::new(Seen::default());
+    record_successes(server, &seen);
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(
         &server.shared.proxy_logging,
@@ -106,37 +180,58 @@ fn watch_failures(server: &Arc<ServerState>, seen: &Arc<Seen>) -> Arc<RecordingP
             class_name: "Seen".to_owned(),
             attributes: IndexMap::new(),
         },
-        CallbackSink::Logger(Arc::<Seen>::clone(seen)),
+        CallbackSink::Logger(Arc::<Seen>::clone(&seen)),
         CallbackList::Failure,
     );
     assert_eq!(registered, Registration::Registered);
-    hooks
+    Logs { seen, hooks }
 }
 
-fn record(server: &Arc<ServerState>) -> Logs {
-    let successes = Arc::new(SeenSuccesses::default());
-    record_successes(server, &successes);
-    let failures = Arc::new(Seen::default());
-    let hooks = watch_failures(server, &failures);
-    Logs {
-        successes,
-        failures,
-        hooks,
-    }
+// what one by-id read answered, what the loggers saw, the request's state and the served deployment's base
+struct ReadRun {
+    answer: Answer,
+    logs: Logs,
+    state: Shared,
+    base: String,
 }
 
-async fn read(method: Method, suffix: &str, status: u16, body: &str) -> (Answer, Logs) {
-    let (router, second, encoded, server) = by_id_rig().await;
+async fn read(method: Method, suffix: &str, body: &str, upstream: (u16, &str)) -> ReadRun {
+    let (second, encoded, server) = by_id_server().await;
     let logs = record(&server);
+    let capturing = Capturing::over(&server);
+    let router = by_id_router(&server, Arc::<Capturing>::clone(&capturing));
     let path = format!("/v1/responses/{encoded}{suffix}");
-    let request = provider_request(method, &path, "{}", &master_caller(), "read-call");
-    let (answer, _call) = exchange(&router, request, &second, status, body).await;
+    let request = provider_request(method, &path, body, &master_caller(), "read-call");
+    let (status, reply) = upstream;
+    let (answer, _call) = exchange(&router, request, &second, status, reply).await;
     drain_tasks(&server).await;
-    (answer, logs)
+    let base = format!("http://{}/v1", second.local_addr().unwrap());
+    ReadRun {
+        answer,
+        logs,
+        state: capturing.only(),
+        base,
+    }
 }
 
 fn text(value: &str) -> Json {
     Json::Text(value.to_owned())
+}
+
+// the value under a path of nested objects in the state's litellm_params
+fn nested<'params>(
+    params: &'params IndexMap<String, Json>,
+    path: &[&str],
+) -> Option<&'params Json> {
+    let (first, rest) = path.split_first()?;
+    let mut found = params.get(*first)?;
+    for name in rest {
+        let Json::Object(fields) = found else {
+            return None;
+        };
+        found = fields.get(*name)?;
+    }
+    Some(found)
 }
 
 // the router's model_group is the decoded deployment id, and the configured name sits beside it
@@ -145,49 +240,82 @@ fn assert_router_metadata(metadata: &IndexMap<String, Json>, deployment: &str, n
     assert_eq!(metadata.get("deployment_model_name"), Some(&text(name)));
 }
 
+// the read functions write the router's copy into the metadata only, never a top-level model_info
+fn assert_routed_state(params: &IndexMap<String, Json>, deployment: &str) {
+    let routed = ["litellm_metadata", "model_info", "id"];
+    assert_eq!(nested(params, &routed), Some(&text(deployment)));
+    assert!(!params.contains_key("model_info"));
+}
+
+#[derive(Clone, Copy)]
+enum Shown {
+    // aget_responses re-encodes the id with the deployment that served it
+    Encoded(&'static str),
+    // acancel_responses returns the provider's id unchanged
+    Plain(&'static str),
+    // a DeleteResponseResult gets no standard payload
+    Nothing,
+}
+
 #[rstest]
-#[case::get(Method::GET, "", GET_BODY, Some(("resp_ok", "gpt-4o-mini")))]
-#[case::cancel(Method::POST, "/cancel", CANCEL_BODY, Some(("resp_cancelled", "gpt-4o-mini")))]
-#[case::delete(Method::DELETE, "", DELETE_BODY, None)]
+#[case::get(Method::GET, "", GET_BODY, Shown::Encoded("resp_ok"))]
+#[case::cancel(Method::POST, "/cancel", CANCEL_BODY, Shown::Plain("resp_cancelled"))]
+#[case::delete(Method::DELETE, "", DELETE_BODY, Shown::Nothing)]
 #[tokio::test]
 async fn read_log_a_served_read_logs_one_success(
     #[case] method: Method,
     #[case] suffix: &str,
     #[case] body: &str,
-    #[case] answered: Option<(&str, &str)>,
+    #[case] shown: Shown,
 ) {
-    let (answer, logs) = read(method, suffix, 200, body).await;
-    assert_eq!(answer.status, 200);
-    let logged = logs.successes.logged();
+    let run = read(method, suffix, "{}", (200, body)).await;
+    assert_eq!(run.answer.status, 200);
+    let logged = run.logs.seen.of("success");
     assert_eq!(logged.len(), 1);
-    assert_eq!(logged[0].call_id, "read-call");
-    match answered {
-        Some((id, model)) => {
-            let shown = serde_json::to_value(&logged[0].response).unwrap();
-            let encoded = build_response_id(Some("openai"), Some("dep-b"), id);
-            assert_eq!(shown["id"], JsonValue::String(encoded));
-            assert_eq!(shown["model"], JsonValue::String(model.to_owned()));
-        }
-        None => assert!(matches!(logged[0].response, None | Some(Json::Null))),
-    }
-    assert_router_metadata(&logged[0].litellm_metadata, "dep-b", "second-group");
-    assert!(logs.failures.events().is_empty());
+    assert_eq!(logged[0].call_id.as_deref(), Some("read-call"));
+    assert!(
+        logged[0].api_base.starts_with(&run.base),
+        "{}",
+        logged[0].api_base
+    );
+    assert_router_metadata(&logged[0].metadata, "dep-b", "second-group");
+    assert!(run.logs.seen.of("failure").is_empty());
+    let state = run.state.lock().unwrap();
+    let stored = state
+        .model_call_details
+        .contains_key("standard_logging_object");
+    let expected = match shown {
+        Shown::Encoded(id) => Some(build_response_id(Some("openai"), Some("dep-b"), id)),
+        Shown::Plain(id) => Some(id.to_owned()),
+        Shown::Nothing => None,
+    };
+    let Some(id) = expected else {
+        assert!(!stored, "a delete builds no standard payload");
+        return;
+    };
+    assert!(stored);
+    let response = serde_json::to_value(&logged[0].response).unwrap();
+    assert_eq!(response["id"], JsonValue::String(id));
+    assert_eq!(
+        response["model"],
+        JsonValue::String("gpt-4o-mini".to_owned())
+    );
 }
 
 #[tokio::test]
 async fn read_log_an_input_items_read_logs_the_answered_page() {
-    let (answer, logs) = read(Method::GET, "/input_items", 200, ITEMS_BODY).await;
-    assert_eq!(answer.status, 200);
-    let logged = logs.successes.logged();
+    let run = read(Method::GET, "/input_items", "{}", (200, ITEMS_BODY)).await;
+    assert_eq!(run.answer.status, 200);
+    let logged = run.logs.seen.of("success");
     assert_eq!(logged.len(), 1);
-    assert_eq!(logged[0].call_id, "read-call");
+    assert_eq!(logged[0].call_id.as_deref(), Some("read-call"));
     let page = serde_json::to_value(&logged[0].response).unwrap();
     assert_eq!(page["object"], JsonValue::String("list".to_owned()));
     assert_eq!(
         page["data"][0]["id"],
         JsonValue::String("item_1".to_owned())
     );
-    assert!(logs.failures.events().is_empty());
+    assert!(run.logs.seen.of("failure").is_empty());
 }
 
 // the first attempt answers 500 and the retry 200, so the one logging object sees a failure and then the success
@@ -195,21 +323,17 @@ async fn read_log_an_input_items_read_logs_the_answered_page() {
 async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call_id() {
     let busy = reply("500 Internal Server Error", &JSON, PROVIDER_BUSY);
     let upstream = serve_each(vec![busy, reply("200 OK", &JSON, GET_BODY)]).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
     let yaml = format!(
-        "model_list:\n  - model_name: only-group\n    litellm_params: {{model: openai/only-model, api_base: 'http://{}/v1', api_key: sk-only}}\n    model_info: {{id: dep-a}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n  num_retries: 1\n  retry_after: 0\n",
-        upstream.address
+        "model_list:\n  - model_name: only-group\n    litellm_params: {{model: openai/only-model, api_base: '{base}', api_key: sk-only}}\n    model_info: {{id: dep-a}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n  num_retries: 1\n  retry_after: 0\n"
     );
     let server = routed_state(&config(&yaml));
-    let seen = Arc::new(Seen::default());
-    record_successes(&server, &seen);
-    let hooks = watch_failures(&server, &seen);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
-        state: Arc::clone(&server),
-    });
+    let logs = record(&server);
+    let capturing = Capturing::over(&server);
     let (state, _recorder) = read_state(
         &server,
         ModelDefaults::default(),
-        processor,
+        Arc::<Capturing>::clone(&capturing),
         no_cache_store(),
     );
     let encoded = build_response_id(Some("openai"), Some("dep-a"), "resp_upstream");
@@ -218,28 +342,42 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let answer = send(&router_for(state), request).await;
     drain_tasks(&server).await;
     assert_eq!(answer.status, 200);
-    let events = seen.events();
+    let events = logs.seen.0.lock().unwrap().clone();
     let order: Vec<&str> = events.iter().map(|event| event.kind).collect();
     assert_eq!(order, ["failure", "success"]);
-    assert!(
-        events
-            .iter()
-            .all(|event| event.call_id.as_deref() == Some("read-call"))
+    for event in &events {
+        assert_eq!(event.call_id.as_deref(), Some("read-call"));
+        assert!(event.api_base.starts_with(&base), "{}", event.api_base);
+        assert_router_metadata(&event.metadata, "dep-a", "only-group");
+    }
+    assert!(logs.hooks.handed_failures().is_empty());
+    let shared = capturing.only();
+    let request_state = shared.lock().unwrap();
+    assert_eq!(
+        request_state.optional_params.get("response_id"),
+        Some(&text("resp_upstream"))
     );
-    assert_router_metadata(&events[0].metadata, "dep-a", "only-group");
-    assert_router_metadata(&events[1].metadata, "dep-a", "only-group");
-    assert!(hooks.handed_failures().is_empty());
+    assert_routed_state(&request_state.litellm_params, "dep-a");
+    // each attempt moves api_call_start_time, and the first attempt's time stays the request's first
+    let details = &request_state.model_call_details;
+    let first = details.get("first_api_call_start_time").unwrap();
+    assert_ne!(Some(first), details.get("api_call_start_time"));
 }
 
 #[tokio::test]
 async fn read_log_an_upstream_404_logs_one_failure_and_runs_the_hook_once() {
-    let (answer, logs) = read(Method::GET, "", 404, PROVIDER_BUSY).await;
-    assert_eq!(answer.status, 404);
-    let failed = logs.failures.events();
+    let run = read(Method::GET, "", "{}", (404, PROVIDER_BUSY)).await;
+    assert_eq!(run.answer.status, 404);
+    let failed = run.logs.seen.of("failure");
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].call_id.as_deref(), Some("read-call"));
-    assert_eq!(logs.hooks.handed_failures().len(), 1);
-    let handed = logs.hooks.failure_logging();
+    assert!(
+        failed[0].api_base.starts_with(&run.base),
+        "{}",
+        failed[0].api_base
+    );
+    assert_eq!(run.logs.hooks.handed_failures().len(), 1);
+    let handed = run.logs.hooks.failure_logging();
     assert_eq!(handed.len(), 1);
     let details = handed[0].details();
     let stored = details.standard_logging_object.unwrap();
@@ -249,14 +387,66 @@ async fn read_log_an_upstream_404_logs_one_failure_and_runs_the_hook_once() {
         params.get("response_id"),
         Some(&JsonValue::String("resp_upstream".to_owned()))
     );
-    assert!(logs.successes.logged().is_empty());
+    assert!(run.logs.seen.of("success").is_empty());
+    assert_routed_state(&run.state.lock().unwrap().litellm_params, "dep-b");
+}
+
+// the server maps the caller's metadata and the router's litellm_metadata into the write call as two buckets
+#[rstest]
+#[case::delete(Method::DELETE, "", DELETE_BODY)]
+#[case::cancel(Method::POST, "/cancel", CANCEL_BODY)]
+#[tokio::test]
+async fn read_log_a_write_keeps_the_callers_metadata_beside_the_routers(
+    #[case] method: Method,
+    #[case] suffix: &str,
+    #[case] body: &str,
+) {
+    let run = read(method, suffix, CALLER_METADATA, (200, body)).await;
+    assert_eq!(run.answer.status, 200);
+    let state = run.state.lock().unwrap();
+    let params = &state.litellm_params;
+    assert_eq!(nested(params, &["metadata", "tag"]), Some(&text("caller")));
+    let group = ["litellm_metadata", "model_group"];
+    assert_eq!(nested(params, &group), Some(&text("dep-b")));
+    assert_routed_state(params, "dep-b");
+}
+
+// the id security hook raises inside async_pre_call_hook, so the failure hook gets the request's own logging object and no provider is called
+#[tokio::test]
+async fn read_log_an_id_denial_runs_the_failure_hook_on_the_request_state() {
+    let (second, encoded, server) = by_id_server().await;
+    let logs = record(&server);
+    let capturing = Capturing::over(&server);
+    let router = by_id_router(&server, Arc::<Capturing>::clone(&capturing));
+    let caller = caller_through_key_stage(r#"{"user_id":"user-a","team_id":"team_a"}"#);
+    let path = format!("/v1/responses/{encoded}");
+    let request = provider_request(Method::GET, &path, "{}", &caller, "denied-call");
+    let answer = send(&router, request).await;
+    drain_tasks(&server).await;
+    assert_eq!(answer.status, 403);
+    let body = answer.json();
+    assert_eq!(
+        error_member(&body, "type"),
+        JsonValue::String(String::from("permission_error"))
+    );
+    assert_eq!(logs.hooks.handed_failures().len(), 1);
+    let handed = logs.hooks.failure_logging();
+    assert_eq!(handed.len(), 1);
+    // a mark written on the captured state after the call shows through the hook's object, so both are one state
+    let shared = capturing.only();
+    shared
+        .lock()
+        .unwrap()
+        .model_call_details
+        .insert(String::from("model"), text("denied-mark"));
+    assert_eq!(handed[0].details().model.as_deref(), Some("denied-mark"));
+    assert!(second.accept().now_or_never().is_none());
+    assert!(logs.seen.of("success").is_empty());
 }
 
 // the pre-call step refuses before the route shares a logging object, so the hook runs on an HTTPException with no request state
 async fn refused_read(server: &Arc<ServerState>) -> Answer {
-    let processor: Arc<dyn ResponsesProcessor> = Arc::new(ServerProcessor {
-        state: Arc::clone(server),
-    });
+    let processor: Arc<dyn ResponsesProcessor> = Capturing::over(server);
     let (mut state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -298,15 +488,11 @@ async fn read_log_a_pre_call_refusal_runs_the_failure_hook_once() {
         JsonValue::String(String::from("403"))
     );
     assert_eq!(logs.hooks.handed_failures().len(), 1);
-    let handed = logs.hooks.failure_logging();
-    assert!(
-        handed
-            .iter()
-            .all(|logging| logging.details().standard_logging_object.is_none())
-    );
-    assert!(logs.successes.logged().is_empty());
+    assert!(logs.hooks.failure_logging().is_empty());
+    assert!(logs.seen.of("success").is_empty());
 }
 
+// the replacement HTTPException becomes a ProxyException envelope with the type its status stands for
 #[tokio::test]
 async fn read_log_a_failure_callback_replaces_a_pre_call_refusal() {
     let server = state_for(&master_config());
@@ -317,7 +503,20 @@ async fn read_log_a_failure_callback_replaces_a_pre_call_refusal() {
     }));
     let answer = refused_read(&server).await;
     assert_eq!(answer.status, 418);
-    assert_eq!(detail_text(&answer), "replaced");
+    let body = answer.json();
+    assert_eq!(
+        error_member(&body, "message"),
+        JsonValue::String(String::from("replaced"))
+    );
+    assert_eq!(
+        error_member(&body, "type"),
+        JsonValue::String(String::from("invalid_request_error"))
+    );
+    assert_eq!(error_member(&body, "param"), JsonValue::Null);
+    assert_eq!(
+        error_member(&body, "code"),
+        JsonValue::String(String::from("418"))
+    );
     assert_eq!(logs.hooks.handed_failures().len(), 1);
 }
 
@@ -331,6 +530,6 @@ async fn read_log_a_polling_id_logs_nothing() {
     let answer = send(&router, request).await;
     assert_eq!(answer.status, 500);
     drain_tasks(&server).await;
-    assert!(logs.successes.logged().is_empty());
-    assert!(logs.failures.events().is_empty());
+    assert!(logs.seen.of("success").is_empty());
+    assert!(logs.seen.of("failure").is_empty());
 }
