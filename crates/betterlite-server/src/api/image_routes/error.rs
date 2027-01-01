@@ -145,12 +145,6 @@ pub(super) async fn failed(
     render(&image, &incoming.call_id, state.include_call_id)
 }
 
-fn http_failure(status: u16, message: &str) -> ImageRouteFailure {
-    let bounded_status = bounded(status);
-    let error_type = openai_error_type_for(bounded_status);
-    ImageRouteFailure::plain(bounded_status, Some(error_type), message)
-}
-
 pub(super) fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
     let status = exception.code.parse::<u16>().ok().map_or(500, bounded);
     let carried = exception.error_type.as_str();
@@ -198,16 +192,17 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
 }
 
 pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
-    match &error.failure {
-        PreCallFailure::Http { status, detail } => {
-            let message = detail
-                .as_str()
-                .map_or_else(|| detail.to_string(), str::to_owned);
-            http_failure(*status, &message)
+    let (status, detail) = match &error.failure {
+        PreCallFailure::Proxy(exception) => return proxy_failure(exception),
+        PreCallFailure::RateLimited(limit) => {
+            return provider_failure(429, limit.message.clone());
         }
-        PreCallFailure::Proxy(exception) => proxy_failure(exception),
-        PreCallFailure::RateLimited(limit) => provider_failure(429, limit.message.clone()),
-    }
+        PreCallFailure::Http { status, detail } => (bounded(*status), detail),
+    };
+    let message = detail
+        .as_str()
+        .map_or_else(|| detail.to_string(), str::to_owned);
+    ImageRouteFailure::plain(status, Some(openai_error_type_for(status)), &message)
 }
 
 pub(super) fn dispatch_failure(error: &DispatchError) -> ImageRouteFailure {
