@@ -11,12 +11,14 @@ use betterlite_http_fixture::reply::reply as answer;
 use betterlite_http_fixture::server::serve;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::BedrockChat;
 use super::catalog;
 use super::execution::{chat_operation, configured_with, prepare, signed_call};
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use crate::operation::OperationRequest;
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::{Adapter as _, Provider};
@@ -231,4 +233,49 @@ async fn live_aws_the_plain_prepare_keeps_the_startup_values() {
         "Bearer startup-bearer"
     );
     assert!(live.aws_reads().is_empty());
+}
+
+// converse_handler.py resolves the region from the routed kwargs before the bearer check, so AWS_REGION_NAME never names the host
+#[tokio::test]
+async fn bearer_stream_uses_row_region() {
+    let mut live = live_deployment("converse/test", "", None, &[]);
+    live.answer(AWS_REGION_NAME, "us-east-1");
+    live.inputs.api_base = String::new();
+    live.inputs.api_key = Some(SecretString::from("row-bearer"));
+    let mut operation = chat_operation(&live.inputs, true);
+    let OperationRequest::Stream(chat) = &mut operation else {
+        panic!("expected a stream operation");
+    };
+    let region = serde_json::from_str(r#""eu-west-1""#).unwrap();
+    chat.request
+        .passthrough
+        .insert("aws_region_name".to_owned(), region);
+    let prepared = Provider::BedrockChat(BedrockChat::Runtime)
+        .prepare_with_secrets(&operation, &mut live.inputs, &catalog())
+        .await
+        .expect("the staged prepare");
+    let (url, headers, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer row-bearer");
+    assert_eq!(
+        url,
+        "https://bedrock-runtime.eu-west-1.amazonaws.com/model/test/converse-stream"
+    );
+}
+
+// get_runtime_endpoint reads the secret first, then takes the deployment's own endpoint over it
+#[tokio::test]
+async fn reads_before_endpoint_choice() {
+    let trusted = "      aws_bedrock_runtime_endpoint: https://trusted.example\n";
+    let params = format!("{NAMED_REGION}{trusted}");
+    let mut live = live_deployment("converse/test", &params, None, &[]);
+    live.answer(AWS_BEARER_TOKEN_BEDROCK, VAULT_BEARER);
+    live.answer(AWS_BEDROCK_RUNTIME_ENDPOINT, "https://reader.example");
+    live.inputs.api_base = String::new();
+    let prepared = live.staged().await;
+    assert_eq!(
+        live.aws_reads(),
+        [AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT]
+    );
+    let (url, _, _) = signed_call(&live.inputs, prepared).await;
+    assert_eq!(url, "https://trusted.example/model/test/converse");
 }

@@ -5023,6 +5023,8 @@ dependencies = [
  "async-stream",
  "async-trait",
  "aws-lc-rs",
+ "aws-smithy-eventstream",
+ "aws-smithy-types",
  "axum",
  "base64 0.23.1",
  "betterlite-a2a",
