@@ -20,6 +20,8 @@ description: |-
   aws_bedrock_runtime_endpoint over the returned value.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/sdk.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
     - crates/betterlite-provider/src/bedrock_dispatch/credentials.rs
     - crates/betterlite-provider/src/bedrock_dispatch/converse.rs
     - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
