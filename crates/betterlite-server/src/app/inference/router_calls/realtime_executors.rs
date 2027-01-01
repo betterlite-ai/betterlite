@@ -31,6 +31,7 @@ use crate::api::realtime_secret_routes::hooks::PassThroughHooks;
 use crate::api::realtime_secret_routes::state::RouteState;
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::google_sdk_call::converted;
+use crate::routes::realtime::realtime_transport;
 use crate::state::ServerState;
 
 pub(crate) const CALLS: &str = "arealtime_calls";
@@ -70,7 +71,7 @@ pub(super) fn realtime_executors(
     state: &Arc<ServerState>,
     attempts: &Arc<AttemptLogging>,
 ) -> CallExecutors {
-    let (transport, timeout) = state.realtime_transport();
+    let (transport, timeout) = realtime_transport(state);
     let endpoints = [
         (CALLS, Endpoint::WebRtc { transport, timeout }),
         (

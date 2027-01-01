@@ -15,6 +15,7 @@ use betterlite_core::api::chat_agentic_loop::{
 use betterlite_core::api::response_chat_dispatch::{
     error::BridgeStreamError, input::StreamStamps, port::TypedChunkStream as _, stream::MockStream,
 };
+use betterlite_logging::logging_failure::FailureClock;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_openai::chat::deployment::Provider as Adapter;
 use betterlite_openai::chat::response::ChatResponse;
@@ -29,8 +30,8 @@ use futures_util::{StreamExt as _, stream};
 use opentelemetry::{Context, context::FutureExt as _};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
 type ChatAnswer = Result<CallOutcome, CallError>;
 pub(crate) const CALL: &str = "acompletion";
@@ -39,6 +40,7 @@ pub(crate) struct GatewayContinuation {
     pub(crate) hooks: SdkHooks,
     pub(crate) deployment: ChatDeployment,
     pub(crate) logging: Option<LoggingHandle>,
+    pub(crate) clock: Option<Arc<dyn FailureClock>>,
 }
 impl GatewayContinuation {
     pub(crate) async fn pre_call(&self, request: &RequestMap) -> Result<RequestMap, CallError> {
@@ -60,7 +62,7 @@ impl GatewayContinuation {
         let mut dispatch = request.clone();
         let info = dispatch.entry("model_info".to_owned());
         info.or_insert_with(|| model_info(&deployment));
-        let log = self.logging.as_ref();
+        let log = self.logging.as_ref().zip(self.clock.clone());
         let sending = sdk::dispatch(&self.target, dispatch, log, attempt, deployment);
         let context = Context::current_with_value(ProviderModel);
         let sent = sending.with_context(context).await;

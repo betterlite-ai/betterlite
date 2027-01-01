@@ -50,13 +50,28 @@ fn restore_failure(successors: &mut Successors, parent: Option<(WalkErrors, Opti
     }
 }
 
-fn select_failure(successors: &mut Successors, error: &FallbackError, retain: bool) -> bool {
+fn take_pending(successors: &Successors, error: &mut FallbackError) -> Option<RouterError> {
     let pending = successors
         .source
         .pending
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
+    // A retry exclusion alone cannot identify the failed deployment for failover or cooldown.
+    if let (Some(attempt), FallbackError::Provider(failure)) = (&pending, error) {
+        failure
+            .deployment_id
+            .clone_from(&attempt.failed_deployment_id);
+    }
+    pending
+}
+
+fn select_failure(
+    successors: &mut Successors,
+    error: &FallbackError,
+    retain: bool,
+    pending: Option<RouterError>,
+) -> bool {
     let mut errors = successors
         .errors
         .lock()
@@ -222,13 +237,10 @@ impl FallbackSuccessors for Successors {
         R: Rng + Send,
     {
         let active = Cursor::advance(&self.nested.active, failed.request);
-        let decision = if self.source.chains.disabled {
-            Ok(Next::Stop)
-        } else {
-            self.next(&mut failed, walk).await
-        };
+        let pending = take_pending(self, &mut failed.error);
+        let decision = self.next(&mut failed, walk).await;
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
-        let was_retaining = select_failure(self, &failed.error, retain);
+        let was_retaining = select_failure(self, &failed.error, retain, pending);
         let (ordered, shared) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::Run(shared) => (Ordered::default(), shared),
