@@ -27,8 +27,6 @@ use super::{
     ANSWER, ASK, PATH, ProviderAttempt, Run, SEARCH, chat, install, post_chat, regional_attempt,
     upstream,
 };
-use crate::app::inference::attempt_logging::record_attempt;
-use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::server::application;
@@ -37,10 +35,18 @@ use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
-const REGIONAL: &str = "https://eu.api.openai.com/v1";
+pub(super) const REGIONAL: &str = "https://eu.api.openai.com/v1";
+const SHARED_ID: &str = "    model_info: {id: shared}
+  - model_name: other
+    model_info: {id: shared}
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: sk-test
+      api_base: https://eu.api.openai.com/v1
+";
 
 // The in-memory server needs startup's configured flags and global headers for these calls.
-pub(super) async fn configured_gateway(settings: &str) -> (Router, Arc<ServerState>) {
+pub(super) async fn configured_gateway(settings: &str, base: &str) -> (Router, Arc<ServerState>) {
     let source = format!(
         "model_list:
   - model_name: routed
@@ -49,7 +55,7 @@ pub(super) async fn configured_gateway(settings: &str) -> (Router, Arc<ServerSta
       api_key: sk-test
 {settings}"
     );
-    let environment = BTreeMap::from([("OPENAI_BASE_URL".to_owned(), REGIONAL.to_owned())]);
+    let environment = BTreeMap::from([("OPENAI_BASE_URL".to_owned(), base.to_owned())]);
     let loader = ConfigLoader {
         lookup: environment.clone(),
     };
@@ -69,48 +75,51 @@ pub(super) async fn configured_gateway(settings: &str) -> (Router, Arc<ServerSta
 }
 
 #[rstest]
-#[case::environment("", "null", "null")]
+#[case::environment("", Run::Nothing, "null", "null")]
+#[case::main_plan_followup("", Run::MainPlan, "null", "null")]
+#[case::shared_id(SHARED_ID, Run::Nothing, "null", "null")]
 #[case::deployment(
     "      api_base: https://eu.api.openai.com/v1\n",
+    Run::Nothing,
     r#""https://eu.api.openai.com/v1""#,
     r#""eu""#
 )]
 #[tokio::test]
 async fn openai_environment_base_only_configures_transport(
     #[case] deployment: &str,
+    #[case] run: Run,
     #[case] base: &str,
     #[case] residency: &str,
 ) {
     let settings = format!("{deployment}litellm_settings:\n  network_mock: true\n");
-    let (app, state) = configured_gateway(&settings).await;
+    let (app, state) = configured_gateway(&settings, REGIONAL).await;
     assert_eq!(state.executor.deployments[0].api_base, REGIONAL);
-    let hook = install(&state, Run::Nothing);
+    let hook = install(&state, run);
     let answer = post_chat(app, &state, ASK).await;
     assert!(answer.contains("chatcmpl-mock-"));
     let gates = hook.gate_kwargs.lock().unwrap();
-    assert_eq!(gates.len(), 1);
-    assert_eq!(gates[0]["api_base"].get(), base);
-    assert_eq!(gates[0]["data_residency"].get(), residency);
+    assert_eq!(
+        gates.len(),
+        if matches!(run, Run::MainPlan) { 2 } else { 1 }
+    );
+    assert!(gates.iter().all(|gate| gate["api_base"].get() == base));
+    assert!(
+        gates
+            .iter()
+            .all(|gate| gate["data_residency"].get() == residency)
+    );
 }
 
 #[tokio::test]
 async fn openai_explicit_call_base_matching_the_environment_stays_in_kwargs() {
-    let (_app, state) = configured_gateway("").await;
+    let (_app, state) = configured_gateway("", REGIONAL).await;
     let client = Client::from_server(&state).unwrap();
     let mut deployment = state.executor.deployments[0].clone();
     let mut request: RequestMap = serde_json::from_str(ASK).unwrap();
     request.insert("api_base".to_owned(), Json::Text(REGIONAL.to_owned()));
-    let handle = logging(0.0);
-    record_attempt(&handle, &request).unwrap();
-    let attempt = ProviderAttempt::new(
-        &mut deployment,
-        &mut request,
-        &client.calls,
-        None,
-        Some(&handle),
-    )
-    .await
-    .unwrap();
+    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None)
+        .await
+        .unwrap();
     assert_eq!(
         attempt.kwargs["api_base"].get(),
         r#""https://eu.api.openai.com/v1""#
@@ -164,7 +173,7 @@ async fn openai_gate_sees_only_validated_control_options(
 }
 
 #[derive(Default)]
-struct Failures(Mutex<Vec<ErrorClass>>);
+struct Failures(Mutex<Vec<(ErrorClass, RequestMap)>>);
 
 impl CallbackLogger for Failures {
     fn callback_name(&self) -> &'static str {
@@ -176,13 +185,16 @@ impl CallbackLogger for Failures {
 impl DeploymentHook for Failures {
     async fn failure_deployment_hook(
         &self,
-        _request: &RequestMap,
+        request_data: &RequestMap,
         error: &ErrorClass,
         call_type: Option<CallType>,
         _fallback_depth: Option<i64>,
     ) -> Result<(), HookError> {
         assert!(matches!(call_type, Some(CallType::Acompletion)));
-        self.0.lock().unwrap().push(error.clone());
+        self.0
+            .lock()
+            .unwrap()
+            .push((error.clone(), request_data.clone()));
         Ok(())
     }
 }
@@ -202,7 +214,9 @@ fn register_deployment_hook(state: &ServerState, hook: Arc<dyn DeploymentHook>) 
 #[tokio::test]
 async fn openai_invalid_stream_chunk_size_reports_one_deployment_failure_before_send() {
     let provider = upstream(&[]).await;
-    let (app, state, _logging) = hooked_app("openai/gpt-4o-mini", provider.address, "").await;
+    let base = format!("http://{}/v1", provider.address);
+    let (app, state) = configured_gateway("", &base).await;
+    assert_eq!(state.executor.deployments[0].api_base, base);
     let failures = Arc::new(Failures::default());
     register_deployment_hook(&state, Arc::<Failures>::clone(&failures));
     let ask = ASK.replace(
@@ -217,9 +231,11 @@ async fn openai_invalid_stream_chunk_size_reports_one_deployment_failure_before_
     assert_eq!(body["error"]["param"].get(), r#""stream_chunk_size""#);
     assert!(provider.sent.lock().unwrap().is_empty());
     let errors = failures.0.lock().unwrap();
-    let [ErrorClass::BadRequest(details)] = errors.as_slice() else {
-        panic!("expected exactly one bad request, got {errors:?}");
+    let [(ErrorClass::BadRequest(details), request_data)] = errors.as_slice() else {
+        panic!("expected exactly one bad request");
     };
+    assert!(!request_data.contains_key("api_base"));
+    assert!(request_data.contains_key("stream_chunk_size"));
     assert_eq!(details.body_param.as_deref(), Some("stream_chunk_size"));
 }
 

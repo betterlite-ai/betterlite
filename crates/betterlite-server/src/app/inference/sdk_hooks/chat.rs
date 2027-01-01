@@ -4,7 +4,9 @@ use super::{
 };
 use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::provider_chat_step::{
-    ProviderFollowup, attempt::ProviderAttempt, run_provider_hooks,
+    ProviderFollowup,
+    attempt::{ProviderAttempt, transport_only_base},
+    run_provider_hooks,
 };
 use crate::app::inference::router_completion::chat_target::sdk;
 use async_trait::async_trait;
@@ -47,7 +49,18 @@ pub(crate) struct GatewayContinuation {
 }
 impl GatewayContinuation {
     pub(crate) async fn pre_call(&self, request: &RequestMap) -> Result<RequestMap, CallError> {
-        let modified = pre_call_deployment_hook(&self.hooks.deployment, request, CALL).await?;
+        let mut arguments = Cow::Borrowed(request);
+        if transport_only_base(&self.deployment, request) {
+            arguments.to_mut().shift_remove("api_base");
+        }
+        self.apply_hooks(arguments).await
+    }
+    async fn apply_hooks(&self, request: Cow<'_, RequestMap>) -> Result<RequestMap, CallError> {
+        let modified = if self.hooks.deployment.is_empty() {
+            request.into_owned()
+        } else {
+            pre_call_deployment_hook(&self.hooks.deployment, &request, CALL).await?
+        };
         if let Some(Json::Bool(stream)) = modified.get("stream") {
             self.sync_stream(*stream);
         }
@@ -80,7 +93,6 @@ impl GatewayContinuation {
             &mut dispatch,
             &self.target.client.calls,
             self.target.rows.defaults.request_timeout,
-            self.logging.as_ref(),
         ))
         .await
         .map(Arc::new)
@@ -130,7 +142,7 @@ impl GatewayContinuation {
         let kwargs: JsonMap = converted(request)?;
         let log = self.logging.as_ref().map(agentic_log);
         let messages: Vec<_> = converted(request.get("messages"))?;
-        let mut call = ChatLoopCall {
+        let call = ChatLoopCall {
             response: &response,
             model: text(request, "model").unwrap_or(&self.deployment.litellm_model),
             messages: &messages,
@@ -146,31 +158,34 @@ impl GatewayContinuation {
             request: &kwargs,
         };
         let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
+        let result = provided.map_err(|error| error.classify(call.model))?;
+        self.main_loop(call, outcome, fake, result).await
+    }
+    async fn main_loop(
+        &self,
+        call: ChatLoopCall<'_>,
+        outcome: ChatAnswer,
+        fake: &GatewayFakeStream,
+        provided: Option<ChatLoopResult>,
+    ) -> ChatAnswer {
+        let mut input = call;
         let replaced;
-        let kept = match provided.map_err(|error| error.classify(call.model))? {
+        let kept = match provided {
             None => outcome,
             Some(ChatLoopResult::Response(raw)) => {
                 replaced = raw;
-                call.response = &replaced;
+                input.response = &replaced;
                 Ok(CallOutcome::Response(converted(&replaced)?))
             }
             Some(ChatLoopResult::Stream(items)) => {
                 return Ok(chunks(converted(items.collect::<Vec<_>>().await)?, false));
             }
         };
-        self.main_loop(&call, kept, fake).await
-    }
-    async fn main_loop(
-        &self,
-        call: &ChatLoopCall<'_>,
-        kept: ChatAnswer,
-        fake: &GatewayFakeStream,
-    ) -> ChatAnswer {
         let ports = LoopPorts {
             continuation: self,
             fake_stream: fake,
         };
-        let running = maybe_run_chat_agentic_loop(call, &self.hooks.agentic, &ports);
+        let running = maybe_run_chat_agentic_loop(&input, &self.hooks.agentic, &ports);
         let result = running
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
@@ -247,7 +262,7 @@ impl ChatContinuation for GatewayContinuation {
         let mut data: RequestMap = converted(fields)?;
         data.insert("messages".to_owned(), converted(messages)?);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));
-        let request = self.pre_call(&data).await?;
+        let request = self.apply_hooks(Cow::Owned(data)).await?;
         match Box::pin(self.send(request, Attempt::Call)).await? {
             CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => {
                 Ok(ChatLoopResult::Response(converted(body)?))

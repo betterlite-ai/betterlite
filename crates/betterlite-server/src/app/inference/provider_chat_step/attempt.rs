@@ -17,16 +17,15 @@ use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::completion_options::control::resolve_control_options;
 use betterlite_sdk::completion_options::headers::merge_request_headers;
 use opentelemetry::Context;
 use serde_json::value::to_raw_value;
 
-use super::ModelAliases;
 use super::error::ProviderStepError;
 use super::kwargs::provider_kwargs;
 use super::reasoning::map_reasoning_params;
+use super::{ModelAliases, STARTUP_INDEX};
 use crate::routes::chat::streaming::ChatCalls;
 
 pub(super) struct PreparedInputs {
@@ -45,13 +44,23 @@ pub(crate) struct ProviderAttempt {
     pub(super) kwargs: JsonMap,
 }
 
+pub(crate) fn transport_only_base(deployment: &ChatDeployment, request: &RequestMap) -> bool {
+    // RequestContext stamps the selected row's own base before the SDK bridge fills in a transport URL.
+    let metadata = request.get("metadata").and_then(object);
+    matches!(deployment.provider, Adapter::OpenAi { .. })
+        && request.contains_key(STARTUP_INDEX)
+        && matches!(
+            metadata.and_then(|fields| fields.get("api_base")),
+            Some(Json::Null)
+        )
+}
+
 impl ProviderAttempt {
     pub(crate) async fn new(
         deployment: &mut ChatDeployment,
         request: &mut RequestMap,
         calls: &ChatCalls,
         global_timeout: Option<f64>,
-        logging: Option<&LoggingHandle>,
     ) -> Result<Self, ProviderStepError> {
         let Adapter::OpenAi { model } = &deployment.provider else {
             return Ok(Self {
@@ -61,7 +70,7 @@ impl ProviderAttempt {
         };
         apply_deployment_drops(request, &mut deployment.drop_policy);
         let headers = openai_headers(request, &calls.legacy.settings.headers)?;
-        let base = callback_base(deployment, request, calls, logging);
+        let base = text(request, "api_base");
         let kwargs = openai_kwargs(deployment, model, request, base, global_timeout)?;
         // The gateway's SDK target uses default settings, so supply the global flag to its model mapper.
         if deployment.global_drop_params {
@@ -70,6 +79,12 @@ impl ProviderAttempt {
         // A nested router record is neither a provider option nor a source of callback kwargs.
         request.shift_remove("litellm_params");
         map_reasoning_params(deployment, model, request, calls).await?;
+        // Only the SDK dispatch needs the resolved base for bridge selection.
+        if !deployment.api_base.is_empty() {
+            request
+                .entry("api_base".to_owned())
+                .or_insert_with(|| Json::Text(deployment.api_base.clone()));
+        }
         let openai = OpenAiAttempt {
             headers,
             inputs: Mutex::default(),
@@ -121,26 +136,6 @@ fn apply_deployment_drops(request: &mut RequestMap, policy: &mut DeploymentDropP
         let drops = Json::List(paths.into_iter().map(Json::Text).collect());
         request.insert("additional_drop_params".to_owned(), drops);
     }
-}
-
-fn callback_base<'call>(
-    deployment: &'call ChatDeployment,
-    request: &'call RequestMap,
-    calls: &ChatCalls,
-    logging: Option<&LoggingHandle>,
-) -> Option<&'call str> {
-    let supplied = text(request, "api_base");
-    let configured = calls.legacy.configured.get(&deployment.model_id);
-    if configured.is_some_and(|flags| flags.base) {
-        return supplied.or(Some(deployment.api_base.as_str()));
-    }
-    let base = supplied?;
-    // AttemptLogging records a masked base before default_keys inserts a fallback, so only check presence.
-    let explicit = logging.is_some_and(|handle| {
-        let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-        text(&state.litellm_params, "api_base").is_some_and(|url| !url.is_empty())
-    });
-    (explicit || base != deployment.api_base).then_some(base)
 }
 
 fn openai_kwargs(

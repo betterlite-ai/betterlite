@@ -73,7 +73,7 @@ const SEARCH_SETTINGS: &str = "litellm_settings:
 const MOCKED: &str = r#"      mock_response: {"id": "m1", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "litellm_web_search", "arguments": "{\"query\":\"paris\"}"}}]}, "finish_reason": "tool_calls"}]}
 "#;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Run {
     Patch,
     Forward,
@@ -103,14 +103,11 @@ impl Rerun {
     fn answer(&self, call: &AgenticCall<'_>, gate: Gate) -> AgenticGate {
         match gate {
             Gate::Main => {
-                self.loop_gates
-                    .lock()
-                    .unwrap()
-                    .push(call.response.to_owned());
                 self.main_kwargs.lock().unwrap().push(call.kwargs.clone());
+                let mut responses = self.loop_gates.lock().unwrap();
+                responses.push(call.response.to_owned());
                 AgenticGate {
-                    run: matches!(self.run, Run::MainPlan)
-                        && call.response.get().contains("needs_plan"),
+                    run: matches!(self.run, Run::MainPlan) && responses.len() == 1,
                     tools: JsonMap::new(),
                 }
             }
@@ -525,7 +522,8 @@ litellm_settings:
   headers: {x-session: fixed}
 ";
     let base = format!("      api_base: http://{}/v1\n", provider.address);
-    let (app, state) = inputs::configured_gateway(&format!("{base}{settings}")).await;
+    let (app, state) =
+        inputs::configured_gateway(&format!("{base}{settings}"), inputs::REGIONAL).await;
     let hook = install(&state, Run::Forward);
     let ask = ASK.replace(r#""routed""#, &format!(r#""routed"{extra_headers}"#));
     let answer = post_chat(app, &state, &ask).await;
@@ -717,7 +715,7 @@ async fn prepared(input: &str, drops: &[&str]) -> Result<JsonMap, CompletionRequ
             serde_json::from_value(serde_json::to_value(drops)?)?,
         );
     }
-    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None, None)
+    let attempt = ProviderAttempt::new(&mut deployment, &mut request, &client.calls, None)
         .await
         .unwrap();
     request.shift_remove("_betterlite_startup_index");
@@ -860,12 +858,15 @@ async fn regional_attempt(
     provider: Adapter,
     request: &mut RequestMap,
 ) -> Result<ProviderAttempt, ProviderStepError> {
-    let (_app, state) =
-        inputs::configured_gateway("      api_base: https://eu.api.openai.com/v1\n").await;
+    let (_app, state) = inputs::configured_gateway(
+        "      api_base: https://eu.api.openai.com/v1\n",
+        inputs::REGIONAL,
+    )
+    .await;
     let client = Client::from_server(&state).unwrap();
     let mut deployment = state.executor.deployments[0].clone();
     deployment.provider = provider;
-    let attempt = ProviderAttempt::new(&mut deployment, request, &client.calls, None, None).await;
+    let attempt = ProviderAttempt::new(&mut deployment, request, &client.calls, None).await;
     drain_tasks(&state).await;
     attempt
 }
@@ -893,9 +894,9 @@ async fn openai_adapter_alone_runs_the_provider_loop(
         stream: false,
     };
     let continuation = Recorded::default();
-    let attempt = regional_attempt(provider, &mut RequestMap::new())
-        .await
-        .unwrap();
+    let base = Json::Text(inputs::REGIONAL.to_owned());
+    let mut arguments = RequestMap::from([("api_base".to_owned(), base)]);
+    let attempt = regional_attempt(provider, &mut arguments).await.unwrap();
     let mut request = ChatRequest::parse(ASK.as_bytes()).unwrap();
     attempt.prepare(&mut request);
     let result = run_provider_hooks(&call, &attempt, &[agentic], &continuation)
