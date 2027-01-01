@@ -11,7 +11,6 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router::routing_groups::group::{RoutingGroup, parse_routing_groups};
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
-use betterlite_router::strategy_dispatch::accepted::accepted;
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -46,21 +45,19 @@ impl RouterSettingsTarget for LiveSettingsTarget<'_> {
             JsonValue::Null => Ok(()),
             JsonValue::String(name) => {
                 let parsed = RoutingStrategy::parse(name).map_err(|error| target_error(INIT_STRATEGY, error.to_string()))?;
-                validate_strategy(INIT_STRATEGY, parsed, args)?;
-                accepted(parsed).map_err(|error| target_error(INIT_STRATEGY, error.to_string()))
+                validate_strategy(INIT_STRATEGY, parsed, args)
             }
             JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => Err(target_error(INIT_STRATEGY, format!("routing_strategy must be a string or null, got {strategy}"))),
         }
     }
 
-    // the live selector was fixed at build time; RouterRuntimeSettings stores the arguments the proxy reports back
+    // Publication pairs the arguments with the strategy so the next selection can rebuild once.
     fn apply_updated_strategy_args(&mut self) -> Result<(), RouterSettingsError> {
         Ok(())
     }
 
     fn apply_lar1(&mut self, args: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
-        validate_lar1(args)?;
-        accepted(RoutingStrategy::Lar1).map_err(|error| target_error(APPLY_LAR1, error.to_string()))
+        validate_lar1(args)
     }
 
     fn init_routing_groups(&mut self, input: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
