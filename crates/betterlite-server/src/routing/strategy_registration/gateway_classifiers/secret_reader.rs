@@ -1,3 +1,5 @@
+use std::sync::{Mutex, PoisonError};
+
 use betterlite_config::sections::jev_classifier::Config;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -51,54 +53,139 @@ pub(in crate::routing::strategy_registration) fn secret_deadline() -> Instant {
 #[derive(Default)]
 pub(in crate::routing::strategy_registration) struct EditSecrets {
     current: TypesafeSecrets,
-    deadline: Option<Instant>,
     previous: TypesafeSecrets,
+    rejection: Mutex<Option<CatalogError>>,
+    stale: bool,
 }
 
 impl EditSecrets {
-    fn retain_previous(&mut self, live: &LiveStrategies, old: &DeploymentSpec) {
-        if let Some((_, StrategyRouterKind::Complexity)) = strategy_model(old) {
-            let tags = deployment_tags(&old.to_json());
-            let current = live.registration.published.load();
-            let entries = current.complexity.entries.get(&old.model_name);
-            if let Some(entry) = entries.and_then(|rows| rows.iter().find(|row| row.tags == tags)) {
-                self.previous.clone_from(&entry.strategy.typesafe);
-            }
-        }
-    }
-
     pub(in crate::routing::strategy_registration) fn apply(
         &self,
-        live: &LiveStrategies,
         marker: &mut Marker,
         restore: bool,
-    ) {
+    ) -> Result<(), CatalogError> {
         let Marker::Complexity(declared) = marker else {
-            return;
+            return Ok(());
         };
-        if !restore {
-            declared.typesafe.clone_from(&self.current);
-            return;
-        }
-        let Some(config) = &declared.jev else { return };
-        if config.deployment_name.is_some() {
-            return;
-        }
-        let read = live.prefetch(Some(config), self.deadline.unwrap_or_else(secret_deadline));
-        let refreshed = match self.deadline {
-            Some(_) => Some(live.runtime.block_on(read)),
-            None => read.now_or_never(),
-        };
-        if let Some(Ok(values)) = refreshed
-            && (config.api_key.is_some() || values.api_key.is_some())
-        {
-            declared.typesafe = values;
-        } else {
-            tracing::warn!(
-                "JEV rollback could not refresh the connection, keeping its previous settings"
-            );
+        if restore {
+            if self.stale {
+                tracing::warn!(
+                    "JEV rollback could not refresh the connection, keeping its previous settings"
+                );
+            }
             declared.typesafe.clone_from(&self.previous);
+            return Ok(());
         }
+        // Reject inside CatalogUpdater so it re-adds the previous deployment even on a bad declaration.
+        let mut rejection = self
+            .rejection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = rejection.take() {
+            return Err(error);
+        }
+        declared.typesafe.clone_from(&self.current);
+        Ok(())
+    }
+
+    fn retain_previous(&mut self, live: &LiveStrategies, old: &DeploymentSpec) {
+        self.stale = true;
+        let tags = deployment_tags(&old.to_json());
+        let published = live.registration.published.load();
+        let entries = published.complexity.entries.get(&old.model_name);
+        if let Some(entry) = entries.and_then(|rows| rows.iter().find(|row| row.tags == tags)) {
+            self.previous.clone_from(&entry.strategy.typesafe);
+        }
+    }
+}
+
+struct Edit {
+    index: usize,
+    current: Option<DeploymentSpec>,
+    previous: Option<DeploymentSpec>,
+}
+
+impl Edit {
+    fn plan(published: &DeploymentCatalog, spec: &DeploymentSpec) -> Option<Self> {
+        let index = spec.id().and_then(|id| published.id_index.get(id)).copied();
+        let old = index.and_then(|position| published.models.get(position));
+        if old == Some(spec) {
+            return None;
+        }
+        let current = complexity(spec);
+        let previous = old.and_then(complexity);
+        if current.is_none() && previous.is_none() {
+            return None;
+        }
+        Some(Self {
+            index: index.unwrap_or(published.models.len()),
+            current,
+            previous,
+        })
+    }
+
+    fn prepare(self) -> Result<Connections, CatalogError> {
+        let current = self
+            .current
+            .as_ref()
+            .map_or(Ok(None), |spec| classifier(self.index, spec));
+        let previous = match self.previous {
+            Some(spec) => classifier(self.index, &spec)?.map(|config| (spec, config)),
+            None => None,
+        };
+        Ok(Connections { current, previous })
+    }
+}
+
+fn complexity(spec: &DeploymentSpec) -> Option<DeploymentSpec> {
+    matches!(
+        strategy_model(spec),
+        Some((_, StrategyRouterKind::Complexity))
+    )
+    .then(|| spec.clone())
+}
+
+fn classifier(index: usize, spec: &DeploymentSpec) -> Result<Option<Config>, CatalogError> {
+    let mut declared = prepare([(index, spec)], None)?.declared;
+    let Some(Marker::Complexity(candidate)) = declared.markers.pop().map(|row| row.marker) else {
+        return Ok(None);
+    };
+    Ok(candidate.jev)
+}
+
+struct Connections {
+    current: Result<Option<Config>, CatalogError>,
+    previous: Option<(DeploymentSpec, Config)>,
+}
+
+impl Connections {
+    async fn resolve(self, live: &LiveStrategies) -> Admission {
+        let deadline = secret_deadline();
+        let mut admission = Admission::default();
+        let secrets = &mut admission.secrets;
+        let current = match self.current {
+            Ok(config) => live
+                .prefetch(config.as_ref(), deadline)
+                .await
+                .map_err(CatalogError::from),
+            Err(error) => Err(error),
+        };
+        match current {
+            Ok(values) => secrets.current = values,
+            Err(error) => secrets.rejection = Mutex::new(Some(error)),
+        }
+        if let Some((old, config)) = self.previous
+            && config.deployment_name.is_none()
+        {
+            if let Ok(values) = live.prefetch(Some(&config), deadline).await
+                && (config.api_key.is_some() || values.api_key.is_some())
+            {
+                secrets.previous = values;
+            } else {
+                secrets.retain_previous(live, &old);
+            }
+        }
+        admission
     }
 }
 
@@ -108,17 +195,11 @@ impl Admission {
         published: &DeploymentCatalog,
         spec: &DeploymentSpec,
     ) -> Result<Self, CatalogError> {
-        let (mut admission, index) = Self::edit(live, published, spec);
-        let config = if let Some(position) = index {
-            let owned = spec.clone();
-            catalog_work(Some(live), move || classifier(position, &owned)).await??
-        } else {
-            None
+        let Some(edit) = Edit::plan(published, spec) else {
+            return Ok(Self::default());
         };
-        let deadline = secret_deadline();
-        admission.secrets.deadline = Some(deadline);
-        admission.secrets.current = live.prefetch(config.as_ref(), deadline).await?;
-        Ok(admission)
+        let connections = catalog_work(&live.tasks, move || edit.prepare()).await??;
+        Ok(connections.resolve(live).await)
     }
 
     // The synchronous port can only use secrets that are immediately available.
@@ -127,48 +208,11 @@ impl Admission {
         published: &DeploymentCatalog,
         spec: &DeploymentSpec,
     ) -> Result<Option<Self>, CatalogError> {
-        let (mut admission, index) = Self::edit(live, published, spec);
-        if let Some(position) = index {
-            let config = classifier(position, spec)?;
-            let Some(values) = live
-                .prefetch(config.as_ref(), secret_deadline())
-                .now_or_never()
-            else {
-                return Ok(None);
-            };
-            admission.secrets.current = values?;
+        match Edit::plan(published, spec) {
+            Some(edit) => Ok(edit.prepare()?.resolve(live).now_or_never()),
+            None => Ok(Some(Self::default())),
         }
-        Ok(Some(admission))
     }
-
-    fn edit(
-        live: &LiveStrategies,
-        published: &DeploymentCatalog,
-        spec: &DeploymentSpec,
-    ) -> (Self, Option<usize>) {
-        let mut admission = Self::default();
-        let replaced = spec.id().and_then(|id| published.id_index.get(id));
-        if let Some(old) = replaced.and_then(|index| published.models.get(*index)) {
-            if old == spec {
-                return (admission, None);
-            }
-            admission.secrets.retain_previous(live, old);
-        }
-        let index = matches!(
-            strategy_model(spec),
-            Some((_, StrategyRouterKind::Complexity))
-        )
-        .then_some(replaced.copied().unwrap_or(published.models.len()));
-        (admission, index)
-    }
-}
-
-fn classifier(index: usize, spec: &DeploymentSpec) -> Result<Option<Config>, CatalogError> {
-    let mut declared = prepare([(index, spec)], None)?.declared;
-    let Some(Marker::Complexity(candidate)) = declared.markers.pop().map(|row| row.marker) else {
-        return Ok(None);
-    };
-    Ok(candidate.jev)
 }
 
 pub(crate) async fn snapshot(

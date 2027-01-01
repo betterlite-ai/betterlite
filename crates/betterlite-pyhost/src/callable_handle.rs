@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyTuple};
 use pyo3::{Bound, Py, PyAny, PyResult, Python};
+use tokio::time::Instant;
 
 use crate::blocking_work::WorkTracker;
 use crate::call_error::{CallError, PythonError};
@@ -12,6 +13,30 @@ use crate::json_values::{JsonObject, JsonValue, from_object, object_type_name, t
 const WAIT_GRACE: Duration = Duration::from_secs(1);
 
 type PythonArguments = (Vec<Py<PyAny>>, BTreeMap<String, Py<PyAny>>);
+
+#[derive(Clone, Copy)]
+pub struct CallDeadline {
+    expires: Instant,
+    after: Duration,
+}
+
+impl CallDeadline {
+    #[must_use]
+    pub fn from_now(after: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            expires: now.checked_add(after).unwrap_or(now),
+            after,
+        }
+    }
+
+    pub fn remaining(self) -> Result<Duration, CallError> {
+        self.expires
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(CallError::TimedOut { after: self.after })
+    }
+}
 
 #[derive(Debug)]
 pub struct CallableHandle {
@@ -90,21 +115,49 @@ impl CallableHandle {
         args: Vec<Py<PyAny>>,
         kwargs: BTreeMap<String, Py<PyAny>>,
     ) -> Result<Py<PyAny>, CallError> {
-        let started = Instant::now();
-        let function = host.attach(|py| self.object.clone_ref(py));
+        let limit = CallDeadline::from_now(deadline);
+        let call = PreparedCall {
+            function: host.attach(|py| self.object.clone_ref(py)),
+            args,
+            kwargs,
+        };
+        call.invoke(host, tracker, limit).await
+    }
+}
+
+pub struct PreparedCall {
+    pub function: Py<PyAny>,
+    pub args: Vec<Py<PyAny>>,
+    pub kwargs: BTreeMap<String, Py<PyAny>>,
+}
+
+impl PreparedCall {
+    pub async fn invoke(
+        self,
+        host: &PythonHost,
+        tracker: &WorkTracker,
+        deadline: CallDeadline,
+    ) -> Result<Py<PyAny>, CallError> {
         let outcome = tracker
-            .run(host, deadline, move |py| {
-                call_once(py, &function, args, kwargs)
+            .run(host, deadline.remaining()?, move |py| {
+                let _remaining = deadline.remaining()?;
+                call_once(py, &self.function, self.args, self.kwargs)
             })
             .await
             .map_err(CallError::Work)??;
         match outcome {
             CallOutcome::Ready(value) => Ok(value),
             CallOutcome::Awaitable(awaitable) => {
-                let remaining = deadline.saturating_sub(started.elapsed());
+                let wait = deadline.remaining()?.saturating_add(WAIT_GRACE);
                 tracker
-                    .run(host, remaining.saturating_add(WAIT_GRACE), move |py| {
-                        event_loop::wait_on_loop(py, &awaitable, remaining, deadline)
+                    .run(host, wait, move |py| {
+                        // Waiting for a pool permit and attaching to Python both spend the call budget.
+                        event_loop::wait_on_loop(
+                            py,
+                            &awaitable,
+                            deadline.remaining()?,
+                            deadline.after,
+                        )
                     })
                     .await
                     .map_err(CallError::Work)?

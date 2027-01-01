@@ -267,7 +267,7 @@ impl Admission {
         };
         let previous = replaced.and_then(|index| published.models.get(*index));
         self.secrets
-            .apply(live, &mut candidate.marker, previous == Some(spec));
+            .apply(&mut candidate.marker, previous == Some(spec))?;
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
         *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
         Ok(())

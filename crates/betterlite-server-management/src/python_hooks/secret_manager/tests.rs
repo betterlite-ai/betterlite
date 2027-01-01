@@ -8,6 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use betterlite_pyhost::blocking_work::WorkTracker;
+use betterlite_pyhost::callable_handle::CallDeadline;
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretManager as _, CustomSecretOperation, CustomValue,
 };
@@ -19,11 +22,14 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
+use futures_util::future::join;
 use pyo3::types::PyAnyMethods as _;
 use secrecy::ExposeSecret as _;
 use tempfile::{TempDir, tempdir};
-use tokio::time::{Instant, advance, resume, timeout};
+use tokio::sync::oneshot;
+use tokio::time::{Instant, advance, resume, timeout, timeout_at};
 
+use super::calls::prepare_async_call;
 use super::{
     PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager, ensure_runtime,
     load_secret_manager,
@@ -492,6 +498,60 @@ async fn jev_slow_python_base_is_cancelled_on_the_key_deadline() {
         .secret_str_until("TYPESAFE_API_BASE", deadline)
         .await
         .unwrap_err();
+    assert_cancelled(&manager).await;
+    timeout(Duration::from_secs(2), fixture.service.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(manager.tracker.stats().running, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn jev_queued_python_wait_uses_the_original_deadline() {
+    let fixture = Fixture::new();
+    let module = fixture.module("queued_base", SLOW_MANAGER);
+    let mut manager = fixture.load(&module, "Manager").unwrap();
+    manager.tracker = Arc::new(WorkTracker::new(1, HOOK_DEADLINE));
+    let prepared = manager.host.attach(|py| {
+        prepare_async_call(py, &manager.object, "TYPESAFE_API_BASE", &JsonValue::Null).unwrap()
+    });
+    let deadline = Instant::now().checked_add(HOOK_DEADLINE).unwrap();
+    let mut call = Box::pin(prepared.invoke(
+        &manager.host,
+        &manager.tracker,
+        CallDeadline::from_now(HOOK_DEADLINE),
+    ));
+    // The first job owns the permit until its result is polled. Queue a job ahead of the waiter.
+    manager
+        .host
+        .attach(|_py| assert!(call.as_mut().now_or_never().is_none()));
+    let busy = occupy_worker(&manager);
+    let ((), outcome) = join(busy, timeout_at(deadline, call)).await;
+    assert!(!matches!(outcome, Ok(Ok(_))));
+    assert_cancelled(&manager).await;
+    manager.tracker.shutdown().await;
+    fixture.service.shutdown().await;
+}
+
+async fn occupy_worker(manager: &PythonSecretManager) {
+    let (started, running) = oneshot::channel();
+    let (release, blocked) = oneshot::channel();
+    let work = manager
+        .tracker
+        .run(&manager.host, HOOK_DEADLINE, move |py| {
+            started.send(()).unwrap();
+            py.detach(move || blocked.blocking_recv().unwrap());
+        });
+    let delay = async {
+        running.await.unwrap();
+        advance(Duration::from_secs(29)).await;
+        resume();
+        release.send(()).unwrap();
+    };
+    let (result, ()) = join(work, delay).await;
+    result.unwrap();
+}
+
+async fn assert_cancelled(manager: &PythonSecretManager) {
     let object = Arc::clone(&manager.object);
     let cancelled = manager
         .tracker
@@ -506,8 +566,4 @@ async fn jev_slow_python_base_is_cancelled_on_the_key_deadline() {
         .unwrap()
         .unwrap();
     assert!(cancelled);
-    timeout(Duration::from_secs(2), fixture.service.shutdown())
-        .await
-        .unwrap();
-    assert_eq!(manager.tracker.stats().running, 0);
 }

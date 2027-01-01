@@ -25,6 +25,7 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::{
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
+use futures_util::future::join;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
@@ -515,12 +516,34 @@ async fn admit(
     let owned = Arc::clone(live);
     let published = Arc::clone(catalog);
     let runtime_thread = thread::current().id();
-    catalog_work(Some(live), move || {
+    catalog_work(&live.tasks, move || {
         assert_ne!(runtime_thread, thread::current().id());
+        let router = owned.state.upgrade().unwrap().shared.router.get().unwrap();
+        let _registry = router.registry.lock().unwrap();
         admission.admit(&owned, &published, &spec)
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn jev_initial_catalog_worker_drains_after_sync_is_cancelled() {
+    let state = database_state();
+    let tasks = state.audit_sink.parts.tasks.lock().unwrap().clone();
+    assert!(state.shared.strategies.get().is_none());
+    let (started, running) = oneshot::channel();
+    let (release, blocked) = oneshot::channel();
+    let mut write = Box::pin(catalog_work(&tasks, move || {
+        started.send(()).unwrap();
+        blocked.blocking_recv().unwrap();
+    }));
+    assert!(write.as_mut().now_or_never().is_none());
+    running.await.unwrap();
+    drop(write);
+    tasks.close();
+    assert!(tasks.wait().now_or_never().is_none());
+    release.send(()).unwrap();
+    timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
 }
 
 #[tokio::test]
@@ -544,7 +567,59 @@ async fn jev_rollback_keeps_the_connection_when_the_manager_is_gone() {
 }
 
 #[tokio::test]
-async fn jev_rollback_uses_the_rotated_key_and_base() {
+async fn jev_rollback_leaves_registry_free_during_lookup() {
+    let state = database_state();
+    set_connection(&state, "previous", "https://example.test".to_owned()).await;
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let router = state.shared.router.get().unwrap();
+    let catalog = router.catalog_snapshot();
+    let vault = Arc::new(GatedVault {
+        asked: Notify::new(),
+        answer: Notify::new(),
+    });
+    install_manager(
+        &state,
+        SecretManagerClient::Vault(Arc::<GatedVault>::clone(&vault)),
+        KeyManagementSystem::HashicorpVault,
+    );
+    let replacement = database_row("other", "jev-db", r#"{"model":"openai/gpt-4o"}"#);
+    let reader = async {
+        vault.asked.notified().await;
+        drop(router.registry.try_lock().unwrap());
+        vault.answer.notify_one();
+        vault.asked.notified().await;
+        vault.answer.notify_one();
+    };
+    let edit = async {
+        let admission = Admission::prefetch(live, &catalog, &replacement)
+            .await
+            .unwrap();
+        let previous = &catalog.models[0];
+        release(live, previous);
+        admit(live, Arc::new(admission), &catalog, previous.clone())
+            .await
+            .unwrap();
+    };
+    timeout(Duration::from_secs(5), join(edit, reader))
+        .await
+        .unwrap();
+    assert_database_classifier(&state);
+}
+
+#[rstest]
+#[case::invalid_adaptive(r#"{"model":"auto_router/adaptive_router"}"#, false)]
+#[case::base_without_key(
+    r#"{"model":"auto_router/complexity_router","complexity_router_config":
+    {"tiers":{"SIMPLE":"small","MEDIUM":"middle"},"classifier_type":"jev",
+     "jev_classifier_config":{"api_base":"https://example.test"}}}"#,
+    true
+)]
+#[tokio::test]
+async fn jev_rollback_uses_the_rotated_key_and_base(
+    #[case] params: &str,
+    #[case] invalid_base: bool,
+) {
     let (state, provider) = installed(SYSTEMONE, &|_address| {
         classified_router("jev", "jev_classifier_config: {}\n")
     });
@@ -553,25 +628,22 @@ async fn jev_rollback_uses_the_rotated_key_and_base() {
     let live = state.shared.strategies.get().unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let previous = &catalog.models[0];
-    let replacement = database_row(
-        "invalid",
-        previous.id().unwrap(),
-        r#"{"model":"auto_router/adaptive_router"}"#,
-    );
-    let admission = Arc::new(
-        Admission::prefetch(live, &catalog, &replacement)
-            .await
-            .unwrap(),
-    );
-    release(live, previous);
-    let failure = admit(live, Arc::clone(&admission), &catalog, replacement).await;
-    assert!(matches!(
-        failure,
-        Err(CatalogError::Registration(
-            RegistrationError::MissingAdaptiveConfig
-        ))
-    ));
+    let replacement = database_row("invalid", previous.id().unwrap(), params);
     set_connection(&state, "rotated", format!("http://{}", provider.address)).await;
+    let ready = Admission::prefetch(live, &catalog, &replacement)
+        .await
+        .unwrap();
+    let admission = Arc::new(ready);
+    release(live, previous);
+    let result = admit(live, Arc::clone(&admission), &catalog, replacement).await;
+    assert!(matches!(
+        (result.unwrap_err(), invalid_base),
+        (
+            CatalogError::Registration(RegistrationError::MissingAdaptiveConfig),
+            false
+        ) | (CatalogError::Config(_), true)
+    ));
+    set_connection(&state, "later", "http://127.0.0.1:1".to_owned()).await;
     admit(live, admission, &catalog, previous.clone())
         .await
         .unwrap();

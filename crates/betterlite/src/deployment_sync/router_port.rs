@@ -26,6 +26,7 @@ use thiserror::Error;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::block_in_place;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::ports::{DeploymentRouter, RouterBuild};
@@ -100,14 +101,16 @@ async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool,
         return Ok(false);
     };
     let mut admission = Admission::default();
-    let installed = port.strategies.get().map(Arc::as_ref);
-    if let Some(live) = installed {
+    if let Some(live) = port.strategies.get() {
         admission.strategies =
             strategies::Admission::prefetch(live, &router.catalog_snapshot(), &spec).await?;
     }
     let owned = port.clone();
     let commit = move || catalog::commit_upsert(&owned, &router, spec, admission);
-    catalog_work(installed, commit).await?
+    match &port.tasks {
+        Some(tasks) => catalog_work(tasks, commit).await?,
+        None => reconcile(commit),
+    }
 }
 
 fn commit_immediate(
@@ -134,17 +137,13 @@ fn upsert_failed(error: UpsertError) -> bool {
 }
 
 // A catalog write must finish in order. Let the proxy runtime hand off its worker while it runs.
-fn reconcile<T, F>(write: F) -> T
-where
-    F: FnOnce() -> T,
-{
+fn reconcile<T, F: FnOnce() -> T>(write: F) -> T {
     if Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
     {
-        block_in_place(write)
-    } else {
-        write()
+        return block_in_place(write);
     }
+    write()
 }
 
 // Boot installs the catalog before the server can build strategies over it.
@@ -158,6 +157,7 @@ pub struct RouterSlots<'slots> {
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
     strategies: StrategiesSlot,
+    pub(crate) tasks: Option<TaskTracker>,
     // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -177,6 +177,7 @@ impl HandleRouter {
         Self {
             handle: Arc::clone(slots.handle),
             strategies: Arc::clone(slots.strategies),
+            tasks: None,
             environment,
             secrets,
             timezones,

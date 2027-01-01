@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
+use std::sync::Arc;
 
 use betterlite_config::sections::quality_router::Deployment as QualityRow;
 use betterlite_config::types::Config;
@@ -12,49 +13,106 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
-use super::LiveStrategies;
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
 use super::gateway_classifiers::secret_reader::secret_deadline;
+use super::{LiveStrategies, catalog_work};
+use crate::state::ServerState;
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
 type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
+struct Batch {
+    declared: Option<Declarations>,
+    failures: BTreeMap<usize, CatalogError>,
+}
+
 // origin holds each row's catalog index from before earlier rounds removed rows, for error paths.
-pub(super) fn register(
+pub(super) async fn register(
+    live: &Arc<LiveStrategies>,
+    state: &Arc<ServerState>,
+    catalog: Option<Arc<DeploymentCatalog>>,
+    origin: &[usize],
+) -> Result<Rejected, CatalogError> {
+    let owned = Arc::clone(state);
+    let registration = Arc::clone(live);
+    let labels = origin.to_vec();
+    let snapshot = catalog.clone();
+    let mut batch = catalog_work(&live.tasks, move || {
+        load(&registration, &owned.config, snapshot.as_deref(), &labels)
+    })
+    .await??;
+    let mut reads = Vec::new();
+    if let Some(declared) = &mut batch.declared {
+        let deadline = secret_deadline();
+        for deployment in &mut declared.markers {
+            let result = if let Marker::Complexity(config) = &mut deployment.marker {
+                live.prefetch(config.jev.as_ref(), deadline)
+                    .await
+                    .map(|values| config.typesafe = values)
+            } else {
+                Ok(())
+            };
+            reads.push(result);
+        }
+    }
+    let installed = Arc::clone(live);
+    catalog_work(&live.tasks, move || {
+        let models = catalog
+            .as_ref()
+            .map(|view| view.models.as_slice())
+            .unwrap_or_default();
+        admit(&installed, batch, models, reads)
+    })
+    .await?
+}
+
+fn load(
     live: &LiveStrategies,
     config: &Config,
     catalog: Option<&DeploymentCatalog>,
     origin: &[usize],
-) -> Result<Rejected, CatalogError> {
+) -> Result<Batch, CatalogError> {
     let Some(installed) = catalog else {
-        let indexed = register_configured(live, &mut declarations(config)?, &[], true)?;
-        return rejected_rows(indexed, Vec::new(), &[]);
+        return Ok(Batch {
+            declared: Some(declarations(config)?),
+            failures: BTreeMap::new(),
+        });
     };
     let models = &installed.models;
     if strategy_rows(models).next().is_none() {
-        return Ok(Rejected::new());
+        return Ok(Batch {
+            declared: None,
+            failures: BTreeMap::new(),
+        });
     }
     let current = live.registration.published.load_full();
-    let (mut declared, failures) =
+    let (declared, failures) =
         match prepare(origin.iter().copied().zip(models), Some(&current.adaptive)) {
             Ok(prepared) => (Some(prepared.declared), prepared.failures),
             Err(error) => (None, config_failures(models, error, origin)?),
         };
-    let deferred: Vec<_> = failures
+    Ok(Batch { declared, failures })
+}
+
+fn admit(
+    live: &LiveStrategies,
+    batch: Batch,
+    models: &[DeploymentSpec],
+    reads: Vec<Result<(), RegistrationError>>,
+) -> Result<Rejected, CatalogError> {
+    let deferred: Vec<_> = batch
+        .failures
         .into_iter()
         .map(|(index, error)| (models.get(index).map(|spec| (index, spec)), error))
         .collect();
-    // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
-    let indexed = match &mut declared {
-        Some(loaded) => register_configured(live, loaded, models, deferred.is_empty())?,
-        None => Vec::new(),
+    let Some(declared) = batch.declared else {
+        return rejected_rows(Vec::new(), deferred, &[]);
     };
-    let quality = declared
-        .as_ref()
-        .map(|loaded| loaded.facts.quality.as_slice());
-    rejected_rows(indexed, deferred, quality.unwrap_or_default())
+    // LiteLLM builds the other strategies while it indexes the catalog, before adaptive routers read it.
+    let indexed = register_configured(live, &declared, models, deferred.is_empty(), reads)?;
+    rejected_rows(indexed, deferred, &declared.facts.quality)
 }
 
 fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &DeploymentSpec)> {
@@ -67,17 +125,19 @@ fn strategy_rows(models: &[DeploymentSpec]) -> impl Iterator<Item = (usize, &Dep
 // Adaptive routers wait while another one failed, since their backends may still change.
 fn register_configured<'row>(
     live: &LiveStrategies,
-    declared: &mut Declarations,
+    declared: &Declarations,
     models: &'row [DeploymentSpec],
     adaptive: bool,
+    reads: Vec<Result<(), RegistrationError>>,
 ) -> Result<Vec<Failure<'row>>, CatalogError> {
     let mut rows = strategy_rows(models);
     // Dedicated entries take precedence over complexity companions.
     let (dedicated, others): (Vec<_>, Vec<_>) = declared
         .markers
-        .iter_mut()
-        .map(|deployment| (deployment, rows.next()))
-        .partition(|(deployment, _)| matches!(deployment.marker, Marker::Adaptive(_)));
+        .iter()
+        .zip(reads)
+        .map(|(deployment, read)| (deployment, rows.next(), read))
+        .partition(|(deployment, _, _)| matches!(deployment.marker, Marker::Adaptive(_)));
     let duplicates = quality_conflicts(&others);
     if !duplicates.is_empty() {
         return Ok(duplicates);
@@ -86,11 +146,11 @@ fn register_configured<'row>(
     let registration = &live.registration;
     let retry = !registration.published.load().semantic.entries.is_empty();
     let mut failures = Vec::new();
-    for (deployment, row) in dedicated.into_iter().chain(others) {
+    for (deployment, row, read) in dedicated.into_iter().chain(others) {
         if retry && matches!(deployment.marker, Marker::Semantic(_)) {
             continue;
         }
-        if let Err(error) = register_marker(live, deployment, facts, adaptive) {
+        if let Err(error) = read.and_then(|()| register_marker(live, deployment, facts, adaptive)) {
             failures.push((row, CatalogError::from(error)));
         }
     }
@@ -102,7 +162,7 @@ fn register_configured<'row>(
 
 fn register_marker(
     live: &LiveStrategies,
-    deployment: &mut MarkerDeployment,
+    deployment: &MarkerDeployment,
     facts: &CatalogFacts,
     adaptive: bool,
 ) -> Result<(), RegistrationError> {
@@ -112,11 +172,6 @@ fn register_marker(
             .registration
             .finalize_adaptive(slice::from_ref(deployment), facts),
         Marker::Semantic(_) | Marker::Complexity(_) | Marker::Quality(_) => {
-            if let Marker::Complexity(declared) = &mut deployment.marker {
-                declared.typesafe = live
-                    .runtime
-                    .block_on(live.prefetch(declared.jev.as_ref(), secret_deadline()))?;
-            }
             live.registration.upsert(None, deployment, facts).map(drop)
         }
     }
@@ -124,11 +179,11 @@ fn register_marker(
 
 // LiteLLM reserves quality slots before lazily building indexes over the surviving model list.
 fn quality_conflicts<'row>(
-    candidates: &[(&mut MarkerDeployment, Row<'row>)],
+    candidates: &[(&MarkerDeployment, Row<'row>, Result<(), RegistrationError>)],
 ) -> Vec<Failure<'row>> {
     let mut slots = BTreeSet::new();
     let mut failures = Vec::new();
-    for (deployment, row) in candidates {
+    for (deployment, row, _) in candidates {
         let Marker::Quality(quality) = &deployment.marker else {
             continue;
         };

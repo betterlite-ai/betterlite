@@ -62,18 +62,14 @@ pub struct LiveStrategies {
     pub(crate) claims: Option<AffinityClaims>,
 }
 
-pub async fn catalog_work<F, T>(live: Option<&LiveStrategies>, work: F) -> Result<T, CatalogError>
+pub async fn catalog_work<F, T>(tasks: &TaskTracker, work: F) -> Result<T, CatalogError>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     let dispatch = dispatcher::get_default(Clone::clone);
     let task = move || dispatcher::with_default(&dispatch, work);
-    let worker = match live {
-        Some(installed) => installed.tasks.spawn_blocking_on(task, &installed.runtime),
-        // Initial database sync can precede installation of the server's strategy slot.
-        None => TaskTracker::new().spawn_blocking(task),
-    };
+    let worker = tasks.spawn_blocking(task);
     worker.await.map_err(CatalogError::Worker)
 }
 
@@ -135,7 +131,6 @@ pub async fn install_with_classifier(
     state: &Arc<ServerState>,
     classifier: Option<Arc<dyn ClassifierCompletion>>,
 ) -> Result<Arc<LiveStrategies>, ServerError> {
-    let owned = Arc::clone(state);
     let tasks = state
         .audit_sink
         .parts
@@ -143,28 +138,28 @@ pub async fn install_with_classifier(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let dispatch = dispatcher::get_default(Clone::clone);
+    let _reconcile = state.shared.model_reconcile_lock.lock().await;
+    let owned = Arc::clone(state);
     let tracker = tasks.clone();
-    tasks
-        .spawn_blocking(move || {
-            dispatcher::with_default(&dispatch, || install(&owned, tracker, classifier))
-        })
-        .await
-        .map_err(CatalogError::from)?
-}
-
-fn install(
-    state: &Arc<ServerState>,
-    tasks: TaskTracker,
-    classifier: Option<Arc<dyn ClassifierCompletion>>,
-) -> Result<Arc<LiveStrategies>, ServerError> {
-    let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
-    let router = state.shared.router.get();
-    let mut strategies = live_strategies(state, tasks);
+    let mut strategies = catalog_work(&tasks, move || live_strategies(&owned, tracker)).await?;
     if classifier.is_some() {
         strategies.registration.ports.classifier = classifier;
     }
     let live = Arc::new(strategies);
+    register_catalog(state, &live).await?;
+    if state.shared.strategies.set(Arc::clone(&live)).is_err() {
+        tracing::warn!(
+            "the strategy registration slot is already set; this start's registration was not kept"
+        );
+    }
+    Ok(live)
+}
+
+async fn register_catalog(
+    state: &Arc<ServerState>,
+    live: &Arc<LiveStrategies>,
+) -> Result<(), CatalogError> {
+    let router = state.shared.router.get();
     let mut origin: Vec<usize> = (0..router
         .as_ref()
         .map_or(0, |installed| installed.catalog_snapshot().models.len()))
@@ -173,7 +168,7 @@ fn install(
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected = startup::register(&live, &state.config, snapshot.as_deref(), &origin)?;
+        let rejected = startup::register(live, state, snapshot, &origin).await?;
         if rejected.is_empty() {
             break;
         }
@@ -182,14 +177,9 @@ fn install(
             .enumerate()
             .filter_map(|(index, label)| (!rejected.contains_key(&index)).then_some(label))
             .collect();
-        remove_rejected(state, &live, &rejected);
+        remove_rejected(state, live, &rejected);
     }
-    if state.shared.strategies.set(Arc::clone(&live)).is_err() {
-        tracing::warn!(
-            "the strategy registration slot is already set; this start's registration was not kept"
-        );
-    }
-    Ok(live)
+    Ok(())
 }
 
 fn remove_rejected(state: &ServerState, live: &LiveStrategies, rejected: &BTreeMap<usize, String>) {

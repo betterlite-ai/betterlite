@@ -1,4 +1,4 @@
-use betterlite_pyhost::callable_handle::CallableHandle;
+use betterlite_pyhost::callable_handle::{CallDeadline, CallableHandle};
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use betterlite_secret_managers::custom_interface::{CustomSecretError, CustomSecretOperation};
 use betterlite_secret_managers::secret_contracts::options::{
@@ -10,7 +10,6 @@ use betterlite_secret_managers::secret_contracts::{RotationError, SecretFuture};
 use pyo3::Bound;
 use pyo3::types::PyAnyMethods as _;
 use secrecy::SecretString;
-use tokio::time::Instant;
 
 use self::answer_errors::invalid_answer;
 use self::keywords::{named_keywords, rotate_keywords, write_keywords};
@@ -109,20 +108,16 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        let started = Instant::now();
         let budget = match options.timeout {
             Some(SecretTimeout::Total(limit)) => self.deadline.min(limit),
             Some(SecretTimeout::Phases { .. }) | None => self.deadline,
         };
+        let deadline = CallDeadline::from_now(budget);
         Box::pin(async move {
             let params = keywords::stored_params(options.optional_params);
-            self.read(
-                secret_name,
-                params,
-                budget.saturating_sub(started.elapsed()),
-            )
-            .await
-            .map_err(StoredKeyError::Custom)
+            self.read(secret_name, params, deadline)
+                .await
+                .map_err(StoredKeyError::Custom)
         })
     }
 
