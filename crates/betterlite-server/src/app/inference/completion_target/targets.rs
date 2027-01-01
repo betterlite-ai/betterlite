@@ -108,19 +108,6 @@ where
     }
 }
 
-pub(crate) async fn call_target<T>(
-    target: &T,
-    request: RequestMap,
-    logging: Option<&LoggingHandle>,
-    kind: CallKind,
-) -> Result<CallOutcome, CallError>
-where
-    T: DeploymentPick,
-{
-    let deployment = target.pick(&request)?;
-    send(target.client(), deployment, request, logging, kind).await
-}
-
 // the dispatch over a deployment its caller already picked
 pub(crate) async fn send(
     client: &Client,
@@ -165,7 +152,14 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::AsyncCall).await
+        send(
+            &self.client,
+            resolve_deployment(&self.client, &request)?,
+            request,
+            logging,
+            CallKind::AsyncCall,
+        )
+        .await
     }
 
     async fn retry(
@@ -173,7 +167,14 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::AsyncRetry).await
+        send(
+            &self.client,
+            resolve_deployment(&self.client, &request)?,
+            request,
+            logging,
+            CallKind::AsyncRetry,
+        )
+        .await
     }
 }
 
@@ -188,7 +189,14 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::BlockingCall).await
+        send(
+            &self.client,
+            resolve_deployment(&self.client, &request)?,
+            request,
+            logging,
+            CallKind::BlockingCall,
+        )
+        .await
     }
 
     async fn retry(
@@ -196,7 +204,14 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::BlockingRetry).await
+        send(
+            &self.client,
+            resolve_deployment(&self.client, &request)?,
+            request,
+            logging,
+            CallKind::BlockingRetry,
+        )
+        .await
     }
 }
 

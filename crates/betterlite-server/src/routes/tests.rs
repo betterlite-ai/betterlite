@@ -920,11 +920,15 @@ async fn cli_model_headers_reach_the_direct_chat_upstream() {
     let (status, body) = cli_answer(app, "/v1/chat/completions", request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let head = upstream.finish().unwrap().head.to_ascii_lowercase();
-    let lines: Vec<&str> = head.lines().map(str::trim).collect();
-    for sent in ["x-cli: from-cli", "x-shared: cli-value", "x-client: kept"] {
-        assert!(lines.contains(&sent), "{sent} missing from {head}");
-    }
-    assert!(!head.contains("client-value"), "{head}");
+    let names = ["x-cli:", "x-client:", "x-shared:"];
+    let mut sent: Vec<&str> = head
+        .lines()
+        .map(str::trim)
+        .filter(|line| names.iter().any(|name| line.starts_with(name)))
+        .collect();
+    sent.sort_unstable();
+    let expected = ["x-cli: from-cli", "x-client: kept", "x-shared: cli-value"];
+    assert_eq!(sent, expected, "{head}");
     drain_tasks(&state).await;
 }
 
