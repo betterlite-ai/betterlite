@@ -26,6 +26,7 @@ use betterlite_logging::passthrough_stream_logging::object::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::error::{class_status, plain_error};
@@ -113,12 +114,19 @@ async fn state_back_after_raise() {
 }
 
 #[rstest]
-#[case::eu_success("eu.api.openai.com", false, 77)]
-#[case::eu_partial("eu.api.openai.com", true, 77)]
-#[case::standard_success("api.openai.com", false, 70)]
-#[case::standard_partial("api.openai.com", true, 70)]
+#[case::eu_success("eu.api.openai.com", Some("eu"), false, 77)]
+#[case::eu_partial("eu.api.openai.com", Some("eu"), true, 77)]
+#[case::us_success("us.api.openai.com", Some("us"), false, 77)]
+#[case::us_partial("us.api.openai.com", Some("us"), true, 77)]
+#[case::standard_success("api.openai.com", None, false, 70)]
+#[case::standard_partial("api.openai.com", None, true, 70)]
 #[tokio::test]
-async fn regional_cost(#[case] host: &str, #[case] partial: bool, #[case] expected: i64) {
+async fn regional_cost(
+    #[case] host: &str,
+    #[case] region: Option<&str>,
+    #[case] partial: bool,
+    #[case] expected: i64,
+) {
     let name = "gpt-6-astra";
     let state = regional_server(host, name);
     let row = state.executor.deployments.first().unwrap();
@@ -142,6 +150,9 @@ async fn regional_cost(#[case] host: &str, #[case] partial: bool, #[case] expect
         native.dispatch_success(events, true);
     }
     native.finish().await;
+    let logged_region =
+        object.read(&mut |log| text(&log.litellm_params, "data_residency").map(str::to_owned));
+    assert_eq!(logged_region.unwrap().as_deref(), region);
     let price = object.read(&mut |log| log.model_call_details.get("response_cost").cloned());
     let Some(Some(Json::Number(cost))) = price else {
         panic!("missing response cost")

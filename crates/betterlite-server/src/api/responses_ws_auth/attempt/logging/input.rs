@@ -3,9 +3,7 @@ use crate::routing::router_core::strategy_state::loggers::{
     LEAST_BUSY_NAME, least_busy::LeastBusyLogger,
 };
 use betterlite_logging::logging_pre_post::error::PrePostError;
-use betterlite_logging::logging_pre_post::hooks::{
-    ApiCallLogger as _, InputEventSink, PreCallEvent,
-};
+use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, InputEventSink, PreCallEvent};
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::registry::catalog::{CatalogInputs, supabase::build_callback};
 use betterlite_logging::registry::{
@@ -40,11 +38,7 @@ impl InputEventSink for Native<'_> {
                     let Some(hook) = found.and_then(|row| row.hooks.as_ref()) else {
                         continue;
                     };
-                    match hook {
-                        CallbackHooks::Generic(api) => api.log_pre_api_call(event),
-                        CallbackHooks::Langfuse(api) => api.log_pre_api_call(event),
-                        CallbackHooks::LangfuseContent(api) => api.log_pre_api_call(event),
-                    }
+                    input_logger(hook).log_pre_api_call(event)
                 }
             };
             if let Err(error) = result {
@@ -52,6 +46,14 @@ impl InputEventSink for Native<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn input_logger(hooks: &CallbackHooks) -> &dyn ApiCallLogger {
+    match hooks {
+        CallbackHooks::Generic(api) => api.as_ref(),
+        CallbackHooks::Langfuse(api) => api.as_ref(),
+        CallbackHooks::LangfuseContent(api) => api.as_ref(),
     }
 }
 
