@@ -70,18 +70,11 @@ fn embedding_secrets_stay_out_of_provider_and_cache_fields(#[case] routed: bool)
     assert_eq!(fields.len(), 1);
 }
 
-#[tokio::test]
-async fn routed_azure_token_reaches_only_the_transport() {
-    let upstream = answering_upstream(AZURE_ANSWER);
-    let config = format!(
-        "model_list:\n  - model_name: embed\n    model_info: {{id: azure-one}}\n    litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: deployment-token}}",
-        upstream.address
-    );
-    let state = installed(&config);
+async fn call_embedding(config: &str, args: &str) {
+    let state = installed(config);
     let seam = proxy_seam(&state).unwrap();
     let completion = completion_parts(&state).unwrap().completion;
     let registered = text_executors(&state, &seam, &completion);
-    let args = r#"{"model":"azure/embed-up","model_info":{"id":"azure-one"},"input":"hello","azure_ad_token":"call-token"}"#;
     let request = GenericRequest {
         call_type: EMBEDDING.to_owned(),
         args: serde_json::from_str(args).unwrap(),
@@ -89,6 +82,17 @@ async fn routed_azure_token_reaches_only_the_transport() {
         caller: None,
     };
     let _answer = registered[1].1.call(request).await.unwrap();
+}
+
+#[tokio::test]
+async fn routed_azure_token_reaches_only_the_transport() {
+    let upstream = answering_upstream(AZURE_ANSWER);
+    let config = format!(
+        "model_list:\n  - model_name: embed\n    model_info: {{id: azure-one}}\n    litellm_params: {{model: azure/embed-up, api_base: 'http://{}', api_version: '2024-02-01', azure_ad_token: deployment-token}}",
+        upstream.address
+    );
+    let args = r#"{"model":"azure/embed-up","model_info":{"id":"azure-one"},"input":"hello","azure_ad_token":"call-token"}"#;
+    call_embedding(&config, args).await;
     let sent = upstream.finish().unwrap();
     assert!(sent.head.contains("Bearer call-token"));
     assert!(!sent.head.contains("deployment-token"));
@@ -244,18 +248,8 @@ pub(in crate::app::inference::router_calls) async fn check_marengo() {
         "model_list:\n  - model_name: video\n    model_info: {{id: marengo}}\n    litellm_params: {{model: 'bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
         upstream.address
     );
-    let state = installed(&config);
-    let seam = proxy_seam(&state).unwrap();
-    let completion = completion_parts(&state).unwrap().completion;
-    let registered = text_executors(&state, &seam, &completion);
     let args = r#"{"model":"bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0","model_info":{"id":"marengo"},"input":"hello","model_id":"sdk-target","output_s3_uri":"s3://bucket/sdk","textTruncate":"none","embeddingOption":["visual-text"],"num_retries":2,"aws_access_key_id":"attempt-access","aws_session_token":"attempt-session"}"#;
-    let request = GenericRequest {
-        call_type: String::from("aembedding"),
-        args: serde_json::from_str(args).unwrap(),
-        logging: None,
-        caller: None,
-    };
-    let _answer = registered[1].1.call(request).await.unwrap();
+    call_embedding(&config, args).await;
     let sent = upstream.finish().unwrap();
     assert!(sent.head.contains("Credential=attempt-access/"));
     assert!(sent.head.contains("x-amz-security-token: attempt-session"));
