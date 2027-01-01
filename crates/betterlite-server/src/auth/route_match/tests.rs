@@ -949,19 +949,24 @@ async fn locked_team_check_precedes_revision_conflicts(
     database.close().await;
 }
 
+#[rstest]
+#[case::initial(false)]
+#[case::locked(true)]
 #[tokio::test]
-async fn member_patch_dependency_query_failure_is_an_internal_error() {
+async fn member_patch_dependency_query_failure_is_an_internal_error(#[case] locked: bool) {
     let (database, app, path) = edit_target().await;
     let status = StatusCode::INTERNAL_SERVER_ERROR;
-    let write = || model_write(&app, &path, ANN, MEMBER_PATCH, status);
+    let write = model_write(&app, &path, ANN, MEMBER_PATCH, status);
     let outage = r#"ALTER TABLE "LiteLLM_TeamMembership" RENAME TO missing_membership"#;
-    let locked = change_before_lock(&database, write(), outage, || {}).await;
-    let initial = write().await;
-    for response in [locked, initial] {
-        let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
-        assert_eq!(failure.error.kind.as_deref(), Some("internal_server_error"));
-        assert_eq!(failure.error.code.as_deref(), Some("500"));
-    }
+    let response = if locked {
+        change_before_lock(&database, write, outage, || {}).await
+    } else {
+        database.execute(outage).await;
+        write.await
+    };
+    let failure: ProxyFailure = serde_json::from_slice(&response).unwrap();
+    assert_eq!(failure.error.kind.as_deref(), Some("internal_server_error"));
+    assert_eq!(failure.error.code.as_deref(), Some("500"));
     database.close().await;
 }
 

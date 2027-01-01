@@ -148,8 +148,8 @@ impl Approved<'_> {
         let pinned = Pinned {
             transaction: &transaction,
         };
-        // A create must snapshot configuration names after waiting for the lock.
-        // coordinate's acquisition of the same transaction lock is reentrant.
+
+        // Take the reentrant lock before reading names so a waiting create sees catalog changes.
         if member.model_id.is_none() {
             pinned.advisory_lock().await?;
         }

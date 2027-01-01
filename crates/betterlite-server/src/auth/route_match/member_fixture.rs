@@ -163,12 +163,16 @@ pub(super) struct RouterMarker {
 }
 
 // Holding the capability lock lets the test change the grants after the first check without racing the handler.
-pub(super) async fn change_before_lock(
+pub(super) async fn change_before_lock<Write, Change>(
     database: &CatalogDatabase,
-    write: impl Future<Output = Bytes>,
+    write: Write,
     sql: &str,
-    change_catalog: impl FnOnce(),
-) -> Bytes {
+    change_catalog: Change,
+) -> Bytes
+where
+    Write: Future<Output = Bytes>,
+    Change: FnOnce(),
+{
     let mut client = database.pool.session().await.unwrap();
     let transaction = client.transaction().await.unwrap();
     let pinned = Pinned {
