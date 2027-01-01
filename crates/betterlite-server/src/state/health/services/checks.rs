@@ -80,7 +80,7 @@ impl Checks {
                 &sections.user_url_policy.user_url_allowed_hosts,
                 &Verification::Enabled,
             )),
-            Arc::clone(&environment),
+            shared.live_secrets.clone(),
         );
         let sqs_entry = sections
             .callback_settings
