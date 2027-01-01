@@ -168,15 +168,15 @@ async fn a_failure_keeps_a_set_cookie_beside_the_error_and_its_debug_hides_the_v
         start: Instant::now(),
     };
     let mut log = blank(&runtime, &state.redactor, "alist_skills", None).unwrap();
-    let mut args = SkillArgs::new();
     let fields = [
         ("api_key", "sk-picked"),
         ("api_base", base.as_str()),
         ("custom_llm_provider", "anthropic"),
     ];
-    for (name, value) in fields {
-        args.insert(name.to_owned(), Json::Text(value.to_owned()));
-    }
+    let args: SkillArgs = fields
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), Json::Text(value.to_owned())))
+        .collect();
     let calls = SkillCalls::new(&state);
     let listed = calls.call(SkillOperation::List, args, &mut log, Blobs::new());
     let Err(failure) = listed.await else {
