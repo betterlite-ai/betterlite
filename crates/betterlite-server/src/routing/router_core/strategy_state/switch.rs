@@ -11,7 +11,7 @@ use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::RoutingValueStore;
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
-use betterlite_router::strategy_dispatch::selector::{Selector, SelectorState};
+use betterlite_router::strategy_dispatch::selector::{Selector, SelectorId, SelectorState};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 use indexmap::IndexMap;
@@ -46,20 +46,17 @@ pub struct LiveSelectors {
 
 impl SelectorChanges for StrategyState {
     fn changed(&self, state: &SelectorState) {
-        for selector in &state.callbacks {
-            if let SelectorArgs::Latency(arguments) = selector.args {
-                self.build_latency(arguments);
-            }
-        }
+        let latency = state.callbacks.iter().find_map(|selector| {
+            let SelectorArgs::Latency(arguments) = selector.args else {
+                return None;
+            };
+            self.build_latency(arguments)
+        });
         let Some(live) = self.selector_loggers.get() else {
             return;
         };
         let mut active = live.lock().unwrap_or_else(PoisonError::into_inner);
-        let latency = self
-            .latency
-            .as_ref()
-            .or_else(|| self.switched_latency.get());
-        active.switch(&state.callbacks, latency);
+        active.switch(state, latency.as_ref());
     }
 }
 
@@ -72,21 +69,21 @@ impl StrategyState {
             .or_else(|| self.switched_latency.get().map(Arc::as_ref))
     }
 
-    fn build_latency(&self, args: LatencyArgs) {
-        if self.latency_service().is_some() {
-            return;
-        }
+    fn build_latency(&self, args: LatencyArgs) -> Option<Arc<LatencyObservations>> {
         let settings = Settings {
             ttl_seconds: args.ttl_seconds,
             lowest_latency_buffer: args.lowest_latency_buffer,
             max_latency_list_size: i64::from(args.max_latency_list_size),
             ttft_percentile: args.ttft_percentile,
         };
-        if let Some(service) = latency_observations(settings, Arc::clone(&self.clock))
-            && self.switched_latency.set(service).is_err()
-        {
-            tracing::debug!("another selection installed the latency cache");
+        if self.latency_service().is_none() {
+            let service = latency_observations(settings, Arc::clone(&self.clock))?;
+            if self.switched_latency.set(Arc::clone(&service)).is_ok() {
+                return Some(service);
+            }
         }
+        let shared = self.latency_service()?;
+        Some(Arc::new(shared.with_settings(settings)))
     }
 }
 
@@ -116,21 +113,21 @@ impl LiveSelectors {
     }
 
     // One callback per kind. Keep its position while any selector sharing it remains registered.
-    fn switch(&mut self, current: &[Selector], latency: Option<&Arc<LatencyObservations>>) {
+    fn switch(&mut self, state: &SelectorState, latency: Option<&Arc<LatencyObservations>>) {
         let Some(shared) = self.registry.upgrade() else {
             return;
         };
         let mut kept = BTreeSet::new();
         let mut registry = shared.write().unwrap_or_else(PoisonError::into_inner);
         for &kind in &self.loggers.order {
-            if self.retained(kind, current) {
+            if self.retained(kind, state) {
                 kept.insert(kind);
             } else {
                 retire(&mut registry, kind);
             }
         }
         self.loggers.order.retain(|kind| kept.contains(kind));
-        for selector in current {
+        for selector in &state.callbacks {
             if kept.insert(selector.strategy) {
                 self.prepare(selector, latency);
                 self.loggers.register_kind(&mut registry, selector.strategy);
@@ -138,30 +135,20 @@ impl LiveSelectors {
             }
         }
         drop(registry);
-        self.listed = Some(current.to_vec());
+        self.listed = Some(state.callbacks.clone());
     }
 
-    fn retained(&self, kind: RoutingStrategy, current: &[Selector]) -> bool {
-        current.iter().any(|selector| {
+    fn retained(&self, kind: RoutingStrategy, state: &SelectorState) -> bool {
+        state.callbacks.iter().any(|selector| {
             if selector.strategy != kind {
                 return false;
             }
             if let Some(previous) = &self.listed {
                 return previous.contains(selector);
             }
-            let SelectorArgs::Usage(args) = selector.args else {
-                return true;
-            };
-            if kind == RoutingStrategy::UsageBasedRouting {
-                return self
-                    .loggers
-                    .usage
-                    .as_ref()
-                    .is_some_and(|logger| logger.ttl_seconds == args.ttl_seconds);
-            }
-            self.loggers.usage_v2.as_ref().is_some_and(|logger| {
-                i64::try_from(logger.check.accounting.ttl.as_secs()) == Ok(args.ttl_seconds)
-            })
+            // The dispatch allocates its startup default first. A replacement gets a new identity
+            // even when an argument-only change is the first notification the server receives.
+            state.selector.as_ref() != Some(selector) || selector.id == SelectorId(0)
         })
     }
 

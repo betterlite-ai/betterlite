@@ -16,7 +16,9 @@ use betterlite_models::decisions::Json;
 use betterlite_router::cost_routing::keys::minute_label;
 use betterlite_router::cost_routing::service::CostRouter;
 use betterlite_router::cost_routing::window::{WindowCounters, WindowUsage};
+use betterlite_router::latency_observations::LatencyObservations;
 use betterlite_router::latency_observations::samples::{LatencySamples, MinuteUsage};
+use betterlite_router::latency_observations::settings::Settings;
 use betterlite_router::least_busy::SharedCounts;
 use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
@@ -277,6 +279,48 @@ fn latency() -> LatencyLogger {
     LatencyLogger {
         observations: state.latency.unwrap(),
     }
+}
+
+#[test]
+fn latency_replacement_shares_samples_but_sets_deadlines_for_new_entries() {
+    let now = clock();
+    let read = Arc::clone(&now);
+    let observations =
+        LatencyObservations::new(Settings::default(), Arc::new(move || *read.lock().unwrap()))
+            .unwrap();
+    let initial = LatencyLogger {
+        observations: Arc::new(observations),
+    };
+    initial
+        .log_success_event(&logged("acompletion", DEPLOYMENT, 2))
+        .unwrap();
+    let settings = Settings {
+        ttl_seconds: 4.0_f64,
+        lowest_latency_buffer: 0.0_f64,
+        max_latency_list_size: 2,
+        ttft_percentile: None,
+    };
+    let replacement = LatencyLogger {
+        observations: Arc::new(initial.observations.with_settings(settings)),
+    };
+    assert_eq!(recorded(&replacement).latency, vec![0.5_f64]);
+    replacement
+        .log_success_event(&logged("acompletion", DEPLOYMENT, 4))
+        .unwrap();
+    replacement
+        .log_success_event(&logged("acompletion", DEPLOYMENT, 8))
+        .unwrap();
+    *now.lock().unwrap() = 3_600.0_f64;
+    assert_eq!(recorded(&initial).latency, vec![1.0_f64, 2.0]);
+    *now.lock().unwrap() = 3_601.0_f64;
+    assert!(recorded(&replacement).latency.is_empty());
+    replacement
+        .log_success_event(&logged("acompletion", DEPLOYMENT, 12))
+        .unwrap();
+    *now.lock().unwrap() = 3_605.0_f64;
+    assert_eq!(recorded(&initial).latency, vec![3.0_f64]);
+    *now.lock().unwrap() = 3_605.001_f64;
+    assert!(recorded(&initial).latency.is_empty());
 }
 
 // a chat reply's second is spread over its four completion tokens and counts its five tokens, any other reply keeps the raw second

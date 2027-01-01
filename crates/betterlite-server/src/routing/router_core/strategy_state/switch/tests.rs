@@ -184,7 +184,7 @@ async fn switch_loggers_join_a_running_shuffle_router_and_leave_again(
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
-fn log_latency(state: &ServerState, seconds: i64) {
+fn log_latency(state: &ServerState, group: &str, seconds: i64) {
     let logger = state
         .shared
         .callbacks
@@ -194,9 +194,10 @@ fn log_latency(state: &ServerState, seconds: i64) {
         .into_iter()
         .find(|logger| logger.callback_name() == LATENCY_NAME)
         .unwrap();
-    logger
-        .log_success_event(&logged("acompletion", "dep-a", seconds))
-        .unwrap();
+    let mut event = logged("acompletion", "dep-a", seconds);
+    let metadata = Arc::make_mut(&mut Arc::make_mut(&mut event).litellm_metadata);
+    metadata.insert("model_group".to_owned(), Json::Text(group.to_owned()));
+    logger.log_success_event(&event).unwrap();
 }
 
 #[tokio::test]
@@ -204,7 +205,7 @@ async fn switch_loggers_latency_keeps_samples_across_retirement() {
     let (state, completion) = server(&strategy_config("simple-shuffle", "")).await;
     publish(&state, "latency-based-routing", JsonValue::Null);
     pick(&completion).await;
-    log_latency(&state, 2);
+    log_latency(&state, "chat", 2);
     publish(&state, "simple-shuffle", JsonValue::Null);
     pick(&completion).await;
     assert_eq!(listed(&state), (vec![], vec![]));
@@ -220,20 +221,35 @@ async fn switch_loggers_latency_keeps_samples_across_retirement() {
 async fn switch_loggers_latency_rebuild_keeps_samples_and_changes_window_and_ttl() {
     let (state, completion) = server(&strategy_config("latency-based-routing", "")).await;
     pick(&completion).await;
-    log_latency(&state, 2);
+    log_latency(&state, "chat", 2);
     let observations = strategies(&state).latency_service().unwrap();
     let args = serde_json::from_str(r#"{"max_latency_list_size":2,"ttl":1}"#).unwrap();
     publish(&state, "latency-based-routing", args);
     pick(&completion).await;
-    log_latency(&state, 4);
+    log_latency(&state, "chat", 4);
     let retained = observations.samples("chat").unwrap();
     assert_eq!(retained.deployments["dep-a"].latency, vec![0.5_f64, 1.0]);
-    log_latency(&state, 8);
+    log_latency(&state, "chat", 8);
     let rolled = observations.samples("chat").unwrap();
     assert_eq!(rolled.deployments["dep-a"].latency, vec![1.0_f64, 2.0]);
-    // The sample cache uses the server's wall clock and expires entries strictly after their TTL.
+    // InMemoryCache keeps a live key's original deadline. A new group gets the rebuilt selector's TTL.
+    log_latency(&state, "fresh", 4);
+    assert_eq!(
+        observations.samples("fresh").unwrap().deployments["dep-a"].latency,
+        vec![1.0_f64]
+    );
     sleep(Duration::from_millis(1_050)).await;
-    assert!(observations.samples("chat").unwrap().deployments.is_empty());
+    assert!(
+        observations
+            .samples("fresh")
+            .unwrap()
+            .deployments
+            .is_empty()
+    );
+    assert_eq!(
+        observations.samples("chat").unwrap().deployments["dep-a"].latency,
+        rolled.deployments["dep-a"].latency
+    );
     Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
