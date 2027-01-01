@@ -7,118 +7,34 @@ config: |
   general_settings:
     master_key: oracle-master
   agents:
-    - agent_name: localhost-agent
-      agent_card_params:
-        protocolVersion: "0.3"
-        name: localhost-agent
-        description: Answers questions
-        url: "{{upstream}}"
-        version: "1.0.0"
-        defaultInputModes: [text]
-        defaultOutputModes: [text]
-        capabilities: {streaming: false}
-        skills: []
-    - agent_name: v1-agent
-      agent_card_params:
-        name: v1-agent
-        description: Answers questions
-        url: "{{upstream}}"
-        version: "1.0.0"
-        defaultInputModes: [text]
-        defaultOutputModes: [text]
-        capabilities: {streaming: false}
-        skills: []
-    - agent_name: stream-agent
-      agent_card_params:
-        protocolVersion: "0.3"
-        name: stream-agent
-        description: Streams its work
-        url: "{{upstream}}"
-        version: "1.0.0"
-        defaultInputModes: [text]
-        defaultOutputModes: [text]
-        capabilities: {streaming: true}
-        skills: []
-    - agent_name: cardless-agent
-      agent_card_params:
-        protocolVersion: "0.3"
-        name: cardless-agent
-        description: Serves no card
-        url: "{{upstream}}"
-        version: "1.0.0"
-        defaultInputModes: [text]
-        defaultOutputModes: [text]
-        capabilities: {streaming: false}
-        skills: []
+    - {agent_name: localhost-agent, agent_card_params: {protocolVersion: "0.3", name: localhost-agent, url: "{{upstream}}"}}
+    - {agent_name: v1-agent, agent_card_params: {name: v1-agent, url: "{{upstream}}"}}
+    - {agent_name: stream-agent, agent_card_params: {protocolVersion: "0.3", name: stream-agent, url: "{{upstream}}"}}
+    - {agent_name: cardless-agent, agent_card_params: {protocolVersion: "0.3", name: cardless-agent, url: "{{upstream}}"}}
     - agent_name: chat-agent
-      agent_card_params:
-        name: chat-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: openai
-        model: gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: sk-oracle-agent
-    - agent_name: chat-stream-agent
-      agent_card_params:
-        name: chat-stream-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: openai
-        model: gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: sk-oracle-agent
-    - agent_name: refused-agent
-      agent_card_params:
-        name: refused-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: openai
-        model: gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: sk-oracle-agent
+      agent_card_params: {name: chat-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: openai, model: gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-oracle-agent}
     - agent_name: pydantic-agent
-      agent_card_params:
-        name: pydantic-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: pydantic_ai_agents
-        model: pydantic_ai_agents/oracle-agent
-        api_base: "{{upstream}}"
+      agent_card_params: {name: pydantic-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: pydantic_ai_agents, model: pydantic_ai_agents/oracle-agent, api_base: "{{upstream}}"}
     - agent_name: watsonx-agent
-      agent_card_params:
-        name: watsonx-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: watsonx_orchestrate
-        model: watsonx_orchestrate/oracle-agent
-        cp4d_host: "{{upstream}}"
-        instance_id: oracle-instance
-        wxo_agent_id: oracle-wxo-agent
-        username: oracle-user
-        api_key: wxo-oracle-key
+      agent_card_params: {name: watsonx-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: watsonx_orchestrate, model: watsonx_orchestrate/oracle-agent,
+        cp4d_host: "{{upstream}}", instance_id: oracle-instance, wxo_agent_id: oracle-wxo-agent, username: oracle-user,
+        api_key: wxo-oracle-key}
     - agent_name: agentcore-agent
-      agent_card_params:
-        name: agentcore-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: bedrock
-        model: bedrock/agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/oracle-agent
-        aws_bedrock_runtime_endpoint: "{{upstream}}"
-        api_key: agentcore-oracle-jwt
-        runtimeSessionId: oracle-session-0123456789abcdef0123456789
+      agent_card_params: {name: agentcore-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: bedrock,
+        model: "bedrock/agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/oracle-agent",
+        aws_bedrock_runtime_endpoint: "{{upstream}}", api_key: agentcore-oracle-jwt,
+        runtimeSessionId: oracle-session-0123456789abcdef0123456789}
     - agent_name: langflow-agent
-      agent_card_params:
-        name: langflow-agent
-        url: "{{upstream}}"
-      litellm_params:
-        custom_llm_provider: langflow
-        model: langflow/oracle-flow
-        api_base: "{{upstream}}"
+      agent_card_params: {name: langflow-agent, url: "{{upstream}}"}
+      litellm_params: {custom_llm_provider: langflow, model: langflow/oracle-flow, api_base: "{{upstream}}"}
 env: {}
 request:
   method: POST
-  path: /a2a/chat-stream-agent
+  path: /a2a/chat-agent
   headers: {authorization: Bearer oracle-master, content-type: application/json}
   body:
     jsonrpc: "2.0"
@@ -148,19 +64,19 @@ compare:
   headers_present: []
   upstream_headers: [authorization, content-type]
   ignore:
-    - {pointer: /0/result/id, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /0/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /0/result/history/0/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /0/result/history/0/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /1/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /1/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /0/result/id, why: the bridge draws each id from uuid4}
+    - {pointer: /0/result/contextId, why: the bridge draws each id from uuid4}
+    - {pointer: /0/result/history/0/contextId, why: the bridge draws each id from uuid4}
+    - {pointer: /0/result/history/0/taskId, why: the bridge draws each id from uuid4}
+    - {pointer: /1/result/taskId, why: the bridge draws each id from uuid4}
+    - {pointer: /1/result/contextId, why: the bridge draws each id from uuid4}
     - {pointer: /1/result/status/timestamp, why: the bridge stamps each status update with the wall clock}
-    - {pointer: /1/result/status/message/messageId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /1/result/status/message/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /1/result/status/message/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /2/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /2/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /2/result/artifact/artifactId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /3/result/taskId, why: the bridge draws the task, context, message and artifact ids from uuid4}
-    - {pointer: /3/result/contextId, why: the bridge draws the task, context, message and artifact ids from uuid4}
+    - {pointer: /1/result/status/message/messageId, why: the bridge draws each id from uuid4}
+    - {pointer: /1/result/status/message/contextId, why: the bridge draws each id from uuid4}
+    - {pointer: /1/result/status/message/taskId, why: the bridge draws each id from uuid4}
+    - {pointer: /2/result/taskId, why: the bridge draws each id from uuid4}
+    - {pointer: /2/result/contextId, why: the bridge draws each id from uuid4}
+    - {pointer: /2/result/artifact/artifactId, why: the bridge draws each id from uuid4}
+    - {pointer: /3/result/taskId, why: the bridge draws each id from uuid4}
+    - {pointer: /3/result/contextId, why: the bridge draws each id from uuid4}
     - {pointer: /3/result/status/timestamp, why: the bridge stamps each status update with the wall clock}
