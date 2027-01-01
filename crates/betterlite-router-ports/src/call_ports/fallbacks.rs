@@ -1,5 +1,7 @@
-use super::bridge::{BridgeAttempt, finish_run};
-use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_from_generic};
+use super::bridge::BridgeAttempt;
+use super::errors::{
+    fallback_error, finish_run, generic_from_router, retry_skip_id, router_from_generic,
+};
 use crate::completion_ports::fallback_cooldown::LoggedFallbacks;
 use crate::completion_ports::fallbacks::{AsyncWalkOptions, FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::routing::generic_failure_router;

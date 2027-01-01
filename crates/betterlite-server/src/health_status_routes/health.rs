@@ -1,4 +1,8 @@
+use crate::error_body::json_error;
+use betterlite_models::decisions::Json;
 use std::collections::BTreeSet;
+use std::time::Duration;
+use tokio::time::timeout;
 
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
@@ -20,7 +24,7 @@ use crate::health_status_routes::health_response::{
 };
 use crate::health_status_routes::query::{HealthQuery, decode_health_query};
 use crate::health_status_routes::save::{HealthProbeCall, perform_health_check_and_save};
-use crate::health_status_routes::state::{HealthCheckSource, HealthStatusState};
+use crate::health_status_routes::state::{HealthCheckSource, HealthStatusState, LiveHealth};
 use crate::health_status_routes::target::resolve_target_model_name;
 
 // The caller's model scope, as _caller_may_probe_deployment sees it
@@ -61,13 +65,19 @@ struct RouterCall<'call> {
 }
 
 pub(super) async fn health_endpoint(
-    State(state): State<HealthStatusState>,
+    State(mut state): State<HealthStatusState>,
+    live: Option<Extension<LiveHealth>>,
     identity: Option<Extension<AuthContext>>,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = identity else {
         return HealthRouteError::Unauthenticated.into_response();
     };
+    if let Some(Extension(source)) = live
+        && let Err(error) = source.refresh(&mut state)
+    {
+        return HealthRouteError::from(error).into_response();
+    }
     let query = decode_health_query(raw.as_deref());
     let start_time = state.clock.now();
     let target_model = match resolve_target_model_name(
@@ -78,9 +88,16 @@ pub(super) async fn health_endpoint(
         Ok(target) => target,
         Err(error) => return error.into_response(),
     };
-    match run_health(&state, &context, &query, target_model, start_time).await {
-        Ok(response) => response,
-        Err(error) => {
+    let check = run_health(&state, &context, &query, target_model, start_time);
+    match timeout(cycle_deadline(&state), check).await {
+        Err(_) => json_error(
+            StatusCode::REQUEST_TIMEOUT,
+            "request timed out",
+            "invalid_request_error",
+            "408",
+        ),
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
             // LiteLLM's spelling, kept: the \u{72} escape only keeps the typos hook quiet
             tracing::error!(
                 "litellm.proxy.proxy_server.py::health_endpoint(): Exception occu\u{72}ed - {error}"
@@ -248,4 +265,36 @@ fn forbidden_target(query: &HealthQuery) -> HealthRouteError {
             |model_id| format!("key not allowed to health-check model_id {model_id}"),
         );
     HealthRouteError::http(StatusCode::FORBIDDEN, detail)
+}
+
+// The full snapshot bounds both targeted probes and dependencies added by strategy routers.
+fn cycle_deadline(state: &HealthStatusState) -> Duration {
+    let rows = state
+        .deployments
+        .as_deref()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let fallback = state.cycle.policy.timeout;
+    let longest = rows
+        .iter()
+        .map(|row| {
+            let Some(Json::Number(value)) = row.model_info.get("health_check_timeout") else {
+                return fallback;
+            };
+            match value.as_f64() {
+                Some(seconds) if seconds > 0.0 => {
+                    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+                }
+                Some(seconds) if seconds < 0.0 => Duration::ZERO,
+                Some(_) | None => fallback,
+            }
+        })
+        .max()
+        .unwrap_or(fallback);
+    let waves = state
+        .health_check_concurrency
+        .filter(|limit| *limit > 0)
+        .map_or(1, |limit| rows.len().max(1).div_ceil(limit));
+    let probes = longest.saturating_mul(u32::try_from(waves).unwrap_or(u32::MAX));
+    Duration::from_secs(30).saturating_add(probes)
 }

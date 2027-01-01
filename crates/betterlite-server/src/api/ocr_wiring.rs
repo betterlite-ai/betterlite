@@ -1,6 +1,7 @@
 pub(crate) mod azure;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::str::from_utf8;
 use std::sync::Arc;
@@ -8,11 +9,14 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
-use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::bedrock_settings::{AwsSettings, Raw};
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::tls::Verification;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_ocr::ocr_auth::{
     AwsRequestSigner, AwsSigningRequest, VertexAccessToken, VertexTokenSource,
 };
@@ -130,6 +134,25 @@ impl SecretSource for ProviderSecrets {
     fn secret(&self, name: &str) -> Result<Option<SecretString>, OcrSecretError> {
         Ok(self.0.get(name).cloned())
     }
+}
+
+pub(crate) fn textract_signer(
+    server: &Arc<ServerState>,
+    trusted: &JsonObject,
+) -> Result<Arc<dyn AwsRequestSigner>, OcrError> {
+    let deployment = BTreeMap::from([("litellm_params", trusted)]);
+    let raw: Raw =
+        transcode(&BTreeMap::from([("model_list", [deployment])])).map_err(auth_failure)?;
+    let settings = raw
+        .convert(&server.shared.environment)
+        .map_err(auth_failure)?
+        .deployments
+        .pop()
+        .ok_or(OcrError::Unsupported("missing Textract deployment"))?;
+    Ok(Arc::new(Signer {
+        server: Arc::clone(server),
+        settings,
+    }))
 }
 
 struct Signer {

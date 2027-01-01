@@ -15,6 +15,7 @@ use crate::call_wrapper::error::plain_error;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::ports::HookStamps;
 use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
 
 // B310's update-before-fallbacks step and its retry-plus-fallback walk, carrying B10154's whole outcome so a bytes, stream or http answer survives the chain.
@@ -47,6 +48,48 @@ pub trait GenericAttempt: Send + Sync {
     }
 
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
+
+    // LiteLLM's attempt shares its metadata dict with the fallback walk, so a failure hands the walk the hook's stamps
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
+        Ok(AttemptSuccess {
+            outcome: self.call(request).await?,
+            stamps: HookStamps::default(),
+        })
+    }
+}
+
+// A stream can fail after opening, when its caller needs the selection for the recovery snapshot.
+pub struct AttemptSuccess {
+    pub outcome: GenericOutcome,
+    pub stamps: HookStamps,
+}
+
+impl AttemptSuccess {
+    pub(crate) fn with_stamps(
+        answer: Result<GenericOutcome, GenericError>,
+        stamps: HookStamps,
+    ) -> Result<Self, AttemptFailure> {
+        match answer {
+            Ok(outcome) => Ok(Self { outcome, stamps }),
+            Err(error) => Err(AttemptFailure { error, stamps }),
+        }
+    }
+}
+
+// a failed attempt and the pre-routing stamps its request held
+#[derive(Debug)]
+pub struct AttemptFailure {
+    pub error: GenericError,
+    pub stamps: HookStamps,
+}
+
+impl From<GenericError> for AttemptFailure {
+    fn from(error: GenericError) -> Self {
+        Self {
+            error,
+            stamps: HookStamps::default(),
+        }
+    }
 }
 
 // B303's _update_kwargs_with_deployment, whose metadata key, tool merge and timeout choice depend on the function name.
@@ -151,7 +194,7 @@ pub trait MessagesAttempt: Send + Sync {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, GenericError>;
+    ) -> Result<AttemptSuccess, AttemptFailure>;
 }
 
 // B312's _aanthropic_messages_with_streaming_fallbacks: the entry every anthropic_messages dispatch reaches.

@@ -13,6 +13,7 @@ pub mod encoder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;
+mod ocr_executor;
 mod ports;
 pub(crate) mod realtime_executors;
 mod responses_executors;
@@ -50,10 +51,11 @@ use betterlite_sdk::router_video::executor::video_executors;
 
 use self::assistants::AssistantAdapter;
 use self::attempt_executor::{attempt_executors, cooled_walks::install_fallbacks};
-use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_calls};
+use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
-use self::image_executors::{ImageExecutor, image_executors};
+use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
+use self::upload_handoff::executors::{Uploads, upload_calls};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
 use self::{realtime_executors::realtime_executors, responses_executors::responses_executors};
@@ -93,6 +95,7 @@ pub struct RouterCalls {
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
     pub(crate) images: Arc<ImageExecutor>,
+    pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
     pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
@@ -157,11 +160,8 @@ fn assemble(
     unwrapped.extend(decisions_executors(&decisions));
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
-    let (audio, media) = audio_executors(state, seam, Arc::clone(&picker))?;
-    unwrapped.extend(media);
     let attempts = attempt_logging(state, seam)?;
-    let (images, image_calls) = image_executors(state, seam, &attempts, picker)?;
-    unwrapped.extend(image_calls);
+    let (audio, images, uploads) = upload_calls(state, seam, &attempts, picker, &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
@@ -180,6 +180,7 @@ fn assemble(
         decisions,
         genai,
         images,
+        uploads,
         generic,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),

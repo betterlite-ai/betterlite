@@ -170,6 +170,20 @@ impl<'env> Pending<'env> {
     }
 }
 
+// Sync sees the merged settings before the server installs the YAML loggers.
+pub(crate) fn yaml_webhook(
+    startup: &VantageRegistration,
+    setting: CallbackSetting,
+    name: &str,
+) -> bool {
+    let names = match setting {
+        CallbackSetting::Callbacks => &startup.settings.callbacks,
+        CallbackSetting::SuccessCallback => &startup.settings.success_callback,
+        CallbackSetting::FailureCallback => &startup.settings.failure_callback,
+    };
+    startup.webhooks.contains_key(name) && names.iter().any(|alias| alias == name)
+}
+
 fn has_logger(entries: &[(CallbackList, CallbackEntry)], name: &str, event: CallbackEvent) -> bool {
     entries.iter().any(|(list, item)| {
         event.lists().contains(list)

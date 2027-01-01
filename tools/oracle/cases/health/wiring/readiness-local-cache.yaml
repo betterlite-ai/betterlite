@@ -1,0 +1,25 @@
+name: health-wiring-readiness-local-cache
+config: |
+  model_list: []
+  general_settings:
+    allow_public_health_readiness_details: true
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+env: {}
+request:
+  method: GET
+  path: /health/readiness
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /db
+      why: betterlite has no database and reports its own readiness state
+    - pointer: /litellm_version
+      why: betterlite reports its own version

@@ -1,0 +1,95 @@
+kind: http_scenario
+name: attached-file-lifecycle
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/v1"
+    OPENAI_API_KEY: sk-env
+env: {}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/files
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-create}
+      body: {file_id: file_a}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, usage_bytes: 5, created_at: 1700000000}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: list
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_a/files
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-list}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: list, data: [{id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, usage_bytes: 5, created_at: 1700000000}], has_more: false}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: retrieve
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_a/files/file_a
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-retrieve}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, usage_bytes: 5, created_at: 1700000000}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: content
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_a/files/file_a/content
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-content}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {file_id: file_a, filename: a.txt, attributes: {}, content: [{type: text, text: hello}]}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: update
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/files/file_a
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-update}
+      body: {attributes: {tag: blue}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed, attributes: {tag: blue}}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: delete
+    request:
+      method: DELETE
+      path: /v1/vector_stores/vs_a/files/file_a
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: file-delete}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: vector_store.file.deleted, deleted: true}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]

@@ -1,5 +1,8 @@
 task: B10709
 deviations:
+  - what: Blocking Router.text_completion streams using configured credentials count successes and failures against the selected deployment and apply its cooldown policy.
+    why: LiteLLM copies only the deployment parameters, so callbacks lose the deployment ID and can keep sending requests to a deployment that rejected its credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4995-L5003
   - what: A failed async text stream started as atext_completion("hi", "together_ai/model") names the model argument on the TextCompletionStreamWrapper and on the raised exception, where LiteLLM names the positional prompt "hi" in both places.
     why: atext_completion reads args[0] as the model, and args[0] is the prompt in LiteLLM's own signature, so treating it as the model exposes prompt text in wrapper and exception metadata.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395

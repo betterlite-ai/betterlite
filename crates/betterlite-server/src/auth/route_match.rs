@@ -3,7 +3,7 @@ use crate::api::realtime_websocket_route::{Handshake, PATHS};
 use crate::api::responses_ws_auth::live::retain_headers;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
-use crate::api::vector_store_routes::{Operation, search_method_error};
+use crate::api::vector_store_routes::{Operation, vector_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::callbacks::telemetry::request::mount;
@@ -79,7 +79,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
 }
 
 fn method_error(route: &str, request: &Request) -> Option<Response> {
-    search_method_error(route, request.method())
+    vector_method_error(route, request.method())
         .or_else(|| credential_routes::method_error(route, request.method()))
         .or_else(|| agents::method_error(route, request.method()))
         .or_else(|| vgw::method_error(route, request))
@@ -220,13 +220,13 @@ async fn dispatch_admitted(
         _ if deadline => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
-        _ => next.run(admitted).await,
+        _ => inference::dispatch(admitted, next, route).await,
     }
 }
 
 async fn cursor_auth(request: Request, next: Next) -> Response {
     match before_auth(request).await {
-        Ok(resolved) => next.run(resolved).await,
+        Ok(resolved) => inference::dispatch(resolved, next, CHAT_PATH).await,
         Err(response) => *response,
     }
 }

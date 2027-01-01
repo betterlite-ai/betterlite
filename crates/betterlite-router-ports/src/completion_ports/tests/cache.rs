@@ -5,13 +5,18 @@ use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
 use betterlite_models::decisions::Json;
+use betterlite_router::complexity_placement_gates::eligibility::{
+    EligibilityError, EligibilityProbe, GroupEligibility as _,
+};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 use betterlite_tokenizer::count::request::Message;
+use rstest::rstest;
 
+use super::compaction_calls::Chars;
 use super::support::{Cooldowns, lock, routing_config, two_deployments};
 use crate::completion_ports::routing::{RoutingAdapter, ToolCallViews};
 
@@ -60,6 +65,48 @@ fn cached_view() -> Arc<Views> {
         .cache
         .set("c1", serde_json::from_str(call).unwrap(), Ttl::Absent);
     views
+}
+
+#[rstest]
+#[case::absent(None, true)]
+#[case::null(Some(Json::Null), true)]
+#[case::limit(Some(Json::Text("x".repeat(100))), true)]
+#[case::over_limit(Some(Json::Text("x".repeat(101))), false)]
+#[tokio::test]
+async fn eligibility_counts_only_explicit_input(#[case] input: Option<Json>, #[case] fits: bool) {
+    let views = cached_view();
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.tool_calls = Arc::<Views>::clone(&views);
+    config.tokens = Arc::new(Chars::default());
+    config.limits = Arc::new(Window);
+    let routing = RoutingAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(config),
+    };
+    let retained = Json::Text("y".repeat(150));
+    let mut request = RequestMap::from([(String::from("input"), retained.clone())]);
+    let answer = routing
+        .can_serve(EligibilityProbe {
+            model_group: "chat",
+            messages: None,
+            input: input.as_ref(),
+            request_kwargs: &mut request,
+            health_check_probe: true,
+        })
+        .await;
+    if fits {
+        assert!(answer.unwrap());
+    } else {
+        assert!(matches!(
+            answer,
+            Err(EligibilityError::ContextWindowExceeded { .. })
+        ));
+    }
+    assert_eq!(request["input"], retained);
+    assert_eq!(
+        lock(&views.teams).is_empty(),
+        matches!(input, None | Some(Json::Null))
+    );
 }
 
 #[tokio::test]
