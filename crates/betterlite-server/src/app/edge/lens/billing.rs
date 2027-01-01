@@ -177,20 +177,29 @@ pub(crate) fn header_map(request: &InternalRequest) -> Result<HeaderMap, Outboun
     Ok(headers)
 }
 
+fn internal_uri(request: &InternalRequest) -> Result<Uri, OutboundError> {
+    // the scheme and server LiteLLM's internal Request carries, so the principal projection reads the worker's scheme
+    let (host, port) = &request.server;
+    Uri::builder()
+        .scheme(request.scheme.as_str())
+        .authority(format!("{host}:{port}"))
+        .path_and_query(CHAT_PATH)
+        .build()
+        .map_err(OutboundError::Uri)
+}
+
 // authorize_internal_virtual_key: the stored key hash, the in-process request and its body
 pub struct JobAuthorizer {
     pub server: Arc<ServerState>,
     pub identities: Arc<Identities>,
 }
 
-#[async_trait]
-impl InternalAuthorizer for JobAuthorizer {
-    async fn authorize(
+impl JobAuthorizer {
+    async fn admit(
         &self,
         key_id: &str,
         request: &InternalRequest,
-        _data: &AnalysisBody<'_>,
-    ) -> Result<(), BillingError> {
+    ) -> Result<Authorized, BillingError> {
         let request_data: JsonObject = serde_json::from_slice(&request.body)
             .map_err(|error| BillingError::Request(RequestBuildError::Body(error)))?;
         let key_hash = SecretString::from(key_id.to_owned());
@@ -202,14 +211,7 @@ impl InternalAuthorizer for JobAuthorizer {
             .clone()
             .unwrap_or_else(|| SecretString::from(String::new()));
         let headers = header_map(request)?;
-        // the scheme and server LiteLLM's internal Request carries, so the principal projection reads the worker's scheme
-        let (host, port) = &request.server;
-        let uri = Uri::builder()
-            .scheme(request.scheme.as_str())
-            .authority(format!("{host}:{port}"))
-            .path_and_query(CHAT_PATH)
-            .build()
-            .map_err(OutboundError::Uri)?;
+        let uri = internal_uri(request)?;
         let job = Job {
             key_hash: &key_hash,
             request_data,
@@ -222,10 +224,25 @@ impl InternalAuthorizer for JobAuthorizer {
             Some((address, _port)) => Context::current_with_value(JobClient(address.clone())),
             None => Context::current(),
         };
-        let outcome = Box::pin(internal_job::authorize(&self.server, &master, job))
+        match Box::pin(internal_job::authorize(&self.server, &master, job))
             .with_context(context)
-            .await;
-        let refused = match outcome {
+            .await
+        {
+            Ok(authorized) => Ok(authorized),
+            Err(error) => Err(refusal(stage_failure_response(&error.failure)).await),
+        }
+    }
+}
+
+#[async_trait]
+impl InternalAuthorizer for JobAuthorizer {
+    async fn authorize(
+        &self,
+        key_id: &str,
+        request: &InternalRequest,
+        _data: &AnalysisBody<'_>,
+    ) -> Result<(), BillingError> {
+        let refused = match self.admit(key_id, request).await {
             Ok(authorized) => {
                 // request.state.budget_reservation, so complete's finally block releases it when no callback took it
                 if let Some(reservation) = &authorized.reservation {
@@ -234,7 +251,7 @@ impl InternalAuthorizer for JobAuthorizer {
                 self.identities.park(request, authorized);
                 return Ok(());
             }
-            Err(error) => refusal(stage_failure_response(&error.failure)).await,
+            Err(error) => error,
         };
         // billing.py's except BudgetExceededError: only a key or owner over its budget turns into the 402
         if let BillingError::Proxy { exception, .. } = &refused

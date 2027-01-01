@@ -14,6 +14,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::lens_repository::repository::LensRepository;
+use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::LENS_TABLES;
 use betterlite_server_mcp::lens_access::state::LensRoutesState;
@@ -32,11 +33,12 @@ use tower::ServiceExt as _;
 
 use super::{ANALYSIS, analysis_request, identity};
 use crate::app::edge::lens::billing::{Identities, refusal};
-use crate::app::edge::lens::chat::LoopbackChat;
+use crate::app::edge::lens::chat::{COST_HEADER, LoopbackChat};
 use crate::app::edge::lens::database::PoolDatabase;
 use crate::app::edge::lens::inference;
 use crate::app::edge::lens::ports::{RandomIds, SystemClock};
 use crate::proxy_router::tests::router_from_config;
+use crate::routes::chat::call_hooks::inherited_privacy;
 use crate::routes::tests::{empty_config, state_for};
 
 const SLOW_DOWN: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"model","code":"429","provider_specific_fields":{"retry":{"seconds":7}}}}"#;
@@ -207,11 +209,7 @@ fn stored_worker() -> String {
     )
 }
 
-// the worker routes over a Postgres Lens schema, the analysis key answered by the given resolver and the chat route stubbed
-async fn worker_application(
-    key: Result<UserAPIKeyAuth, AuthFailure>,
-    chat: Router,
-) -> (PostgresFixture, Router) {
+async fn stored_repository() -> (PostgresFixture, LensRepository<PoolDatabase>) {
     let url = Environment::parse_from(["lens-refusals"])
         .url
         .map(SecretString::from);
@@ -234,6 +232,15 @@ async fn worker_application(
         .save_worker(&worker, Some(WORKER_DIGEST))
         .await
         .unwrap();
+    (fixture, repository)
+}
+
+// the worker routes over a Postgres Lens schema, the analysis key answered by the given resolver and the chat route stubbed
+async fn worker_application(
+    key: Result<UserAPIKeyAuth, AuthFailure>,
+    chat: Router,
+) -> (PostgresFixture, Router) {
+    let (fixture, repository) = stored_repository().await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -287,6 +294,26 @@ fn analysis_key() -> UserAPIKeyAuth {
         ("user_id".to_owned(), JsonData::String("user-1".to_owned())),
     ]);
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+#[tokio::test]
+async fn lens_worker_model_returns_the_private_chat_answer_and_billed_cost() {
+    const REPLY: &str = r#"{"id":"chatcmpl-lens","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"summary"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}"#;
+    let chat = Router::new().route(
+        CHAT_PATH,
+        post(|| async {
+            assert!(inherited_privacy());
+            assert!(LensAnalysis::default().is_lens_analysis());
+            ([(COST_HEADER, "0.000225")], REPLY)
+        }),
+    );
+    let (fixture, application) = worker_application(Ok(analysis_key()), chat).await;
+    let (status, _headers, body) = model_call(application).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, r#"{"content":"summary","cost":0.000225}"#);
+    assert!(!inherited_privacy());
+    assert!(!LensAnalysis::default().is_lens_analysis());
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]

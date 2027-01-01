@@ -6,7 +6,7 @@ use crate::auth::master_database_auth;
 use crate::auth::route_match::decoded_route_path;
 use crate::spend::callbacks::reservation::handle_from_metadata;
 use crate::state::ServerState;
-use crate::virtual_key_auth::ports::InternalAdmission;
+use crate::virtual_key_auth::ports::{InternalAdmission, ProjectionError};
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Uri};
@@ -118,25 +118,39 @@ async fn complete_identity(
     );
     *request_identity(&mut token).route = Some(route);
     let client = Context::map_current(|context| context.get::<JobClient>().cloned());
-    let principal_request = PrincipalRequest {
-        peer: client.as_ref().map(|held| held.0.as_str()),
-        scheme: job.uri.scheme_str().unwrap_or("http"),
-        headers: job.headers,
-        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
-    };
-    let principal = state
-        .virtual_key_auth
-        .principal
-        .project(&principal_request, &token)
-        .map_err(|_error| InternalJobError {
-            failure: Box::new(StageFailure::Unhandled),
-        })?;
+    let principal = project_principal(
+        state,
+        &token,
+        client.as_ref().map(|held| held.0.as_str()),
+        job.uri.scheme_str().unwrap_or("http"),
+        job.headers,
+    )
+    .map_err(|_error| InternalJobError {
+        failure: Box::new(StageFailure::Unhandled),
+    })?;
     let reservation = stamped_reservation(&mut token)?;
     Ok(Authorized {
         token,
         principal: Some(principal),
         reservation,
     })
+}
+
+// A recovered key needs the same network policy when the chat runner projects it later.
+pub(crate) fn project_principal(
+    state: &ServerState,
+    token: &UserAPIKeyAuth,
+    peer: Option<&str>,
+    scheme: &str,
+    headers: &HeaderMap,
+) -> Result<AuthContext, ProjectionError> {
+    let request = PrincipalRequest {
+        peer,
+        scheme,
+        headers,
+        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
+    };
+    state.virtual_key_auth.principal.project(&request, token)
 }
 
 // the admission stamps its reservation on the key, so the handle is rebuilt from that stamp as the spend callback rebuilds it

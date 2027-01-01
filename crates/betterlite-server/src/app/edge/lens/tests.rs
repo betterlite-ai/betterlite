@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{ConnectInfo, Extension, Path, State};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{Extensions, Method, Request, StatusCode, header};
 use axum::middleware::from_fn;
 use axum::routing::{get, post};
 use betterlite_auth::auth_identity::errors::AuthError;
@@ -107,13 +107,13 @@ const ANALYSIS: AnalysisBody<'static> = AnalysisBody::new(
     },
 );
 
-fn keyed_application() -> Router {
+fn keyed_server() -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load("general_settings:\n  master_key: sk-lens-master\n")
     .unwrap();
-    router(state_for(&config), Router::new(), Router::new())
+    state_for(&config)
 }
 
 async fn answer(
@@ -190,7 +190,7 @@ fn provider_costs(server: &Arc<ServerState>) -> ProviderCosts {
 #[case::evidence(Method::GET, "/lens/lens-1/executions/execution-1")]
 #[tokio::test]
 async fn lens_admin_paths_sit_inside_the_key_layer(#[case] method: Method, #[case] path: &str) {
-    let application = keyed_application();
+    let application = router(keyed_server(), Router::new(), Router::new());
     let (refused, _) = answer(application.clone(), method.clone(), path, None).await;
     assert_eq!(refused, StatusCode::UNAUTHORIZED);
     let (admitted, body) = answer(application, method, path, Some(MASTER_AUTHORIZATION)).await;
@@ -211,7 +211,7 @@ async fn lens_worker_paths_answer_worker_auth_outside_the_key_layer(
     #[case] method: Method,
     #[case] path: &str,
 ) {
-    let application = keyed_application();
+    let application = router(keyed_server(), Router::new(), Router::new());
     let (refused, refusal) = answer(application.clone(), method.clone(), path, None).await;
     assert_eq!(refused, StatusCode::UNAUTHORIZED);
     assert_eq!(refusal, r#"{"detail":"Not authenticated"}"#);
@@ -219,6 +219,38 @@ async fn lens_worker_paths_answer_worker_auth_outside_the_key_layer(
     let (status, body) = answer(application, method, path, Some(WORKER_AUTHORIZATION)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, NO_DATABASE);
+}
+
+#[tokio::test]
+async fn lens_admin_create_sees_a_router_installed_after_mount() {
+    let server = keyed_server();
+    let application = router(Arc::clone(&server), Router::new(), Router::new());
+    let request = || {
+        Request::post("/lens")
+            .header(header::AUTHORIZATION, MASTER_AUTHORIZATION)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"name":"Review","model":"chat","context":"Watch the checkout flow"}"#,
+            ))
+            .unwrap()
+    };
+    let missing = application.clone().oneshot(request()).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body,
+        r#"{"detail":"Choose a model configured on this LiteLLM instance"}"#
+    );
+    assert!(
+        server
+            .shared
+            .router
+            .install(router_from_config(&load_config(), false))
+    );
+    let admitted = application.oneshot(request()).await.unwrap();
+    assert_eq!(admitted.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let detail = to_bytes(admitted.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(detail, NO_DATABASE);
 }
 
 #[test]
@@ -498,20 +530,18 @@ struct SeenCall {
 
 async fn recorded_chat(
     State(seen): State<Arc<Mutex<SeenCall>>>,
-    Extension(token): Extension<UserAPIKeyAuth>,
-    server: Option<Extension<Arc<ServerState>>>,
-    connected: Option<Extension<ConnectInfo<SocketAddr>>>,
-    privacy: Option<Extension<PrivacyContext>>,
-    principal: Option<Extension<AuthContext>>,
+    extensions: Extensions,
     body: Bytes,
 ) -> ([(&'static str, &'static str); 1], &'static str) {
     let mut call = seen.lock().unwrap();
-    call.peer = connected.map(|Extension(ConnectInfo(address))| address);
-    call.key = serde_json::to_string(&token).unwrap();
+    call.peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0);
+    call.key = serde_json::to_string(extensions.get::<UserAPIKeyAuth>().unwrap()).unwrap();
     call.body = body.to_vec();
-    call.served = server.is_some();
-    call.privacy = privacy.map(|Extension(context)| context);
-    call.principal = principal.is_some();
+    call.served = extensions.get::<Arc<ServerState>>().is_some();
+    call.privacy = extensions.get::<PrivacyContext>().copied();
+    call.principal = extensions.get::<AuthContext>().is_some();
     ([(COST_HEADER, "0.000225")], COMPLETION)
 }
 
