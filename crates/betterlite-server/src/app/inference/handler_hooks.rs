@@ -72,7 +72,6 @@ impl HandlerHooks {
         }));
     }
 
-    // post_call_success_hook over the answer with the route's own _hidden_params; the headers the hooks left there come back, and the body leaves without them
     pub(crate) async fn post_success(
         &self,
         data: &mut JsonMap,

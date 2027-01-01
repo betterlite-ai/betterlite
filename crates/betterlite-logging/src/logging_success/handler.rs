@@ -258,7 +258,6 @@ fn store_built_payload(
     store_payload(state, payload.as_ref());
 }
 
-// The event's payload is the standard logging object; a chunk or a delete without one asks B190 for one build the whole dispatch shares
 fn event_payload(
     handler: &SuccessHandler<'_>,
     state: &LoggingState,

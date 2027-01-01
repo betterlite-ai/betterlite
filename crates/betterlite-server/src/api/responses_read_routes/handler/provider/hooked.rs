@@ -26,7 +26,6 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, during_call};
 
-// base_process_llm_request after the pre-call step: the deferral flag, the during-call hook beside the call, then the success steps
 pub(super) async fn finish_provider(
     state: &ResponsesReadState,
     completion: ProviderCompletion<'_>,
@@ -42,7 +41,8 @@ pub(super) async fn finish_provider(
         Ok(outcome) => outcome,
         Err(response) => return *response,
     };
-    let response = Box::pin(body_response(&BodyResponse {
+    // the pending log drops with read after this, so a slow callback never holds the state the route still reads
+    Box::pin(body_response(&BodyResponse {
         state,
         key: completion.key,
         call_id: &call_id,
@@ -55,13 +55,9 @@ pub(super) async fn finish_provider(
         request_headers: completion.request_headers,
         logging: &read.logging,
     }))
-    .await;
-    // the dispatch holds the logging state until every callback returned, so the log goes out once the route is done with it
-    drop(read.pending);
-    response
+    .await
 }
 
-// one read's self.data and logging_obj, as base_process_llm_request holds them, and the success log it owes
 struct ReadCall<'call> {
     state: &'call ResponsesReadState,
     auth: &'call UserAPIKeyAuth,
@@ -71,7 +67,6 @@ struct ReadCall<'call> {
     settle: SettleGuard,
 }
 
-// the authorized data with the litellm_call_id add_litellm_data_to_request writes, which the failure answer reads
 async fn read_call<'call>(
     state: &'call ResponsesReadState,
     completion: &ProviderCompletion<'call>,
@@ -81,17 +76,15 @@ async fn read_call<'call>(
     let mut settle = settle_guard(state, call_id, completion.auth);
     let exit = SuccessExit::for_server(&state.server)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
-    // the request's logging object, shared the way a LoggingHandle holds it
     let logging = Arc::new(Mutex::new(output.logging));
     let mut data = output.data;
     data.entry(String::from("litellm_call_id"))
         .or_insert_with(|| JsonValue::String(call_id.to_owned()));
     if let Err(error) = authorize(state, completion.context, &mut data, completion.operation) {
-        let denied = state
+        let response = state
             .processor
-            .denied(error, data, completion.auth, logging);
-        let response = denied.await;
-        // the denial's failure hook settled the parallel limiter's side of the request
+            .denied(error, data, completion.auth, logging)
+            .await;
         settle.settled = true;
         return Err(Box::new(response));
     }
@@ -105,7 +98,6 @@ async fn read_call<'call>(
     })
 }
 
-// the deferral flag, the call beside the during-call hook, the spawned status, then the post-call hook
 async fn served(
     read: &mut ReadCall<'_>,
     operation: ProviderOperation,
@@ -126,14 +118,8 @@ async fn served(
     let called = during_call(logs, auth, call_type, &mut read.data, invoked).await;
     let mut outcome = match called {
         Ok(outcome) => outcome,
-        Err(failed) => {
-            // the gather settled on one error, so the failure hook runs once for it
-            let failure = match failed {
-                CallFailure::Call(failure) => failure,
-                CallFailure::Hook(error) => LlmApiFailure::from(error),
-            };
-            return Err(refused(read, failure).await);
-        }
+        Err(CallFailure::Call(failure)) => return Err(refused(read, failure).await),
+        Err(CallFailure::Hook(hook)) => return Err(refused(read, LlmApiFailure::from(hook)).await),
     };
     state.hooks.succeeded(call_id);
     match post_call(read, &outcome.body, &mut outcome.hidden).await {
@@ -141,12 +127,10 @@ async fn served(
         Err(failure) => return Err(refused(read, failure).await),
     }
     read.pending.armed = true;
-    // post_call_success_hook settled the parallel limiter's side of the request
     read.settle.settled = true;
     Ok(outcome)
 }
 
-// a read never streams, so only a post_call guardrail defers its log; an undeferred log is owed as soon as the call answers
 async fn arm(read: &mut ReadCall<'_>) {
     let exit = &read.pending.exit;
     exit.defer_for_guardrails(&read.logging, false).await;
@@ -156,7 +140,6 @@ async fn arm(read: &mut ReadCall<'_>) {
     read.pending.armed = !deferred;
 }
 
-// the routed call; wrapper_async keeps the provider's answer for the success log, stamped when it answered
 async fn answered<Call>(call: Call, pending: &mut Pending) -> Result<ProviderOutcome, LlmApiFailure>
 where
     Call: Future<Output = Result<ProviderOutcome, LlmApiFailure>>,
@@ -168,18 +151,15 @@ where
     Ok(outcome)
 }
 
-// the failure answer first, with no wait on the success callbacks; an answer the provider gave then logs over the call details the failure handler found, unless a post_call guardrail deferred it
 async fn refused(read: &mut ReadCall<'_>, failure: LlmApiFailure) -> Box<Response> {
     read.pending.isolate(&read.state.server.redactor);
     let data = read.data.clone();
     let server = &read.state.server;
     let response = read_failed(server, failure, data, read.auth, Some(&read.logging)).await;
-    // the failure hook settled the parallel limiter's side of the request
     read.settle.settled = true;
     Box::new(response)
 }
 
-// CallType has alist_input_items alone; LiteLLM hands the other reads' route types to the hook as they are
 fn hook_call_type(operation: ProviderOperation) -> HookCallType {
     match operation {
         ProviderOperation::InputItems => HookCallType::Known(CallType::AlistInputItems),
@@ -189,7 +169,6 @@ fn hook_call_type(operation: ProviderOperation) -> HookCallType {
     }
 }
 
-// post_call_success_hook's answer is the body the route then overrides and encrypts; what it raises answers through the route step
 async fn post_call(
     read: &mut ReadCall<'_>,
     body: &ProviderBody,
@@ -217,14 +196,12 @@ pub(super) fn provider_json(body: &ProviderBody) -> Result<JsonValue, ResponseRe
     }
 }
 
-// the call's own answer with its _hidden_params, logged before the post-call hook or the route rewrites it
 fn full_reply(
     outcome: &ProviderOutcome,
     answered_at: DateTime<FixedOffset>,
 ) -> Result<FullReply, ResponseRewriteError> {
     let mut logged: Json = match &outcome.body {
         ProviderBody::Response(response) => transcode(response)?,
-        // the success handler builds no standard payload for a delete's result, and callbacks still get it
         ProviderBody::Delete(result) => transcode(result)?,
         ProviderBody::InputItems(items) => items.clone(),
     };

@@ -161,7 +161,6 @@ struct BodyResponse<'response> {
     logging: &'response Mutex<LoggingState>,
 }
 
-// the route's model override and id encryption, then the response tail over the body they left
 async fn body_response(input: &BodyResponse<'_>) -> Response {
     let body = match finalized(input) {
         Ok(body) => body,
@@ -173,7 +172,6 @@ async fn body_response(input: &BodyResponse<'_>) -> Response {
     }
 }
 
-// the route's model override and id encryption, over the answer the post-call hook returned
 fn finalized(input: &BodyResponse<'_>) -> Result<ProviderBody, Box<Response>> {
     let mut answer = match &input.outcome.body {
         ProviderBody::Response(response) => (**response).clone(),

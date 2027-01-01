@@ -144,7 +144,6 @@ pub(super) async fn failed(
         key: &incoming.auth,
         route: Some(incoming.parts.uri.path()),
     };
-    // this is the generation's one failure hook, so the answer skips the port's
     let _replacement = hook_step(&server.shared.proxy_logging, hook, None).await;
     render(&image, &incoming.call_id, state.include_call_id)
 }

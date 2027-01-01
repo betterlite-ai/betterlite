@@ -9,7 +9,6 @@ use super::{ImageState, Incoming, error};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 
-// the generation handler's except clause: the failure hook sees the raised error, then the route raises its own
 pub(super) async fn failure_response(
     state: &ImageState,
     incoming: &Incoming,
@@ -21,7 +20,6 @@ pub(super) async fn failure_response(
     error::render(failure, &incoming.call_id, state.include_call_id)
 }
 
-// a generation post-call hook's raise: its failure hook sees it, then the handler answers it as its own error
 pub(super) async fn hook_failed(
     state: &ImageState,
     incoming: &Incoming,
@@ -29,12 +27,10 @@ pub(super) async fn hook_failed(
     error: ProxyHookError,
 ) -> Response {
     state.hooks.failure(data, &incoming.auth, &error).await;
-    // the generation handler re-raises a hook's error as the ProxyException a handler raises
     let failure = error::proxy_failure(&hook_exception(error, RaisedAt::Handler));
     error::render(&failure, &incoming.call_id, state.include_call_id)
 }
 
-// the error the generation handler raised before its except clause, as the failure hook receives it
 fn raised_exception(failure: &ImageRouteFailure) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message: failure.message.clone(),

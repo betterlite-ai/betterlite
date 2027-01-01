@@ -17,7 +17,6 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
 use crate::state::ServerState;
 
-// a call hook raised, so the edit's failure step runs on the request's own state and a deferred success stays unlogged
 pub(in crate::api::image_routes) async fn refused(
     state: &ImageState,
     server: &ServerState,

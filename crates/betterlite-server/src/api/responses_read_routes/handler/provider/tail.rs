@@ -12,7 +12,6 @@ use crate::api::responses_read_routes::processor::ProviderBody;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::CustomHeadersInput;
 
-// base_process_llm_request's tail: the custom headers, the guardrail information, then the headers hook over the body the client gets
 pub(super) async fn answer(
     input: &BodyResponse<'_>,
     body: &ProviderBody,
@@ -32,7 +31,6 @@ pub(super) async fn answer(
     Ok(response)
 }
 
-// get_custom_headers over the served model id and api base, the hooked hidden params and data, and the logging object
 fn headers_input(input: &BodyResponse<'_>) -> Result<CustomHeadersInput, ResponseRewriteError> {
     let outcome = input.outcome;
     let data = &input.request_data;

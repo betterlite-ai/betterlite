@@ -19,12 +19,10 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 use crate::stream_cleanup::ports::SlotRelease as _;
 
-// the provider's answer once it came back; the route logs it when it lets go: after the response, after a refusal's failure log, or when the request is dropped
 pub(super) struct Pending {
     pub(super) exit: SuccessExit,
     pub(super) logging: Arc<Mutex<LoggingState>>,
     pub(super) reply: Option<FullReply>,
-    // wrapper_async logs once the call answered; a post_call guardrail defers it until the post-call hook returned Ok
     pub(super) armed: bool,
 }
 
@@ -85,16 +83,13 @@ pub(super) fn pending_log(exit: SuccessExit, logging: Arc<Mutex<LoggingState>>) 
 }
 
 fn log_pending(pending: Pending) {
-    if !pending.armed {
-        return;
+    if pending.armed
+        && let Some(reply) = pending.reply
+    {
+        pending.exit.log_full_reply(&pending.logging, reply);
     }
-    let Some(reply) = pending.reply else {
-        return;
-    };
-    pending.exit.log_full_reply(&pending.logging, reply);
 }
 
-// a read dropped before its post-call or failure hook settled the parallel limiter frees its slot, as a dropped stream does
 pub(super) struct Unsettled {
     release: ProxySlotRelease,
     tracker: TaskTracker,
@@ -110,12 +105,11 @@ pub(super) fn settle_guard(
     key: &UserAPIKeyAuth,
 ) -> SettleGuard {
     let shared = &state.server.shared;
-    let release = ProxySlotRelease {
-        logging: Arc::clone(&shared.proxy_logging),
-        call_id: call_id.to_owned(),
-    };
     let unsettled = Unsettled {
-        release,
+        release: ProxySlotRelease {
+            logging: Arc::clone(&shared.proxy_logging),
+            call_id: call_id.to_owned(),
+        },
         tracker: shared.http.tracker.clone(),
         key: key.clone(),
         settled: false,
@@ -128,14 +122,10 @@ fn free_unsettled(unsettled: Unsettled) {
     if unsettled.settled {
         return;
     }
-    let Unsettled {
-        release,
-        tracker,
-        key,
-        ..
-    } = unsettled;
+    let tracker = unsettled.tracker.clone();
     drop(tracker.spawn(async move {
-        if let Err(error) = release.release_on_disconnect(&key).await {
+        let released = unsettled.release.release_on_disconnect(&unsettled.key);
+        if let Err(error) = released.await {
             tracing::warn!(%error, "the dropped read's parallel request slot was not released");
         }
     }));

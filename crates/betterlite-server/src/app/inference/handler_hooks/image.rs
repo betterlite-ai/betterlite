@@ -17,7 +17,6 @@ impl ImageHooks for HandlerHooks {
         self.succeeded(call_id);
     }
 
-    // the hooks' edits to the data stay for the headers and the failure answer
     async fn post_call_hook(
         &self,
         data: &mut JsonMap,

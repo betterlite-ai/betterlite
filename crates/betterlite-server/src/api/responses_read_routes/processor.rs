@@ -206,7 +206,6 @@ impl ServerProcessor {
     }
 }
 
-// _handle_llm_api_exception over self.data, the call id and the request's logging object, which rides in the data
 pub(crate) async fn read_failed(
     state: &Arc<ServerState>,
     failure: LlmApiFailure,

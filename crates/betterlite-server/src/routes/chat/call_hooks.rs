@@ -157,7 +157,6 @@ impl RouteHooks {
         (id, step)
     }
 
-    // the during-call step, then the success status once both the hook and the call answered
     pub(crate) async fn during<T, E, F>(
         &self,
         data: &mut JsonMap,
@@ -219,7 +218,6 @@ impl RouteHooks {
     }
 }
 
-// LiteLLM starts the hook task before the call task and gathers both; the call still reaches the provider when the hook refuses
 pub(crate) async fn during_call<T, E, F>(
     logging: &ProxyLogging,
     key: &UserAPIKeyAuth,

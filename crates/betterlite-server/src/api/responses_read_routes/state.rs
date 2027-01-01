@@ -25,7 +25,6 @@ pub(crate) struct ResponsesReadState {
     pub(crate) request_body: RequestBodySettings,
     pub(crate) limits: ApiLimits,
     pub(crate) detailed_timing: DetailedTiming,
-    // base_process_llm_request's ProxyLogging steps, and the server its success and failure exits read
     pub(crate) hooks: Arc<HandlerHooks>,
     pub(crate) server: Arc<ServerState>,
 }

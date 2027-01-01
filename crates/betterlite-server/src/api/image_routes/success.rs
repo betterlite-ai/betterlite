@@ -125,7 +125,6 @@ pub(super) async fn execute(
     Box::pin(refused(state, server, &calls, answer, refusal)).await
 }
 
-// an edit hands its uploads to the executor under a key in the data and carries the request's logging object
 fn staged<'calls>(
     calls: &'calls RouterCalls,
     call_id: &str,
@@ -144,7 +143,6 @@ fn staged<'calls>(
     (Some(guard), Some(logging), EDIT)
 }
 
-// only the edit runs base_process_llm_request, whose during_call_hook starts beside the routed call
 async fn called<F>(
     route_type: &str,
     logging: &ProxyLogging,
@@ -182,7 +180,6 @@ pub(super) async fn dispatch_image(
     Ok(reply)
 }
 
-// a post-call hook's raise comes back for the route's failure step
 async fn complete(
     state: &ImageState,
     answer: &mut Answer<'_>,
@@ -198,7 +195,6 @@ async fn complete(
         Ok(values) => values,
         Err(error) => return Ok(detail_response(500, &error.to_string())),
     };
-    // only the edit's base_process_llm_request attaches the requested guardrail information
     if answer.logging.is_some()
         && let JsonValue::Object(fields) = &mut final_body
     {
