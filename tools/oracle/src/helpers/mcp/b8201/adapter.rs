@@ -3,15 +3,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_openai::chat::ChatMessage;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use betterlite_server_mcp::mcp::search_handlers::ports::RouterEmbedders;
-use betterlite_server_mcp::mcp::semantic_filter::tool::SemanticTool;
-use betterlite_server_mcp::mcp::semantic_filter::{SemanticFilterSettings, SemanticMCPToolFilter};
+use betterlite_server_mcp::mcp::semantic_filter::{
+    FilterEncoders, SemanticFilterSettings, SemanticMCPToolFilter,
+};
+use betterlite_server_ops::hooks::mcp_semantic_filter::index::FilterIndex;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::ToolSpec;
 
@@ -44,31 +45,19 @@ impl SemanticFilterRuntime for ScriptedRuntime {
         &self,
         settings: &SemanticToolFilterSettings,
     ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
-        let filter = filter_with(settings, &self.vectors);
-        let mut indexed = BTreeSet::new();
+        let index = FilterIndex {
+            filter: filter_with(settings, &self.vectors),
+        };
         if settings.enabled && !self.seed_tools.is_empty() {
-            let seed_tools: Vec<JsonTool> = self
+            let seed_tools: Vec<Value> = self
                 .seed_tools
                 .iter()
-                .map(|spec| JsonTool {
-                    name: spec.name.clone(),
-                    description: spec.description.clone(),
-                })
+                .map(|spec| json!({"name": spec.name, "description": spec.description}))
                 .collect();
-            filter
-                .filter_tools(SEED_QUERY, &seed_tools, None)
-                .await
-                .map_err(|error| SemanticFilterError::ContextWindow(error.to_string()))?;
-            if filter.status().await.router_built {
-                indexed = seed_tools
-                    .iter()
-                    .map(|tool| tool.name.clone())
-                    .filter(|name| !name.is_empty())
-                    .collect();
-            }
+            let _seeded = index.filter_tool_names(SEED_QUERY, &seed_tools).await?;
         }
-        let index: Arc<dyn SemanticToolIndex> = Arc::new(FilterIndex { filter, indexed });
-        Ok(index)
+        let built: Arc<dyn SemanticToolIndex> = Arc::new(index);
+        Ok(built)
     }
 
     async fn expand_mcp_tools(
@@ -92,84 +81,16 @@ fn filter_with(
     resolved.enabled = settings.enabled;
     resolved.top_k = settings.top_k;
     resolved.similarity_threshold = settings.similarity_threshold;
-    SemanticMCPToolFilter::new(
-        resolved,
-        Arc::new(ReplayEmbedders {
-            embedder: ReplayEmbedder {
-                vectors: Arc::new(vectors.clone()),
-            },
-        }),
-    )
-}
-
-struct FilterIndex {
-    filter: SemanticMCPToolFilter,
-    indexed: BTreeSet<String>,
-}
-
-#[async_trait]
-impl SemanticToolIndex for FilterIndex {
-    fn extract_user_query(&self, messages: &[Value]) -> String {
-        let parsed: Vec<ChatMessage> = messages
-            .iter()
-            .filter_map(|message| serde_json::from_value(message.clone()).ok())
-            .collect();
-        self.filter.extract_user_query(&parsed)
-    }
-
-    async fn filter_tool_names(
-        &self,
-        query: &str,
-        available: &[Value],
-    ) -> Result<Vec<String>, SemanticFilterError> {
-        let tools: Vec<JsonTool> = available.iter().map(JsonTool::from_value).collect();
-        let filtered = self
-            .filter
-            .filter_tools(query, &tools, None)
-            .await
-            .map_err(|error| SemanticFilterError::ContextWindow(error.to_string()))?;
-        Ok(filtered.into_iter().map(|tool| tool.name).collect())
-    }
-
-    async fn indexes_tool(&self, name: &str) -> bool {
-        self.indexed.contains(name)
-    }
-
-    async fn is_ready(&self) -> bool {
-        self.filter.status().await.router_built
-    }
-}
-
-// the (name, description) pair _extract_tool_info reads from an OpenAI function dict, with the name as the description when none is sent
-#[derive(Clone)]
-struct JsonTool {
-    name: String,
-    description: String,
-}
-
-impl JsonTool {
-    fn from_value(value: &Value) -> Self {
-        let name = value
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let description = value
-            .get("description")
-            .and_then(Value::as_str)
-            .map_or_else(|| name.clone(), str::to_owned);
-        Self { name, description }
-    }
-}
-
-impl SemanticTool for JsonTool {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn description(&self) -> String {
-        self.description.clone()
-    }
+    let replay = Arc::new(ReplayEmbedders {
+        embedder: ReplayEmbedder {
+            vectors: Arc::new(vectors.clone()),
+        },
+    });
+    let encoders = FilterEncoders {
+        embedding: Arc::<ReplayEmbedders>::clone(&replay),
+        aembedding: replay,
+    };
+    SemanticMCPToolFilter::new(resolved, encoders)
 }
 
 #[derive(Clone)]

@@ -1,0 +1,87 @@
+name: semantic-filter-runtime-startup-embedding-error-no-filter
+# the startup probe embedding answers 500, so no hook registers and the reference reaches the model with every tool and no filter header
+config: |-
+  model_list:
+    - model_name: mcp-model
+      litellm_params:
+        model: openai/gpt-mcp-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+    - model_name: filter-embed
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_base: "{{upstream}}/v1"
+        api_key: sk-embed
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-filter-master}
+  litellm_settings:
+    mcp_semantic_tool_filter: {enabled: true, embedding_model: filter-embed, top_k: 1}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: semantic-filter-runtime-startup-embedding-error-no-filter}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-filter-master, content-type: application/json}
+  body:
+    model: mcp-model
+    messages: [{role: user, content: Will it be sunny tomorrow?}]
+    tools:
+      - type: mcp
+        server_label: alpha
+        server_url: "litellm_proxy/mcp/alpha"
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: forecast
+            description: Future weather
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+          - name: history
+            description: Past weather
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+          - name: rain
+            description: Chance of rain
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 500
+    headers: {content-type: application/json}
+    body: {"error":{"message":"embedding backend unavailable","type":"server_error","param":null,"code":null}}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id":"chatcmpl-filter2","model":"gpt-mcp-upstream","created":1700000000,"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Sunny."},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}
+compare:
+  # both sides must omit the filter headers; a value on one side only fails the comparison
+  headers: [content-type, x-litellm-semantic-filter, x-litellm-semantic-filter-tools]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/7/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/9/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
