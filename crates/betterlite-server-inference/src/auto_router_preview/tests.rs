@@ -77,35 +77,19 @@ mod plugins {
     }
 }
 
+#[path = "fixtures/catalog.rs"]
+mod catalog;
 mod saved {
-    use super::super::saved::resolve;
-    use super::{Error, route_probe, rstest};
-    use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
-    use betterlite_router::{
-        deployment_identity::spec::DeploymentSpec, model_catalog_lookup::alias::AliasMap,
-        routing_groups::index::RoutingGroupIndex,
+    use super::{
+        Error,
+        catalog::{ROUTER, lookup},
+        rstest,
     };
-    use betterlite_server_management::member_router_writes::{
-        dependencies::MemberCatalog,
-        fixtures::{caller, catalog, deployment, wiring::model_context},
-    };
-    use std::collections::BTreeMap;
-
-    const ROUTER: &str = "auto_router/complexity_router";
     const VALID: &str = r#"{"id":"id","team_id":"t","team_public_model_name":"allowed"}"#;
     const FOREIGN: &str = r#"{"id":"id","team_id":"b","team_public_model_name":"allowed"}"#;
     const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
     const USER: &str = r#"{"user_role":"internal_user","models":["allowed"]}"#;
     const CONFIG: &str = r#"{"tiers":{"SIMPLE":"saved"}}"#;
-
-    fn saved_router(info: &str, model: &str) -> DeploymentSpec {
-        let mut row = deployment("stored", model).unwrap();
-        row.model_info = serde_json::from_str(info).unwrap();
-        let settings = r#"{"complexity_router_config":{"tiers":{"SIMPLE":"saved"}},"complexity_router_default_model":"backup"}"#;
-        row.litellm_params
-            .extend(serde_json::from_str::<super::JsonObject>(settings).unwrap());
-        row
-    }
 
     #[rstest]
     #[case::inline(None, VALID, ROUTER, USER, 200)]
@@ -125,25 +109,7 @@ mod saved {
         #[case] actor: &str,
         #[case] status: u16,
     ) {
-        let key = caller(&serde_json::from_str(actor).unwrap()).unwrap();
-        let allowed = deployment("allowed", ROUTER).unwrap();
-        let source = MemberCatalog {
-            catalog: &catalog(vec![saved_router(info, model), allowed]),
-            model_group_alias: &AliasMap::new(),
-            routing_groups: &RoutingGroupIndex::default(),
-            inferred_provider: &|_| None,
-        };
-        let deps = ResolvedDeps {
-            teams: None,
-            projects: None,
-            admission: None,
-            now: 0.0,
-        };
-        let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{},"router_name":"draft","team_id":"t","default_model":"new"}"#).unwrap();
-        request.saved_model_id = id.map(str::to_owned);
-        let aliases = BTreeMap::new();
-        let models = model_context(&aliases);
-        let result = Box::pin(resolve(&mut request, &key, &source, &models, &deps)).await;
+        let (result, router, fallback, settings) = lookup(id, info, model, actor).await;
         if let Err(refusal) = result {
             if let Error::Invalid(error) = refusal {
                 assert_eq!(error.rejection().status.as_u16(), status);
@@ -161,8 +127,8 @@ mod saved {
         } else {
             ("draft", "new", "{}")
         };
-        assert_eq!(request.router_name, name);
-        assert_eq!(request.default_model.as_deref(), Some(default));
-        assert_eq!(serde_json::to_string(&request.config).unwrap(), config);
+        assert_eq!(router, name);
+        assert_eq!(fallback.as_deref(), Some(default));
+        assert_eq!(settings, config);
     }
 }

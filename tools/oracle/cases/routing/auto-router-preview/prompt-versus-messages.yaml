@@ -46,5 +46,75 @@ probes:
     operation:
       auto_router_preview:
         body: '{"prompt":"q","complexity_router_config":{"classifier_type":"jev"}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"session_affinity_ttl_seconds":0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"session_affinity_ttl_seconds":0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"session_affinity_ttl_seconds":1}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"session_affinity_ttl_seconds":1},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":1.5}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":1.5},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":-0.1}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":-0.1},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":1.0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"match_threshold":1.0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"keyword_tier_rules":[{"keywords":[" "],"tier":"SIMPLE"}]}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"keyword_tier_rules":[{"keywords":[" "],"tier":"SIMPLE"}]},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"tier_model_configs":{"SIMPLE":[{"model_name":"gpt-4o-mini","litellm_params":{"classifier_type":"llm"}}]}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"tier_model_configs":{"SIMPLE":[{"model_name":"gpt-4o-mini","litellm_params":{"classifier_type":"llm"}}]}},"saved_model_id":"saved-id"}'
 compare:
   ignore: []

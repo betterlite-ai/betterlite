@@ -1,0 +1,143 @@
+use super::{Json, JsonObject, Ordering, ServerState, accounting::MEMBER};
+use crate::{
+    auth::auth_admission::install::{AdmissionFacts, install_rule},
+    auth_context::testing::caller_through_key_stage,
+    proxy_router::tests::router_over,
+    routes::auto_router_preview::{PATH, routes},
+    routing::strategy_registration::install_with_classifier,
+};
+use crate::{
+    routes::tests::{CatalogDatabase, empty_config, state_for},
+    routing::automatic_router_pipeline::complexity::preview::declared,
+};
+use async_trait::async_trait;
+use axum::{
+    body::{Body, Bytes, to_bytes},
+    http::Request,
+};
+use betterlite_router::llm_classifier::call::{
+    ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
+};
+use betterlite_router::{
+    complexity_adaptive_placement::facts::ModelDeclaration,
+    deployment_identity::spec::DeploymentSpec,
+};
+use betterlite_server_inference::router_preview_validation::MAX_BYTES;
+use secrecy::SecretString;
+use std::sync::{Arc, atomic::AtomicUsize};
+use tower::ServiceExt as _;
+
+const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
+
+pub(super) struct Judge {
+    pub(super) calls: AtomicUsize,
+    pub(super) fail: bool,
+}
+#[async_trait]
+impl ClassifierCompletion for Judge {
+    async fn complete(
+        &self,
+        call: &ClassifierCall,
+    ) -> Result<ClassifierReply, ClassifierCallError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(call.model, "judge");
+        let owner = Json::Text("owner".to_owned());
+        assert_eq!(call.metadata.get("user_api_key_user_id"), Some(&owner));
+        let hash = Json::Text("hashed-key".to_owned());
+        assert_eq!(call.metadata.get("user_api_key_hash"), Some(&hash));
+        if self.fail {
+            return Err(ClassifierCallError::Timeout);
+        }
+        Ok(ClassifierReply {
+            content: r#"{"tier":"COMPLEX"}"#.to_owned(),
+            cost: None,
+        })
+    }
+}
+
+pub(super) async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge> {
+    let rows = serde_json::from_str(MODELS).unwrap();
+    let router = router_over(&state.config, rows);
+    assert!(state.shared.router.install(router));
+    let judge = Arc::new(Judge {
+        calls: AtomicUsize::new(0),
+        fail,
+    });
+    let install = install_with_classifier(state, Some(Arc::<Judge>::clone(&judge)));
+    install.await.unwrap();
+    judge
+}
+
+pub(super) async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, JsonObject) {
+    let body = format!(
+        r#"{{"messages":[{{"role":"other","content":[{{}}]}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
+    );
+    let context = caller_through_key_stage(actor);
+    let bytes = Bytes::from(body);
+    let post = Request::post(PATH)
+        .extension(context.clone())
+        .extension(Arc::clone(state));
+    let mut request = post.body(Body::from(bytes.clone())).unwrap();
+    if actor == MEMBER {
+        let facts = AdmissionFacts {
+            token: context.principal.source_key.0.as_ref().unwrap(),
+            context: &context,
+            bytes: &bytes,
+            master: None,
+            force_virtual_key_checks: false,
+            stage_loop: false,
+            api_key: SecretString::from("sk-member"),
+            cli_model: None,
+        };
+        install_rule(&mut request, facts).await.unwrap();
+    }
+    let response = routes(state).oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let data = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
+    (status, serde_json::from_slice(&data).unwrap())
+}
+
+pub(super) async fn adaptive() -> ModelDeclaration {
+    let state = state_for(&empty_config());
+    let _judge = register(&state, false).await;
+    let live = state.shared.strategies.get().unwrap();
+    let router = state.shared.router.get().unwrap();
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    let updated = DeploymentSpec {
+        model_name: "live".to_owned(),
+        model_info: serde_json::from_str(r#"{"db_model":true,"adaptive_router_preferences":{"quality_tier":2,"strengths":["general"]}}"#).unwrap(),
+        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","input_cost_per_token":0.000002}"#).unwrap(),
+        extra: JsonObject::new(),
+    };
+    catalog.push(updated);
+    let mut marker = DeploymentSpec {
+        model_name: "draft".to_owned(),
+        model_info: JsonObject::new(),
+        litellm_params: serde_json::from_str(r#"{"model":"auto_router/complexity_router","complexity_router_config":{"adaptive":true,"tiers":{"SIMPLE":["live","small"]}}}"#).unwrap(),
+        extra: JsonObject::new(),
+    };
+    let mut facts = declared(&catalog, live, &mut marker, None)
+        .unwrap()
+        .facts
+        .models;
+    facts.pop().unwrap()
+}
+
+pub(super) async fn cross_team() -> (u16, JsonObject) {
+    let db = CatalogDatabase::open(4).await;
+    db.execute(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, models) VALUES ('requested', ARRAY['large']);
+           INSERT INTO "LiteLLM_AccessGroupTable"
+               (access_group_id, access_group_name, access_model_names, assigned_team_ids)
+           VALUES ('group', 'Readers', ARRAY['small'], ARRAY['original'])"#,
+    )
+    .await;
+    let state = db.state(&empty_config());
+    let _judge = register(&state, false).await;
+    let actor = r#"{"user_role":"proxy_admin","team_id":"original","access_group_ids":["group"],"models":["large"]}"#;
+    let config = r#"{"tiers":{"SIMPLE":"small","MEDIUM":"small"}},"team_id":"requested""#;
+    let result = send(&state, actor, config).await;
+    drop(state);
+    db.close().await;
+    result
+}

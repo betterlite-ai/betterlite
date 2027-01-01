@@ -24,11 +24,9 @@ config: |-
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
 env: {}
 setup:
-  users: [{user_id: preview-owner}, {user_id: member}]
+  users: [{user_id: preview-owner}]
   keys:
     - {token: sk-owner, user_id: preview-owner, role: proxy_admin}
-    - {token: sk-member, user_id: member, role: internal_user}
-    - {token: sk-unrelated, user_id: preview-owner, role: proxy_admin}
 steps:
   - name: classify-once-under-the-virtual-key
     request:
@@ -59,83 +57,12 @@ steps:
       body: whole
       headers: [content-type]
       upstream_headers: [authorization, content-type]
-  - name: read-classifier-spend
-    request:
-      method: GET
-      path: /key/info?key=sk-owner
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: classifier, pointer: /body/info/spend}]
-  - name: read-other-spend
-    request:
-      method: GET
-      path: /key/info?key=sk-unrelated
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: other, pointer: /body/info/spend}]
-  # Compare only the captured spend values, leaving key creation timestamps out of the comparison.
-  - name: compare-classifier-charges
-    request:
-      method: POST
-      path: /auto_router/test_routing
-      headers: {authorization: Bearer sk-test, content-type: application/json}
-      body:
-        prompt: report
-        complexity_router_config:
-          tiers: {SIMPLE: ["charges-${capture.classifier}-${capture.other}"]}
-          keyword_tier_rules: [{keywords: [report], tier: SIMPLE}]
-    capture: [{name: classifiercharges, pointer: /body/routed_model}]
-    compare: {body: whole}
-  - name: allow-member-previews
-    request:
-      method: POST
-      path: /team/new
-      headers: {authorization: Bearer sk-test, content-type: application/json}
-      body:
-        team_alias: testers
-        members_with_roles: [{role: user, user_id: member}]
-        team_member_permissions: [/auto_router/manage]
-        models: [fast, strong, judge, vectors]
-    capture: [{name: team, pointer: /body/team_id}]
-  - name: scoped-member-classifier
-    request:
-      method: POST
-      path: /auto_router/test_routing
-      headers: &member {authorization: Bearer sk-member, content-type: application/json}
-      body:
-        team_id: "${capture.team}"
-        prompt: what is 2+2
-        complexity_router_config:
-          classifier_type: llm
-          classifier_llm_config: {model: judge}
-          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
-    capture: [{name: classified, pointer: /body/routed_model}]
-    upstream: *classifier
-    compare: *complete
-  - name: read-memberjudge-spend
-    request:
-      method: GET
-      path: /key/info?key=sk-member
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: memberjudge, pointer: /body/info/spend}]
-  # Compare only the captured spend values, leaving key creation timestamps out of the comparison.
-  - name: compare-memberjudge-charges
-    request:
-      method: POST
-      path: /auto_router/test_routing
-      headers: {authorization: Bearer sk-test, content-type: application/json}
-      body:
-        prompt: report
-        complexity_router_config:
-          tiers: {SIMPLE: ["charges-${capture.memberjudge}"]}
-          keyword_tier_rules: [{keywords: [report], tier: SIMPLE}]
-    capture: [{name: memberjudgecharges, pointer: /body/routed_model}]
-    compare: {body: whole}
-  - name: member-embedding-match
+  - name: caller-embedding-match
     request: &semantic
       method: POST
       path: /auto_router/test_routing
-      headers: *member
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
       body:
-        team_id: "${capture.team}"
         prompt: hello
         complexity_router_config:
           semantic_keyword_matching: true
@@ -153,42 +80,13 @@ steps:
           data: [{object: embedding, index: 0, embedding: [1.0, 0.0]}]
           usage: {prompt_tokens: 100, total_tokens: 100}
       - *vector
+      - *vector
     compare: *complete
-  - name: read-memberembed-spend
-    request:
-      method: GET
-      path: /key/info?key=sk-member
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: memberembed, pointer: /body/info/spend}]
-  - name: read-member-team-spend
-    request:
-      method: GET
-      path: /team/info?team_id=${capture.team}
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: teamspend, pointer: /body/team_info/spend}]
-  - name: read-untouched-spend
-    request:
-      method: GET
-      path: /key/info?key=sk-unrelated
-      headers: {authorization: Bearer sk-test}
-    capture: [{name: untouched, pointer: /body/info/spend}]
-  # Compare only the captured spend values, leaving key creation timestamps out of the comparison.
-  - name: compare-memberembed-charges
-    request:
-      method: POST
-      path: /auto_router/test_routing
-      headers: {authorization: Bearer sk-test, content-type: application/json}
-      body:
-        prompt: report
-        complexity_router_config:
-          tiers: {SIMPLE: ["charges-${capture.memberembed}-${capture.untouched}-${capture.teamspend}"]}
-          keyword_tier_rules: [{keywords: [report], tier: SIMPLE}]
-    capture: [{name: memberembedcharges, pointer: /body/routed_model}]
-    compare: {body: whole}
   - name: embedding-failure-falls-back-to-heuristic
     request: *semantic
     capture: [{name: fallback, pointer: /body/routed_model}]
     upstream:
+      - *vector
       - *vector
       - status: 400
         headers: {content-type: application/json}

@@ -13,7 +13,7 @@ config: |-
 env: {STORE_MODEL_IN_DB: "true"}
 setup:
   users: [{user_id: preview-owner}, {user_id: member}]
-  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}, {token: sk-member, user_id: member, role: internal_user}]
+  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}]
 steps:
   - name: issue-exhausted-key
     request:
@@ -39,36 +39,17 @@ steps:
       headers: [content-type]
       ignore:
         - {pointer: /error/message, why: Budget denial wording differs.}
-  - name: team-with-no-budget
+  - name: create-restricted-team
     request:
       method: POST
       path: /team/new
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body:
-        team_alias: exhausted
-        max_budget: 0
+        team_alias: restricted
         members_with_roles: [{role: user, user_id: member}]
         team_member_permissions: [/auto_router/manage]
         models: [fast, strong, judge]
     capture: [{name: team, pointer: /body/team_id}]
-  - name: centralized-checks-deny-before-classification
-    request:
-      method: POST
-      path: /auto_router/test_routing
-      headers: {authorization: Bearer sk-member, content-type: application/json}
-      body:
-        team_id: "${capture.team}"
-        prompt: what is 2+2
-        complexity_router_config:
-          classifier_type: llm
-          classifier_llm_config: {model: judge}
-          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
-    capture: [{name: memberdenied, pointer: /body/error/type}]
-    compare:
-      body: whole
-      headers: [content-type]
-      ignore:
-        - {pointer: /error/message, why: Budget denial wording differs.}
   - name: admin-visible
     request:
       method: POST

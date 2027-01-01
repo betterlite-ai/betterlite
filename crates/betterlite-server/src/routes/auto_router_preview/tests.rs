@@ -1,102 +1,23 @@
 #![cfg(test)]
 
-use super::{PATH, routes};
+#[path = "fixtures/accounting.rs"]
+mod accounting;
+#[path = "fixtures/http.rs"]
+mod http;
+
+use self::http::{register, send};
 use crate::{
-    auth_context::testing::caller_through_key_stage,
-    proxy_router::tests::router_over,
     routes::tests::{empty_config, state_for},
-    routing::strategy_registration::{install_with_classifier, strategy_snapshot},
+    routing::strategy_registration::strategy_snapshot,
     state::ServerState,
 };
-use async_trait::async_trait;
-use axum::{
-    body::{Body, to_bytes},
-    http::Request,
-};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_router::llm_classifier::call::{
-    ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
-};
-use betterlite_server_inference::{
-    auto_router_preview::decision::DecisionError, router_preview_validation::MAX_BYTES,
-};
+use betterlite_server_inference::auto_router_preview::decision::DecisionError;
 use betterlite_server_management::member_router_writes::body::object;
-use futures_util::future::{Either, select};
 use rstest::rstest;
-use std::future::pending;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
-use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
-use tower::ServiceExt as _;
+use std::sync::atomic::Ordering;
 
 const ADMIN: &str = r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key"}"#;
-const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
-
-struct Judge {
-    calls: AtomicUsize,
-    fail: bool,
-    stall: AtomicBool,
-    started: Notify,
-    dropped: CancellationToken,
-}
-#[async_trait]
-impl ClassifierCompletion for Judge {
-    async fn complete(
-        &self,
-        call: &ClassifierCall,
-    ) -> Result<ClassifierReply, ClassifierCallError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(call.model, "judge");
-        let owner = Json::Text("owner".to_owned());
-        assert_eq!(call.metadata.get("user_api_key_user_id"), Some(&owner));
-        let hash = Json::Text("hashed-key".to_owned());
-        assert_eq!(call.metadata.get("user_api_key_hash"), Some(&hash));
-        if self.stall.load(Ordering::Relaxed) {
-            let _guard = self.dropped.clone().drop_guard();
-            self.started.notify_one();
-            pending::<()>().await;
-        }
-        if self.fail {
-            return Err(ClassifierCallError::Timeout);
-        }
-        Ok(ClassifierReply {
-            content: r#"{"tier":"COMPLEX"}"#.to_owned(),
-            cost: None,
-        })
-    }
-}
-
-async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge> {
-    let rows = serde_json::from_str(MODELS).unwrap();
-    let router = router_over(&state.config, rows);
-    assert!(state.shared.router.install(router));
-    let judge = Arc::new(Judge {
-        calls: AtomicUsize::new(0),
-        fail,
-        stall: AtomicBool::new(false),
-        started: Notify::new(),
-        dropped: CancellationToken::new(),
-    });
-    let install = install_with_classifier(state, Some(Arc::<Judge>::clone(&judge)));
-    install.await.unwrap();
-    judge
-}
-
-async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, JsonObject) {
-    let body = format!(
-        r#"{{"messages":[{{"role":"other","content":[{{}}]}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
-    );
-    let post = Request::post(PATH).extension(caller_through_key_stage(actor));
-    let request = post.body(Body::from(body)).unwrap();
-    let response = routes(state).oneshot(request).await.unwrap();
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
-}
-
 const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":{"model":"judge"}"#;
 
 const LOCAL: &str = r#""classifier_type":"heuristic""#;
@@ -170,20 +91,116 @@ async fn auto_router_preview_boundaries() {
     assert_eq!(object(none.get("detail")).unwrap()["error"], expected);
 }
 
-mod interrupted {
-    use super::{ADMIN, Either, LLM, Ordering, empty_config, register, select, send, state_for};
+mod cancellation {
+    use super::accounting::interrupted;
     #[tokio::test]
     async fn auto_router_preview_boundaries() {
+        let (settled, later, bytes) = Box::pin(interrupted()).await;
+        assert!(bytes < 1_048_576);
+        assert!(!later);
+        assert!(settled.key_list_transactions.is_empty());
+        assert!(settled.team_list_transactions.is_empty());
+    }
+}
+
+#[path = "fixtures/validation.rs"]
+mod bad;
+mod validation {
+    use super::bad;
+    use super::{Json, empty_config, rstest, send, state_for};
+    #[rstest]
+    #[case::ttl(bad::TTL)]
+    #[case::minimum(bad::LOW)]
+    #[case::maximum(bad::HIGH)]
+    #[case::cooldown(bad::COOLDOWN)]
+    #[case::keyword(bad::KEYWORD)]
+    #[tokio::test]
+    async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
+        let (config, kind, path) = input;
         let state = state_for(&empty_config());
-        let judge = register(&state, false).await;
-        judge.stall.store(true, Ordering::Relaxed);
-        let config = format!(r#"{{{LLM},"tiers":{{"SIMPLE":"small"}}}}"#);
-        let request = Box::pin(send(&state, ADMIN, &config));
-        let started = Box::pin(judge.started.notified());
-        let result = select(request, started).await;
-        assert!(matches!(result, Either::Right(_)));
-        drop(result);
-        assert!(judge.dropped.is_cancelled());
-        assert_eq!(judge.calls.load(Ordering::Relaxed), 1);
+        let user = r#"{"user_role":"internal_user"}"#;
+        let (status, body) = send(&state, user, config).await;
+        assert_eq!(status, 422);
+        let Json::List(issues) = &body["detail"] else {
+            panic!("expected validation issues")
+        };
+        let issue = super::object(issues.first()).unwrap();
+        let loc = format!(r#"["body","complexity_router_config",{path}]"#);
+        assert_eq!(issue["loc"], serde_json::from_str::<Json>(&loc).unwrap());
+        assert_eq!(issue["type"], Json::Text(kind.to_owned()));
+        let saved = format!(r#"{config},"saved_model_id":"missing""#);
+        assert_eq!(send(&state, user, &saved).await, (status, body));
+    }
+}
+
+mod billing {
+    use super::{
+        Json,
+        accounting::{CLASSIFY, EMBED, KEY, Scenario, member},
+        object, rstest,
+    };
+    use betterlite_http_fixture::error::FixtureError;
+    use rust_decimal::Decimal;
+    #[rstest]
+    #[case::classifier(CLASSIFY, 110, 1)]
+    #[case::query(EMBED, 100, 3)]
+    #[tokio::test]
+    async fn auto_router_preview_behaviors(
+        #[case] mode: &str,
+        #[case] micros: i64,
+        #[case] calls: usize,
+    ) {
+        let result = Box::pin(member(mode, Scenario::Allowed)).await;
+        assert_eq!(result.status, 200, "{:?}", result.body);
+        assert_eq!(result.body["routed_model"], Json::Text("large".to_owned()));
+        let requests = result.traffic.unwrap();
+        assert_eq!(requests.len(), calls);
+        if mode == EMBED {
+            assert!(requests.last().unwrap().body.contains("what is 2+2"));
+        }
+        let cost = Decimal::new(micros, 6);
+        let keys = result.spend.key_list_transactions;
+        assert_eq!(keys.len(), 1);
+        assert!(!keys.contains_key("unrelated"));
+        assert_eq!(keys[KEY].0, cost);
+        assert_eq!(result.spend.team_list_transactions["t"].0, cost);
+    }
+    #[tokio::test]
+    async fn auto_router_preview_boundaries() {
+        let denied = Box::pin(member(CLASSIFY, Scenario::Exhausted)).await;
+        assert_eq!(denied.status, 422, "{:?}", denied.body);
+        assert_eq!(
+            object(denied.body.get("error")).unwrap()["type"],
+            Json::Text("budget_exceeded".to_owned())
+        );
+        assert!(matches!(denied.traffic, Err(FixtureError::NoRequest)));
+        assert!(denied.spend.key_list_transactions.is_empty());
+    }
+    mod fallback {
+        use super::{EMBED, Json, Scenario, member};
+        #[tokio::test]
+        async fn auto_router_preview_behaviors() {
+            let result = Box::pin(member(EMBED, Scenario::QueryFailure)).await;
+            assert_eq!(result.status, 200);
+            assert_eq!(result.body["routed_model"], Json::Text("small".to_owned()));
+            let requests = result.traffic.unwrap();
+            assert_eq!(requests.len(), 3);
+            assert!(requests.last().unwrap().body.contains("what is 2+2"));
+        }
+    }
+}
+
+mod catalog {
+    use super::{Json, http};
+    use rust_decimal::Decimal;
+    #[tokio::test]
+    async fn auto_router_preview_behaviors() {
+        let model = http::adaptive().await;
+        assert_eq!(model.model_name, "live");
+        assert_eq!(model.params_cost, Some(Decimal::new(2, 6)));
+        assert_eq!(model.preferences.unwrap().quality_tier, 2);
+        let (status, body) = http::cross_team().await;
+        assert_eq!(status, 200);
+        assert_eq!(body["routed_model_configured"], Json::Bool(true));
     }
 }
