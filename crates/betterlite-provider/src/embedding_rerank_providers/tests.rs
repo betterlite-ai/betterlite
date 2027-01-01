@@ -446,3 +446,18 @@ fn rerank_result(result: OperationResult) -> EmbeddingRerankResult {
     };
     answer
 }
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::Decode;
+    let mut chat = ChatFixture::new("command-r");
+    fixture::attach_chat(&mut chat.request);
+    let plan = chat.prepared();
+    fixture::wire(&plan.0.headers, &plan.0.body);
+    let Decode::CohereChat(retained) = plan.0.decode else {
+        panic!("expected retained chat")
+    };
+    fixture::private(&retained.request);
+}

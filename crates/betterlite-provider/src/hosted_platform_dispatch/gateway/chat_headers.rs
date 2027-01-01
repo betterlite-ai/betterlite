@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
@@ -35,7 +36,7 @@ pub(super) fn headers(
         Groq | Cloudflare | Perplexity | NvidiaNim => call.api_key.clone(),
     }
     .ok_or(OperationError::MissingApiKey)?;
-    let mut entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let mut entries = request.caller_entries().map_err(supplied_error)?;
     if let Some(resolved) = &call.headers {
         entries = merge_header_entries(&entries, resolved);
     }

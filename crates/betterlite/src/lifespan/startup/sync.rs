@@ -62,7 +62,7 @@ pub(super) async fn step(
     booting: &Booting<'_, '_>,
     shared: &Shared,
     (loaded, mut read): (&Loaded, ConfigRead),
-    non_llm: &LoadedNonLlm,
+    (non_llm, overrides): (&LoadedNonLlm, Arc<RuntimeOverrides>),
     model: &ModelSyncParts,
 ) -> Result<ConfigSync, LifespanError> {
     let inputs = &*booting.runner.inputs;
@@ -86,7 +86,6 @@ pub(super) async fn step(
         environment: &shared.environment,
         database,
     };
-    let overrides = Arc::new(RuntimeOverrides::default());
     let overlay = file_overlay(feed, &non_llm.pass_through, &overrides)?;
     let live = seed_live_settings(&overlay, &loaded.proxy_config).await;
     install_routes(
