@@ -163,7 +163,7 @@ pub(super) async fn selected(
                 selection,
                 settled,
             };
-            return hooked(route).await;
+            return hooked(&route).await;
         }
     };
     let shape = RouteShape {
@@ -177,7 +177,7 @@ pub(super) async fn selected(
 }
 
 // Router.async_get_available_deployment for the five strategies with an async selector: the hook, then the route
-async fn hooked(route: AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
+async fn hooked(route: &AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
     let selection = route.selection;
     let hook = route.adapter.config.services.pre_routing();
     if hook.is_none() {
@@ -207,7 +207,7 @@ async fn hooked(route: AdapterRoute<'_>) -> Result<Picked, RetryFailure> {
         },
     };
     let mut written = selection.3.clone();
-    let routed = select(hooked, call, &mut written, &route).await;
+    let routed = select(hooked, call, &mut written, route).await;
     request_writes(selection, written, routed)
 }
 
