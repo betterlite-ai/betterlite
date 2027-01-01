@@ -10,7 +10,6 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_error::error::message::set_class_message;
 use betterlite_logging::logging_failure::FailureReport;
-use betterlite_models::call_helpers::response_metadata::RESPONSE_MS;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::router_observations::logged::model_info_id;
@@ -23,7 +22,6 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime;
-use serde_json::Number;
 use uuid::Uuid;
 
 use super::upload_handoff::UploadHandoff;
@@ -208,20 +206,12 @@ impl ImageExecutor {
     ) -> Result<GenericOutcome, GenericError> {
         let deployment = attempt.deployment;
         let request = attempt.request;
-        let times = attempt.times;
         let Json::Object(fields) = &mut body else {
             return Err(GenericError::from(plain_error(
                 "the image provider returned no object",
             )));
         };
-        // Some generation adapters use the pooled client directly. An empty agent reply uses neither transport.
-        let sent = attempt.recorded.sent || attempt.recorded.headers.is_some();
         let mut hidden = attempt.recorded.success_metadata();
-        if sent {
-            let elapsed = times.end.signed_duration_since(times.start);
-            let duration = elapsed.num_milliseconds();
-            hidden.insert(RESPONSE_MS.to_owned(), Json::Number(Number::from(duration)));
-        }
         if let Some(id) = model_info_id(&request.args) {
             hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
         }
@@ -233,7 +223,8 @@ impl ImageExecutor {
             call_type: &request.call_type,
             model: Some(&deployment.litellm_model),
             request: &request.args,
-            times,
+            // Image adapters don't record llm_api_duration_ms. The attempt window supplies only total response time.
+            times: attempt.times,
             answer: None,
         };
         update_answer(&self.metadata, &mut body, update).await;

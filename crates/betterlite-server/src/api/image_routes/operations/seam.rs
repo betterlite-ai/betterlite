@@ -228,8 +228,6 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         branch: Branch<'_>,
         logging: &mut LoggingState,
     ) -> Result<BranchAnswer, Box<RawException>> {
-        let record = &self.client.record;
-        record.lock().unwrap_or_else(PoisonError::into_inner).sent = true;
         match branch {
             Branch::OpenAi(request) => openai::send(self, &request).await,
             Branch::Generic(request) => generic::send(self, &request).await,

@@ -109,8 +109,9 @@ fn assert_success(answered: &Answer, model_id: &str) {
     let headers = &answered.headers;
     assert_eq!(answered.status, 200, "{:?}", answered.body);
     assert_eq!(headers["x-litellm-model-id"], model_id);
-    assert!(headers.contains_key("x-litellm-response-duration-ms"));
-    assert!(headers.contains_key("x-litellm-overhead-duration-ms"));
+    let duration = header_of(headers, "x-litellm-response-duration-ms").unwrap();
+    assert!(duration.parse::<f64>().unwrap() >= 0.0_f64);
+    assert!(!headers.contains_key("x-litellm-overhead-duration-ms"));
     let expected: JsonValue = serde_json::from_str(r#"{
         "created":1,"data":[{"b64_json":"YQ==","url":null,"revised_prompt":null,"provider_specific_fields":null}],
         "usage":{"input_tokens":0,"input_tokens_details":{"image_tokens":0,"text_tokens":0},"output_tokens":0,"total_tokens":0},

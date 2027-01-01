@@ -57,6 +57,7 @@ async fn generation_uses_startup_credentials_by_id() {
         Json::Text("openai/dall-e-3".to_owned())
     );
     assert!(matches!(hidden["_response_ms"], Json::Number(_)));
+    assert!(!hidden.contains_key("litellm_overhead_time_ms"));
     assert!(matches!(hidden["additional_headers"], Json::Object(_)));
     let sent = upstream.finish().unwrap();
     let head = sent.head.to_lowercase();

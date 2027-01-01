@@ -27,7 +27,7 @@ upstream:
     body: {created: 1, data: [{b64_json: YQ==}]}
 compare:
   body: whole
-  headers: [content-type, x-litellm-attempted-retries, x-litellm-response-cost]
+  headers: [content-type, x-litellm-attempted-retries, x-litellm-response-cost, x-litellm-overhead-duration-ms]
   # Each proxy generates its own call id and times the two attempts on its own clock.
   headers_present: [x-litellm-call-id, x-litellm-response-duration-ms]
   upstream_headers: [authorization, content-type]

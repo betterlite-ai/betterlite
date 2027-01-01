@@ -60,7 +60,6 @@ pub fn decode_generation_error(bytes: &[u8]) -> Option<RawExceptionBody> {
 #[derive(Default)]
 pub(crate) struct Recorded {
     pub(crate) headers: Option<ResponseHeaders>,
-    pub(crate) sent: bool,
     pub(super) additional: AdditionalHeaders,
     pub(crate) class: Option<ErrorClass>,
     pub(super) provider: String,
