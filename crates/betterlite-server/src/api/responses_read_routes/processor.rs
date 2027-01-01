@@ -1,9 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -23,11 +24,18 @@ use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
+use crate::api::llm_api_exception::{
+    FailureCall, LlmApiFailure, handle_llm_api_exception, logged_model_id,
+};
+use crate::api::responses_read_routes::error::{denial_response, pre_call_failure};
+use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::router_calls::router_calls;
+use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -61,6 +69,8 @@ pub(crate) struct ProviderRequest<'call> {
     pub(crate) operation: ProviderOperation,
     pub(crate) data: JsonMap,
     pub(crate) logging: &'call mut LoggingState,
+    // the request's own logging object, which the read's update is written to before the provider call
+    pub(crate) handle: Option<&'call LoggingHandle>,
     // the router's litellm_metadata, whose model_info.id the retrieved response's id is re-encoded with
     pub(crate) litellm_metadata: Option<IndexMap<String, Json>>,
 }
@@ -128,8 +138,25 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
         operation: ProviderOperation,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: LoggingState,
+        logging: Arc<Mutex<LoggingState>>,
     ) -> Result<ProviderOutcome, Box<Response>>;
+
+    // a pre-call refusal is the HTTPException the route's handler catches before any logging object is shared
+    async fn rejected(&self, error: PreCallError, _auth: &UserAPIKeyAuth) -> Response {
+        pre_call_failure(error)
+    }
+
+    // the id security denial is raised in async_pre_call_hook, after the request's logging object exists, so the route's failure step runs on it
+    async fn denied(
+        &self,
+        error: ResponsesIdSecurityError,
+        data: JsonMap,
+        _auth: &UserAPIKeyAuth,
+        _logging: Arc<Mutex<LoggingState>>,
+    ) -> Response {
+        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        denial_response(error.to_string(), error.status_code(), call_id)
+    }
 }
 
 pub(crate) struct ProxiedSource {
@@ -178,33 +205,48 @@ impl ServerProcessor {
         }
     }
 
-    // _handle_llm_api_exception over self.data, the call id and no logging object
+    // _handle_llm_api_exception over self.data, the call id and the request's logging object, which rides in the data
     async fn failed(
         &self,
         failure: LlmApiFailure,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Response {
         let state = &self.state;
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
+        let model_id = logging.and_then(|shared| {
+            logged_model_id(&shared.lock().unwrap_or_else(PoisonError::into_inner))
+        });
+        let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
         let call = FailureCall {
             key: auth,
             data,
             call_id: call_id.as_deref(),
-            model_id: None,
+            model_id: model_id.as_deref(),
             version: Some(env!("CARGO_PKG_VERSION")),
             redactor: &state.redactor,
             notices: &state.proxy_diagnostics.notices,
             timing: state.config.sections.detailed_timing,
-            logging: None,
+            logging: logging
+                .zip(exit)
+                .map(|(shared, failures)| failures.logging(shared)),
         };
         let sections = &state.config.sections;
         handle_llm_api_exception(failure, call, &state.shared.proxy_logging)
             .await
             .response(sections.error_body_call_id.include_call_id_in_error_body)
+    }
+}
+
+// the caller's own metadata dictionary, which the logging object keeps apart from the router's litellm_metadata
+pub(super) fn caller_metadata(data: &JsonMap) -> Option<IndexMap<String, Json>> {
+    match data.get("metadata") {
+        Some(found) if found.is_object() => converted(found).ok(),
+        Some(_) | None => None,
     }
 }
 
