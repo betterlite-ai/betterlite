@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use betterlite_azure::azure_urls::{
-    AuthParams, EnvironmentHeadersRequest, resolve_auth_environment, validate_azure_environment,
-};
-use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
+use crate::api::ocr_wiring::azure::Sources;
+use crate::app::inference::google_sdk_call::converted;
+use betterlite_azure::azure_client_secret::SecretSnapshot;
+use betterlite_azure::azure_urls::{EnvironmentHeadersRequest, validate_azure_environment};
 use betterlite_core::api::responses_write_http::config::{
     OpenAiResponsesConfig, ResponsesConfig as _, WriteParams,
 };
@@ -11,7 +11,7 @@ use betterlite_core::api::responses_ws_native::request::{
     build_litellm_metadata_for_ws, routed_first_frame,
 };
 use betterlite_error::error::ErrorClass;
-use betterlite_foundry::chat::sources::NoSources;
+use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::websocket::WsRequestDefaults;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -20,7 +20,8 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
+use std::sync::Arc;
 use url::Url;
 
 use super::super::transport::{request_defaults, target_url};
@@ -36,8 +37,8 @@ pub(crate) struct Plan {
     pub(crate) data: RequestMap,
 }
 
-pub(crate) fn prepare(
-    state: &ServerState,
+pub(crate) async fn prepare(
+    state: &Arc<ServerState>,
     row: &ChatDeployment,
     args: &RequestMap,
     provider: &'static str,
@@ -51,8 +52,15 @@ pub(crate) fn prepare(
     if let Some(Json::Object(info)) = args.get("model_info") {
         metadata.insert("model_info".to_owned(), Json::Object(info.clone()));
     }
-    let defaults = request_defaults(args)?;
-    let headers = validate(state, row, args, provider)?;
+    let defaults = request_defaults(
+        args,
+        state
+            .config
+            .sections
+            .response_chat_request
+            .reasoning_auto_summary,
+    )?;
+    let headers = validate(state, row, args, provider).await?;
     let url = target_url(row, &name, provider)?;
     let data = RequestMap::from([("litellm_metadata".to_owned(), Json::Object(metadata))]);
     Ok(Plan {
@@ -66,14 +74,14 @@ pub(crate) fn prepare(
     })
 }
 
-fn validate(
-    state: &ServerState,
+async fn validate(
+    state: &Arc<ServerState>,
     row: &ChatDeployment,
     args: &RequestMap,
     provider: &str,
 ) -> Result<Vec<(HeaderName, HeaderValue)>, ErrorClass> {
     let mut validated = if provider == "azure" {
-        azure_headers(state, row, args)?
+        azure_headers(state, row, args).await?
     } else {
         let config = OpenAiResponsesConfig::new(
             &state.config.sections.openai_credentials,
@@ -113,44 +121,48 @@ fn validate(
         .collect()
 }
 
-fn azure_headers(
-    state: &ServerState,
+async fn azure_headers(
+    state: &Arc<ServerState>,
     row: &ChatDeployment,
     args: &RequestMap,
 ) -> Result<BTreeMap<String, String>, ErrorClass> {
-    let environment = &state.shared.environment;
-    let params = AuthParams {
-        tenant_id: text(args, "tenant_id").map(str::to_owned),
-        client_id: text(args, "client_id").map(str::to_owned),
-        client_secret: text(args, "client_secret").map(SecretString::from),
-        azure_scope: text(args, "azure_scope").map(str::to_owned),
-        azure_username: text(args, "azure_username").map(str::to_owned),
-        azure_password: text(args, "azure_password").map(SecretString::from),
+    let sections = &state.config.sections;
+    let settings = &sections.resource_sdk_settings;
+    let live = &state.shared.live_secrets;
+    let keys = [&row.api_key, &settings.api_key, &settings.azure_key];
+    let mut candidates = keys.into_iter().flatten();
+    let key = candidates.find(|value| !value.expose_secret().is_empty());
+    let resolved = if let Some(value) = key {
+        Some(value.clone())
+    } else {
+        live.first_str(&["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"])
+            .await
+            .map_err(|error| plain_error(&error.to_string()))?
     };
-    let auth = resolve_auth_environment(params, environment);
-    let credentials = DeploymentSettings {
-        azure_ad_token: text(args, "azure_ad_token")
-            .filter(|token| !token.is_empty())
-            .or_else(|| environment.get("AZURE_AD_TOKEN").map(String::as_str))
-            .map(SecretString::from),
-        tenant_id: auth.tenant_id,
-        client_id: auth.client_id,
-        client_secret: auth.client_secret,
-        azure_scope: auth.azure_scope.unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
-        azure_username: auth.azure_username,
-        azure_password: auth.azure_password,
+    let mut sources = Sources {
+        server: Arc::clone(state),
+        environment: live.environment.lock().await.clone(),
+        values: SecretSnapshot::default(),
     };
-    validate_azure_environment(EnvironmentHeadersRequest {
-        headers: BTreeMap::new(),
-        api_key: row.api_key.as_ref(),
-        credentials: &credentials,
-        refresh_enabled: state
-            .config
-            .sections
-            .azure_credentials
-            .enable_azure_ad_token_refresh,
-        provider: None,
-        sources: &NoSources,
-    })
-    .map_err(|error| plain_error(&error.to_string()))
+    let credentials = EntraParams::from_mapping(Some(&converted(args)?))
+        .map_err(|error| plain_error(&error.to_string()))?
+        .deployment_settings(&sources.environment);
+    if resolved.is_none() {
+        sources.snapshot(&credentials, None).await;
+    }
+    let refresh_enabled = sections.azure_credentials.enable_azure_ad_token_refresh;
+    let task = state.shared.http.tracker.spawn_blocking(move || {
+        let injected = sources.server.azure_runtime.sources.as_deref();
+        validate_azure_environment(EnvironmentHeadersRequest {
+            headers: BTreeMap::new(),
+            api_key: resolved.as_ref(),
+            credentials: &credentials,
+            refresh_enabled,
+            provider: None,
+            sources: injected.unwrap_or(&sources),
+        })
+    });
+    task.await
+        .map_err(|error| plain_error(&error.to_string()))?
+        .map_err(|error| plain_error(&error.to_string()))
 }

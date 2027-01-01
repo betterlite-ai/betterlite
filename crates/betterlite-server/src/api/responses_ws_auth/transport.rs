@@ -159,7 +159,7 @@ pub(super) async fn dispatch(
             }
         }
     };
-    let plan = prepare(state, deployment, args, provider, name)?;
+    let plan = prepare(state, deployment, args, provider, name).await?;
     let logging = Native::start(attempt, &plan, args)?;
     match open(state, deployment, &plan, &logging).await {
         Ok(mut backend) => {
@@ -266,13 +266,14 @@ async fn relay(
 // Proxy metadata is for the relay, never a provider request default.
 pub(super) fn request_defaults(
     fields: &JsonObject,
+    auto_summary: bool,
 ) -> Result<Option<WsRequestDefaults<Json>>, ErrorClass> {
     let mut params = fields.clone();
     params.shift_remove("metadata");
     params.shift_remove("input");
     params.shift_remove("previous_response_id");
-    let defaults =
-        ws_request_defaults(&params, false).map_err(|error| plain_error(&error.to_string()))?;
+    let defaults = ws_request_defaults(&params, auto_summary)
+        .map_err(|error| plain_error(&error.to_string()))?;
     let empty = defaults.fill_missing.is_empty() && defaults.overrides.is_empty();
     Ok((!empty).then_some(defaults))
 }

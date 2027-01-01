@@ -1,3 +1,4 @@
+mod azure;
 use futures_util::future::join;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -56,11 +57,17 @@ struct Session {
     stream: TcpStream,
 }
 
-fn session_state(address: SocketAddr, params: &str, retries: Option<u32>) -> Arc<ServerState> {
+fn session_state(
+    address: SocketAddr,
+    params: &str,
+    retries: Option<u32>,
+    environment: Option<&str>,
+) -> Arc<ServerState> {
     let primary = params.replace("PROVIDER", &address.to_string());
     let setting = retries.map_or_else(String::new, |count| format!("num_retries: {count}, "));
     let source = format!(
         "general_settings: {{master_key: sk-fixed}}
+litellm_settings: {{reasoning_auto_summary: true}}
 router_settings: {{{setting}fallbacks: [{{primary: [backup]}}]}}
 model_list:
   - model_name: primary
@@ -73,26 +80,40 @@ model_list:
       api_base: http://{address}/v1
       api_key: sk-backup
       max_output_tokens: 123
+      reasoning_effort: medium
       extra_body: {{service_tier: flex}}"
     );
-    let lookup = BTreeMap::from([(
+    let mut lookup = BTreeMap::from([(
         "REALTIME_WEBSOCKET_MAX_MESSAGE_SIZE_BYTES".to_owned(),
         "1024".to_owned(),
     )]);
+    if let Some(key) = environment {
+        lookup.insert(key.to_owned(), "environment-key".to_owned());
+    }
     let config = ConfigLoader {
         lookup: lookup.clone(),
     }
     .load(&source)
     .unwrap();
-    let state = state_in(&config, lookup);
+    let mut state = state_in(&config, lookup);
+    Arc::get_mut(&mut state).unwrap().azure_runtime.sources = Some(Arc::new(azure::Issuer));
     assert!(install_router(&state, false));
     state
 }
 
 async fn open(tasks: &mut JoinSet<()>, params: &str, retries: Option<u32>) -> Session {
+    open_with(tasks, params, retries, None).await
+}
+
+async fn open_with(
+    tasks: &mut JoinSet<()>,
+    params: &str,
+    retries: Option<u32>,
+    env: Option<&str>,
+) -> Session {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = upstream.local_addr().unwrap();
-    let state = session_state(address, params, retries);
+    let state = session_state(address, params, retries, env);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut client = connect("/v1/responses?model=primary", app, tasks, "beta").await;
     client.send(Message::text(FIRST)).await.unwrap();
@@ -131,7 +152,7 @@ async fn walk_fallback_after_raise(#[case] params: &str) {
     );
     let frame: JsonObject =
         serde_json::from_str(receive(&mut backend).await.to_text().unwrap()).unwrap();
-    let expected: JsonObject = serde_json::from_str(r#"{"type":"response.create","model":"gpt-4o","input":"hello","service_tier":"flex","max_output_tokens":123}"#).unwrap();
+    let expected: JsonObject = serde_json::from_str(r#"{"type":"response.create","model":"gpt-4o","input":"hello","service_tier":"flex","max_output_tokens":123,"reasoning":{"effort":"medium","summary":"detailed"}}"#).unwrap();
     assert_eq!(frame, expected);
     let reply = Message::text(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
     backend.send(reply).await.unwrap();
@@ -234,6 +255,11 @@ async fn walk_dial_failure() {
 
 #[rstest]
 #[case::key("api_key: sk-azure", "Bearer sk-azure", Some("sk-azure"))]
+#[case::secret(
+    "tenant_id: tenant, client_id: client, client_secret: good",
+    "Bearer issued",
+    None
+)]
 #[case::token("azure_ad_token: test-token", "Bearer test-token", None)]
 #[tokio::test]
 async fn walk_azure_handshake(#[case] auth: &str, #[case] bearer: &str, #[case] key: Option<&str>) {
@@ -256,6 +282,28 @@ async fn walk_azure_handshake(#[case] auth: &str, #[case] bearer: &str, #[case] 
             .map(|value| value.to_str().unwrap()),
         key
     );
+    let _first = receive(&mut backend).await;
+    client.close(None).await.unwrap();
+    tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::openai("AZURE_OPENAI_API_KEY")]
+#[case::azure("AZURE_API_KEY")]
+#[tokio::test]
+async fn walk_azure_environment(#[case] variable: &str) {
+    let mut tasks = JoinSet::new();
+    let params = "model: azure/gpt-4o, api_base: http://PROVIDER";
+    let Session {
+        stream, mut client, ..
+    } = open_with(&mut tasks, params, Some(0), Some(variable)).await;
+    let mut captured = None;
+    let mut backend = accept_hdr_async(stream, CaptureRequest(&mut captured))
+        .await
+        .unwrap();
+    let request = captured.unwrap();
+    assert_eq!(request.uri().path(), "/openai/v1/responses");
+    assert_eq!(request.headers().get("api-key").unwrap(), "environment-key");
     let _first = receive(&mut backend).await;
     client.close(None).await.unwrap();
     tasks.shutdown().await;
@@ -566,7 +614,9 @@ async fn walk_routed_input_once() {
     }"#,
     )
     .unwrap();
-    let plan = prepare(&state, row, &args, "openai", "gpt-4o".to_owned()).unwrap();
+    let plan = prepare(&state, row, &args, "openai", "gpt-4o".to_owned())
+        .await
+        .unwrap();
     let actual: Json = serde_json::from_str(&plan.first).unwrap();
     let expected: Json =
         serde_json::from_str(r#"{"type":"response.create","response":{"input":"routed"}}"#)

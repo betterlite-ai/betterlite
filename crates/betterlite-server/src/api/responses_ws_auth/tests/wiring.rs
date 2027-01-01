@@ -122,15 +122,15 @@ async fn model_denials() {
 fn native_defaults() {
     let metadata: JsonObject =
         serde_json::from_str(r#"{"metadata":{"identity":"private"}}"#).unwrap();
-    assert!(request_defaults(&metadata).unwrap().is_none());
+    assert!(request_defaults(&metadata, false).unwrap().is_none());
     let params: JsonObject = serde_json::from_str(r#"{"instructions":"speak"}"#).unwrap();
-    let defaults = request_defaults(&params).unwrap().unwrap();
+    let defaults = request_defaults(&params, false).unwrap().unwrap();
     assert_eq!(
         defaults.fill_missing,
         BTreeMap::from([("instructions".to_owned(), Json::Text("speak".to_owned()))])
     );
     let extra: JsonObject = serde_json::from_str(r#"{"extra_body":{"color":"red"}}"#).unwrap();
-    let overrides = request_defaults(&extra).unwrap().unwrap();
+    let overrides = request_defaults(&extra, false).unwrap().unwrap();
     assert_eq!(
         overrides.overrides.get("color"),
         Some(&Json::Text("red".to_owned()))
