@@ -106,10 +106,10 @@ pub(super) struct LiveCostMap {
 
 impl PublicCostMap for LiveCostMap {
     fn current(&self) -> Result<Box<RawValue>, HubSurfaceError> {
-        let entries = match self.router.get() {
-            Some(installed) => installed.cost_map_snapshot().entries.clone(),
-            None => self.router.cost_store().load().cost_map.entries.clone(),
-        };
+        let entries = self.router.get().map_or_else(
+            || self.router.cost_store().load().cost_map.entries.clone(),
+            |installed| installed.cost_map_snapshot().entries.clone(),
+        );
         let finalized = finalize(entries).map_err(HubSurfaceError::Finalize)?;
         let text = serde_json::to_string(&finalized.entries).map_err(HubSurfaceError::CostMap)?;
         RawValue::from_string(text).map_err(HubSurfaceError::CostMap)
