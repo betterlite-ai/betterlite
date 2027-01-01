@@ -111,6 +111,9 @@ scope:
   - crates/betterlite-sdk/src/router_single_calls/tests/**
   - crates/betterlite-server/src/routing/router_core.rs
   - crates/betterlite-server/src/routing/router_core/**
+  - crates/betterlite-server/src/api/responses_routes/attempt/policy.rs
+  - crates/betterlite-server/src/api/responses_routes/attempt/tests.rs
+  - crates/betterlite-server/src/api/responses_routes/tests/**
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   lint_tables: false

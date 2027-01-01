@@ -114,6 +114,7 @@ pub(crate) fn image_routing(
             key: Some(auth.clone()),
             bridge,
         }),
+        single: None,
     }))
 }
 

@@ -17,8 +17,9 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{AZURE_SETTINGS, HOSTED_CHAT_REPLY, exchange, sent_json, text_exchange};
-use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::posted;
 use crate::routes::completions::tests::config;
+use crate::routes::embeddings::tests::router_logging_calls::routed_app;
 use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 
@@ -31,7 +32,7 @@ async fn azure_metadata_stays_with_the_proxy() {
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
     let extra = format!("      metadata: {{trace: deployment}}\n{AZURE_SETTINGS}");
-    let (app, _state, test) = hooked_app("azure/chat-up", served.address, &extra).await;
+    let (app, _state, test) = routed_app("azure/chat-up", served.address, &extra).await;
     let caller = caller_through_key_stage(
         r#"{"api_key":"sk-virtual","user_id":"private-owner","spend":3.25}"#,
     );
@@ -571,7 +572,7 @@ async fn azure_effort_catalog_order(
         HOSTED_CHAT_REPLY,
     );
     let served = serve_http(response, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app("azure/chat-up", served.address, AZURE_SETTINGS).await;
+    let (app, state, _test) = routed_app("azure/chat-up", served.address, AZURE_SETTINGS).await;
     state.executor.model_cost.store(catalog_snapshot(&source));
     let body = format!(
         r#"{{"model":"routed","prompt":"hi","base_model":"{model}","reasoning_effort":"xhigh","drop_params":true}}"#
@@ -622,7 +623,7 @@ async fn azure_chat_adopts_reordered_catalog(
     );
     let served = serve_each(vec![response.clone(), response]).unwrap();
     let (app, state, _test) =
-        hooked_app("azure/gpt-5-Adapter", served.address, AZURE_SETTINGS).await;
+        routed_app("azure/gpt-5-Adapter", served.address, AZURE_SETTINGS).await;
     let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh","drop_params":true}"#;
     let path = "/v1/chat/completions";
     state

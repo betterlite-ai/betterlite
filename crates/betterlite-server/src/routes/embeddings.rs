@@ -27,6 +27,8 @@ use tokio::sync::OnceCell;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
+use crate::app::inference::router_calls::text_executors::EMBEDDING;
+use crate::app::inference::router_routing::single::unrouted;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
@@ -40,16 +42,17 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 use super::chat::headers::failure_headers;
 
 use self::cached::{Logged, Lookup, Served, finished, looked_up};
-use self::failed::{StepFailure, call_failed};
+use self::failed::call_failed;
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
 
 mod cached;
 mod failed;
+mod provider;
 mod provider_route;
-mod read_through;
+pub(crate) mod routed;
 mod stepped;
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod vertex;
 mod wildcard;
 
@@ -59,16 +62,26 @@ pub(crate) fn embedding_routes(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
-    let log = Arc::new(TracingCallLog);
-    let rows = executor.deployments.clone();
-    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
     router = router.route("/engines/{model}/embeddings", post(embeddings));
     router = router.route("/openai/deployments/{model}/embeddings", post(embeddings));
-    router.with_state(EmbeddingState {
+    router.with_state(setup(executor, Ports(vertex, read_through), runtimes))
+}
+
+struct Ports(
+    Option<Arc<dyn EmbeddingCall>>,
+    Option<Arc<dyn ModelReadThrough>>,
+);
+
+fn setup(executor: Arc<ChatExecutor>, ports: Ports, runtimes: Runtimes<'_>) -> EmbeddingState {
+    let Ports(vertex, read_through) = ports;
+    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
+    let log = Arc::new(TracingCallLog);
+    let rows = executor.deployments.clone();
+    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
+    EmbeddingState {
         executor,
         calls,
         vertex,
@@ -79,7 +92,7 @@ pub(crate) fn embedding_routes(
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
         failure: Arc::new(OnceCell::new()),
-    })
+    }
 }
 
 #[derive(Clone)]
@@ -95,13 +108,6 @@ struct EmbeddingState {
     cache: CacheStepSlot,
     // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
     failure: FailureSlot,
-}
-
-// what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
-#[derive(Default)]
-struct StepParts {
-    attempt: Option<Box<CacheAttempt>>,
-    failure: Option<StepFailure>,
 }
 
 pub(crate) fn parse_request(body: &[u8]) -> Result<EmbeddingRequest, EmbeddingError> {
@@ -138,11 +144,11 @@ async fn embeddings(
         Ok(request) => request,
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
-    let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state, model.as_deref(), &caller, None).await {
-        Ok(Ok((deployment, _))) => deployment,
-        Ok(Err(error)) => return internal_message(&error.message, &call_id, None, redactor),
-        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
+    let model = path_model.as_deref().or(request.model.as_deref());
+    let read = state.read_through.as_deref();
+    let deployment = match unrouted(&state.executor.deployments, model, read, EMBEDDING).await {
+        Ok(row) => row,
+        Err(missing) => return routed::not_found(&state, missing, &call_id),
     };
     let call = RouteCall {
         id: &call_id,
@@ -151,42 +157,45 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    execute(&state, request, &deployment, call, StepParts::default()).await
+    execute(&state, request, deployment, call).await
 }
 
-async fn execute(
+async fn serve(
     state: &EmbeddingState,
     mut request: EmbeddingRequest,
     deployment: &ChatDeployment,
-    mut call: RouteCall<'_>,
-    parts: StepParts,
-) -> Response {
-    let requested = request.model.clone();
-    let redactor = &state.executor.redactor;
-    let pending = match Box::pin(looked_up(parts.attempt, &mut request)).await {
-        Lookup::Answered(hit) => {
-            let served = Served {
-                answer: hit,
-                logged: Logged::CacheHit,
-            };
-            return Box::pin(answered(served, requested, deployment, call, redactor)).await;
+    id: &str,
+    attempt: Option<Box<CacheAttempt>>,
+) -> Result<Served, CallFailure<DispatchError>> {
+    let pending = match Box::pin(looked_up(attempt, &mut request)).await {
+        Lookup::Answered(answer) => {
+            let logged = Logged::CacheHit;
+            return Ok(Served { answer, logged });
         }
         Lookup::Call(kept) => kept,
     };
     let dispatch_request = DispatchEmbeddingRequest {
-        call_id: call.id.to_owned(),
+        call_id: id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     };
-    match dispatch_embedding(&state.dispatch, dispatch_request, call.stepped.as_mut()).await {
-        Ok(result) => {
-            let served = finished(pending, result);
-            Box::pin(answered(served, requested, deployment, call, redactor)).await
-        }
+    let result = dispatch_embedding(&state.dispatch, dispatch_request, None).await?;
+    Ok(finished(pending, result))
+}
+
+async fn execute(
+    state: &EmbeddingState,
+    request: EmbeddingRequest,
+    deployment: &ChatDeployment,
+    call: RouteCall<'_>,
+) -> Response {
+    let requested = request.model.clone();
+    let redactor = &state.executor.redactor;
+    match serve(state, request, deployment, call.id, None).await {
+        Ok(served) => Box::pin(answered(served, requested, deployment, call, redactor)).await,
         Err(CallFailure::Call(error)) => {
-            let failed = call_failed(error, deployment, call, parts.failure, redactor);
-            Box::pin(failed).await
+            Box::pin(call_failed(error, deployment, call, None, redactor)).await
         }
         Err(CallFailure::Hook(error)) => {
             let raised = hook_exception(error, RaisedAt::Handler);

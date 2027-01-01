@@ -319,6 +319,7 @@ pub(crate) fn routing_config(
     cooldown: Arc<dyn SetCooldown>,
 ) -> RoutingConfig {
     RoutingConfig {
+        clock: Box::new(|| Clock.now().to_utc()),
         services: Arc::new(Services),
         limits: Arc::new(Unlimited),
         params: Arc::new(Unknown),
