@@ -2,16 +2,18 @@ pub mod prompts;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::{self, LangfuseStreamAssembler, ManagementTelemetry};
+use crate::server::ServerError;
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
+use crate::state::{ServerState, logging_wiring};
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
@@ -31,11 +33,10 @@ use betterlite_logging::registry::catalog::{
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use chrono::{Local, Utc};
-use opentelemetry::global;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::task::TaskTracker;
 
 const AGENT_NAME: &str = "litellm_agent";
 
@@ -102,11 +103,15 @@ impl LoggerResolver for Slot {
         {
             return Ok(None);
         }
-        if name == "otel" {
-            self.resolve_otel()
-        } else {
-            self.catalog.resolve_logger(name)
+        if name == "otel"
+            && let Err(error) = &self.runtime
+        {
+            tracing::error!(%error, "OpenTelemetry startup failed");
+            return Err(RegistryError::UnavailableAdapter {
+                name: name.to_owned(),
+            });
         }
+        self.catalog.resolve_logger(name)
     }
 }
 
@@ -143,34 +148,40 @@ fn configured_runtime(
 }
 
 impl Slot {
-    fn resolve_otel(&self) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
-        let unavailable = || RegistryError::UnavailableAdapter {
-            name: "otel".to_owned(),
+    // Selection needs the complete callback list, including callbacks registered after otel.
+    pub fn select_provider(&self) -> Result<(), RegistryError> {
+        let Ok(Some(active)) = &self.runtime else {
+            return Ok(());
         };
-        let runtime = self.runtime.as_ref().map_err(|error| {
-            tracing::error!(%error, "OpenTelemetry startup failed");
-            unavailable()
-        })?;
-        let Some(active) = runtime else {
-            return self.catalog.resolve_logger("otel");
-        };
-        if let Some(existing) = self.catalog.existing("otel") {
-            return Ok(Some(existing));
-        }
-        let logger = self
-            .catalog
-            .resolve_logger("otel")?
-            .ok_or_else(unavailable)?;
         let built = self.catalog.in_memory_loggers();
-        publish_global_v2_provider(active, &built, &|provider| {
-            global::set_text_map_propagator(TraceContextPropagator::new());
-            global::set_tracer_provider(provider.clone());
-        })
-        .map_err(|error| {
-            tracing::error!(%error, "OpenTelemetry provider publication failed");
-            unavailable()
+        // The runtime remembers the selected provider. Each application owns its HTTP tracer.
+        publish_global_v2_provider(active, &built, &|_provider| {}).map_err(|error| {
+            tracing::error!(%error, "OpenTelemetry provider selection failed");
+            RegistryError::UnavailableAdapter {
+                name: "otel".to_owned(),
+            }
         })?;
-        Ok(Some(logger))
+        Ok(())
+    }
+
+    pub async fn stop(state: &Arc<ServerState>) -> Result<(), ServerError> {
+        logging_wiring::Slot::wiring(state)?.pipeline.stop().await;
+        let Ok(Some(runtime)) = &state.callback_loggers.runtime else {
+            return Ok(());
+        };
+        let selected = runtime
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(provider) = selected {
+            let drain = TaskTracker::new().spawn_blocking(move || provider.shutdown());
+            let result = drain.await;
+            if !matches!(result, Ok(Ok(()))) {
+                tracing::error!(?result, "OpenTelemetry shutdown failed");
+            }
+        }
+        Ok(())
     }
 
     #[must_use]

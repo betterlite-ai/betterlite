@@ -1,38 +1,34 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
+use crate::state::auth_key_lookup::Slot;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use betterlite_logging::otel::config::destination::{
-    DestinationFields, OtelDestination, SpanScope,
-};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_logging::otel::logger::v2::RequestTraceSource as _;
 use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
-use betterlite_logging::otel::proxy_runtime::slot::{
-    enter_message_slot, request_slot_scope, set_destinations,
-};
+use betterlite_logging::otel::proxy_runtime::slot::{enter_message_slot, request_slot_scope};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use futures_util::FutureExt as _;
 use opentelemetry::Context;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::trace::v1::Span;
+use prost::Message as _;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
 
 use super::support::{
     Booted, INITIALIZE, INITIALIZED, Upstream, alpha, boot, mcp_post, send, serve_upstream,
 };
 
-const TENANT: &str = "x-test-destination";
-const WAIT: Duration = Duration::from_secs(30);
-const SETTINGS: &str = "litellm_settings:\n  callbacks: [otel]\n";
+const VIRTUAL_KEY: &str = "sk-parity-traced-key";
+// The proxy installs its identity store for a configured database. The test supplies every row in that store's cache.
+const SETTINGS: &str = "  database_url: postgresql://betterlite@127.0.0.1:1/parity\nlitellm_settings:\n  callbacks: [otel]\n";
 
 #[tokio::test]
 async fn restores_outer_slot_on_failure_and_drop() {
@@ -67,19 +63,18 @@ async fn restores_outer_slot_on_failure_and_drop() {
 }
 
 #[derive(Default)]
-struct Collector {
+pub(super) struct Collector {
     spans: Mutex<BTreeMap<String, Vec<Span>>>,
-    changed: Notify,
 }
 
 async fn record(
     State(collector): State<Arc<Collector>>,
     headers: HeaderMap,
     bytes: Bytes,
-) -> &'static str {
-    let exported: ExportTraceServiceRequest = serde_json::from_slice(&bytes).unwrap();
+) -> StatusCode {
+    let exported = ExportTraceServiceRequest::decode(bytes).unwrap();
     let destination = headers
-        .get(TENANT)
+        .get("arize-space-id")
         .map_or("operator", |value| value.to_str().unwrap());
     let batch = exported
         .resource_spans
@@ -93,18 +88,38 @@ async fn record(
         .entry(destination.to_owned())
         .or_default()
         .extend(batch);
-    collector.changed.notify_one();
-    "{}"
+    StatusCode::OK
+}
+
+// The same key owns the session while its configured logging destinations change between messages.
+async fn configure_key(booted: &Booted, tenant: Option<&str>) {
+    let logging = tenant.map_or_else(String::new, |name| {
+        format!(r#"{{"callback_name":"arize","callback_vars":{{"arize_space_id":"{name}","arize_api_key":"test-key"}}}}"#)
+    });
+    let row = format!(r#"{{"api_key":"{VIRTUAL_KEY}","metadata":{{"logging":[{logging}]}}}}"#);
+    let mut auth =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&row).unwrap())).unwrap();
+    let keys = Slot::composed(&booted.state.auth_key_lookup).unwrap();
+    keys.invalidation
+        .cache_key_object(&hash_token(VIRTUAL_KEY), &mut auth)
+        .await
+        .unwrap();
 }
 
 async fn open_session(app: &Router) -> String {
-    let opened = send(app, mcp_post("/mcp/").body(Body::from(INITIALIZE)).unwrap()).await;
+    let opened = send(
+        app,
+        mcp_post("/mcp/", VIRTUAL_KEY)
+            .body(Body::from(INITIALIZE))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
     let id = opened.headers["mcp-session-id"]
         .to_str()
         .unwrap()
         .to_owned();
-    let initialized = mcp_post("/mcp/")
+    let initialized = mcp_post("/mcp/", VIRTUAL_KEY)
         .header("mcp-session-id", &id)
         .body(Body::from(INITIALIZED))
         .unwrap();
@@ -119,7 +134,6 @@ pub(super) struct Rig {
     collector: Arc<Collector>,
     pub(super) upstream: Arc<Upstream>,
     session: String,
-    endpoint: String,
 }
 
 impl Rig {
@@ -139,12 +153,13 @@ impl Rig {
         let servers = alpha(address, r#","allowed_params":{"echo":["text"]}"#);
         let lookup = BTreeMap::from([
             ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
-            ("OTEL_EXPORTER".to_owned(), "http/json".to_owned()),
+            ("OTEL_EXPORTER".to_owned(), "otlp_http".to_owned()),
             ("OTEL_ENDPOINT".to_owned(), endpoint.clone()),
+            ("ARIZE_HTTP_ENDPOINT".to_owned(), endpoint),
         ]);
-        let gate = [("LITELLM_OTEL_V2", Some("true"))];
-        let booted = temp_env::async_with_vars(gate, boot(&servers, lookup, SETTINGS)).await;
+        let booted = boot(&servers, lookup, SETTINGS).await;
         booted.warmed().await;
+        configure_key(&booted, None).await;
         let session = open_session(&booted.app).await;
         Self {
             booted,
@@ -152,62 +167,41 @@ impl Rig {
             collector,
             upstream,
             session,
-            endpoint,
         }
     }
 
     pub(super) async fn post(&self, id: u8, message: Message<'_>, tenant: Option<&str>) -> String {
         let (body, expected) = message.encode(id, tenant.is_some());
-        let request = mcp_post("/mcp/")
+        let request = mcp_post("/mcp/", VIRTUAL_KEY)
             .header("mcp-session-id", &self.session)
             .header("traceparent", format!("00-{id:032x}-{id:016x}-01"))
             .body(Body::from(body))
             .unwrap();
-        // Seed the same typed slot as auth admission, before the HTTP layer joins it.
-        let (_, reply) = request_slot_scope(async {
-            if let Some(name) = tenant {
-                set_destinations(vec![OtelDestination::from(DestinationFields {
-                    endpoint: self.endpoint.clone(),
-                    headers: BTreeMap::from([(TENANT.to_owned(), name.to_owned())]),
-                    resource_attributes: BTreeMap::new(),
-                    callback_name: None,
-                    protocol: Some("http/json".to_owned()),
-                    span_scope: SpanScope::Full,
-                })]);
-            }
-            send(&self.booted.app, request).await
-        })
-        .await;
+        configure_key(&self.booted, tenant).await;
+        let reply = send(&self.booted.app, request).await;
         assert_eq!(reply.status, expected, "{}", reply.body);
         reply.body
     }
 
-    pub(super) async fn stop(mut self) {
+    pub(super) async fn stop(mut self) -> Arc<Collector> {
         self.upstream.release.notify_waiters();
         self.booted.stop(&mut self.tasks).await;
+        self.collector
+    }
+}
+
+impl Collector {
+    pub(super) fn assert_missing(&self, id: u8) {
+        let spans = self.spans.lock().unwrap();
+        assert!(
+            spans
+                .values()
+                .all(|batch| matching(batch, id, "").next().is_none())
+        );
     }
 
-    // The operator and tenant processors batch independently, even on a single request.
-    pub(super) async fn check_call(&self, id: u8, destination: Option<&str>) {
-        let received = async {
-            loop {
-                if self.complete(id, destination) {
-                    break;
-                }
-                self.collector.changed.notified().await;
-            }
-        };
-        timeout(WAIT, received).await.unwrap_or_else(|_| {
-            panic!(
-                "missing spans for {id}: {:?}",
-                self.collector.spans.lock().unwrap()
-            )
-        });
-        self.assert_route(id, destination);
-    }
-
-    fn assert_route(&self, id: u8, destination: Option<&str>) {
-        let spans = self.collector.spans.lock().unwrap();
+    pub(super) fn check_call(&self, id: u8, destination: Option<&str>) {
+        let spans = self.spans.lock().unwrap();
         let operator = spans.get("operator").unwrap();
         let root = one_span(operator, id, "POST /mcp/");
         assert_eq!(hex::encode(&root.parent_span_id), format!("{id:016x}"));
@@ -229,18 +223,6 @@ impl Rig {
                 || Some(name.as_str()) == destination
                 || batch.iter().all(|span| span.span_id != tool.span_id)
         }));
-    }
-
-    fn complete(&self, id: u8, destination: Option<&str>) -> bool {
-        let spans = self.collector.spans.lock().unwrap();
-        let has = |sink: &str, name: &'static str| {
-            spans
-                .get(sink)
-                .is_some_and(|batch| matching(batch, id, name).next().is_some())
-        };
-        has("operator", "POST /mcp/")
-            && has("operator", "tools/call")
-            && destination.is_none_or(|tenant| has(tenant, "tools/call"))
     }
 }
 

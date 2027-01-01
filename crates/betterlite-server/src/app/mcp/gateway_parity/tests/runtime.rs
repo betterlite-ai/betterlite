@@ -11,6 +11,7 @@ use betterlite_logging::otel::content_projections::{
 use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
 use betterlite_logging::registry::error::RegistryError;
+use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use super::support::boot;
 use crate::app::callbacks::telemetry::LangfuseStreamAssembler;
 use crate::routes::tests::state_in;
+use crate::state::callback_loggers;
 
 const OTEL: &str = "litellm_settings:\n  callbacks: [otel]\n";
 const CHAT: &str = r#"[{"id":"demo","model":"gpt-4o","object":"chat.completion.chunk","created":1700000000,"choices":[{"index":0,"delta":{"role":"assistant","content":"or"}}]},{"choices":[{"index":0,"delta":{"content":"chid"},"finish_reason":"stop"}]}]"#;
@@ -70,6 +72,30 @@ fn stream_observations_use_injected_defaults_and_keep_provider_fields() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolving_a_callback_does_not_select_the_provider() {
+    let lookup = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
+        ("OTEL_EXPORTER".to_owned(), "in_memory".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(OTEL)
+    .unwrap();
+    let state = state_in(&config, lookup);
+    let slot = &state.callback_loggers;
+    let runtime = slot.runtime.as_ref().unwrap().as_ref().unwrap();
+    let callback = slot.resolve("otel", &BTreeMap::new()).unwrap().unwrap();
+    assert!(runtime.published.lock().unwrap().is_none());
+    slot.select_provider().unwrap();
+    assert!(runtime.published.lock().unwrap().is_some());
+    assert!(Arc::ptr_eq(&slot.existing("otel").unwrap(), &callback));
+    state.shared.shutdown.start_shutdown();
+    callback_loggers::Slot::stop(&state).await.unwrap();
+    assert!(runtime.published.lock().unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_otel_runtime() {
     let lookup = BTreeMap::from([
         ("LITELLM_OTEL_V2".to_owned(), "true".to_owned()),
@@ -91,9 +117,12 @@ async fn configured_otel_runtime() {
         Some(CallbackHooks::Generic(_))
     ));
     drop(loggers);
-    assert!(runtime.published.lock().unwrap().is_some());
+    let provider = runtime.published.lock().unwrap().clone().unwrap();
+    let tracer = provider.tracer("test");
+    assert!(tracer.start("before shutdown").is_recording());
     stream_outputs(runtime.assembler.as_ref());
     booted.stop(&mut JoinSet::new()).await;
+    assert!(!tracer.start("after shutdown").is_recording());
 }
 
 fn stream_outputs(assembler: &dyn StreamOutputAssembler) {

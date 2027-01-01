@@ -58,7 +58,9 @@ async fn shared_registry() {
     assert!(upstream.bodies("tools/call").is_empty());
     let cold = send(
         &booted.app,
-        mcp_post("/mcp/").body(Body::from(CALL)).unwrap(),
+        mcp_post("/mcp/", MASTER_KEY)
+            .body(Body::from(CALL))
+            .unwrap(),
     )
     .await;
     assert_eq!(cold.status, StatusCode::OK, "{}", cold.body);
@@ -81,7 +83,9 @@ async fn denied_parameter_sends_no_call() {
     booted.warmed().await;
     let denied = send(
         &booted.app,
-        mcp_post("/mcp/").body(Body::from(DENIED)).unwrap(),
+        mcp_post("/mcp/", MASTER_KEY)
+            .body(Body::from(DENIED))
+            .unwrap(),
     )
     .await;
     assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
@@ -89,7 +93,9 @@ async fn denied_parameter_sends_no_call() {
     assert!(upstream.bodies("tools/call").is_empty());
     let permitted = send(
         &booted.app,
-        mcp_post("/mcp/").body(Body::from(CALL)).unwrap(),
+        mcp_post("/mcp/", MASTER_KEY)
+            .body(Body::from(CALL))
+            .unwrap(),
     )
     .await;
     assert!(permitted.body.contains(FINISHED), "{}", permitted.body);
@@ -125,7 +131,9 @@ async fn debug_headers_mask_the_key() {
     booted.warmed().await;
     let plain = send(
         &booted.app,
-        mcp_post("/mcp/").body(Body::from(LIST)).unwrap(),
+        mcp_post("/mcp/", MASTER_KEY)
+            .body(Body::from(LIST))
+            .unwrap(),
     )
     .await;
     assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
@@ -134,7 +142,7 @@ async fn debug_headers_mask_the_key() {
             .iter()
             .all(|name| !plain.headers.contains_key(*name))
     );
-    let request = mcp_post("/mcp/")
+    let request = mcp_post("/mcp/", MASTER_KEY)
         .header("x-litellm-mcp-debug", "true")
         .body(Body::from(LIST))
         .unwrap();
@@ -184,7 +192,9 @@ async fn startup_warning_once() {
     start_area(&booted.state).await;
     let listed = send(
         &booted.app,
-        mcp_post("/mcp/").body(Body::from(LIST)).unwrap(),
+        mcp_post("/mcp/", MASTER_KEY)
+            .body(Body::from(LIST))
+            .unwrap(),
     )
     .await;
     drop(guard);
@@ -211,10 +221,29 @@ async fn trace_current_request() {
     assert!(failed.contains(FAILED), "{failed}");
     let clean = rig.post(5, Message::Echo("orchid"), None).await;
     assert!(clean.contains(FINISHED), "{clean}");
-    rig.check_call(2, Some("first")).await;
-    rig.check_call(3, Some("second")).await;
-    rig.check_call(5, None).await;
-    rig.stop().await;
+    let exported = rig.stop().await;
+    exported.check_call(2, Some("first"));
+    exported.check_call(3, Some("second"));
+    exported.check_call(5, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_gateways_keep_their_own_exporters_until_shutdown() {
+    let first = Rig::start().await;
+    let second = Rig::start().await;
+    let answer = first.post(7, Message::Echo("orchid"), Some("west")).await;
+    assert!(answer.contains(FINISHED), "{answer}");
+    let other = second.post(8, Message::Echo("iris"), Some("east")).await;
+    assert!(other.contains(r#""text":"iris""#), "{other}");
+    let west = first.stop().await;
+    west.check_call(7, Some("west"));
+    west.assert_missing(8);
+    let last = second.post(9, Message::Echo("orchid"), None).await;
+    assert!(last.contains(FINISHED), "{last}");
+    let east = second.stop().await;
+    east.check_call(8, Some("east"));
+    east.check_call(9, None);
+    east.assert_missing(7);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -245,9 +274,9 @@ async fn trace_response_interleave() {
     rig.upstream.release.notify_one();
     let clean = rig.post(6, Message::Echo("orchid"), None).await;
     assert!(clean.contains(FINISHED), "{clean}");
-    rig.check_call(2, Some("awaiting")).await;
-    rig.check_call(6, None).await;
-    rig.stop().await;
+    let exported = rig.stop().await;
+    exported.check_call(2, Some("awaiting"));
+    exported.check_call(6, None);
 }
 
 // A response must end at an event boundary, even when the stream closes.
@@ -294,7 +323,11 @@ async fn connect_sse(app: &Router) -> (impl Stream<Item = Vec<u8>> + Unpin, Stri
 
 // the legacy message endpoint takes the message and answers on the open stream
 async fn accepted(app: &Router, target: &str, body: &'static str) {
-    let posted = send(app, mcp_post(target).body(Body::from(body)).unwrap()).await;
+    let posted = send(
+        app,
+        mcp_post(target, MASTER_KEY).body(Body::from(body)).unwrap(),
+    )
+    .await;
     assert_eq!(posted.status, StatusCode::ACCEPTED, "{}", posted.body);
 }
 
@@ -302,7 +335,11 @@ async fn accepted(app: &Router, target: &str, body: &'static str) {
 async fn refused(app: &Router, target: &str) -> String {
     let polling = async {
         loop {
-            let after = send(app, mcp_post(target).body(Body::from(PING)).unwrap()).await;
+            let after = send(
+                app,
+                mcp_post(target, MASTER_KEY).body(Body::from(PING)).unwrap(),
+            )
+            .await;
             if after.status == StatusCode::NOT_FOUND {
                 break after.body;
             }

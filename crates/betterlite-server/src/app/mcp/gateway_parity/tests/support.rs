@@ -36,7 +36,7 @@ use crate::app::start;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
-use crate::state::{ServerState, logging_wiring};
+use crate::state::{ServerState, callback_loggers};
 
 pub(super) const MASTER_KEY: &str = "sk-gateway-parity-master-key";
 pub(super) const PROTOCOL: &str = "2025-06-18";
@@ -233,19 +233,24 @@ impl Booted {
         let discovery = &self.state.shared.mcp_registry.parts.tasks;
         discovery.close();
         timeout(PATIENCE, discovery.wait()).await.unwrap();
+        let keys = &self.state.auth_key_lookup.tasks;
+        keys.close();
+        timeout(PATIENCE, keys.wait()).await.unwrap();
         self.state.shared.http.drain(PATIENCE).await.unwrap();
-        let wiring = logging_wiring::Slot::wiring(&self.state).unwrap();
-        wiring.pipeline.stop().await;
+        timeout(PATIENCE, callback_loggers::Slot::stop(&self.state))
+            .await
+            .unwrap()
+            .unwrap();
         tasks.shutdown().await;
     }
 }
 
 // an MCP POST from a client on the loopback address, authenticated with the gateway key
-pub(super) fn mcp_post(path: &str) -> Builder {
+pub(super) fn mcp_post(path: &str, credential: &str) -> Builder {
     let peer = "127.0.0.1:41360".parse::<SocketAddr>().unwrap();
     Request::post(path)
         .extension(ConnectInfo(peer))
-        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::AUTHORIZATION, format!("Bearer {credential}"))
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header(header::CONTENT_TYPE, "application/json")
         .header("mcp-protocol-version", PROTOCOL)

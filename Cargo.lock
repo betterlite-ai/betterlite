@@ -5117,6 +5117,7 @@ dependencies = [
  "opentelemetry_sdk",
  "percent-encoding",
  "phf",
+ "prost",
  "pyo3",
  "rand 0.10.3",
  "rcgen",
