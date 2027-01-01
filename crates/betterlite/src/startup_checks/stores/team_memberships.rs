@@ -4,6 +4,7 @@ use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_auth::membership_load::load::MembershipLoad;
+use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 // ast-grep-ignore: no-long-names
@@ -22,7 +23,7 @@ use betterlite_server_management::team_org_move::validate::member_user_ids;
 use deadpool_postgres::Transaction;
 use tokio_postgres::types::ToSql;
 
-use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::deadline::begin_write;
 use crate::startup_checks::stores::team_budgets::DatabaseTeamBudgets;
 
 struct TeamMembershipEviction<'deps> {

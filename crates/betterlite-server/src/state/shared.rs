@@ -187,7 +187,7 @@ pub struct Shared {
     // the reconnect the startup database opened with, so every server retry shares its cooldown; None exactly when db is
     pub db_reconnect: Option<Arc<ServingReconnect>>,
     pub routed_db: Option<RoutedStores>,
-    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
+    pub lookup_stalls: Arc<DbLookupStallTracker>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,

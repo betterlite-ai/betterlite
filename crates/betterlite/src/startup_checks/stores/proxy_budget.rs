@@ -3,12 +3,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::Timestamp;
+use betterlite_db::postgres_store::deadline::within_deadline;
 use rust_decimal::Decimal;
 use tokio_postgres::types::ToSql;
 
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::proxy_budget::ProxyBudgetStore;
-use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::deadline::begin_write;
 
 const UPSERT_PROXY_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend", "max_budget", "budget_duration", "budget_reset_at", "models")
     VALUES ($1, 0.0, $2::text::double precision, $3, $4::text::timestamp, ARRAY[]::TEXT[])

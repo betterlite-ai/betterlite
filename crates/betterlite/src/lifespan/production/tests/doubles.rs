@@ -2,11 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_db::spend_queues::entity::SpendUpdateTransactions;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_server::health_shared::background::DeploymentSource;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, ConfigCacheSlot};
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
@@ -211,33 +207,4 @@ pub(super) fn test_shutdown() -> ProductionShutdown {
         Arc::new(RecordingPass::default()),
         Arc::new(RecordingLogs::default()),
     )
-}
-
-pub(super) struct StaticDeployments(Vec<DeploymentSpec>);
-
-impl StaticDeployments {
-    pub(super) fn new(deployments: Vec<DeploymentSpec>) -> Self {
-        Self(deployments)
-    }
-}
-
-impl DeploymentSource for StaticDeployments {
-    fn snapshot(&self) -> Option<Vec<DeploymentSpec>> {
-        Some(self.0.clone())
-    }
-}
-
-pub(super) fn deployment_spec(model_name: &str, model: &str, id: &str) -> DeploymentSpec {
-    let mut params = JsonObject::new();
-    params.insert("model".to_owned(), Json::Text(model.to_owned()));
-    let mut info = JsonObject::new();
-    info.insert("id".to_owned(), Json::Text(id.to_owned()));
-    DeploymentSpec::new(
-        model_name.to_owned(),
-        params,
-        info,
-        JsonObject::new(),
-        || String::from("generated-id"),
-    )
-    .unwrap()
 }

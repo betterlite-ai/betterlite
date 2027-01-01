@@ -15,16 +15,17 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
 
-use super::Routes;
+use super::Resources;
 use super::calls::Configs;
+use crate::app::spend::budget::InteractionRelease;
 
-pub(super) type Registry<Release> = BackgroundPollRegistry<InteractionLoggingObject<Release>>;
-pub(super) type Polls<Release> = Mutex<HashMap<String, Arc<Registry<Release>>>>;
+pub(crate) type Registry = BackgroundPollRegistry<InteractionLoggingObject<InteractionRelease>>;
+pub(crate) type Polls = Mutex<HashMap<String, Arc<Registry>>>;
 type FetchError = GetInteractionError<GoogleInteractionError>;
 
-impl<Release: Clone> Routes<Release> {
-    // acreate borrows a registry mutably across HTTP, so only publish it once the provider assigns an id.
-    pub(super) fn track(&self, id: &str, registry: Registry<Release>) {
+impl Resources {
+    // Publish a registry only after the provider has assigned an interaction id.
+    pub(crate) fn track(&self, id: &str, registry: Registry) {
         let mut active = self.polls.lock().unwrap_or_else(PoisonError::into_inner);
         active.retain(|name, entry| entry.active_poll(name).is_some());
         if registry.active_poll(id).is_some() {
@@ -32,10 +33,10 @@ impl<Release: Clone> Routes<Release> {
         }
     }
 
-    pub(super) fn fetch(
+    pub(crate) fn fetch(
         &self,
         configs: &Configs,
-    ) -> FetchInteraction<InteractionLoggingObject<Release>, FetchError> {
+    ) -> FetchInteraction<InteractionLoggingObject<InteractionRelease>, FetchError> {
         let studio = Arc::clone(&configs.studio);
         let vertex = Arc::clone(&configs.vertex);
         let tls = self.tls.clone();

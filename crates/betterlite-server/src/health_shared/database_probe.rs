@@ -1,0 +1,176 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use betterlite_db::auth_reconnect::probe::writer_select_one;
+use betterlite_db::postgres_store::deadline::within_deadline;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::ptu::store::sleeper::Sleeper;
+use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::CatalogHandle;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use tokio::time::{Instant, sleep};
+use tokio_util::task::TaskTracker;
+
+use crate::health_cycle::catalog::HealthCatalog;
+use crate::health_cycle::cycle::{HealthCheckRequest, HealthCycleDeps, perform_health_check};
+use crate::health_cycle::endpoints::{HealthCheckResult, separate_results};
+use crate::health_cycle::ports::ProbeFailure;
+use crate::health_cycle::probe::ProbeOutcome;
+use crate::health_probe_settings::model_info::CatalogModelInfo;
+use crate::health_probe_settings::targeting::{
+    filter_deployments_by_id, filter_to_model_groups, health_check_eligible,
+};
+use crate::health_readiness::shutdown_state::ShutdownState;
+use crate::health_status_routes::state::{CycleCatalog, HealthCycleState, LiveHealth};
+
+use super::background::DeploymentSource;
+use super::error::SharedHealthError;
+use super::probe::{SharedHealthProbe, SharedProbeCall};
+
+pub(crate) mod tests;
+
+const NO_DATABASE_MESSAGE: &str =
+    "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys";
+const RANDOM_FAILED_MESSAGE: &str = "the health check random source failed";
+// ShutdownState offers no notification, so the sleeper reads it as often as its own drain poll does
+const SHUTDOWN_POLL: Duration = Duration::from_millis(100);
+
+pub struct DatabaseHealthProbe {
+    pub database: Option<Arc<PostgresStore>>,
+    pub cycle: Arc<ArcSwap<HealthCycleState>>,
+    pub tasks: TaskTracker,
+    pub deadline_seconds: f64,
+}
+
+impl DatabaseHealthProbe {
+    pub async fn database_ready(&self) -> Result<(), ProbeFailure> {
+        let Some(pool) = self.database.as_ref().and_then(|store| store.pool.as_ref()) else {
+            return Err(ProbeFailure::internal(NO_DATABASE_MESSAGE.to_owned()));
+        };
+        let work = writer_select_one(pool);
+        within_deadline("database health", self.deadline_seconds, work)
+            .await
+            .map_err(|expired| ProbeFailure::internal(expired.to_string()))?
+            .map_err(|source| ProbeFailure::internal(source.to_string()))
+    }
+}
+
+#[async_trait]
+impl SharedHealthProbe for DatabaseHealthProbe {
+    async fn probe(
+        &self,
+        call: SharedProbeCall<'_>,
+    ) -> Result<HealthCheckResult, SharedHealthError> {
+        let cycle = self.cycle.load_full();
+        let index = cycle.catalog.as_ref();
+        let loaded = index.map(|view| view.handle.load_full());
+        let lookup = index
+            .zip(loaded.as_deref())
+            .map(|(view, catalog)| HealthCatalog {
+                catalog,
+                model_group_alias: &view.aliases,
+                routing_groups: &view.routing_groups,
+                inferred_provider: view.inferred_provider.as_ref(),
+            });
+        let Ok(mut random) = cycle.random.generator() else {
+            return Ok(random_failure(call));
+        };
+        let deps = HealthCycleDeps {
+            provider: cycle.provider.as_ref(),
+            models: &CatalogModelInfo {
+                catalog: &cycle.models,
+            },
+            policy: &cycle.policy,
+            random: &mut random,
+            tasks: &self.tasks,
+        };
+        let request = HealthCheckRequest {
+            model_list: call.models,
+            model: None,
+            model_id: None,
+            team_id: None,
+            cli_model: None,
+            details: call.details,
+            max_concurrency: call.max_concurrency,
+            skip_disabled: call.skip_disabled,
+            lookup: lookup.as_ref(),
+            instrumentation: call.instrumentation,
+        };
+        perform_health_check(request, deps)
+            .await
+            .map_err(SharedHealthError::Cycle)
+    }
+}
+
+fn random_failure(call: SharedProbeCall<'_>) -> HealthCheckResult {
+    let eligible =
+        filter_deployments_by_id(&health_check_eligible(call.models, call.skip_disabled));
+    let failure = ProbeFailure::internal(RANDOM_FAILED_MESSAGE.to_owned());
+    let outcomes = vec![ProbeOutcome::Raised(failure); eligible.len()];
+    separate_results(&eligible, &outcomes, call.details)
+}
+
+// The loop reads its deployment list before calling the probe. Bind both reads to one router snapshot.
+pub(crate) struct RouterDeployments {
+    pub(crate) live: LiveHealth,
+    pub(crate) cycle: Arc<ArcSwap<HealthCycleState>>,
+}
+
+impl DeploymentSource for RouterDeployments {
+    fn snapshot(&self) -> Option<Vec<DeploymentSpec>> {
+        let router = self.live.router.get()?;
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        let mut cycle = self.cycle.load_full();
+        let state = Arc::make_mut(&mut cycle);
+        let groups = state.policy.model_groups.as_ref();
+        let mut rows = filter_to_model_groups(&snapshot.models, groups);
+        let field = (self.live.next_id)().to_string();
+        for row in &mut rows {
+            let Some(id) = row.id().map(str::to_owned) else {
+                continue;
+            };
+            row.litellm_params.insert(field.clone(), Json::Text(id));
+        }
+        if groups.is_some() && health_check_eligible(&rows, true).is_empty() {
+            tracing::warn!(
+                ?groups,
+                "background_health_check_model_groups matched no deployments"
+            );
+        }
+        state.models = Arc::clone(&router.lookup.model_cost.load().catalog);
+        let catalog = CycleCatalog {
+            handle: Arc::new(CatalogHandle::new(snapshot)),
+            aliases: Arc::new(indexes.aliases.clone()),
+            routing_groups: Arc::new(indexes.routing_groups.clone()),
+            inferred_provider: Arc::new(move |model| (router.inferred)(model)),
+        };
+        state.provider = (self.live.bind)(field, catalog.clone());
+        state.catalog = Some(catalog);
+        self.cycle.store(cycle);
+        Some(rows)
+    }
+}
+
+// The loop's wait between cycles: a started shutdown cuts it short and closes the loop's tracker, so the loop ends instead of starting another cycle
+pub struct ShutdownSleeper {
+    pub shutdown: Arc<ShutdownState>,
+    pub server: TaskTracker,
+    pub tasks: TaskTracker,
+}
+
+impl Sleeper for ShutdownSleeper {
+    async fn sleep(&mut self, duration: Duration) {
+        let started = Instant::now();
+        while !self.shutdown.is_shutting_down() && !self.server.is_closed() {
+            let remaining = duration.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return;
+            }
+            sleep(remaining.min(SHUTDOWN_POLL)).await;
+        }
+        self.tasks.close();
+    }
+}

@@ -864,16 +864,18 @@ async fn a_during_hook_failing_while_the_direct_call_waits_keeps_the_logged_mode
 }
 
 #[tokio::test]
-async fn user_config_is_refused_on_the_generation_route() {
+async fn user_config_runs_on_its_own_router_on_the_generation_route() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = installed(&gemini);
     let harness = harness(&state, FakePreCall::passing(LOGGING));
     let body = plain_body(r#","user_config":{"model_list":[]}"#);
     let answered = post(harness.router, GENERATE, &body).await;
+    // the user's router lists no deployment, so config.yaml's Gemini row never answers
     assert_eq!(answered.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        error_message(&answered),
-        "user_config is not supported on agenerate_content"
+    let message = error_message(&answered);
+    assert!(
+        message.contains("There are no healthy deployments for this model"),
+        "{message}"
     );
     assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
 }

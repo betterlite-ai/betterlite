@@ -37,6 +37,7 @@ hyper-util = { workspace = true, features = ["client-legacy", "tokio"] }
 idna = "1.1.0"
 indexmap = "2.14.2"
 ipnet = "2.12.2"
+opentelemetry = { version = "0.33.1", default-features = false }
 opentelemetry-http = { version = "0.33.1", default-features = false }
 percent-encoding.workspace = true
 regex.workspace = true

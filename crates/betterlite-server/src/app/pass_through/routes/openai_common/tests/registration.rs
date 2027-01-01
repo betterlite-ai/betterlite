@@ -23,7 +23,7 @@ use betterlite_server_passthrough::passthrough_common_routes::ports::{
     ProviderTargetUrl as _, QueryRouteParams, QueryRoutePort, RequestStreaming as _, TargetUrlError,
 };
 use betterlite_server_passthrough::passthrough_nvidia_relay::{
-    ModelListPort as _, NvidiaRelayCall, NvidiaRelayPort as _, RequestBodyPort as _,
+    NvidiaRelayCall, NvidiaRelayPort as _, RequestBodyPort as _,
 };
 use betterlite_server_passthrough::passthrough_openai_routes::ports::{
     PassThroughRoutePort, RouteCall, RouteParams,

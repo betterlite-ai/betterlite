@@ -66,6 +66,7 @@ use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
+use crate::app::inference::google_interactions::{SharedCalls, executors::interaction_executors};
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
 // the /v1/messages gateway builds the same picker its calls' router attempts use, and chat_target stays private to inference
@@ -96,6 +97,7 @@ pub struct RouterCalls {
     pub(crate) decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
     pub(crate) genai: Arc<GoogleSdkCall>,
+    pub(crate) interactions: SharedCalls,
     pub(crate) images: Arc<ImageExecutor>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
@@ -153,19 +155,16 @@ fn assemble(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
-    executors: CallExecutors,
+    mut executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
     install_fallbacks(&mut ports, seam);
-    let containers = container_sdk(state);
-    let mut unwrapped = container_executors(&containers);
-    unwrapped.extend(video_executors(video_client(state)?.entries()));
-    let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    unwrapped.extend(decisions_executors(&decisions));
+    let (containers, decisions, mut unwrapped) = unwrapped_executors(state)?;
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
     let attempts = attempt_logging(state, seam)?;
+    let interactions = interaction_executors(state, &mut executors, &attempts.exit)?;
     let (audio, images, uploads) =
         upload_calls(state, seam, &attempts, Arc::clone(&picker), &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
@@ -185,6 +184,7 @@ fn assemble(
         agents: Arc::new(agents),
         decisions,
         genai,
+        interactions,
         images,
         uploads,
         generic,
@@ -196,6 +196,17 @@ fn assemble(
         semantic,
         embedding,
     })
+}
+
+fn unwrapped_executors(
+    state: &ServerState,
+) -> Result<(Arc<dyn ContainerSdk>, Arc<ServerDecisions>, CallExecutors), RouterCallsError> {
+    let containers = container_sdk(state);
+    let mut unwrapped = container_executors(&containers);
+    unwrapped.extend(video_executors(video_client(state)?.entries()));
+    let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
+    unwrapped.extend(decisions_executors(&decisions));
+    Ok((containers, decisions, unwrapped))
 }
 
 fn bind_generic(

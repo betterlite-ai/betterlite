@@ -1,11 +1,10 @@
+#![cfg(test)]
+
 use std::future::{pending, ready};
 use std::time::Duration;
 
-use betterlite_db::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
-
-use crate::startup_checks::stores::deadline::{
-    StoreDeadlineError, deadline_budget, statement_timeout_millis, within_deadline,
-};
+use super::{StoreDeadlineError, deadline_budget, statement_timeout_millis, within_deadline};
+use crate::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
 
 #[test]
 fn deadline_budget_treats_nonpositive_values_as_zero() {
@@ -39,17 +38,6 @@ fn deadline_budget_rejects_unrepresentable_values() {
     );
 }
 
-#[test]
-fn statement_timeout_millis_hits_the_database_limit() {
-    assert_eq!(statement_timeout_millis(Duration::ZERO), 1_u32);
-    assert_eq!(statement_timeout_millis(Duration::from_micros(500)), 1_u32);
-    assert_eq!(statement_timeout_millis(Duration::from_millis(50)), 50_u32);
-    assert_eq!(
-        statement_timeout_millis(Duration::from_secs(100_000_000)),
-        MAX_TIMEOUT_MS
-    );
-}
-
 #[tokio::test]
 async fn within_deadline_returns_work_output_and_bounds_pending_work() {
     let output = within_deadline("operation", 5.0_f64, ready(7_u32))
@@ -67,4 +55,15 @@ async fn within_deadline_returns_work_output_and_bounds_pending_work() {
         oversized,
         StoreDeadlineError::Unrepresentable { .. }
     ));
+}
+
+#[test]
+fn statement_timeout_millis_hits_the_database_limit() {
+    assert_eq!(statement_timeout_millis(Duration::ZERO), 1_u32);
+    assert_eq!(statement_timeout_millis(Duration::from_micros(500)), 1_u32);
+    assert_eq!(statement_timeout_millis(Duration::from_millis(50)), 50_u32);
+    assert_eq!(
+        statement_timeout_millis(Duration::from_secs(100_000_000)),
+        MAX_TIMEOUT_MS
+    );
 }

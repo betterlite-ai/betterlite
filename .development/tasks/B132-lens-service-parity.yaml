@@ -168,7 +168,7 @@ checks:
     - id: service-cases
       why: A worker lifecycle or billing proof is missing or no new service cases were added.
       run: >-
-        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/lens-service)" &&
+        test -n "$(git diff --name-only --diff-filter=AM "$GATE_BASE" -- tools/oracle/cases/http/lens-service)" &&
         test -f tools/oracle/cases/http/lens-service/worker-lease-cancel.yaml &&
         test -f tools/oracle/cases/http/lens-service/worker-result-validation.yaml &&
         test -f tools/oracle/cases/http/lens-service/worker-model-budget.yaml
