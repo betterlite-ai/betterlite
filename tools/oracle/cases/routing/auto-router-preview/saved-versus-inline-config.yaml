@@ -12,6 +12,7 @@ config: |
         model: auto_router/complexity_router
         complexity_router_config:
           classifier_type: heuristic
+          tier_model_configs: {SIMPLE: [{model_name: strong, litellm_params: {temperature: 0.2}}]}
           tiers: {SIMPLE: [strong], MEDIUM: [strong], COMPLEX: [strong], REASONING: [strong]}
 env: {}
 upstream: []
@@ -26,7 +27,8 @@ steps:
         default_model: fast
         complexity_router_config:
           classifier_type: heuristic
-          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+          tier_model_configs: {SIMPLE: [{model_name: fast, litellm_params: {reasoning_effort: low}}]}
+          tiers: {SIMPLE: [{model_name: fast, litellm_params: {temperature: 0.8}}], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
     compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: POST

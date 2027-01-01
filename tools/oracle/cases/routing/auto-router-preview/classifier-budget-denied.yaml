@@ -1,7 +1,7 @@
 kind: http_scenario
 name: auto-router-preview-classifier-budget-denied
 config: |-
-  general_settings: {master_key: sk-test}
+  general_settings: {master_key: sk-test, database_url: "{{postgres}}"}
   router_settings: {num_retries: 0}
   model_list:
     - model_name: judge
@@ -12,8 +12,8 @@ config: |-
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
 env: {}
 setup:
-  users: [{user_id: preview-owner}]
-  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}]
+  users: [{user_id: preview-owner}, {user_id: member}]
+  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}, {token: sk-member, user_id: member, role: internal_user}]
 steps:
   - name: issue-exhausted-key
     request:
@@ -21,6 +21,7 @@ steps:
       path: /key/generate
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {key: sk-exhausted-preview, user_id: preview-owner, max_budget: 0}
+    capture: [{name: issued, pointer: /body/key, secret: true}]
   - name: deny-classifier-before-provider-call
     request:
       method: POST
@@ -32,6 +33,37 @@ steps:
           classifier_type: llm
           classifier_llm_config: {model: judge}
           tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: denied, pointer: /body/error/type}]
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: Budget denial wording differs.}
+  - name: team-with-no-budget
+    request:
+      method: POST
+      path: /team/new
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_alias: exhausted
+        max_budget: 0
+        members_with_roles: [{role: user, user_id: member}]
+        team_member_permissions: [/auto_router/manage]
+        models: [fast, strong, judge]
+    capture: [{name: team, pointer: /body/team_id}]
+  - name: centralized-checks-deny-before-classification
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-member, content-type: application/json}
+      body:
+        team_id: "${capture.team}"
+        prompt: what is 2+2
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: memberdenied, pointer: /body/error/type}]
     compare:
       body: whole
       headers: [content-type]

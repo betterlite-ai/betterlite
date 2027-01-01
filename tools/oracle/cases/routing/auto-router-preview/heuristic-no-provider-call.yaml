@@ -33,3 +33,24 @@ steps:
           classifier_type: heuristic
           tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
     compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: other, content: [{}], extra: 1}
+          - {role: user, content: [{}, {type: text, text: route-me}]}
+        complexity_router_config:
+          tiers: {COMPLEX: [strong]}
+          keyword_tier_rules: [{keywords: [route-me], tier: COMPLEX}]
+    compare: *exact
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          tiers: {COMPLEX: [strong]}
+    compare: *exact

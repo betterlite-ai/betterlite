@@ -21,5 +21,15 @@ probes:
     operation:
       auto_router_preview:
         body: '{"prompt":"Hello","messages":[{"role":"user"}],"complexity_router_config":{}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm"}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","saved_model_id":"saved-id","complexity_router_config":{"classifier_type":"llm"}}'
 compare:
   ignore: []
