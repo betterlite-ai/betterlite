@@ -28,7 +28,6 @@ use crate::lens_worker_routes::error::LensWorkerError;
 use crate::lens_worker_routes::lease::assigned;
 
 // the analysis ports owned together, because InferencePorts only borrows and the state must be Clone
-#[derive(Clone)]
 pub struct Inference {
     pub billing: Arc<Billing>,
     pub keys: Arc<dyn KeyResolver>,
@@ -37,6 +36,21 @@ pub struct Inference {
     pub costs: Arc<dyn CostCalculator>,
     pub clock: Arc<dyn Clock>,
     pub lens_analysis: LensAnalysis,
+}
+
+// Axum clones the state for each worker request. Overlapping calls can finish in either order, so each needs its own scope guard.
+impl Clone for Inference {
+    fn clone(&self) -> Self {
+        Self {
+            billing: Arc::clone(&self.billing),
+            keys: Arc::clone(&self.keys),
+            models: Arc::clone(&self.models),
+            prices: Arc::clone(&self.prices),
+            costs: Arc::clone(&self.costs),
+            clock: Arc::clone(&self.clock),
+            lens_analysis: LensAnalysis::default(),
+        }
+    }
 }
 
 impl Inference {

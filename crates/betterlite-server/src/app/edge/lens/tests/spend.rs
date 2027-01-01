@@ -32,6 +32,7 @@ use tokio::sync::OnceCell;
 use super::{ANALYSIS, COMPLETION, analysis_request, identity};
 use crate::app::edge::lens::billing::Identities;
 use crate::app::edge::lens::chat::LoopbackChat;
+use crate::app::edge::lens::{inference, routes_state};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::failure_logging::tests::request_state;
 use crate::app::inference::success_logging::{SuccessExit, chat_reply};
@@ -39,6 +40,23 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
+
+#[test]
+fn lens_overlapping_worker_requests_have_independent_analysis_scopes() {
+    let server = state_for(&empty_config());
+    let routes = routes_state(&server).unwrap();
+    let calls = server.chat_calls().unwrap();
+    let first = inference(&server, &routes, Router::new(), Arc::clone(&calls.counter));
+    let second = first.clone();
+    let earlier = first.lens_analysis.lens_analysis();
+    assert!(!second.lens_analysis.is_lens_analysis());
+    let later = second.lens_analysis.lens_analysis();
+    drop(earlier);
+    assert!(!first.lens_analysis.is_lens_analysis());
+    assert!(second.lens_analysis.is_lens_analysis());
+    drop(later);
+    assert!(!second.lens_analysis.is_lens_analysis());
+}
 
 #[derive(Default)]
 struct SpendProbe {
