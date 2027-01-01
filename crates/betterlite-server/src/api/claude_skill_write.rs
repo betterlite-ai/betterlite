@@ -30,10 +30,11 @@ use betterlite_server_base::json_body::decode_body;
 use form_urlencoded::parse;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use self::error::WriteError;
-use crate::app::inference::skill_calls::SkillArgs;
 use crate::app::inference::skill_calls::pipeline::{SkillCall, SkillOperation, SkillProcessor};
+use crate::app::inference::skill_calls::{Blobs, SkillArgs};
 use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
@@ -174,19 +175,32 @@ async fn create(State(writes): State<Arc<Writes>>, request: Request) -> Answer {
     resolve(&mut input, &parts.uri, &parts.headers);
     let base = writes.api_base.as_deref().map_err(Arc::clone)?;
     let data = arguments(input, &caller, base, writes.limits)?;
+    let kind = (SkillOperation::Create, blobs);
+    submit(&writes, &parts, data, kind, ClaudeSkillWriteResult::Created).await
+}
+
+// base_process_llm_request over the prepared data, answered with the tail's headers
+async fn submit<Body>(
+    writes: &Writes,
+    parts: &Parts,
+    data: SkillArgs,
+    kind: (SkillOperation, Blobs),
+    wrap: fn(Body) -> ClaudeSkillWriteResult,
+) -> Answer
+where
+    Body: DeserializeOwned,
+{
     let key = request_key(&parts.extensions)?;
+    let (operation, blobs) = kind;
     let call = SkillCall {
-        operation: SkillOperation::Create,
+        operation,
         key: &key,
-        request: &parts,
+        request: parts,
         data,
         blobs,
     };
     Ok(match writes.processor.run(call).await {
-        Ok(answer) => {
-            let body = ClaudeSkillWriteResult::Created(answer.body);
-            (answer.headers, Json(body)).into_response()
-        }
+        Ok(answer) => (answer.headers, Json(wrap(answer.body))).into_response(),
         Err(response) => response,
     })
 }
@@ -210,19 +224,6 @@ async fn remove(
     let base = writes.api_base.as_deref().map_err(Arc::clone)?;
     let mut data = arguments(input, &caller, base, writes.limits)?;
     data.insert("skill_id".to_owned(), Field::Text(path.skill_id));
-    let key = request_key(&parts.extensions)?;
-    let call = SkillCall {
-        operation: SkillOperation::Delete,
-        key: &key,
-        request: &parts,
-        data,
-        blobs: Vec::new(),
-    };
-    Ok(match writes.processor.run(call).await {
-        Ok(answer) => {
-            let body = ClaudeSkillWriteResult::Deleted(answer.body);
-            (answer.headers, Json(body)).into_response()
-        }
-        Err(response) => response,
-    })
+    let kind = (SkillOperation::Delete, Blobs::new());
+    submit(&writes, &parts, data, kind, ClaudeSkillWriteResult::Deleted).await
 }

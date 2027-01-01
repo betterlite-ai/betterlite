@@ -17,12 +17,13 @@ pub(crate) struct Uploads {
 
 pub(in crate::app::inference::router_calls) fn upload_executors(
     state: &Arc<ServerState>,
-) -> Result<(Arc<Uploads>, CallExecutors), RouterCallsError> {
+    executors: &mut CallExecutors,
+) -> Result<Arc<Uploads>, RouterCallsError> {
     let uploads = Arc::new(Uploads {
         skills: Arc::new(UploadHandoff::default()),
         ocr: Arc::new(UploadHandoff::default()),
     });
-    let mut executors = skill_executors(state, &uploads.skills)?;
+    executors.extend(skill_executors(state, &uploads.skills)?);
     executors.extend(ocr_executors(state, &uploads.ocr)?);
-    Ok((uploads, executors))
+    Ok(uploads)
 }

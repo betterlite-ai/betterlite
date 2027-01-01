@@ -642,13 +642,15 @@ async fn router_multipart_retry_sends_the_same_file_bytes_both_times() {
     send(&app, request, StatusCode::OK).await;
     let sent = serving.finish().unwrap();
     assert_eq!(sent.len(), 2);
-    for attempt in &sent {
-        let body: JsonValue = serde_json::from_str(&attempt.body).unwrap();
-        assert_eq!(
-            body["document"]["document_url"],
-            "data:application/pdf;base64,JVBERi0xLjQ="
-        );
-    }
+    let [first, second] = sent.as_slice() else {
+        panic!("two attempts, got {}", sent.len());
+    };
+    assert_eq!(first.body, second.body);
+    let body: JsonValue = serde_json::from_str(&first.body).unwrap();
+    assert_eq!(
+        body["document"]["document_url"],
+        "data:application/pdf;base64,JVBERi0xLjQ="
+    );
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;
-pub(crate) mod ocr_executor;
+mod ocr_executor;
 mod ports;
 pub(crate) mod realtime_executors;
 mod responses_executors;
@@ -54,8 +54,8 @@ use self::audio_executors::{AudioExecutor, audio_executors, clients::for_single_
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::image_executors::{ImageExecutor, image_executors};
 use self::ports::{CallPorts, call_ports};
-use self::upload_handoff::executors::{Uploads, upload_executors};
 use self::responses_read_executors::responses_read_executors;
+use self::upload_handoff::executors::{Uploads, upload_executors};
 use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
@@ -163,11 +163,13 @@ fn assemble(
     let attempts = attempt_logging(state, seam)?;
     let (images, image_calls) = image_executors(state, seam, &attempts, picker)?;
     unwrapped.extend(image_calls);
-    let (uploads, upload_calls) = upload_executors(state)?;
-    unwrapped.extend(upload_calls);
+    let uploads = upload_executors(state, &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
     listed.extend(realtime_executors(state, &attempts));
-    install_fallbacks(&mut ports);
+    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
+        source: Arc::clone(&ports.source),
+        config: Arc::clone(&ports.fallbacks),
+    })));
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
@@ -192,13 +194,6 @@ fn assemble(
         semantic,
         embedding,
     })
-}
-
-fn install_fallbacks(ports: &mut CallPorts) {
-    ports.generic.fallbacks = Arc::new(Walks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
 }
 
 fn bind_generic(
