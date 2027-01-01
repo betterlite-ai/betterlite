@@ -75,7 +75,10 @@ fn failed(server: &ServerState, model: &str, error: OcrError) -> GenericError {
     let status = error.http_status_code().unwrap_or(500);
     let provider = model.split_once('/').map_or(model, |(name, _)| name);
     let raw = provider_failure(status, &error.to_string(), model, provider, "Exception");
-    let class = dispatch(&DispatchInput::Raw(Box::new(raw)), &server.executor.redactor);
+    let class = dispatch(
+        &DispatchInput::Raw(Box::new(raw)),
+        &server.executor.redactor,
+    );
     let failure = GenericError::from(class);
     match error {
         OcrError::Provider { headers, .. } => {

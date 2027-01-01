@@ -112,7 +112,10 @@ pub(crate) fn blank(
     .map_err(|error| GenericError::from(plain_error(&error.to_string())))
 }
 
-pub(crate) fn swapped(handle: &LoggingHandle, state: LoggingState) -> Result<LoggingState, GenericError> {
+pub(crate) fn swapped(
+    handle: &LoggingHandle,
+    state: LoggingState,
+) -> Result<LoggingState, GenericError> {
     let mut held = handle
         .state
         .lock()

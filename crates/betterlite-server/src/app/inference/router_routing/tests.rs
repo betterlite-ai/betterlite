@@ -34,7 +34,9 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{calls_routing, routed, router_routing, stream_items, take_hidden_params};
+use super::{
+    calls_routing, routed, router_routing, stream_items, table_call_type, take_hidden_params,
+};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
@@ -707,6 +709,30 @@ async fn vector_file_route_uses_its_call_type(#[case] route: &'static str, #[cas
             .contains_key("vector_store_id")
     );
     assert_eq!(mock.finish().unwrap().line, format!("{target} HTTP/1.1"));
+}
+
+#[rstest]
+#[case::create("acreate_skill")]
+#[case::list("alist_skills")]
+#[case::get("aget_skill")]
+#[case::delete("adelete_skill")]
+#[case::ocr("aocr")]
+#[tokio::test]
+async fn dispatch_list_sends_a_skill_or_ocr_route_to_the_generic_dispatch(
+    #[case] route: &'static str,
+) {
+    let state = installed(FACTS);
+    assert_eq!(table_call_type(route), None);
+    let calls = router_calls(&state).unwrap();
+    calls.call_types.executors.executor(route).unwrap();
+    let routing = routing_for(route, &state);
+    let failure = call_failure(routing.route_call(request("primary"), false, None).await);
+    // the executor ran against the deployment, whose connection is refused
+    assert!(
+        !failure.message.contains("no executor is registered"),
+        "{}",
+        failure.message
+    );
 }
 
 #[tokio::test]

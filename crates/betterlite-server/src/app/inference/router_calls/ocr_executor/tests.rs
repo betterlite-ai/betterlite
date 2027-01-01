@@ -1,0 +1,113 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor as _, GenericOutcome, GenericRequest,
+};
+
+use crate::app::inference::router_calls::router_calls;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+const OK: &str =
+    r#"{"pages":[{"index":0,"markdown":"Answer"}],"usage_info":{"pages_processed":1}}"#;
+const MODELS: &str = "model_list: [{model_name: scan, litellm_params: {model: mistral/mistral-ocr-latest, api_key: sk-deployed, api_base: 'http://127.0.0.1:1/v1'}}]\n";
+
+fn state() -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(MODELS)
+    .unwrap();
+    let state = state_for(&config);
+    let construction = RouterConstruction::default();
+    let handle = &state.shared.router;
+    assert!(
+        handle
+            .install_from_config(&config, false, construction)
+            .unwrap()
+    );
+    state
+}
+
+fn request(document: Json, credentials: &[(&str, &str)]) -> GenericRequest {
+    let mut args = RequestMap::new();
+    args.insert(
+        "model".to_owned(),
+        Json::Text("mistral/mistral-ocr-latest".to_owned()),
+    );
+    args.insert("document".to_owned(), document);
+    for (name, value) in credentials {
+        args.insert((*name).to_owned(), Json::Text((*value).to_owned()));
+    }
+    GenericRequest {
+        call_type: "aocr".to_owned(),
+        args,
+        logging: None,
+        caller: None,
+    }
+}
+
+fn document(fields: &[(&str, &str)]) -> Json {
+    let mut object = BTreeMap::new();
+    for (name, value) in fields {
+        object.insert((*name).to_owned(), Json::Text((*value).to_owned()));
+    }
+    Json::Object(object.into_iter().collect())
+}
+
+#[tokio::test]
+async fn ocr_executor_uses_the_api_key_and_api_base_of_the_merged_arguments() {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], OK),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}/v1", mock.address);
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let inline = document(&[
+        ("type", "document_url"),
+        ("document_url", "https://example.org/a.pdf"),
+    ]);
+    let credentials = [("api_key", "sk-picked"), ("api_base", base.as_str())];
+    let outcome = executor.call(request(inline, &credentials)).await.unwrap();
+    let GenericOutcome::Json(Json::Object(body)) = outcome else {
+        panic!("an OCR call answers a JSON object");
+    };
+    assert!(body.contains_key("pages"));
+    let Some(Json::Object(hidden)) = body.get("_hidden_params") else {
+        panic!("the answer carries its hidden params");
+    };
+    assert_eq!(hidden.get("api_base"), Some(&Json::Text(base)));
+    let sent = mock.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/ocr "), "{}", sent.line);
+    let head = sent.head.to_ascii_lowercase();
+    assert!(
+        head.contains("authorization: bearer sk-picked"),
+        "{}",
+        sent.head
+    );
+}
+
+#[tokio::test]
+async fn ocr_executor_answers_the_handoffs_500_for_a_missing_upload() {
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("aocr").unwrap();
+    let upload = document(&[("type", "file"), ("file", "gone:0")]);
+    let Err(error) = executor.call(request(upload, &[])).await else {
+        panic!("a missing upload fails the call");
+    };
+    let message = "missing upload for the requested file";
+    assert!(error.to_string().contains(message), "{error}");
+    assert_eq!(error.class().metadata().status_code, 500);
+}

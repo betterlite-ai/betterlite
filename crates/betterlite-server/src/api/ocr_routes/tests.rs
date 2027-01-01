@@ -16,7 +16,8 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::request::Request as Sent;
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_ocr::json::Json;
 use betterlite_ocr::ocr_config::connection::OcrInputSource;
 use betterlite_openai::openai_base_config::Object;
@@ -26,9 +27,9 @@ use secrecy::ExposeSecret as _;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use crate::api::ocr_wiring::call::{connection_inputs, options};
 use super::{Pipeline, mount};
 use crate::api::ocr_request::{FormField, FormValue};
+use crate::api::ocr_wiring::call::{connection_inputs, options};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::tests::started_state;
@@ -61,7 +62,11 @@ fn state(base: &str) -> (Arc<ServerState>, TestProxyLogging) {
     // route_request sends an OCR call to the router, which has to be installed
     let construction = RouterConstruction::default();
     let handle = &server.shared.router;
-    assert!(handle.install_from_config(&config, false, construction).unwrap());
+    assert!(
+        handle
+            .install_from_config(&config, false, construction)
+            .unwrap()
+    );
     (Arc::new(server), recorded)
 }
 
@@ -581,4 +586,78 @@ async fn missing_document_is_bad_input() {
             .contains("document")
     );
     assert_eq!(recorded.hooks.calls().failures, 1);
+}
+
+// one mistral OCR deployment whose router retries once without waiting
+fn retrying(base: &str) -> Arc<ServerState> {
+    let yaml = format!(
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: '{base}/v1'}}\nrouter_settings: {{num_retries: 1, retry_after: 0}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let (executor, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let construction = RouterConstruction::default();
+    let handle = &server.shared.router;
+    assert!(
+        handle
+            .install_from_config(&config, false, construction)
+            .unwrap()
+    );
+    Arc::new(server)
+}
+
+fn failing_then_ok() -> Serving<Vec<Sent>> {
+    let headers = [("content-type", "application/json")];
+    serve_each(vec![
+        reply("500 Internal Server Error", &headers, r#"{"error":"down"}"#),
+        reply("200 OK", &headers, OK),
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn router_retries_an_upstream_500_and_counts_the_retry() {
+    let serving = failing_then_ok();
+    let app = retrying(&format!("http://{}", serving.address));
+    let request = input("/v1/ocr", "application/json", DOCUMENT);
+    let (headers, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-attempted-retries"], "1");
+    assert_eq!(body["pages"][0]["markdown"], "Answer");
+    assert_eq!(serving.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn router_multipart_retry_sends_the_same_file_bytes_both_times() {
+    let serving = failing_then_ok();
+    let app = retrying(&format!("http://{}", serving.address));
+    let form = concat!(
+        "--report\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nscan\r\n",
+        "--report\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\r\n--report--\r\n"
+    );
+    let request = input("/v1/ocr", MULTIPART, form);
+    send(&app, request, StatusCode::OK).await;
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    for attempt in &sent {
+        let body: JsonValue = serde_json::from_str(&attempt.body).unwrap();
+        assert_eq!(
+            body["document"]["document_url"],
+            "data:application/pdf;base64,JVBERi0xLjQ="
+        );
+    }
+}
+
+#[tokio::test]
+async fn router_answers_not_found_for_a_model_no_deployment_names() {
+    let serving = serve(reply("200 OK", &[], OK), Duration::ZERO).unwrap();
+    let app = retrying(&format!("http://{}", serving.address));
+    let data = DOCUMENT.replace("scan", "nobody");
+    let request = input("/v1/ocr", "application/json", &data);
+    let (_, body) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(body["error"]["message"].as_str().unwrap().contains("/ocr"));
+    assert!(serving.finish().is_err());
 }

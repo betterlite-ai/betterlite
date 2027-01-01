@@ -41,7 +41,9 @@ impl MessagesDispatch for SkillDirect {
         }
         let args: SkillArgs = converted(data).map_err(|class| class_failure(&class))?;
         let state = logging.ok_or_else(|| {
-            class_failure(&plain_error("the skill call has no logging state to run on"))
+            class_failure(&plain_error(
+                "the skill call has no logging state to run on",
+            ))
         })?;
         let handle = LoggingHandle {
             state,
@@ -56,8 +58,13 @@ impl MessagesDispatch for SkillDirect {
             .and_then(Json::optional_str)
             .map(str::to_owned);
         let call_type = <&'static str>::from(self.operation.route_type());
-        let placeholder = blank(&runtime, &self.state.redactor, call_type, call_id.as_deref())
-            .map_err(generic_failure)?;
+        let placeholder = blank(
+            &runtime,
+            &self.state.redactor,
+            call_type,
+            call_id.as_deref(),
+        )
+        .map_err(generic_failure)?;
         // the call runs on the handle's state; nothing fails between the two swaps
         let mut own = swapped(&handle, placeholder).map_err(generic_failure)?;
         let reply = match self.operation {

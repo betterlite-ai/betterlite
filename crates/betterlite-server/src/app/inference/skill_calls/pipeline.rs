@@ -132,7 +132,10 @@ impl SkillProcessor {
             .map_err(PipelineError::from)?;
         // the route's base is for the SDK call alone: the router's deployment brings its own, and a base in the data would skip the route checks
         let base = body.remove("api_base");
-        let model = body.get("model").and_then(JsonValue::as_str).map(str::to_owned);
+        let model = body
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         let input = PreCallInput {
             data: body,
             request: call.request,
@@ -230,7 +233,11 @@ impl SkillProcessor {
             },
         );
         let stepped = steps
-            .call(data.clone(), auth_is_proxy_admin(call.key), Some(routed.logging))
+            .call(
+                data.clone(),
+                auth_is_proxy_admin(call.key),
+                Some(routed.logging),
+            )
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let during = during_call_hook(
             &shared.proxy_logging,
