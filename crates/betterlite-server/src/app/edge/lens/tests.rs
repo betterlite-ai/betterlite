@@ -43,7 +43,7 @@ use betterlite_server_mcp::lens_inference::ports::{Clock as InferenceClock, Mode
 use betterlite_server_mcp::lens_inference::quote::{Deployment, DeploymentParams};
 use betterlite_server_mcp::lens_inference::request_body::{AnalysisBody, RequestIds};
 use chrono::Utc;
-use deadpool_postgres::{Manager, Pool, PoolError};
+use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -54,7 +54,7 @@ use uuid::Uuid;
 
 use super::billing::{BudgetRelease, Identities, JobAuthorizer, TrustedClientIp, header_map};
 use super::chat::{COST_HEADER, LoopbackChat, outbound};
-use super::database::{PoolDatabase, checkout_error};
+use super::database::PoolDatabase;
 use super::keys::{StoreKeys, lens_key, store_error};
 use super::ports::{RandomIds, RouterModels, RouterPrices, SystemClock, deployment};
 use crate::proxy_router::tests::{
@@ -683,8 +683,7 @@ async fn lens_pool_database_reports_a_failed_checkout_as_a_query_error() {
     assert!(matches!(queried, Err(DatabaseError::Query(_))));
     let executed = database.execute_raw("SELECT 1", &[]).await;
     assert!(matches!(executed, Err(DatabaseError::Query(_))));
-    assert!(matches!(
-        checkout_error(PoolError::Closed),
-        DatabaseError::Query(_)
-    ));
+    database.pool.close();
+    let closed = database.query_raw("SELECT 1", &[]).await;
+    assert!(matches!(closed, Err(DatabaseError::Query(_))));
 }
