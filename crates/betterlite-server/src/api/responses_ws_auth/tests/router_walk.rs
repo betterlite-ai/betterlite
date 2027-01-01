@@ -1,6 +1,6 @@
 use futures_util::future::join;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use betterlite_models::model_registration::JsonObject;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http::Request;
 use rstest::rstest;
+use serde_json::Number;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
@@ -28,8 +29,14 @@ use super::network::{Client, connect, receive, refused, server};
 use super::wiring::Records;
 use crate::api::realtime_websocket_route::attempt::tests::completed;
 use crate::api::realtime_websocket_route::tests::CaptureRequest;
+use crate::app::callbacks::hooks::booted;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_completion::tests::install_router;
+use crate::proxy_logging::adapters::LimiterHookSet;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
+use crate::proxy_logging::state::CallbackEntry;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
@@ -89,10 +96,14 @@ model_list:
     }
 }
 
+#[rstest]
+#[case::missing_base("model: azure/gpt-4o, api_key: sk-first")]
+#[case::invalid_credential(
+    "model: azure/gpt-4o, api_base: http://PROVIDER, tenant_id: tenant, client_id: client, client_secret: secret"
+)]
 #[tokio::test]
-async fn walk_fallback_after_raise() {
+async fn walk_fallback_after_raise(#[case] params: &str) {
     let mut tasks = JoinSet::new();
-    let params = "model: azure/gpt-4o, api_key: sk-first";
     let Session {
         mut client, stream, ..
     } = open(&mut tasks, params, 0).await;
@@ -253,7 +264,7 @@ async fn walk_backend_message_limit() {
 
 #[derive(Default)]
 struct OneTurn {
-    first: AtomicBool,
+    input: Mutex<VecDeque<String>>,
     received: Notify,
     frames: Mutex<Vec<String>>,
 }
@@ -261,8 +272,8 @@ struct OneTurn {
 #[async_trait]
 impl Socket for OneTurn {
     async fn receive(&self) -> Result<String, SocketError> {
-        if !self.first.swap(true, Ordering::Relaxed) {
-            return Ok(FLAT.to_owned());
+        if let Some(text) = self.input.lock().unwrap().pop_front() {
+            return Ok(text);
         }
         self.received.notified().await;
         Err(SocketError::Disconnected)
@@ -284,7 +295,7 @@ async fn walk_returned_failure() {
     let record = Records::default();
     install_hooks_service(&state.shared.proxy_logging, Arc::new(record.clone()));
     let live = gateway(&state, pre_call_step(&state), Router::new());
-    let socket = Arc::new(OneTurn::default());
+    let socket = frames(&[FLAT]);
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let request = Request::get(PATH).body(()).unwrap();
     let session = live.session(
@@ -312,4 +323,195 @@ async fn walk_returned_failure() {
         mapped.contains("hook: ") && mapped.contains("400") && mapped.contains("bad input"),
         "{mapped}"
     );
+}
+
+fn frames(input: &[&str]) -> Arc<OneTurn> {
+    Arc::new(OneTurn {
+        input: Mutex::new(input.iter().map(|message| (*message).to_owned()).collect()),
+        ..OneTurn::default()
+    })
+}
+
+const COMPLETED: &str = r#"{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}}}"#;
+const FAILED: &str = r#"{"type":"response.failed","response":{"error":{"type":"invalid_request_error","message":"bad input"}}}"#;
+
+#[rstest]
+#[case::success(false, "successful_api_call")]
+#[case::failure(true, "failed_api_call")]
+#[tokio::test]
+async fn walk_native_logging(#[case] fail: bool, #[case] event: &str) {
+    let mut tasks = JoinSet::new();
+    let Session {
+        state,
+        stream,
+        mut client,
+        ..
+    } = open(&mut tasks, OPENAI, 0).await;
+    let calls = state.shared.router_calls.get().unwrap();
+    let log = {
+        let sessions = calls.websockets.responses.files.lock().unwrap();
+        Arc::clone(&sessions.values().next().unwrap().call.state)
+    };
+    let mut backend = accept_async(stream).await.unwrap();
+    let _frame = receive(&mut backend).await;
+    backend.send(Message::text(COMPLETED)).await.unwrap();
+    let _done = receive(&mut client).await;
+    if fail {
+        backend.send(Message::text(FAILED)).await.unwrap();
+        let _failure = receive(&mut client).await;
+    }
+    client.close(None).await.unwrap();
+    completed(&state, "openai/gpt-4o", 1).await;
+    tasks.shutdown().await;
+    let logged = log.lock().unwrap();
+    assert_logged(&logged.model_call_details, event, fail);
+}
+
+fn assert_logged(details: &JsonObject, event: &str, fail: bool) {
+    assert_eq!(
+        details.get("log_event_type"),
+        Some(&Json::Text(event.to_owned()))
+    );
+    assert!(matches!(details.get("messages"), Some(Json::List(input)) if !input.is_empty()));
+    if fail {
+        let Some(Json::Object(usage)) = details.get("combined_usage_object") else {
+            panic!("no partial usage")
+        };
+        assert_eq!(
+            usage.get("total_tokens"),
+            Some(&Json::Number(Number::from(30_i64)))
+        );
+        assert!(details.contains_key("response_cost"));
+        assert_eq!(
+            details.get("has_logged_async_failure"),
+            Some(&Json::Bool(true))
+        );
+    }
+}
+
+#[tokio::test]
+async fn walk_quota_rejects_later_create() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = server(&format!("http://{}", upstream.local_addr().unwrap()));
+    install_quota(&state);
+    let live = gateway(&state, pre_call_step(&state), Router::new());
+    let first = r#"{"type":"response.create","model":"gpt-4o","input":"a","max_output_tokens":3}"#;
+    let socket = frames(&[first, first]);
+    let fields = serde_json::from_str(
+        r#"{"project_id":"proj-1","project_metadata":{"model_otpm_limit":{"gpt-4o":5}}}"#,
+    )
+    .unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let request = Request::get(PATH).body(()).unwrap();
+    let session = live.session(
+        Arc::<OneTurn>::clone(&socket),
+        request.into_parts().0,
+        key,
+        Some("gpt-4o".to_owned()),
+    );
+    let provider = async {
+        let (stream, _) = upstream.accept().await.unwrap();
+        let mut backend = accept_async(stream).await.unwrap();
+        let frame = receive(&mut backend).await;
+        let actual: JsonObject = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        let expected: JsonObject = serde_json::from_str(first).unwrap();
+        assert_eq!(actual, expected);
+        assert!(matches!(receive(&mut backend).await, Message::Close(_)));
+    };
+    timeout(LIMIT, join(Box::pin(session), provider))
+        .await
+        .unwrap();
+    let observed = socket.frames.lock().unwrap();
+    let [error] = observed.as_slice() else {
+        panic!("expected rejection, saw {observed:?}")
+    };
+    assert!(error.contains("rate_limit_exceeded") && error.contains("model_per_project_otpm"));
+}
+
+#[tokio::test]
+async fn walk_masked_output() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = masked_state(upstream.local_addr().unwrap()).await;
+    let live = gateway(&state, pre_call_step(&state), Router::new());
+    let socket = frames(&[FIRST]);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let request = Request::get(PATH).body(()).unwrap();
+    let session = live.session(
+        Arc::<OneTurn>::clone(&socket),
+        request.into_parts().0,
+        key,
+        Some("gpt-4o".to_owned()),
+    );
+    timeout(LIMIT, join(Box::pin(session), masked_provider(upstream)))
+        .await
+        .unwrap();
+    let observed = socket.frames.lock().unwrap();
+    let [done] = observed.as_slice() else {
+        panic!("expected masked event, saw {observed:?}")
+    };
+    assert!(
+        done.contains("response.completed") && done.contains("MASKED") && !done.contains("raw"),
+        "{done}"
+    );
+}
+
+async fn masked_provider(upstream: TcpListener) {
+    let (stream, _) = upstream.accept().await.unwrap();
+    let mut backend = accept_async(stream).await.unwrap();
+    let frame = receive(&mut backend).await;
+    let input: JsonObject = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    assert_eq!(input.get("input"), Some(&Json::Text("MASKED".to_owned())));
+    backend
+        .send(Message::text(
+            r#"{"type":"response.output_text.delta","delta":"raw"}"#,
+        ))
+        .await
+        .unwrap();
+    backend.send(Message::text(r#"{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"raw"}]}]}}"#)).await.unwrap();
+    let _closed = backend.next().await;
+}
+
+async fn masked_state(base: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:
+  - model_name: gpt-4o
+    litellm_params: {{model: openai/gpt-4o, api_base: http://{base}, api_key: sk-provider}}
+litellm_settings:
+  callbacks: [presidio]
+callback_settings:
+  presidio:
+    presidio_analyzer_api_base: http://analyzer.test
+    presidio_anonymizer_api_base: http://anonymizer.test
+    mock_redacted_text: {{text: MASKED}}
+    output_parse_pii: true
+    apply_to_output: true"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_in(&config, BTreeMap::new());
+    assert!(install_router(&state, false));
+    let hooks = booted(&state).await.unwrap();
+    for (_, callback) in hooks {
+        state
+            .shared
+            .proxy_logging
+            .callbacks
+            .write()
+            .unwrap()
+            .push(CallbackEntry::Built(callback));
+    }
+    state
+}
+
+fn install_quota(state: &ServerState) {
+    let fake = fake_limiter();
+    let factory = V3LimiterCallbacks {
+        batch_store: fake.batch_store,
+        window_size: 60,
+    };
+    let set = LimiterHookSet::assemble(&factory, fake.hook, Arc::new(RequestStashes::default()));
+    state.shared.proxy_logging.install_limiter(set).unwrap();
 }

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::attempt::ResponsesAttempt;
 use super::attempt::plan::{Plan, prepare};
+use super::attempt::{ResponsesAttempt, logging::Native};
 use super::managed;
 use async_trait::async_trait;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
@@ -38,8 +38,10 @@ use futures_util::{
 use tokio::{sync::Mutex, time::timeout};
 use url::Url;
 
-use super::relay::{Backend, NoGuard};
+use super::attempt::callbacks::collect;
+use super::relay::Backend;
 use super::{Call, INTERNAL, Socket, SocketError};
+use crate::proxy_logging::state::callbacks::callbacks;
 use crate::state::ServerState;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -158,8 +160,13 @@ pub(super) async fn dispatch(
         }
     };
     let plan = prepare(state, deployment, args, provider, name)?;
-    match open(state, deployment, &plan).await {
-        Ok(mut backend) => return Ok(relay(&mut backend, plan, state, call).await),
+    let logging = Native::start(attempt, &plan, args)?;
+    match open(state, deployment, &plan, &logging).await {
+        Ok(mut backend) => {
+            let returned = relay(&mut backend, &plan, state, call, &logging).await;
+            logging.finish().await;
+            return Ok(returned);
+        }
         Err(SessionError::Dial(WebSocketClientError::Status { status })) => {
             let mut socket = Frontend(call.socket.as_ref(), WebSocketScope::default());
             let _closed = close_after_handshake_refusal(&mut socket, status).await;
@@ -204,11 +211,13 @@ async fn open(
     state: &ServerState,
     deployment: &ChatDeployment,
     plan: &Plan,
+    logging: &Native<'_>,
 ) -> Result<Backend, SessionError> {
     // The realtime SSL context reads only the global ssl_verify.
     let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
         .map_err(TlsError::from)?;
     let tls = websocket_client_config(&policy.verification)?;
+    logging.connecting();
     let connection = connect(WebSocketRequest {
         url: plan.url.clone(),
         headers: &plan.headers,
@@ -224,22 +233,25 @@ async fn open(
 
 async fn relay(
     backend: &mut Backend,
-    plan: Plan,
+    plan: &Plan,
     state: &ServerState,
     call: &Call,
+    logging: &Native<'_>,
 ) -> Option<Failure> {
     backend.first = Some(plan.first.clone());
     let client = Frontend(call.socket.as_ref(), WebSocketScope::default());
-    let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
+    let listed = callbacks(&state.shared.proxy_logging).await;
+    let policies = collect(state, &listed).await;
+    let relay = ResponsesWsRelay::new(RelaySetup {
         websocket: &client,
         backend,
-        logging: None,
+        logging: Some(logging),
         user_api_key_dict: Some(&call.key),
-        request_data: Some(plan.data),
-        first_message: Some(plan.first),
-        guardrail_callbacks: None,
-        output_guardrail_callbacks: None,
-        quota_callbacks: None,
+        request_data: Some(plan.data.clone()),
+        first_message: Some(plan.first.clone()),
+        guardrail_callbacks: Some(&policies.input),
+        output_guardrail_callbacks: Some(&policies.output),
+        quota_callbacks: Some(&policies.quota),
         authorized_model: Some(&plan.name),
         custom_llm_provider: Some(plan.provider),
         request_defaults: plan.defaults.as_ref(),

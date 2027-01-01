@@ -1,3 +1,5 @@
+pub(super) mod callbacks;
+pub(super) mod logging;
 pub(super) mod plan;
 mod tests;
 

@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::future::{Future, ready};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -11,10 +8,7 @@ use betterlite_http::websocket_client::connection::{
 use betterlite_http::websocket_client::error::WebSocketClientError;
 use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::responses_shapes::websocket::{
-    PresidioGuardrailCallback, ResponsesWebSocketMessage,
-};
-use serde_json::value::RawValue;
+use betterlite_openai::api::responses_shapes::websocket::ResponsesWebSocketMessage;
 use tokio::{sync::Mutex, time::timeout};
 
 pub(super) struct Backend {
@@ -72,25 +66,5 @@ impl NativeWsBackend for Backend {
         timeout(Duration::from_secs(30), self.sender.close(1000, ""))
             .await
             .map_err(|_elapsed| WebSocketClientError::Timeout)?
-    }
-}
-
-// B943 needs a callback type even when there are no Presidio callbacks.
-pub(super) struct NoGuard;
-
-impl PresidioGuardrailCallback for NoGuard {
-    type Error = Infallible;
-    type Settings = Infallible;
-    fn presidio_settings(&self, _data: &BTreeMap<String, Box<RawValue>>) -> Option<Self::Settings> {
-        None
-    }
-    fn check_pii<'call>(
-        &'call self,
-        text: &'call str,
-        _output_parse_pii: bool,
-        _presidio_config: Option<&'call Self::Settings>,
-        _request_data: &'call BTreeMap<String, Box<RawValue>>,
-    ) -> impl Future<Output = Result<String, Self::Error>> + Send + 'call {
-        ready(Ok(text.to_owned()))
     }
 }

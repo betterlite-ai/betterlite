@@ -22,7 +22,6 @@ use betterlite_logging::passthrough_stream_logging::object::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::responses_shapes::websocket::PresidioGuardrailCallback as _;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use chrono::DateTime;
@@ -43,7 +42,6 @@ use super::super::{
     admission::synthetic,
     live::{Handshake, ModelSource, gateway, retain_headers},
     managed::{Selected, TurnLogging, Turns},
-    relay::NoGuard,
     transport::{request_defaults, target_url},
 };
 use super::{FLAT, Mode, network, trace};
@@ -164,19 +162,6 @@ async fn native_urls() {
     assert_eq!(
         target_url(&configured, "test", "openai").unwrap().query(),
         Some("foo=bar&model=test")
-    );
-}
-
-#[tokio::test]
-async fn native_no_guard() {
-    let data = BTreeMap::new();
-    assert!(NoGuard.presidio_settings(&data).is_none());
-    assert_eq!(
-        NoGuard
-            .check_pii("verbatim", false, None, &data)
-            .await
-            .unwrap(),
-        "verbatim"
     );
 }
 
