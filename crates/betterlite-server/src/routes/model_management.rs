@@ -1,5 +1,5 @@
 mod access;
-mod error;
+pub(super) mod error;
 mod ports;
 mod state;
 mod tests;
@@ -13,9 +13,6 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use betterlite_auth::auth_model_lists::{
-    access_groups::AccessGroupScope, complete_list::ListingFlags,
-};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -41,30 +38,26 @@ use crate::model_query::read_query;
 use crate::state::ServerState;
 use crate::tracing_routes::router::ValidationIssue;
 
-impl ServerState {
-    // The preview checks visibility with the original key on the same router that made the decision.
-    pub async fn available_models_for_user(
-        self: &Arc<Self>,
-        router: Arc<ProxyRouter>,
-        key: &UserAPIKeyAuth,
-        team_id: Option<&str>,
-    ) -> Result<Vec<String>, DependencyError> {
-        let state = RouteState::from_state(self);
-        let ports = RoutePorts {
-            state: &state,
-            router: Some(router),
-        };
-        let request = AvailableModelsRequest {
-            user_model: state.user_model.as_deref(),
-            team_id,
-            flags: ListingFlags {
-                infer_model_from_keys: state.infer_model_from_keys,
-                return_wildcard_routes: false,
-                groups: AccessGroupScope::default(),
-            },
-        };
-        ports.available_models(key, &request).await
-    }
+// The preview checks visibility with the original key on the same router that made the decision.
+pub(super) async fn available_models_for_user(
+    server: &Arc<ServerState>,
+    router: Arc<ProxyRouter>,
+    key: &UserAPIKeyAuth,
+    team_id: Option<&str>,
+) -> Result<Vec<String>, DependencyError> {
+    let state = RouteState::from_state(server);
+    let scoped = access::preview_key(server, &state, key, team_id).await?;
+    let ports = RoutePorts {
+        state: &state,
+        router: Some(router),
+    };
+    let mut request = AvailableModelsRequest {
+        user_model: state.user_model.as_deref(),
+        ..AvailableModelsRequest::default()
+    };
+    request.flags.infer_model_from_keys = state.infer_model_from_keys;
+    let caller = scoped.as_ref().unwrap_or(key);
+    ports.available_models(caller, &request).await
 }
 
 #[cfg_attr(test, mutants::skip)]

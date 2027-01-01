@@ -20,15 +20,13 @@ use betterlite_router::llm_classifier::call::{
 use betterlite_server_inference::{
     auto_router_preview::decision::DecisionError, router_preview_validation::MAX_BYTES,
 };
-use betterlite_server_management::member_router_writes::{body::object, fixtures::caller};
+use betterlite_server_management::member_router_writes::body::object;
 use futures_util::future::{Either, select};
 use rstest::rstest;
-use std::{
-    future::pending,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::future::pending;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -40,6 +38,7 @@ const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai
 struct Judge {
     calls: AtomicUsize,
     fail: bool,
+    stall: AtomicBool,
     started: Notify,
     dropped: CancellationToken,
 }
@@ -55,7 +54,7 @@ impl ClassifierCompletion for Judge {
         assert_eq!(call.metadata.get("user_api_key_user_id"), Some(&owner));
         let hash = Json::Text("hashed-key".to_owned());
         assert_eq!(call.metadata.get("user_api_key_hash"), Some(&hash));
-        if call.metadata.get("user_api_key_team_id") == Some(&Json::Text("stall".to_owned())) {
+        if self.stall.load(Ordering::Relaxed) {
             let _guard = self.dropped.clone().drop_guard();
             self.started.notify_one();
             pending::<()>().await;
@@ -70,16 +69,14 @@ impl ClassifierCompletion for Judge {
     }
 }
 
-fn install(state: &ServerState) {
+async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge> {
     let rows = serde_json::from_str(MODELS).unwrap();
     let router = router_over(&state.config, rows);
     assert!(state.shared.router.install(router));
-}
-
-async fn register(state: &Arc<ServerState>, fail: bool) -> Arc<Judge> {
     let judge = Arc::new(Judge {
         calls: AtomicUsize::new(0),
         fail,
+        stall: AtomicBool::new(false),
         started: Notify::new(),
         dropped: CancellationToken::new(),
     });
@@ -102,27 +99,35 @@ async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, Json
 
 const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":{"model":"judge"}"#;
 
+const LOCAL: &str = r#""classifier_type":"heuristic""#;
+const LIMITED: &str = r#"{"user_role":"proxy_admin","models":["large"]}"#;
 #[rstest]
-#[case::heuristic(r#""classifier_type":"heuristic""#, false, "small", 0)]
-#[case::classifier(LLM, false, "large", 1)]
-#[case::fallback(LLM, true, "small", 1)]
+#[case::heuristic(LOCAL, false, "small", 0, ADMIN)]
+#[case::limited(LOCAL, false, "small", 0, LIMITED)]
+#[case::classifier(LLM, false, "large", 1, ADMIN)]
+#[case::throttled(LLM, false, "large", 1, r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key","max_budget":0,"rpm_limit":30,"metadata":{"throttle_on_budget_exceeded":true}}"#)]
+#[case::fallback(LLM, true, "small", 1, ADMIN)]
 #[tokio::test]
 async fn auto_router_preview_behaviors(
     #[case] mode: &str,
     #[case] fail: bool,
     #[case] model: &str,
     #[case] calls: usize,
+    #[case] actor: &str,
 ) {
     let state = state_for(&empty_config());
-    install(&state);
+    let throttle = serde_json::from_str("0.5").unwrap();
+    let overrides = &state.auth_key_validation.overrides;
+    overrides.set("budget_exceeded_throttle_percentage", throttle);
     let judge = register(&state, fail).await;
     let config = format!(
         r#"{{{mode},"tiers":{{"SIMPLE":["small"],"MEDIUM":["small"],"COMPLEX":["large"],"REASONING":["large"]}}}}"#
     );
-    let (status, result) = send(&state, ADMIN, &config).await;
+    let (status, result) = send(&state, actor, &config).await;
     assert_eq!(status, 200, "{result:?}");
     assert_eq!(result["routed_model"], Json::Text(model.to_owned()));
-    assert_eq!(result["routed_model_configured"], Json::Bool(true));
+    let visible = Json::Bool(actor != LIMITED);
+    assert_eq!(result["routed_model_configured"], visible);
     let decision = object(result.get("routing_decision")).unwrap();
     if model == "large" {
         assert_eq!(decision["tier"], Json::Text("COMPLEX".to_owned()));
@@ -133,33 +138,25 @@ async fn auto_router_preview_behaviors(
     assert!(live.complexity.entries.is_empty());
 }
 
-mod visibility {
-    use super::{caller, empty_config, install, rstest, state_for};
-    #[rstest]
-    #[case::limited(r#"{"models":["small"]}"#, &["small"])]
-    #[case::all("{}", &["judge","large","small"])]
-    #[tokio::test]
-    async fn auto_router_preview_behaviors(#[case] actor: &str, #[case] expected: &[&str]) {
-        let state = state_for(&empty_config());
-        install(&state);
-        let router = state.shared.router.get().unwrap();
-        let key = caller(&serde_json::from_str(actor).unwrap()).unwrap();
-        let listing = state.available_models_for_user(router, &key, None);
-        let mut names = listing.await.unwrap();
-        names.sort_unstable();
-        assert_eq!(names, expected);
-    }
-}
-
 #[tokio::test]
 async fn auto_router_preview_boundaries() {
     let state = state_for(&empty_config());
+    let (empty_id, detail) = send(&state, ADMIN, r#"{},"saved_model_id":"""#).await;
+    assert_eq!(empty_id, 422);
+    let issue: Json = serde_json::from_str(r#"[{"type":"string_too_short","loc":["body","saved_model_id"],"msg":"String should have at least 1 character"}]"#).unwrap();
+    assert_eq!(detail["detail"], issue);
     let user = r#"{"user_role":"internal_user"}"#;
     assert_eq!(send(&state, user, "{}").await.0, 403);
+    let inline = r#"{"classifier_type":"llm"}"#;
+    let saved = format!(r#"{inline},"saved_model_id":"missing""#);
+    let (invalid, detail_body) = send(&state, user, inline).await;
+    assert_eq!(invalid, 422);
+    let expected_issue: Json = serde_json::from_str(r#"[{"type":"value_error","loc":["body","complexity_router_config"],"msg":"Invalid classifier settings"}]"#).unwrap();
+    assert_eq!(detail_body["detail"], expected_issue);
+    assert_eq!(send(&state, user, &saved).await, (invalid, detail_body));
     let (status, missing) = send(&state, ADMIN, "{}").await;
     assert_eq!(status, 500);
     assert!(object(missing.get("detail")).unwrap().contains_key("error"));
-    install(&state);
     let judge = register(&state, false).await;
     let exhausted = r#"{"user_role":"proxy_admin","api_key":"spent","max_budget":0}"#;
     let billable = format!(r#"{{{LLM},"tiers":{{"SIMPLE":"small"}}}}"#);
@@ -174,15 +171,14 @@ async fn auto_router_preview_boundaries() {
 }
 
 mod interrupted {
-    use super::{Either, LLM, Ordering, empty_config, install, register, select, send, state_for};
+    use super::{ADMIN, Either, LLM, Ordering, empty_config, register, select, send, state_for};
     #[tokio::test]
     async fn auto_router_preview_boundaries() {
         let state = state_for(&empty_config());
-        install(&state);
         let judge = register(&state, false).await;
-        let actor = r#"{"user_id":"owner","user_role":"proxy_admin","api_key":"hashed-key","team_id":"stall"}"#;
+        judge.stall.store(true, Ordering::Relaxed);
         let config = format!(r#"{{{LLM},"tiers":{{"SIMPLE":"small"}}}}"#);
-        let request = Box::pin(send(&state, actor, &config));
+        let request = Box::pin(send(&state, ADMIN, &config));
         let started = Box::pin(judge.started.notified());
         let result = select(request, started).await;
         assert!(matches!(result, Either::Right(_)));

@@ -1,4 +1,4 @@
-mod preview;
+pub(crate) mod preview;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -33,6 +33,7 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
+use betterlite_server_inference::auto_router_preview::Request;
 use futures_util::FutureExt as _;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
@@ -71,14 +72,13 @@ pub(super) async fn route(
     strategy: &ComplexityStrategy,
     marker: Option<&DeploymentSpec>,
     call: HookCall<'_>,
-    preview: bool,
+    preview: Option<&Request>,
 ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
     let service = attempt.service;
     let shared = &service.state.shared;
     let catalog = &shared.model_cost.load().catalog;
-    let Some(claims) = &attempt.live.claims else {
-        return Err(internal("affinity cache unavailable"));
-    };
+    let missing = || internal("affinity cache unavailable");
+    let claims = attempt.live.claims.as_ref().ok_or_else(missing)?;
     let context = ContextPlacement {
         config: &strategy.context_window,
         deployments: &attempt.snapshot.catalog,
@@ -88,34 +88,30 @@ pub(super) async fn route(
         },
     };
     let mut tier = placement(strategy, &context, claims);
-    if preview {
-        tier.default_model = tier.default_model.filter(|name| !name.is_empty());
+    if preview.is_some_and(|p| p.default_model.is_none() && !p.config.contains_key("default_model"))
+    {
+        tier.default_model = None;
     }
     let config = cache_settings(attempt, marker)?;
     let sources = cache_sources(attempt, strategy, config).await;
     let chooser = sources
         .as_ref()
-        .map(|source| alternatives(service, strategy, source));
+        .map(|src| alternatives(service, strategy, src));
     let cache = chooser
         .as_ref()
         .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
     let derived = resources::registered(attempt, strategy)?;
+    let index = derived.keywords.as_ref();
+    let price = derived.baseline(attempt, strategy);
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service,
         pins: shared.cache.as_ref(),
-        semantic: derived
-            .keywords
-            .as_ref()
-            .map(|index| -> &dyn Semantic { index }),
+        semantic: index.map(|item| -> &dyn Semantic { item }),
         cache_cost: routing.as_ref(),
-        savings_baseline: if preview {
-            None
-        } else {
-            derived.baseline(attempt, strategy).await
-        },
+        savings_baseline: if preview.is_some() { None } else { price.await },
     };
     attempt.classify(call, strategy, &ports).await
 }

@@ -15,11 +15,12 @@ use betterlite_config::sections::budget_primitives::parse_throttle_pct;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::router_dependencies::{
-    StrategyRouterDependencyRole as Role, dependencies::strategy_router_dependencies,
+    StrategyRouterDependencyRole::{Classifier, Embedding, Evaluation},
+    dependencies::strategy_router_dependencies,
 };
 use betterlite_server_inference::{
     auto_router_access::AutoRouterServices,
-    auto_router_preview::Request,
+    auto_router_preview::{Request, saved::resolve},
     router_preview_validation::{
         Access,
         calls::{authorize_calls, authorize_member},
@@ -91,7 +92,8 @@ impl Source<'_> {
             admission: Some(team),
             now: services.now,
         };
-        Box::pin(request.resolve(self.key, &services.dependencies.catalog, models, &deps)).await?;
+        let catalog = &services.dependencies.catalog;
+        Box::pin(resolve(request, self.key, catalog, models, &deps)).await?;
         let mut actor = self.scope(request, access, services).await?;
         let settings = &self.state.auth_key_validation;
         let budget = Admission {
@@ -108,7 +110,8 @@ impl Source<'_> {
             now: team.now,
             user_email: None,
         };
-        let calls = authorize_calls(&request.config, &mut actor, models, &deps, &budget);
+        let config = request.fields();
+        let calls = authorize_calls(&config, &mut actor, models, &deps, &budget);
         Box::pin(calls).await?;
         Ok(actor)
     }
@@ -123,42 +126,37 @@ impl Source<'_> {
             return Ok(self.key.clone());
         };
         let default = request.default_model.as_deref();
-        let scoped = authorize_member(&request.config, default, self.key, &row, services);
+        let config = request.fields();
+        let scoped = authorize_member(&config, default, self.key, &row, services);
         let mut actor = self.with_key(Box::pin(scoped).await?)?;
         let models = strategy_router_dependencies(&request.parameters());
-        if models.iter().any(|model| {
-            matches!(
-                model.role,
-                Role::Classifier | Role::Embedding | Role::Evaluation
-            )
-        }) {
+        if models
+            .iter()
+            .any(|m| matches!(m.role, Classifier | Embedding | Evaluation))
+        {
             let installed = self.parts.extensions.get::<Arc<AuthAdmissionRule>>();
             let rule = installed.ok_or(PreviewError::NoAccess)?;
-            rule.checks
-                .run(CommonChecksRun {
-                    token: &mut actor,
-                    route: PATH,
-                    method: Some("POST"),
-                    headers: &self.parts.headers,
-                    query: &JsonObject::new(),
-                    body: &mut request.body,
-                    force_virtual_key_checks: false,
-                })
-                .await?;
+            let checks = CommonChecksRun {
+                token: &mut actor,
+                route: PATH,
+                method: Some("POST"),
+                headers: &self.parts.headers,
+                query: &JsonObject::new(),
+                body: &mut request.body,
+                force_virtual_key_checks: false,
+            };
+            rule.checks.run(checks).await?;
         }
         Ok(actor)
     }
 
     fn with_key(&self, mut actor: UserAPIKeyAuth) -> Result<UserAPIKeyAuth, PreviewError> {
         if let Some(hash) = account_limits(self.key).hashed_api_key {
-            let mut fields = MemberRouterCaller::read(&actor)
-                .map_err(PreviewError::Member)?
-                .fields;
+            let mut fields = MemberRouterCaller::read(&actor)?.fields;
             fields.retain(|_, value| !matches!(value, JsonData::Null));
             fields.insert("api_key".to_owned(), JsonData::String(hash.to_owned()));
             actor = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
-                .map_err(MemberRouterError::Caller)
-                .map_err(PreviewError::Member)?;
+                .map_err(MemberRouterError::Caller)?;
         }
         Ok(actor)
     }

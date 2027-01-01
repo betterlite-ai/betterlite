@@ -1,5 +1,5 @@
 pub mod cache_host;
-mod complexity;
+pub(crate) mod complexity;
 mod compression;
 pub mod error;
 pub(crate) mod feedback;
@@ -32,9 +32,7 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_plugins::PluginMessages;
 use betterlite_router::routing_plugins::pipeline::run_routing_plugins;
 use betterlite_router::semantic_router::service::{AutoRouter, RouteEmbedder};
-use betterlite_router::strategy_registration::{
-    complexity::ComplexityStrategy, registry::Registries,
-};
+use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use rand::Rng;
@@ -82,13 +80,12 @@ impl ServerHook<'_> {
     fn attempt<'call>(
         &'call self,
         live: &'call LiveStrategies,
-        strategies: Arc<Registries<RouterRouteEmbedder>>,
         random: &'call mut (dyn Rng + Send),
     ) -> Attempt<'call> {
         let shared = &self.state.shared;
         let sections = &self.state.config.sections;
         let snapshot = Snapshot {
-            strategies,
+            strategies: live.registration.published.load_full(),
             catalog: self.router.catalog_snapshot(),
             aliases: self.router.indexes_snapshot().aliases.clone(),
             settings: sections.tag_routing.clone(),
@@ -121,7 +118,7 @@ impl ServerHook<'_> {
             .get()
             .ok_or_else(|| internal("strategy registration missing"))?;
         let bindings = session_bindings(live)?;
-        let attempt = self.attempt(live, live.registration.published.load_full(), random);
+        let attempt = self.attempt(live, random);
         PreRouting {
             snapshot: &attempt.snapshot,
             bindings: &bindings,
@@ -201,7 +198,7 @@ impl HookPorts<RouterRouteEmbedder> for Attempt<'_> {
         marker: Option<&DeploymentSpec>,
         call: HookCall<'_>,
     ) -> Result<Option<PreRoutingResponse>, ErrorClass> {
-        complexity::route(self, strategy, marker, call, false).await
+        complexity::route(self, strategy, marker, call, None).await
     }
 }
 
