@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::TryFromFloatSecsError;
 
 use betterlite_anthropic::skills::error::SkillsError;
@@ -53,6 +54,21 @@ pub struct SkillsFailureError {
     #[source]
     pub error: SkillsCallError,
     pub class: ErrorClass,
+    pub response_headers: BTreeMap<String, String>,
+}
+
+impl SkillsCallError {
+    // the provider's response headers split off the failure, so the error mapping reads the failure as it did before
+    #[must_use]
+    pub fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+        match self {
+            Self::Handler(handler) => {
+                let (handler, headers) = handler.without_headers();
+                (Self::Handler(handler), headers)
+            }
+            other => (other, BTreeMap::new()),
+        }
+    }
 }
 
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
@@ -62,12 +78,17 @@ pub fn failure(
     call: &SkillCall<'_>,
     redactor: &Redactor,
 ) -> SkillsFailureError {
+    let (error, response_headers) = error.without_headers();
     let provider = call.params.provider();
     let class = dispatch(
         &DispatchInput::Raw(Box::new(raw_exception(&error, provider))),
         redactor,
     );
-    SkillsFailureError { error, class }
+    SkillsFailureError {
+        error,
+        class,
+        response_headers,
+    }
 }
 
 fn raw_exception(error: &SkillsCallError, provider: &str) -> RawException {
@@ -97,7 +118,7 @@ fn raw_exception(error: &SkillsCallError, provider: &str) -> RawException {
         SkillsCallError::Unsupported { .. }
         | SkillsCallError::Skills(_)
         | SkillsCallError::Logging(_)
-        | SkillsCallError::Handler(SkillsHandlerError::Skills(_))
+        | SkillsCallError::Handler(SkillsHandlerError::Skills(_) | SkillsHandlerError::Headed(_))
         | SkillsCallError::Timeout { .. } => RawException {
             model: String::new(),
             custom_llm_provider: provider.to_owned(),

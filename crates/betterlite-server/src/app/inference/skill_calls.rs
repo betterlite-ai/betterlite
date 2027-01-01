@@ -49,10 +49,9 @@ macro_rules! invoke {
             core: &$calls.core,
             redactor: &$calls.executor.redactor,
         };
-        let answer = service
-            .$method($request)
-            .await
-            .map_err(|failure| SkillCallError::from_class(failure.class))?;
+        let answer = service.$method($request).await.map_err(|failure| {
+            SkillCallError::from_class(failure.class).with_headers(failure.response_headers)
+        })?;
         to_json(&answer)
     }};
 }

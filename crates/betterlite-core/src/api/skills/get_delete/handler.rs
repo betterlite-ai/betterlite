@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -20,6 +21,27 @@ pub enum SkillsHandlerError {
     },
     #[error(transparent)]
     Skills(#[from] SkillsError),
+    #[error(transparent)]
+    Headed(Box<HeadedError>),
+}
+
+// a provider failure with the headers the provider answered it with, which the class mapping alone does not carry
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct HeadedError {
+    #[source]
+    pub error: SkillsHandlerError,
+    pub response_headers: BTreeMap<String, String>,
+}
+
+impl SkillsHandlerError {
+    #[must_use]
+    pub fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+        match self {
+            Self::Headed(headed) => (headed.error, headed.response_headers),
+            other => (other, BTreeMap::new()),
+        }
+    }
 }
 
 impl From<ProviderError> for SkillsHandlerError {

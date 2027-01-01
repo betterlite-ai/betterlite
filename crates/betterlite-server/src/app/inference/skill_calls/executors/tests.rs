@@ -11,6 +11,7 @@ use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
@@ -116,4 +117,33 @@ async fn a_create_whose_upload_is_gone_answers_the_handoffs_500() {
     let message = "missing upload for the requested file";
     assert!(error.to_string().contains(message), "{error}");
     assert_eq!(SkillCallError::from_class(error.class()).status, 500);
+}
+
+#[tokio::test]
+async fn a_provider_failure_keeps_the_response_headers_it_answered_with() {
+    let headers = [("content-type", "application/json"), ("retry-after", "42")];
+    let mock = serve(
+        reply(
+            "429 Too Many Requests",
+            &headers,
+            r#"{"error":"slow down"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let base = format!("http://{}", mock.address);
+    let calls = router_calls(&state()).unwrap();
+    let executor = calls.call_types.executors.executor("alist_skills").unwrap();
+    let fields = [
+        ("api_key", "sk-picked"),
+        ("api_base", base.as_str()),
+        ("custom_llm_provider", "anthropic"),
+    ];
+    let Err(GenericError::Failed(failure)) = executor.call(request("alist_skills", &fields)).await
+    else {
+        panic!("a 429 fails the call");
+    };
+    let kept = failure.response_headers.as_ref().unwrap();
+    assert_eq!(kept.get("retry-after"), Some("42"));
+    finished(mock).await;
 }

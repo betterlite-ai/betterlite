@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_anthropic::skills::error::SkillsError;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::error::details::ResponseDetails;
@@ -45,6 +47,20 @@ pub struct ListSkillsFailureError {
     #[source]
     pub error: ListSkillsError,
     pub class: ErrorClass,
+    pub response_headers: BTreeMap<String, String>,
+}
+
+impl ListSkillsError {
+    // the provider's response headers split off the failure, so the error mapping reads the failure as it did before
+    fn without_headers(self) -> (Self, BTreeMap<String, String>) {
+        match self {
+            Self::Call(call) => {
+                let (call, headers) = call.without_headers();
+                (Self::Call(call), headers)
+            }
+            other => (other, BTreeMap::new()),
+        }
+    }
 }
 
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
@@ -54,6 +70,7 @@ pub fn failure(
     call: &ListSkillsCall<'_>,
     redactor: &Redactor,
 ) -> ListSkillsFailureError {
+    let (error, response_headers) = error.without_headers();
     let provider = call.params.provider();
     let class = match &error {
         // docs/compatibility.md rejects a value outside the declared type with a 400 naming the field, not a provider error
@@ -77,7 +94,11 @@ pub fn failure(
             redactor,
         ),
     };
-    ListSkillsFailureError { error, class }
+    ListSkillsFailureError {
+        error,
+        class,
+        response_headers,
+    }
 }
 
 fn raw_exception(error: &ListSkillsError, provider: &str) -> RawException {

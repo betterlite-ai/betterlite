@@ -13,6 +13,7 @@ use super::SkillOperation;
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::upload_handoff::executors::Uploads;
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
+use crate::app::inference::skill_calls::error::SkillCallError;
 use crate::app::inference::skill_calls::executors::{BLOBS_KEY, blank, swapped};
 use crate::app::inference::skill_calls::{Blobs, SkillArgs, SkillCalls, SkillResult};
 use crate::messages_call::MessagesCallError;
@@ -25,6 +26,17 @@ pub(super) struct SkillDirect {
     pub(super) operation: SkillOperation,
     pub(super) base: Option<JsonValue>,
     pub(super) uploads: Arc<Uploads>,
+}
+
+// the class's failure, with the provider's own response headers when it answered with some
+fn provider_failure(error: SkillCallError) -> MessagesCallError {
+    match class_failure(&error.class) {
+        MessagesCallError::Call(mut call) if !error.headers.is_empty() => {
+            call.provider_headers = Some(Box::new(error.headers.into_iter().collect()));
+            MessagesCallError::Call(call)
+        }
+        other => other,
+    }
 }
 
 impl SkillDirect {
@@ -90,7 +102,7 @@ impl MessagesDispatch for SkillDirect {
         if let Some(shared) = &handle {
             let _placeholder = swapped(shared, own).map_err(generic_failure)?;
         }
-        let answer = reply.map_err(|error| class_failure(&error.class))?;
+        let answer = reply.map_err(provider_failure)?;
         Ok(MessagesOutcome::Message {
             body: converted(&answer).map_err(|class| class_failure(&class))?,
             hidden: JsonMap::new(),

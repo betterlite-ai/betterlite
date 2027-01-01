@@ -17,7 +17,7 @@ use http::header::HeaderMap;
 use url::Url;
 
 use crate::api::skills::get_delete::handler::{
-    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
+    HeadedError, SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
 };
 use crate::api::skills::list::handler::{ListSkillsHttpRequest, SkillsListHttpHandler};
 
@@ -183,8 +183,22 @@ fn ensure_success(
         return Ok(());
     }
     let body = body_text(&response.body);
-    let class = config.get_error_class(&body, response.status, &BTreeMap::new());
-    Err(SkillsHandlerError::from(class))
+    let headers: BTreeMap<String, String> = response
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        })
+        .collect();
+    let class = config.get_error_class(&body, response.status, &headers);
+    let error = SkillsHandlerError::from(class);
+    if headers.is_empty() {
+        return Err(error);
+    }
+    Err(SkillsHandlerError::Headed(Box::new(HeadedError {
+        error,
+        response_headers: headers,
+    })))
 }
 
 // The status LiteLLM gives one call's timeout: the httpx handler answers APITimeoutError, everything else is a server error.
