@@ -2,6 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use betterlite_core::operation::text_completion::ChatCallAnswer;
 use betterlite_models::decisions::Json;
+use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::files::stream::flatten_headers;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::{Context, context::FutureExt as _};
@@ -30,9 +31,12 @@ pub(crate) fn capture_chat(answer: &ChatCallAnswer) {
     }
 }
 
-pub(super) async fn complete(provider: ProviderCall<'_>) -> Result<Answer, GenericError> {
+pub(super) async fn complete(
+    provider: ProviderCall<'_>,
+    endpoint: CompletionEndpoint,
+) -> Result<Answer, GenericError> {
     let slot = ChatHeaders::default();
-    let context = diagnostics::context(&provider).with_value(slot.clone());
+    let context = diagnostics::context(&provider, Some(endpoint)).with_value(slot.clone());
     let call = Box::pin(provider.complete()).with_context(context);
     let (output, mut hidden) = call.await?;
     if let Some(headers) = slot.0.get() {

@@ -61,8 +61,7 @@ struct Stopped;
 #[async_trait]
 impl EmbeddingProbeCall for DirectProbes {
     async fn embed(&self, mut call: ProbeCall) -> Result<HealthProbeReply, HealthProbeError> {
-        // Embedding resolves the original provider before selecting Azure. Only completion
-        // treats deployment_id as a replacement model.
+        // Embedding resolves the original model before selecting Azure and ignores completion's deployment_id.
         let params = &mut call.parameters;
         params.shift_remove("deployment_id");
         if matches!(params.get("azure"), Some(Json::Bool(true)))
@@ -96,7 +95,7 @@ impl EmbeddingProbeCall for DirectProbes {
             );
         }
         let mut provider = self.provider_call(&request, row)?;
-        let context = diagnostics::context(&provider);
+        let context = diagnostics::context(&provider, None);
         probe_reply(Box::pin(provider.embed()).with_context(context).await)
     }
 }
@@ -118,7 +117,8 @@ impl TextCompletionProbeCall for DirectProbes {
             return Ok(mock);
         }
         provider.fields = completion_fields(provider.fields, &provider.row)?;
-        probe_reply(headers::complete(provider).await)
+        let endpoint = execution.endpoint(&provider.row);
+        probe_reply(headers::complete(provider, endpoint).await)
     }
 }
 
