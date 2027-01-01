@@ -133,7 +133,7 @@ pub(super) async fn install_tools(
     let mut state = filter.state.lock().await;
     state.context_window_error = None;
     // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
-    state.tool_names = names.iter().cloned().collect();
+    state.tool_names = tools.iter().map(|tool| tool.name().to_owned()).collect();
     drop(state);
     // SemanticRouter's constructor embeds the probe and then the utterances, both through the blocking encoder
     let built = async {

@@ -92,6 +92,42 @@ async fn build_embeds_one_row_per_sync_key_in_key_order() {
     );
 }
 
+// both tools share the key "alpha-lookup: user: details | None | {}", so one row is embedded while the tool map keeps both names
+#[tokio::test]
+async fn build_keeps_every_name_that_shares_a_sync_key() {
+    let embedder = FixedEmbedder::new(&[
+        ("details", &[1.0_f64, 0.0_f64]),
+        ("user lookup", &[1.0_f64, 0.0_f64]),
+    ]);
+    let filter = filter_with(embedder.clone(), settings());
+    let catalog = StaticCatalog::new(vec![(
+        "one",
+        vec![
+            gateway_tool("alpha-lookup", "user: details"),
+            gateway_tool("alpha-lookup: user", "details"),
+        ],
+    )]);
+    filter
+        .build_router_from_mcp_registry(&catalog)
+        .await
+        .unwrap();
+    assert!(filter.indexes_tool("alpha-lookup").await);
+    assert!(filter.indexes_tool("alpha-lookup: user").await);
+    let available = vec![DemoTool::new("alpha-lookup", "user: details")];
+    let kept = filter
+        .filter_tools("user lookup", &available, None)
+        .await
+        .unwrap();
+    assert_eq!(kept, available);
+    assert_eq!(
+        embedder.batches(),
+        vec![
+            vec![String::from("details")],
+            vec![String::from("user lookup")]
+        ]
+    );
+}
+
 #[tokio::test]
 async fn build_fetches_servers_in_parallel() {
     let embedder = FixedEmbedder::new(&[("a tool on this server", &[1.0_f64, 0.0_f64])]);

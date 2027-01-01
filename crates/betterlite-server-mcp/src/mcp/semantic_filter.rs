@@ -66,7 +66,7 @@ struct FilterState {
 }
 
 pub struct SemanticMCPToolFilter {
-    pub settings: SemanticFilterSettings,
+    pub(crate) settings: SemanticFilterSettings,
     encoders: FilterEncoders,
     state: Mutex<FilterState>,
     index_sync_lock: Mutex<()>,
