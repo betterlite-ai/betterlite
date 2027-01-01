@@ -140,4 +140,9 @@ async fn live_identity_reads_the_endpoint_key_over_the_call_key() {
     assert_eq!(key.expose_secret(), "vault-deepinfra-key");
     let reads = recording.reads.lock().unwrap().clone();
     assert_eq!(reads.first().map(String::as_str), Some(DEEPINFRA_API_KEY));
+    // an unset DEEPINFRA_API_KEY leaves dynamic_api_key None, so the dispatcher falls back to the call's key
+    recording.answers.lock().unwrap().clear();
+    let unanswered = identity.resolve(&request).await.unwrap();
+    assert_eq!(unanswered.provider.slug(), "deepinfra");
+    assert!(unanswered.api_key.is_none());
 }
