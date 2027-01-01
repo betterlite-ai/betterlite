@@ -664,6 +664,21 @@ async fn openai_search_receives_caller_metadata_and_only_the_kept_tool_fields() 
 
 #[rstest]
 #[case::routed(r#"{"litellm_metadata":{"model_group":"chat","trace_id":"child"},"num_retries":4,"drop_params":"true"}"#, "child", "0")]
+#[case::empty_metadata(
+    r#"{"metadata":{},"litellm_metadata":{"session_id":"fallback"},"max_retries":3,"drop_params":true}"#,
+    "fallback",
+    "3"
+)]
+#[case::null_metadata(
+    r#"{"metadata":null,"litellm_metadata":{"trace_id":"fallback"},"num_retries":2,"drop_params":true}"#,
+    "fallback",
+    "2"
+)]
+#[case::routed_secondary(
+    r#"{"metadata":{"trace_id":"primary"},"litellm_metadata":{"model_group":"chat","session_id":"secondary"},"num_retries":3,"drop_params":true}"#,
+    "primary",
+    "0"
+)]
 #[case::direct(
     r#"{"metadata":{"session_id":"root"},"num_retries":2,"drop_params":true}"#,
     "root",

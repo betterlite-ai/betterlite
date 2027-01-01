@@ -84,8 +84,8 @@ fn provider_kwargs(request: &JsonMap) -> serde_json::Result<JsonMap> {
         let normalized = normalize_drop_params(drop_params.as_ref());
         kwargs.insert("drop_params".to_owned(), to_raw_value(&normalized)?);
     }
-    let metadata = session_params(request)?;
-    resolve_session(&metadata, &mut kwargs)?;
+    // Both original metadata buckets affect retries even when only one supplies session IDs.
+    let metadata = resolve_session(&mut kwargs)?;
     let routed = [metadata.metadata, metadata.litellm_metadata]
         .iter()
         .flatten()
@@ -101,22 +101,22 @@ fn provider_kwargs(request: &JsonMap) -> serde_json::Result<JsonMap> {
     Ok(kwargs)
 }
 
-fn session_params(request: &JsonMap) -> serde_json::Result<RequestCall> {
+fn resolve_session(kwargs: &mut JsonMap) -> serde_json::Result<RequestCall> {
     let bucket = |name: &str| {
-        let value = request.get(name).map_or("null", |raw| raw.get());
-        serde_json::from_str(value)
+        let Some(raw) = kwargs.get(name) else {
+            return Ok(None);
+        };
+        serde_json::from_str(raw.get())
     };
-    Ok(RequestCall {
+    let request = RequestCall {
         session_id: None,
-        litellm_session_id: get_text(request, "litellm_session_id"),
-        litellm_trace_id: get_text(request, "litellm_trace_id"),
+        litellm_session_id: get_text(kwargs, "litellm_session_id"),
+        litellm_trace_id: get_text(kwargs, "litellm_trace_id"),
         metadata: bucket("metadata")?,
         litellm_metadata: bucket("litellm_metadata")?,
-    })
-}
-
-fn resolve_session(request: &RequestCall, kwargs: &mut JsonMap) -> serde_json::Result<()> {
-    let resolved = call_params(&TrustedCall::default(), request);
+    };
+    // Forward the original JSON for the chosen metadata bucket so custom fields survive ID resolution.
+    let resolved = call_params(&TrustedCall::default(), &request);
     if request
         .metadata
         .as_ref()
@@ -137,7 +137,7 @@ fn resolve_session(request: &RequestCall, kwargs: &mut JsonMap) -> serde_json::R
             kwargs.insert(name.to_owned(), to_raw_value(&id)?);
         }
     }
-    Ok(())
+    Ok(request)
 }
 
 pub(super) struct ProviderFollowup<'call> {
