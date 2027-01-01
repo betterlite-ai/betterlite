@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::{RawWebhookUrl, WebhookUrl};
@@ -22,6 +23,8 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 use super::services::{config, get_health};
 use crate::alerting::runtime::email::LegacyEmailPort;
@@ -181,6 +184,44 @@ async fn mounted_email_check_delivers_the_key_invitation_event() {
     assert_eq!(event.max_budget, Some(Decimal::ZERO));
 }
 
+async fn report_state(database: &CatalogDatabase, webhook: String) -> Arc<ServerState> {
+    database
+        .execute(
+            r#"INSERT INTO "LiteLLM_SpendLogs"
+        (request_id, call_type, "startTime", "endTime", spend, request_tags)
+        VALUES ('health-check', 'completion', now(), now(), 12.5, '["health"]')"#,
+        )
+        .await;
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  alerting: [slack]\n  alert_types: [spend_reports]\n")
+    .unwrap();
+    let environment = BTreeMap::from([
+        ("SLACK_WEBHOOK_URL".to_owned(), webhook),
+        ("DEFAULT_FLUSH_INTERVAL_SECONDS".to_owned(), "1".to_owned()),
+    ]);
+    let stores = RoutedStores::writer_only(Arc::new(database.pool.store()));
+    alerting_state(&settings, environment, Some(stores))
+}
+
+async fn slack_receiver(tasks: &mut JoinSet<()>, posted: Arc<Mutex<Vec<String>>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/reports", listener.local_addr().unwrap());
+    let sink = Router::new().route(
+        "/reports",
+        post(move |body: String| {
+            let captured = Arc::clone(&posted);
+            async move {
+                captured.lock().unwrap().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+    tasks.spawn(async move { axum::serve(listener, sink).await.unwrap() });
+    endpoint
+}
+
 #[rstest]
 #[case::same_service("/health/services?service=slack")]
 #[case::alias("/health/services?service=slack_budget_alerts")]
@@ -188,26 +229,23 @@ async fn mounted_email_check_delivers_the_key_invitation_event() {
 async fn repeated_mounted_slack_checks_bound_weekly_and_monthly_database_reports(
     #[case] retry_path: &str,
 ) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings:\n  master_key: sk-health-master\n  alerting: [slack]\n  alert_types: [spend_reports]\n")
-    .unwrap();
+    let mut tasks = JoinSet::new();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let webhook = slack_receiver(&mut tasks, Arc::clone(&posted)).await;
     let database = CatalogDatabase::open(4).await;
+    let state = report_state(&database, webhook).await;
     let locked = database.pool.session().await.unwrap();
     locked
         .batch_execute(r#"BEGIN; LOCK TABLE "LiteLLM_SpendLogs" IN ACCESS EXCLUSIVE MODE"#)
         .await
         .unwrap();
-    let stores = RoutedStores::writer_only(Arc::new(database.pool.store()));
-    let state = alerting_state(&config, BTreeMap::new(), Some(stores));
-    state
+    let delivery = state
         .shared
         .proxy_logging
         .slack_alerting()
         .snapshot()
-        .delivery
-        .ensure_started(&state.shared.http.tracker);
+        .delivery;
+    delivery.ensure_started(&state.shared.http.tracker);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let full = state.shared.http.tracker.len().saturating_add(2);
     let first = get_health(app.clone(), "/health/services?service=slack").await;
@@ -219,7 +257,28 @@ async fn repeated_mounted_slack_checks_bound_weekly_and_monthly_database_reports
     locked.batch_execute("ROLLBACK").await.unwrap();
     drop(locked);
     drain_tasks(&state).await;
+    let _flushed = delivery.async_send_batch().await;
+    assert_spend_reports(&posted.lock().unwrap());
     drop(app);
     drop(state);
     database.close().await;
+}
+
+fn assert_spend_reports(reports: &[String]) {
+    assert_eq!(reports.len(), 2);
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|body| body.contains("(7 days)"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|body| body.contains("Monthly Spend Report"))
+            .count(),
+        1
+    );
+    assert!(reports.iter().all(|body| body.contains("12.5")));
 }
