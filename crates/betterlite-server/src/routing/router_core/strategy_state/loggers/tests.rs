@@ -420,7 +420,64 @@ fn usage_ttl_comes_from_the_registering_selector(
     #[case] expected: i64,
 ) {
     let listed = format!("{settings}  routing_groups:\n{}", entries.concat());
-    assert_eq!(usage_ttl(&strategy_config(strategy, &listed)), expected);
+    let config = strategy_config(strategy, &listed);
+    assert_eq!(usage_ttl(&config, &BTreeMap::new()).unwrap(), expected);
+}
+
+const NOT_SECONDS: &str = "router_settings.routing_groups.0.routing_strategy_args.ttl must be a whole number of seconds, not negative";
+
+const TTL_GROUP: &str = "  routing_groups:\n    - group_name: pool-usage\n      models: [chat]\n      routing_strategy: usage-based-routing\n      routing_strategy_args:\n        ttl: GIVEN\n";
+
+// proxy_server resolves an os.environ/ ttl before RoutingArgs reads it as an int; null or an empty variable keeps the minute
+#[rstest]
+#[case::environment_reference("os.environ/USAGE_TTL", "5", 5_i64)]
+#[case::padded_variable("os.environ/USAGE_TTL", " 12 ", 12_i64)]
+#[case::empty_variable("os.environ/USAGE_TTL", "", 60_i64)]
+#[case::null_ttl("null", "5", 60_i64)]
+#[case::quoted_seconds("'8'", "5", 8_i64)]
+#[case::zero_seconds("0", "5", 0_i64)]
+fn usage_ttl_resolves_the_group_ttl(
+    #[case] ttl: &str,
+    #[case] variable: &str,
+    #[case] expected: i64,
+) {
+    let environment = BTreeMap::from([("USAGE_TTL".to_owned(), variable.to_owned())]);
+    let config = strategy_config("simple-shuffle", &TTL_GROUP.replace("GIVEN", ttl));
+    assert_eq!(usage_ttl(&config, &environment).unwrap(), expected);
+}
+
+// RoutingArgs(**routing_strategy_args) raises in Router.__init__ on a ttl that isn't whole seconds, so startup stops
+#[rstest]
+#[case::missing_variable(
+    "os.environ/ABSENT_TTL",
+    "router_settings.routing_groups.0.routing_strategy_args.ttl reads the environment variable ABSENT_TTL, which is not set"
+)]
+#[case::variable_not_a_number(
+    "os.environ/USAGE_TTL",
+    "environment variable USAGE_TTL must be a number"
+)]
+#[case::negative_variable("os.environ/NEGATIVE_TTL", NOT_SECONDS)]
+#[case::negative_number("-1", NOT_SECONDS)]
+#[case::fraction("1.5", NOT_SECONDS)]
+#[case::word("soon", NOT_SECONDS)]
+#[case::flag("true", NOT_SECONDS)]
+#[case::list("[5]", NOT_SECONDS)]
+fn usage_ttl_refuses_a_ttl_that_is_not_seconds(#[case] ttl: &str, #[case] message: &str) {
+    let environment = BTreeMap::from([
+        ("USAGE_TTL".to_owned(), "soon".to_owned()),
+        ("NEGATIVE_TTL".to_owned(), "-3".to_owned()),
+    ]);
+    let config = strategy_config("simple-shuffle", &TTL_GROUP.replace("GIVEN", ttl));
+    let error = usage_ttl(&config, &environment).unwrap_err();
+    assert_eq!(error.to_string(), message);
+}
+
+// a group of another strategy keeps its args unread, so its ttl can't stop startup
+#[test]
+fn usage_ttl_skips_the_args_of_other_groups() {
+    let latency = "  routing_groups:\n    - group_name: pool-latency\n      models: [chat]\n      routing_strategy: latency-based-routing\n      routing_strategy_args:\n        ttl: soon\n";
+    let config = strategy_config("simple-shuffle", latency);
+    assert_eq!(usage_ttl(&config, &BTreeMap::new()).unwrap(), 60_i64);
 }
 
 // Router.__init__ registers the default strategy, then each group's once, in config order, skipping a name it can't build

@@ -18,4 +18,7 @@ deviations:
   - what: "The Python package's Router still refuses every routing_strategy but simple-shuffle with a ValueError that reads \"Invalid routing_strategy: '<name>'. Valid options: simple-shuffle, the one strategy the Python router serves\", where LiteLLM's Router accepts every strategy; the proxy now boots with all of them."
     why: "The Python router builds no selector services, so a stateful strategy there would pick by shuffle while claiming the strategy; the refusal moved from the deleted shared accept rule into the Python settings parser."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446
+  - what: Startup refuses a usage-based-routing group whose routing_strategy_args.ttl is negative, naming router_settings.routing_groups.<index>.routing_strategy_args.ttl, where LiteLLM's RoutingArgs takes any int and stores the window keys with an expiry already in the past.
+    why: A negative ttl expires every count as it is written, so the selector never sees usage; no working setup can rely on it, and a startup error names the key to fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm.py#L17
 kept_bugs: []
