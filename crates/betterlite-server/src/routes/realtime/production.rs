@@ -12,6 +12,7 @@ use betterlite_models::decisions::Json;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
+use super::realtime_timeout;
 use crate::api::realtime_routes::{
     RealtimeCallsDispatch, RealtimeCallsEnrich, RealtimeCallsExchange, RealtimeCallsRouting,
     RealtimeFailure, RoutedCalls, UpstreamAnswer,
@@ -124,7 +125,7 @@ impl RealtimeCallsRouting for Routing {
             api_base: None,
             api_key: None,
             api_version: None,
-            timeout_seconds: self.state.realtime_timeout(),
+            timeout_seconds: realtime_timeout(&self.state),
             extra_headers: None,
         })
     }

@@ -13,7 +13,24 @@ use betterlite_router::model_group_info::fields::text_list;
 use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use secrecy::SecretString;
 
+use super::{STARTUP_INDEX, position};
 use crate::app::inference::router_completion::chat_target::ChatTarget;
+
+pub(in crate::app::inference::router_completion) fn startup_index(
+    startup: &[ChatDeployment],
+    request: &JsonObject,
+    wanted: Option<&str>,
+) -> Option<usize> {
+    let id = wanted?;
+    if !request.contains_key(STARTUP_INDEX) {
+        return startup.iter().position(|row| row.model_id == id);
+    }
+    let index = position(request)?;
+    let selected = startup.get(index)?.model_id.as_str();
+    // A credential override can confirm the router's selection but cannot select another row.
+    let original = request_model_info(request).and_then(|info| text(info, "original_model_id"));
+    (selected == id || original == Some(selected)).then_some(index)
+}
 
 pub(in crate::app::inference::router_completion) fn for_attempt(
     found: &ChatDeployment,
