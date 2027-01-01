@@ -39,8 +39,7 @@ use crate::app::edge::lens::ports::{RandomIds, SystemClock};
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
 
-const SLOW_DOWN: &str =
-    r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"model","code":"429"}}"#;
+const SLOW_DOWN: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"model","code":"429","provider_specific_fields":{"retry":{"seconds":7}}}}"#;
 const OVER_BUDGET: &str = r#"{"error":{"message":"over the team budget","type":"budget_exceeded","param":null,"code":"400"}}"#;
 const BUDGET_DETAIL: &str =
     r#"{"detail":"The analysis key or its owner has reached a budget limit"}"#;
@@ -56,6 +55,7 @@ fn refused_reply(status: StatusCode, body: &'static str) -> Response {
     headers.insert(header::RETRY_AFTER, "7".parse().unwrap());
     headers.insert("x-litellm-call-id", "call-1".parse().unwrap());
     headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    headers.insert(header::SET_COOKIE, "unsafe".parse().unwrap());
     reply
 }
 
@@ -72,6 +72,8 @@ async fn lens_refusal_keeps_the_proxy_error_and_its_headers() {
     assert_eq!(exception.error_type, "rate_limit_error");
     assert_eq!(exception.param.as_deref(), Some("model"));
     assert_eq!(exception.code, "429");
+    let retry = exception.provider_specific_fields.get("retry").unwrap();
+    assert_eq!(retry.get("seconds").unwrap(), 7_u64);
     let expected = BTreeMap::from([
         ("retry-after".to_owned(), "7".to_owned()),
         ("x-litellm-call-id".to_owned(), "call-1".to_owned()),
@@ -116,6 +118,9 @@ async fn lens_refusal_keeps_a_reply_without_an_envelope_as_text() {
         matches!(unreadable, BillingError::Http { status: 500, .. }),
         "{unreadable:?}"
     );
+    let invalid = refusal((StatusCode::BAD_GATEWAY, vec![0xff_u8]).into_response()).await;
+    assert_eq!(invalid.status(), 500);
+    assert!(invalid.detail().contains("UTF-8"));
 }
 
 // billing.py turns every chat failure into a ProxyException before its except BudgetExceededError, so no 402 here
@@ -296,6 +301,7 @@ async fn lens_worker_model_answers_a_provider_429_as_the_proxy_error() {
     assert_eq!(body, SLOW_DOWN);
     assert_eq!(headers.get(header::RETRY_AFTER).unwrap(), "7");
     assert_eq!(headers.get("x-litellm-call-id").unwrap(), "call-1");
+    assert!(!headers.contains_key(header::SET_COOKIE));
     assert_eq!(
         headers.get(header::CONTENT_TYPE).unwrap(),
         "application/json"

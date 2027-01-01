@@ -1,21 +1,21 @@
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::http::header::{
-    CONTENT_LENGTH, CONTENT_TYPE, InvalidHeaderName, InvalidHeaderValue, TRANSFER_ENCODING,
-};
+use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
 use axum::http::{Error as HttpError, HeaderMap, HeaderName, HeaderValue, Uri};
 use axum::response::Response;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
+use betterlite_redact::structured::Payload;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, InternalAuthorizer, ReservationRelease,
 };
@@ -43,6 +43,7 @@ struct ErrorFields {
     error_type: Option<String>,
     param: Option<String>,
     code: Option<String>,
+    provider_specific_fields: Option<BTreeMap<String, Payload>>,
 }
 
 #[derive(Deserialize)]
@@ -50,13 +51,10 @@ struct ErrorEnvelope {
     error: ErrorFields,
 }
 
-// openai_exception_handler wrote this reply, so its envelope and headers are the ProxyException the worker route writes again
-pub(crate) async fn refusal(reply: Response) -> BillingError {
-    let status = reply.status().as_u16();
+fn response_headers(reply: &Response) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     for (name, value) in reply.headers() {
-        // the worker route writes the body again, so this body's entity headers would describe the wrong bytes
-        if [CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING].contains(name) {
+        if is_unsafe_header_name(name.as_str()) {
             continue;
         }
         let Ok(text) = value.to_str() else {
@@ -65,6 +63,13 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
         };
         headers.insert(name.as_str().to_owned(), text.to_owned());
     }
+    headers
+}
+
+// openai_exception_handler wrote this reply, so its envelope and headers are the ProxyException the worker route writes again
+pub(crate) async fn refusal(reply: Response) -> BillingError {
+    let status = reply.status().as_u16();
+    let headers = response_headers(&reply);
     let body = match to_bytes(reply.into_body(), ANSWER_LIMIT).await {
         Ok(body) => body,
         Err(error) => {
@@ -75,9 +80,15 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
         }
     };
     let Ok(envelope) = serde_json::from_slice::<ErrorEnvelope>(&body) else {
-        return BillingError::Http {
-            status,
-            detail: String::from_utf8_lossy(&body).into_owned(),
+        return match str::from_utf8(&body) {
+            Ok(text) => BillingError::Http {
+                status,
+                detail: text.to_owned(),
+            },
+            Err(_invalid) => BillingError::Http {
+                status: 500,
+                detail: "the chat error body is not UTF-8".to_owned(),
+            },
         };
     };
     let fields = envelope.error;
@@ -88,7 +99,7 @@ pub(crate) async fn refusal(reply: Response) -> BillingError {
         code: fields.code.unwrap_or_else(|| status.to_string()),
         openai_code: None,
         headers,
-        provider_specific_fields: BTreeMap::new(),
+        provider_specific_fields: fields.provider_specific_fields.unwrap_or_default(),
     };
     BillingError::Proxy {
         status,

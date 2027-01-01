@@ -8,8 +8,9 @@ use betterlite_db::lens_repository::repository::LensRepositoryError;
 use betterlite_db::lens_repository::update::LensUpdateError;
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_lens::sources::source_reader::SourceError;
-use betterlite_server_base::error_body::denial_response;
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::lens_access::error::{LensAccessError, failure_text};
@@ -161,11 +162,17 @@ fn bearer_refusal() -> Response {
     response
 }
 
-// openai_exception_handler: the exception's error body at the status it carries, with its own headers
+#[derive(Serialize)]
+struct ProxyEnvelope {
+    error: ProxyErrorBody,
+}
+
 fn proxy_refusal(status: u16, exception: &ProxyException) -> Response {
-    let mut response = denial_response(exception);
-    *response.status_mut() =
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = ProxyEnvelope {
+        error: exception.to_body(),
+    };
+    let mut response = (code, Json(body)).into_response();
     for (name, value) in &exception.headers {
         let (Ok(header), Ok(text)) = (
             HeaderName::from_bytes(name.as_bytes()),
