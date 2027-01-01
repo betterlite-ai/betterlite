@@ -1,4 +1,7 @@
+pub mod agents;
 pub(crate) mod audio;
+pub mod completion;
+mod dispatch;
 pub mod failure;
 mod tests;
 
@@ -14,7 +17,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -22,7 +25,8 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, stream_failure};
+use self::failure::{class_failure, stream_failure};
+use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -68,6 +72,8 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     target: RouterTarget,
+    completion: Option<CompletionCall>,
+    agents: Option<AgentRoute>,
 }
 
 // route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
@@ -81,6 +87,8 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         target: RouterTarget::Generic(generic),
+        completion: None,
+        agents: None,
     })
 }
 
@@ -104,6 +112,8 @@ pub fn calls_routing(
         route_type,
         views,
         target,
+        completion: None,
+        agents: None,
     })
 }
 
@@ -187,6 +197,9 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
+            return call.route(request, specific_deployment, logging).await;
+        }
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
@@ -201,44 +214,8 @@ impl MessagesRouting for RouterRouting {
         self.dispatch(request, &scope).await
     }
 
-    // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
-        let model = data.get("model").and_then(JsonValue::as_str)?;
-        model.starts_with(A2A_PREFIX).then(|| {
-            Err(class_failure(&plain_error(&format!(
-                "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
-            ))))
-        })
-    }
-}
-
-impl RouterRouting {
-    async fn dispatch(
-        &self,
-        request: RequestMap,
-        scope: &AttemptScope,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let outcome = match &self.target {
-            RouterTarget::Audio(audio) => return audio.call(self.route_type, request, scope).await,
-            RouterTarget::Generic(generic) => {
-                generic
-                    .dispatch_generic_call_type(self.route_type, request, scope)
-                    .await
-            }
-            RouterTarget::Table {
-                call_type,
-                call_types,
-            } => {
-                let call = GenericRequest {
-                    call_type: (*call_type).to_owned(),
-                    args: request,
-                    logging: scope.logging.clone(),
-                    caller: None,
-                };
-                Box::pin(call_types.call_with(call)).await
-            }
-        };
-        routed(outcome.map_err(generic_failure)?)
+        Box::pin(self.agent_call(data)).await
     }
 }
 

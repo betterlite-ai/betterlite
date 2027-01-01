@@ -33,6 +33,8 @@ pub(crate) fn audio_routing(
             handle: Arc::clone(handle),
         },
         target: RouterTarget::Audio(Audio { single, caller }),
+        completion: None,
+        agents: None,
     }))
 }
 

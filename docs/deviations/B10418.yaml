@@ -1,0 +1,27 @@
+task: B10418
+deviations:
+  - what: The chat route reads the response cache once before route_request, keyed on the first startup row of the requested model group, and skips the lookup when no startup row serves the group (a group only the live router knows). LiteLLM's client decorator runs around litellm.acompletion inside each router attempt, so its key holds the deployment the router picked.
+    why: The routed chat call runs through RouterCompletion, whose chat target has no cache step, and the response cache step is outside this task's scope. A group whose rows share their litellm model and params keys the same either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2040
+  - what: A routed stream is priced and framed with the startup row whose model id the router's hidden params name; a deployment added to the live router after startup is resolved from its litellm model name with the cost map's default prices, without its own per-deployment prices.
+    why: B8633's generator takes a ChatDeployment and a startup slot, and a live router row has neither until the generator reads router rows, which is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L9900
+  - what: The chat route without a server on the request (the bare test router, which has no router) and the prompt execution path keep serving a request from a startup row of its model group, picked by simple shuffle without B023's key and team weights; every chat request with the server goes through route_request.
+    why: LiteLLM has no route without route_request. Neither path carries the hooked request data, call hooks or logging state MessagesCallSteps runs on (the prompt path's pre-call output is plain data), and moving the prompt route onto it is outside this task's scope and budget. The scoped weights now ride in the data's _router_weights to the router (B10425), so the startup-row pick no longer reads them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  - what: Chat rejects client-supplied provider destinations even when the proxy has no master key.
+    why: A request must not redirect server traffic or credentials to a caller-controlled host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+  - what: Chat redacts key-shaped text in unknown model errors.
+    why: Model names in diagnostics and error responses can expose credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L720-L725
+  - what: On the Google generation routes, an a2a/ agent whose registry litellm_params authenticate with Entra ID is refused with "Azure AI agent Entra ID credentials did not resolve to a token" and gets no request. LiteLLM mints the agent's Entra token and calls it.
+    why: The server's Entra token minting (app/agents/a2a_backend_auth) is private to the A2A endpoints and outside this task's scope, and calling the agent without its token would send an unauthenticated request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/transformation.py#L40-L46
+  - what: On the Google generation routes, an A2A stream whose event carries a JSON-RPC error ends at that event, after the chunks already sent and without a stop chunk, and logs a fixed warning with the error's status and none of the agent's text. LiteLLM raises A2AError with status 500 there.
+    why: The GenAI adapter's completion stream (betterlite-core genai chat_call CompletionOutput::Stream) carries chunks only, so a mid-stream error cannot reach the Google stream from this executor, and that interface is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/a2a/chat/streaming_iterator.py#L59-L61
+  - what: On the Google generation routes (agenerate_content and its stream), an a2a/ model always goes to route_a2a_agent_request first, with the caller's agent access check, even when the request carries its own api_key, api_base or router override, when the router has a wildcard row, or when the proxy has no router; with no router the call is refused. LiteLLM sends those requests straight to litellm.agenerate_content or the router.
+    why: Security. Betterlite's A2A provider resolves the agent's registry URL, key and headers by name inside the SDK call, so any path that skips route_a2a_agent_request would hand a caller without access to that agent its registry credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+kept_bugs: []
