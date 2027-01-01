@@ -1,0 +1,103 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::Request;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use tower::ServiceExt as _;
+
+use super::{ANSWER, Fixture, answer, edit_request, executor, header_of, load};
+use crate::app::inference::router_completion::chat_target::tests::delivery;
+use crate::app::inference::success_logging::tests::recording::record_successes;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
+
+const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const FAILED: &str = r#"{"error":{"message":"provider failed","type":"server_error"}}"#;
+
+// the call id and the picked deployment's id each success event carries
+#[derive(Default)]
+struct Served(Mutex<Vec<(Option<String>, Option<String>)>>);
+
+#[async_trait]
+impl CallbackLogger for Served {
+    fn callback_name(&self) -> &'static str {
+        "served_edits"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        let payload = &event.payload;
+        let served = (payload.litellm_call_id.clone(), payload.model_id.clone());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(served);
+        Ok(())
+    }
+}
+
+fn edit_fixture(address: SocketAddr) -> Fixture {
+    let config = load(&format!(
+        "model_list:
+  - model_name: art
+    model_info: {{id: edited}}
+    litellm_params: {{model: openai/gpt-image-1, api_base: 'http://{address}/v1', api_key: sk-upstream}}
+router_settings: {{num_retries: 0}}"
+    ));
+    Fixture::new(&config, executor(&config))
+}
+
+fn art_edit() -> Request<Body> {
+    edit_request(
+        "/images/edits",
+        &[
+            ("model", None, "art"),
+            ("prompt", None, "paint"),
+            ("image", Some("new.png"), "original"),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn edit_log_a_served_edit_reaches_the_success_logger_once_with_the_pre_call_id() {
+    let upstream = serve_each(vec![reply("200 OK", &HEADERS, ANSWER)]).unwrap();
+    let fixture = edit_fixture(upstream.address);
+    let served = Arc::new(Served::default());
+    record_successes(&fixture.server, &served);
+    let answered = answer(fixture.router.clone().oneshot(art_edit()).await.unwrap()).await;
+    assert_eq!(answered.status, 200, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let logged = served.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let call_id = header_of(&answered.headers, "x-litellm-call-id");
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].0, call_id);
+    assert_eq!(logged[0].1.as_deref(), Some("edited"));
+}
+
+#[tokio::test]
+async fn edit_log_a_failed_edit_reaches_the_failure_logger_and_the_failure_hook_once() {
+    let upstream = serve_each(vec![reply("500 Failed", &HEADERS, FAILED)]).unwrap();
+    let fixture = edit_fixture(upstream.address);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &fixture.server.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let failures = delivery(&fixture.server);
+    let served = Arc::new(Served::default());
+    record_successes(&fixture.server, &served);
+    let answered = answer(fixture.router.clone().oneshot(art_edit()).await.unwrap()).await;
+    assert_eq!(answered.status, 500, "{:?}", answered.body);
+    drain_tasks(&fixture.server).await;
+    let logged = failures.asynchronous.lock().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].payload.litellm_call_id.is_some());
+    assert_eq!(hooks.handed_failures().len(), 1);
+    assert!(served.0.lock().unwrap().is_empty());
+}

@@ -20,7 +20,7 @@ const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 #[case::with_a_handle(true, 1)]
 #[case::without_a_handle(false, 0)]
 #[tokio::test]
-async fn generic_fallback_cooldown_cools_the_failed_backup(
+async fn generic_fallback_cooldown_walk(
     #[case] logged: bool,
     #[case] failures: i64,
 ) {

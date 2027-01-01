@@ -70,6 +70,7 @@ use super::{ImageCalls, ImageState, mount};
 mod aliases;
 mod auth;
 mod edit;
+mod logging;
 mod model;
 mod router_calls;
 mod wiring;
