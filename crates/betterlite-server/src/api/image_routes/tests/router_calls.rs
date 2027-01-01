@@ -1,6 +1,8 @@
 use crate::api::image_routes::operations::tests::STABILITY_REPLY;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
@@ -267,6 +269,65 @@ async fn generation_targets_a_specific_deployment() {
     assert_eq!(result.status, 200, "{:?}", result.body);
     assert_eq!(result.headers["x-litellm-model-id"], "picked");
     assert!(upstream.finish().unwrap()[0].body.contains("paint"));
+}
+
+fn agent_request(model: &str, is_edit: bool) -> Request<Body> {
+    let mut request = if is_edit {
+        edit_request(
+            "/images/edits",
+            &[
+                ("model", None, model),
+                ("prompt", None, "paint"),
+                ("image", Some("image.png"), "original"),
+            ],
+        )
+    } else {
+        let body = format!(r#"{{"model":"{model}","prompt":"paint"}}"#);
+        generation_request("/images/generations", &body)
+    };
+    let grants = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["allowed"]}}"#;
+    let fields = serde_json::from_str(grants).unwrap();
+    let mut auth = caller();
+    auth.principal.source_key = SourceKey(Some(
+        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
+    ));
+    request.extensions_mut().insert(auth);
+    request
+}
+
+#[rstest]
+#[case::missing_generation(false, "a2a/missing", 400, "invalid_request_error")]
+#[case::missing_edit(true, "a2a/missing", 400, "invalid_request_error")]
+#[case::denied_generation(false, "a2a/artist", 403, "permission_error")]
+#[case::denied_edit(true, "a2a/artist", 403, "permission_error")]
+#[case::no_url_generation(false, "a2a/allowed", 400, "invalid_request_error")]
+#[case::no_url_edit(true, "a2a/allowed", 400, "invalid_request_error")]
+#[tokio::test]
+async fn image_agent_errors_use_the_registry_and_caller_grants(
+    #[case] is_edit: bool,
+    #[case] model: &str,
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = fixture(address, Routing("num_retries: 0"));
+    let registry = &fixture.server.shared.agents.registry;
+    let denied = format!(
+        r#"{{"agent_id":"denied","agent_name":"artist","agent_card_params":{{"url":"http://{address}/a2a"}}}}"#
+    );
+    let no_url =
+        r#"{"agent_id":"allowed","agent_name":"silent","agent_card_params":{"name":"silent"}}"#;
+    registry.register_agent(serde_json::from_str::<AgentResponse>(&denied).unwrap());
+    registry.register_agent(serde_json::from_str::<AgentResponse>(no_url).unwrap());
+    let request = agent_request(model, is_edit);
+    let answer = timeout(Duration::from_secs(5), send(&fixture, request))
+        .await
+        .unwrap();
+    assert_envelope(&answer, (status, kind));
+    assert!(listener.accept().now_or_never().is_none());
+    let calls = router_calls(&fixture.server).unwrap();
+    assert!(lock(&calls.images.uploads.files).is_empty());
 }
 
 #[tokio::test]

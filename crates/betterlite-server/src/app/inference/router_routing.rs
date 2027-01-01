@@ -29,6 +29,7 @@ use futures_util::stream;
 use self::failure::{class_failure, generic_failure, stream_failure};
 use self::target::RouterTarget;
 use self::{agents::AgentRoute, completion::CompletionCall};
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -212,7 +213,10 @@ impl MessagesRouting for RouterRouting {
                 correlation: Arc::default(),
                 deferred: Arc::default(),
             }),
-            caller: self.target.caller(),
+            caller: match (&self.agents, self.route_type) {
+                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                _ => None,
+            },
         };
         let outcome = self.dispatch(request, &scope).await;
         routed(outcome.map_err(generic_failure)?)

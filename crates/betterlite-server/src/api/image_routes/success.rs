@@ -105,19 +105,20 @@ fn steps(
     incoming: &Incoming,
     route_type: &'static str,
 ) -> MessagesCallSteps {
+    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(Direct {
+        route_type,
+        images: Arc::clone(&calls.images),
+        provider: ImageProvider {
+            calls: Arc::clone(&state.calls),
+            dispatch: Arc::clone(&state.dispatch),
+            server: Arc::downgrade(server),
+            now: calls.images.provider.now,
+            id: calls.images.provider.id,
+        },
+    });
     let parts = MessagesCallParts {
-        dispatch: Arc::new(Direct {
-            route_type,
-            images: Arc::clone(&calls.images),
-            provider: ImageProvider {
-                calls: Arc::clone(&state.calls),
-                dispatch: Arc::clone(&state.dispatch),
-                server: Arc::downgrade(server),
-                now: calls.images.provider.now,
-                id: calls.images.provider.id,
-            },
-        }),
-        routing: image_routing(route_type, &server.shared.router, calls, &incoming.auth),
+        dispatch: Arc::clone(&dispatch),
+        routing: image_routing(route_type, server, calls, &incoming.auth, dispatch),
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
         user_model: server.shared.cli.user_model.clone(),

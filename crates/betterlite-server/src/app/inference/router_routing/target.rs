@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
@@ -19,21 +18,11 @@ use crate::messages_call::outcome::MessagesOutcome;
 
 pub(super) enum RouterTarget {
     Generic(Arc<RouterGeneric>),
-    Generation(Arc<RouterSingleCalls>, Arc<UserAPIKeyAuth>),
-    Edit(Arc<RouterGeneric>, Arc<UserAPIKeyAuth>),
+    Generation(Arc<RouterSingleCalls>),
     Table {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
     },
-}
-
-impl RouterTarget {
-    pub(super) fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
-        match self {
-            Self::Generation(_, caller) | Self::Edit(_, caller) => Some(Arc::clone(caller)),
-            Self::Generic(_) | Self::Table { .. } => None,
-        }
-    }
 }
 
 impl RouterRouting {
@@ -59,12 +48,12 @@ impl RouterRouting {
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         match &self.target {
-            RouterTarget::Generic(generic) | RouterTarget::Edit(generic, _) => {
+            RouterTarget::Generic(generic) => {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, scope)
                     .await
             }
-            RouterTarget::Generation(single, _) => images::generation(single, request, scope).await,
+            RouterTarget::Generation(single) => images::generation(single, request, scope).await,
             RouterTarget::Table {
                 call_type,
                 call_types,

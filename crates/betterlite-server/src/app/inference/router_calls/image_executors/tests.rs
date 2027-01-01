@@ -1,6 +1,10 @@
 #![cfg(test)]
 
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 
@@ -8,13 +12,14 @@ use super::{
     answering_upstream, caller, fallback_config, installed, json_map, json_request, object,
     router_calls,
 };
-use crate::api::image_routes::provider::GENERATE;
+use crate::api::image_routes::provider::{EDIT, GENERATE};
 use crate::app::inference::router_calls::image_executors::image_executors;
 use crate::app::inference::router_calls::upload_handoff::UploadHandoff;
 use crate::app::inference::router_calls::{call_ports, single_calls};
 use crate::app::inference::router_completion::proxy_seam;
 use crate::app::inference::router_routing::images::image_routing;
-use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_http_fixture::reply::reply;
@@ -192,6 +197,47 @@ fn observed_generation(
         vec![(name, Arc::<ObserveGeneration>::clone(&observer))],
     )
     .unwrap();
-    let route = image_routing(GENERATE, &state.shared.router, &calls, &caller()).unwrap();
+    let route = image_routing(GENERATE, state, &calls, &caller(), Arc::new(Echo)).unwrap();
     (route, observer)
+}
+
+struct Echo;
+
+#[async_trait]
+impl MessagesDispatch for Echo {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        Ok(MessagesOutcome::Message {
+            body: data,
+            hidden: JsonMap::new(),
+        })
+    }
+}
+
+#[rstest]
+#[case::generation(GENERATE, "a2a/artist")]
+#[case::edit(EDIT, "a2a/agent-1")]
+#[tokio::test]
+async fn allowed_image_agent_passes_its_url_to_the_direct_dispatcher(
+    #[case] route_type: &'static str,
+    #[case] model: &str,
+) {
+    let state = installed(
+        "model_list: [{model_name: sketch, litellm_params: {model: openai/gpt-image-1, api_key: secret}}]",
+    );
+    let wire = r#"{"agent_id":"agent-1","agent_name":"artist","agent_card_params":{"url":"https://artist.example/a2a"}}"#;
+    let agent: AgentResponse = serde_json::from_str(wire).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let calls = router_calls(&state).unwrap();
+    let route = image_routing(route_type, &state, &calls, &caller(), Arc::new(Echo)).unwrap();
+    let data = json_map(&format!(r#"{{"model":"{model}","prompt":"paint"}}"#));
+    let Some(Ok(MessagesOutcome::Message { body, .. })) = route.a2a_agent(data).await else {
+        panic!("the allowed image agent did not reach direct dispatch")
+    };
+    assert_eq!(body["api_base"], "https://artist.example/a2a");
+    assert_eq!(body["model"], model);
+    assert_eq!(body["prompt"], "paint");
 }

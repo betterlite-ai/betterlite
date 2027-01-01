@@ -6,4 +6,7 @@ deviations:
   - what: Gemini image generation discards supplied x-goog-api-key and Content-Type headers regardless of case. LiteLLM overwrites only exact dictionary keys.
     why: HTTP header names are case-insensitive. Sending both spellings could let a conflicting credential or content type override the validated value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/image_generation/transformation.py#L107-L109
+  - what: Image generation uses the authenticated caller for A2A agent access checks, as image edits do.
+    why: Omitting the caller can grant unrestricted agent access to a key whose permissions exclude the requested agent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L151-L156
 kept_bugs: []

@@ -42,7 +42,7 @@ use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
-pub struct ImageExecutor {
+pub(crate) struct ImageExecutor {
     pub(crate) uploads: UploadHandoff<Uploads>,
     pub(crate) failure: FailureExit,
     pub(crate) picker: ChatTarget,

@@ -10,7 +10,7 @@ pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
-pub mod image_executors;
+pub(crate) mod image_executors;
 mod ports;
 pub(crate) mod realtime_executors;
 mod responses_executors;

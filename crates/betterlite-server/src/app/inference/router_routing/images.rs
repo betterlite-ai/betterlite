@@ -10,34 +10,38 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 
-use super::{RouterRouting, RouterTarget, SPECIFIC_DEPLOYMENT};
+use super::{AgentRoute, RouterRouting, RouterTarget, SPECIFIC_DEPLOYMENT};
 use crate::api::image_routes::provider::{GENERATE, RAW_PROMPT};
 use crate::app::inference::router_calls::RouterCalls;
-use crate::messages_call::outcome::MessagesRouting;
-use crate::proxy_router::handle::RouterHandle;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesRouting};
 use crate::router_views::RouterViews;
+use crate::state::ServerState;
 
 pub(crate) fn image_routing(
     route_type: &'static str,
-    router: &Arc<RouterHandle>,
+    server: &ServerState,
     calls: &RouterCalls,
     auth: &UserAPIKeyAuth,
+    bridge: Arc<dyn MessagesDispatch>,
 ) -> Option<Arc<dyn MessagesRouting>> {
-    router.get()?;
-    let caller = Arc::new(auth.clone());
+    server.shared.router.get()?;
     let target = if route_type == GENERATE {
-        RouterTarget::Generation(Arc::clone(&calls.single), caller)
+        RouterTarget::Generation(Arc::clone(&calls.single))
     } else {
-        RouterTarget::Edit(Arc::clone(&calls.generic), caller)
+        RouterTarget::Generic(Arc::clone(&calls.generic))
     };
     Some(Arc::new(RouterRouting {
         route_type,
         views: RouterViews {
-            handle: Arc::clone(router),
+            handle: Arc::clone(&server.shared.router),
         },
         target,
         completion: None,
-        agents: None,
+        agents: Some(AgentRoute {
+            services: server.jwt_team_authorization.agents.clone(),
+            key: Some(auth.clone()),
+            bridge,
+        }),
     }))
 }
 
