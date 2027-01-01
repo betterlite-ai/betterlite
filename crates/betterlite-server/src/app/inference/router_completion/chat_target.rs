@@ -1,7 +1,7 @@
 mod default_keys;
 pub(super) mod handoff;
 mod picked_row;
-mod sdk;
+pub(in crate::app::inference) mod sdk;
 pub(crate) mod tests;
 
 use std::slice;
@@ -35,6 +35,7 @@ use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
 use crate::server::chat_setup::vertex_embedding::apply_pins;
 use crate::server::error::ChatSetupError;
 use crate::state::ServerState;
+use crate::state::sdk_callbacks::Slot;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
@@ -51,6 +52,7 @@ pub(crate) struct ChatTarget {
 
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
+    pub(super) callbacks: Slot,
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
 }
@@ -63,6 +65,9 @@ impl LoggedTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let Some(handle) = logging else {
+            if model_info_id(&request).is_some() {
+                return self.dispatch(request, None, attempt).await;
+            }
             return self.picker.invoke(request, None, attempt).await;
         };
         let runtime = Arc::clone(&self.failure.runtime);
@@ -90,10 +95,7 @@ impl LoggedTarget {
         request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
         record_deadline(handle, &request)?;
         let started = attempts.stamp(handle, &request, None)?;
-        let outcome = self
-            .picker
-            .invoke(request, Some((handle, clock)), attempt)
-            .await;
+        let outcome = self.dispatch(request, Some((handle, clock)), attempt).await;
         if let Err(error) = &outcome {
             let headers = error.response_headers.as_deref();
             attempts
@@ -140,8 +142,13 @@ impl CallTarget for LoggedTarget {
         let Some(picker) = for_tools(&self.picker, &request, caller)? else {
             return self.call(request, logging).await;
         };
-        let failure = Arc::clone(&self.failure);
-        Self { picker, failure }.call(request, logging).await
+        Self {
+            callbacks: self.callbacks.clone(),
+            picker,
+            failure: Arc::clone(&self.failure),
+        }
+        .call(request, logging)
+        .await
     }
 
     async fn retry(
@@ -176,7 +183,8 @@ impl ChatTarget {
     ) -> Result<CallOutcome, CallError> {
         let (ready, arguments) = self.clone().prepare(request).await?;
         if model_info_id(&arguments).is_some() {
-            sdk::dispatch(&ready, arguments, log, attempt).await
+            let deployment = ready.pick(&arguments)?;
+            sdk::dispatch(&ready, arguments, log, attempt, deployment).await
         } else {
             let logging = log.map(|(handle, _)| handle);
             sdk::direct(&ready, arguments, logging, attempt).await

@@ -8,8 +8,10 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
+use crate::app::inference::sdk_hooks::continuation::Direct;
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
+pub mod agents;
 pub mod batch;
 pub mod cached;
 pub mod outcome;
@@ -47,6 +49,7 @@ pub struct MessagesCallParts {
 
 pub struct MessagesCallSteps {
     route_type: &'static str,
+    pub(crate) agents: Option<agents::AgentRoute>,
     dispatch: Arc<dyn MessagesDispatch>,
     routing: Option<Arc<dyn MessagesRouting>>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
@@ -59,6 +62,7 @@ impl MessagesCallSteps {
     pub fn new(route_type: &'static str, parts: MessagesCallParts) -> Self {
         Self {
             route_type,
+            agents: None,
             dispatch: parts.dispatch,
             routing: parts.routing,
             read_through: parts.read_through,
@@ -118,6 +122,12 @@ impl MessagesCallSteps {
         plan: MessagesRoute,
         logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
+        let direct = matches!(plan, MessagesRoute::Direct)
+            || matches!(plan, MessagesRoute::Router { .. }) && input.skips_model_routing.0;
+        if direct && let Some(route) = &self.agents {
+            let port = Direct::Native(self.dispatch.as_ref(), logging);
+            return port.call(&route.server, data).await;
+        }
         match plan {
             MessagesRoute::Router {
                 specific_deployment,
@@ -152,7 +162,10 @@ impl MessagesCallSteps {
         let Some(routing) = self.routing.as_deref() else {
             return Err(routing_missing());
         };
-        let Some(result) = routing.a2a_agent(data).await else {
+        let Some(result) = routing
+            .route_agent(data, self.agents.as_ref(), input.is_proxy_admin)
+            .await
+        else {
             return Err(MessagesCallError::NotFound(ProxyModelNotFoundError::new(
                 route_endpoint(self.route_type).unwrap_or(self.route_type),
                 input.model.as_deref().unwrap_or_default(),
