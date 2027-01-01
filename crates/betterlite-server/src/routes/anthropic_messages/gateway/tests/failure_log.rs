@@ -549,7 +549,8 @@ where
             .write_all(&[0, 0, 2, 0, 1, 0, 0, 0, 1, b'x'])
             .await
             .unwrap();
-    } else if !matches!(ending, Http2End::ConnectionEof) {
+    }
+    if !matches!(ending, Http2End::PartialData | Http2End::ConnectionEof) {
         socket
             .write_all(&[0, 0, 1, 1, 4, 0, 0, 0, 1, 0x90])
             .await

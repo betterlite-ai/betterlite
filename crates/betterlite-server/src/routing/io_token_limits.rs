@@ -16,10 +16,12 @@ use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, loca
 use betterlite_router_ports::router_caches::{RouterCaches, RouterCachesError};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::reservation::schedule::BoundedPool;
+use chrono::Utc;
 use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
 use super::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores, build};
+use super::router_core::strategy_state::StrategyState;
 use super::routing_value_store::{shared_store, wall_clock};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
@@ -39,6 +41,8 @@ pub struct Runtime {
     pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
     // Router.health_state_cache: the one snapshot the health loop writes and the routes and listings read
     pub health: Arc<DeploymentHealthCache>,
+    // the strategy selectors' state, built once with the runtime so every route and logger reads the same counts
+    pub strategies: Arc<StrategyState>,
     pub local: Arc<RoutingValueStore>,
     pub io: Arc<DualIoCounter>,
     pub pool: Arc<BoundedPool>,
@@ -67,11 +71,13 @@ impl Runtime {
             "cannot open the shared counters",
         )
         .map(Arc::new);
+        let caches = RouterCaches::new(config, remote.clone(), wall_clock())?;
+        let strategies = StrategyState::build(config, &caches, remote.as_ref(), Arc::new(Utc::now));
         let RouterCaches {
             local,
             counters,
             cooldowns,
-        } = RouterCaches::new(config, remote.clone(), wall_clock())?;
+        } = caches;
         cooldowns.applied.attach(Arc::new(RouterApplied { router }));
         let health = DeploymentHealthCache::new(
             config.sections.cooldown_state.staleness_threshold,
@@ -88,6 +94,7 @@ impl Runtime {
             counters,
             cooldowns,
             health: Arc::new(health),
+            strategies: Arc::new(strategies),
             local,
             io: Arc::new(io),
             pool: Arc::new(BoundedPool::new(4)),
@@ -97,9 +104,14 @@ impl Runtime {
 
     pub(crate) fn start(&self, tasks: &TaskTracker, owner: Weak<ServerState>) {
         let counters = Arc::clone(&self.counters);
+        // BaseRoutingStrategy starts the v2 counters' own sync loop when the strategy is built
+        let usage = self.strategies.usage_v2.as_ref().map(Arc::clone);
         let refunds = self.refunds.clone();
         let server = tasks.clone();
         counters.start();
+        if let Some(accounting) = &usage {
+            accounting.counters.start();
+        }
         // The server closes its tracker after draining connections and waits for this final flush.
         tasks.spawn(async move {
             // Startup can fail after installation, before the server enters its normal drain.
@@ -109,6 +121,9 @@ impl Runtime {
             refunds.close();
             refunds.wait().await;
             counters.retire().await;
+            if let Some(accounting) = usage {
+                accounting.counters.retire().await;
+            }
         });
     }
 }

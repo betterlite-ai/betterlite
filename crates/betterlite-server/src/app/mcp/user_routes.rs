@@ -11,11 +11,15 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::server_reads::get_mcp_server;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_db::mcp_user_env_vars::postgres::{
+    PostgresUserEnvVarsStore, postgres_user_env_vars_store,
+};
 use betterlite_mcp::registry::resolution::{DbLookup, LookupFuture, ResolveError};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 use super::state::McpState;
 use super::tokens::per_user::Credentials;
+use crate::routes::team_create::engine::fresh_cipher;
 use crate::state::ServerState;
 
 // Key auth buffers the request body even on GET, so the gate starts the deadline for every path.
@@ -40,6 +44,14 @@ impl Rows {
         McpTableStore::new(
             self.credentials.stores.as_ref().map(RoutedStores::client),
             redis_config_change_publisher(None),
+        )
+    }
+
+    fn env_store(&self) -> Result<PostgresUserEnvVarsStore<'_>, McpTableError> {
+        postgres_user_env_vars_store(
+            self.credentials.stores.as_ref().map(RoutedStores::client),
+            redis_config_change_publisher(None),
+            fresh_cipher(&self.credentials.cipher.settings),
         )
     }
 }
