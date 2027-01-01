@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -57,9 +56,6 @@ fn provider_and_retry_candidates() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
-        grants: None,
-        access_model: Cell::default(),
-        now: (plain_config().clock)(),
         tag_group: None,
         indexes: &router.indexes_snapshot(),
         router: &router,
@@ -70,6 +66,8 @@ fn provider_and_retry_candidates() {
         Some("openai")
     );
     assert_eq!(view.inferred_provider(""), None);
+    let rows = view.filter_access_groups("chat", snapshot.models.clone(), None);
+    assert_eq!(view.filter_reserved(rows, None).unwrap(), snapshot.models);
     let mut request = chat_request("chat");
     assert!(skipped_ids(&request, RETRY_SKIPPED).is_empty());
     request.insert(
@@ -273,12 +271,18 @@ async fn reservation_uses_the_selection_clock_and_model() {
         "access_windows".to_owned(),
         serde_json::from_str(window).unwrap(),
     );
-    let router = Arc::new(ProxyRouter::build(parts(vec![row])).unwrap());
-    let error = pick(Arc::clone(&router), plain_config(), "team-chat")
+    let mut settings = parts(vec![row]);
+    let alias = GroupAlias {
+        model: "team-chat".to_owned(),
+        hidden: false,
+    };
+    settings.model_group_alias = IndexMap::from([("alias".to_owned(), alias)]);
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let error = pick(Arc::clone(&router), plain_config(), "alias")
         .await
         .unwrap_err();
     assert_eq!(error.class.metadata().status_code, 400);
-    assert_eq!(error.class.metadata().model.as_deref(), Some("team-chat"));
+    assert_eq!(error.class.metadata().model.as_deref(), Some("alias"));
     assert_eq!(
         error.to_string(),
         "Deployment team-chat is reserved for another team until 00:30 UTC"

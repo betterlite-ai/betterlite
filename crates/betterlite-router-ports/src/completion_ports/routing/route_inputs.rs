@@ -112,13 +112,14 @@ pub(super) fn resolved_tags(
     adapter: &RoutingAdapter,
     view: RoutingView<'_>,
     kwargs: &RequestMap,
+    kind: RouteKind,
 ) -> Result<Option<TagInputs>, RouterError> {
-    let Some(group) = view.tag_group else {
+    let Some(group) = view.tag_group.filter(|_| kind != RouteKind::Blocking) else {
         return Ok(None);
     };
     let startup = adapter.config.services.tag_policy();
     let applied = view.router.applied_settings();
-    let tags = TagInputs::from_request(group.into_inner(), kwargs, startup, &applied)?;
+    let tags = TagInputs::from_request(group.name.into_inner(), kwargs, startup, &applied)?;
     Ok(Some(tags))
 }
 

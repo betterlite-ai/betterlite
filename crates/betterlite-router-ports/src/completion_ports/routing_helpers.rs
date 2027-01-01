@@ -4,7 +4,7 @@ use betterlite_router::model_group_usage::access_filter::{
     AccessFilterRequest, KeyGrants, filter_by_access_groups,
 };
 use chrono::{DateTime, Utc};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
@@ -40,11 +40,15 @@ const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) type SelectionClock = dyn Fn() -> DateTime<Utc> + Send + Sync;
 
-pub(super) struct RoutingView<'router> {
+// Tags, access grants and reservations all follow the group after alias and fallback resolution.
+pub(super) struct TagGroup<'router> {
+    pub(super) name: RefCell<String>,
     pub(super) grants: Option<&'router KeyGrants>,
-    pub(super) access_model: Cell<String>,
     pub(super) now: DateTime<Utc>,
-    pub(super) tag_group: Option<Cell<String>>,
+}
+
+pub(super) struct RoutingView<'router> {
+    pub(super) tag_group: Option<TagGroup<'router>>,
     pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
@@ -53,8 +57,8 @@ pub(super) struct RoutingView<'router> {
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
         // The resolver has applied aliases here. A callable group keeps its own name for tag policy.
-        if let Some(name) = &self.tag_group {
-            name.set(model.to_owned());
+        if let Some(policy) = &self.tag_group {
+            model.clone_into(&mut policy.name.borrow_mut());
         }
         let group = self.indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
@@ -72,8 +76,7 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         team_id: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        self.access_model.set(model.to_owned());
-        let Some(key) = self.grants else {
+        let Some(key) = self.tag_group.as_ref().and_then(|group| group.grants) else {
             return deployments;
         };
         let queries = self.router.catalog_queries(self.snapshot, self.indexes);
@@ -94,8 +97,11 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        let group = self.access_model.take();
-        let model = group.as_str();
+        let Some(group) = &self.tag_group else {
+            return Ok(deployments);
+        };
+        let resolved = group.name.borrow();
+        let model = resolved.as_str();
         // Direct ID resolution skips the group filter and names the backend in its refusal.
         let name = match deployments.as_slice() {
             [row] if row.id() == Some(model) && !self.snapshot.model_names.contains(model) => {
@@ -104,14 +110,14 @@ impl CandidateView for RoutingView<'_> {
             _ => model,
         };
         let zones = &self.router.timezones;
-        reserved_deployments(name, &deployments, team_id, self.now, zones)
+        reserved_deployments(name, &deployments, team_id, group.now, zones)
     }
 
     fn default_fallback(&self) -> Option<String> {
         let first = first_default_fallback(&self.router.settings.fallbacks)?;
         let fallback = target_model_group(first);
-        if let Some(name) = &self.tag_group {
-            name.set(fallback.to_owned());
+        if let Some(policy) = &self.tag_group {
+            fallback.clone_into(&mut policy.name.borrow_mut());
         }
         Some(fallback.to_owned())
     }

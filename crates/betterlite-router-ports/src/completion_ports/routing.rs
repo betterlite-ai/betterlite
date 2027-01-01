@@ -41,7 +41,7 @@ use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub mod eligibility;
@@ -119,11 +119,11 @@ impl RoutingAdapter {
         let snapshot = inputs.snapshot.as_ref();
         let aliases = indexes.alias_targets();
         let view = RoutingView {
-            grants: inputs.grants.as_ref(),
-            now: (self.config.clock)(),
-            access_model: Cell::new(inputs.model.to_owned()),
-            tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
-                .then(|| Cell::new(inputs.model.to_owned())),
+            tag_group: Some(routing_helpers::TagGroup {
+                name: RefCell::new(inputs.model.to_owned()),
+                grants: inputs.grants.as_ref(),
+                now: (self.config.clock)(),
+            }),
             router,
             snapshot,
             indexes,
@@ -147,7 +147,7 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
-        inputs.tags = route_inputs::resolved_tags(self, view, kwargs)?;
+        inputs.tags = route_inputs::resolved_tags(self, view, kwargs, inputs.shape.kind)?;
         Ok((dispatch, resolved))
     }
     async fn route_with(
