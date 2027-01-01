@@ -77,11 +77,11 @@ where
         provider,
     })
 }
-// get_llm_provider's own refusal is the ValueError LiteLLM raises; a lookup job that died is a server fault
+// get_llm_provider raises BadRequestError with llm_provider "", and exception_type passes it through; a dead lookup job is a server fault
 fn identity_failure(error: &IdentityError, model: &str, provider_hint: &str) -> RawException {
     let text = error.to_string();
     match error {
-        IdentityError::Rejected(_) => value_failure(&text, model, provider_hint),
+        IdentityError::Rejected(_) => provider_failure(400, &text, model, "", "BadRequestError"),
         IdentityError::Interrupted { .. } | IdentityError::Unstarted => {
             provider_failure(500, &text, model, provider_hint, "InternalServerError")
         }

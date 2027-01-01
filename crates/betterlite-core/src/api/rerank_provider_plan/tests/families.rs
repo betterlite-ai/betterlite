@@ -720,7 +720,12 @@ fn a_provider_lookup_that_never_ran_raises_a_server_fault() {
         rerank_call("cohere"),
     )
     .expect_err("an unresolvable provider raises");
-    assert!(matches!(missing.class, ErrorClass::ApiConnection(_)));
+    let ErrorClass::BadRequest(details) = missing.class else {
+        panic!("get_llm_provider's refusal is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert!(missing.message.starts_with("LLM Provider NOT provided."));
 }
 
 #[test]
