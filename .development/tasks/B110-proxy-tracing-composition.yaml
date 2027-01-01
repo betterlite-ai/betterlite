@@ -190,6 +190,8 @@ description: >-
   server composition task. This module introduces no decoder or config key.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/audio_routes/production/vertex.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/speech.rs"
     - "crates/betterlite-server/src/routes/realtime/production.rs"
     - "crates/betterlite-server/src/api/realtime_secret_routes/flow.rs"
     - "crates/betterlite-server/src/auth/auth_errors.rs"
