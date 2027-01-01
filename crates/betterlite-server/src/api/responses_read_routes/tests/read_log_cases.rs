@@ -25,6 +25,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use chrono::DateTime;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -290,21 +291,21 @@ async fn read_log_a_served_read_logs_one_success(
     let stored = state
         .model_call_details
         .contains_key("standard_logging_object");
+    // the GET logs the complete Responses base and the cancel its suffixed URL
     let expected = match shown {
-        Shown::Encoded(id) => Some(build_response_id(Some("openai"), Some("dep-b"), id)),
-        Shown::Plain(id) => Some(id.to_owned()),
+        Shown::Encoded(id) => Some((
+            build_response_id(Some("openai"), Some("dep-b"), id),
+            "/responses",
+        )),
+        Shown::Plain(id) => Some((id.to_owned(), "/responses/resp_upstream/cancel")),
         Shown::Nothing => None,
     };
-    let Some(id) = expected else {
+    let Some((id, path)) = expected else {
         assert!(!stored, "a delete builds no standard payload");
         return;
     };
     assert!(stored);
-    assert!(
-        logged[0].api_base.starts_with(&run.base),
-        "{}",
-        logged[0].api_base
-    );
+    assert_eq!(logged[0].api_base, format!("{}{path}", run.base));
     let response = serde_json::to_value(&logged[0].response).unwrap();
     assert_eq!(response["id"], JsonValue::String(id));
     assert_eq!(
@@ -353,16 +354,18 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     let answer = send(&router_for(state), request).await;
     drain_tasks(&server).await;
     assert_eq!(answer.status, 200);
-    let events = logs.seen.0.lock().unwrap().clone();
+    let events = logs.seen.0.lock().unwrap();
     let order: Vec<&str> = events.iter().map(|event| event.kind).collect();
     assert_eq!(order, ["failure", "success"]);
     let (failure, success) = (&events[0], &events[1]);
     assert_eq!(failure.call_id.as_deref(), Some("read-call"));
     assert_eq!(success.call_id.as_deref(), Some("read-call"));
-    assert!(failure.api_base.starts_with(&base), "{}", failure.api_base);
-    assert!(success.api_base.starts_with(&base), "{}", success.api_base);
+    let logged_base = format!("{base}/responses");
+    assert_eq!(failure.api_base, logged_base);
+    assert_eq!(success.api_base, logged_base);
     assert_router_metadata(&failure.metadata, "dep-a", "only-group");
     assert_router_metadata(&success.metadata, "dep-a", "only-group");
+    drop(events);
     assert!(logs.hooks.handed_failures().is_empty());
     let shared = capturing.only();
     let request_state = shared.lock().unwrap();
@@ -373,8 +376,15 @@ async fn read_log_a_retried_get_logs_one_failure_then_one_success_under_one_call
     assert_routed_state(&request_state.litellm_params, "dep-a");
     // each attempt moves api_call_start_time, and the first attempt's time stays the request's first
     let details = &request_state.model_call_details;
-    let first = details.get("first_api_call_start_time").unwrap();
-    assert_ne!(Some(first), details.get("api_call_start_time"));
+    let Some(Json::Text(first)) = details.get("first_api_call_start_time") else {
+        panic!("no first_api_call_start_time: {details:?}");
+    };
+    let Some(Json::Text(retry)) = details.get("api_call_start_time") else {
+        panic!("no api_call_start_time: {details:?}");
+    };
+    let first_at = DateTime::parse_from_rfc3339(first).unwrap();
+    let retry_at = DateTime::parse_from_rfc3339(retry).unwrap();
+    assert!(first_at < retry_at, "{first} then {retry}");
 }
 
 #[tokio::test]
@@ -384,11 +394,7 @@ async fn read_log_an_upstream_404_logs_one_failure_and_runs_the_hook_once() {
     let failed = run.logs.seen.of("failure");
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].call_id.as_deref(), Some("read-call"));
-    assert!(
-        failed[0].api_base.starts_with(&run.base),
-        "{}",
-        failed[0].api_base
-    );
+    assert_eq!(failed[0].api_base, format!("{}/responses", run.base));
     assert_eq!(run.logs.hooks.handed_failures().len(), 1);
     let handed = run.logs.hooks.failure_logging();
     assert_eq!(handed.len(), 1);
@@ -500,7 +506,12 @@ async fn read_log_a_pre_call_refusal_runs_the_failure_hook_once() {
         error_member(&body, "type"),
         JsonValue::String(String::from("permission_error"))
     );
-    assert_eq!(error_member(&body, "param"), JsonValue::Null);
+    let param = body.get("error").and_then(|error| error.get("param"));
+    assert_eq!(
+        param,
+        Some(&JsonValue::Null),
+        "ProxyException.to_dict writes param"
+    );
     assert_eq!(
         error_member(&body, "code"),
         JsonValue::String(String::from("403"))
@@ -530,7 +541,12 @@ async fn read_log_a_failure_callback_replaces_a_pre_call_refusal() {
         error_member(&body, "type"),
         JsonValue::String(String::from("invalid_request_error"))
     );
-    assert_eq!(error_member(&body, "param"), JsonValue::Null);
+    let param = body.get("error").and_then(|error| error.get("param"));
+    assert_eq!(
+        param,
+        Some(&JsonValue::Null),
+        "ProxyException.to_dict writes param"
+    );
     assert_eq!(
         error_member(&body, "code"),
         JsonValue::String(String::from("418"))
