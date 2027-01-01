@@ -9,8 +9,7 @@ use http::HeaderMap;
 use http::request::Parts;
 
 use super::failure::{
-    detail_response, endpoint_access_response, exception_response, internal_error,
-    resolution_response,
+    detail_response, endpoint_access_response, internal_error, resolution_response,
 };
 use super::processing::VectorFileCall;
 use super::state::VectorFileRoutesState;
@@ -72,7 +71,7 @@ where
     };
     insert_provider(&mut data, provider);
     let call = VectorFileCall {
-        data: &data,
+        data: &mut data,
         request: parts,
         key: caller.auth,
         route_type: RouteType::VectorStoreFileList,
@@ -82,11 +81,10 @@ where
     match state.processing.process(call).await {
         Ok(reply) => reply_response(reply, &HeaderMap::new()),
         Err(failure) => {
-            let exception = state
+            state
                 .processing
                 .handle_exception(failure, &data, caller.auth)
-                .await;
-            exception_response(&exception)
+                .await
         }
     }
 }
