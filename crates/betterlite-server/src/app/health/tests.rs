@@ -83,12 +83,15 @@ async fn pointfive_health(app: &axum::Router) -> HealthAnswer {
         .body(Body::empty())
         .unwrap();
     request.extensions_mut().insert(master_caller());
-    let answer = timeout(Duration::from_secs(30), app.clone().oneshot(request))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(answer.status(), StatusCode::OK);
-    let body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
+    let (status, body) = timeout(Duration::from_secs(30), async {
+        let answer = app.clone().oneshot(request).await.unwrap();
+        let answer_status = answer.status();
+        let answer_body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
+        (answer_status, answer_body)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK);
     serde_json::from_slice(&body).unwrap()
 }
 

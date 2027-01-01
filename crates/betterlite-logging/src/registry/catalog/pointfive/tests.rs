@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Barrier, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -14,6 +14,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use indexmap::IndexMap;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -32,6 +33,7 @@ use super::{CALLBACK_NAME, build};
 
 const KEY_VARIABLE: &str = "POINTFIVE_API_KEY";
 const LISTED: &str = "  callbacks:\n    - pointfive\n";
+const RESOLVERS: usize = 8;
 
 fn inputs(extra: &str) -> CatalogInputs {
     let source =
@@ -181,6 +183,62 @@ async fn pointfive_resolves_once_and_rereads_per_flush() {
     wait_for_reads(&reader, 3).await;
     sleep(Duration::from_millis(200)).await;
     assert_eq!(key_reads(&reader), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pointfive_hands_back_the_logger_already_in_memory() {
+    let inputs = inputs(LISTED);
+    let shared = SharedOtel::new(&inputs);
+    let mut in_memory = Vec::new();
+    let first = build(
+        &inputs,
+        None,
+        &shared,
+        &mut in_memory,
+        Some(&environment_only(&[(KEY_VARIABLE, "pf-key")])),
+    )
+    .expect("the key resolves at init");
+    in_memory.push(Arc::clone(&first));
+    let reader = Arc::new(RecordingReader::default());
+    let unanswered = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![KEY_VARIABLE.to_owned()]),
+        Arc::default(),
+    );
+    let second = build(&inputs, None, &shared, &mut in_memory, Some(&unanswered))
+        .expect("the logger in memory comes back without an init read");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(key_reads(&reader), 0);
+    assert_eq!(inputs.tracker.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pointfive_concurrent_first_resolutions_share_one_logger() {
+    let inputs = inputs(&format!("    api_key: configured-key\n{LISTED}"));
+    let tracker = inputs.tracker.clone();
+    let catalog = Arc::new(LoggerCatalog::new(inputs).with_pointfive(environment_only(&[])));
+    let barrier = Arc::new(Barrier::new(RESOLVERS));
+    let mut resolutions = JoinSet::new();
+    for _ in 0..RESOLVERS {
+        let racing = Arc::clone(&catalog);
+        let start = Arc::clone(&barrier);
+        resolutions.spawn_blocking(move || {
+            start.wait();
+            racing
+                .resolve_logger(CALLBACK_NAME)
+                .unwrap()
+                .expect("the configured key passes the init check")
+        });
+    }
+    let mut loggers = Vec::new();
+    while let Some(joined) = resolutions.join_next().await {
+        loggers.push(joined.expect("the resolution finishes"));
+    }
+    let first = loggers.first().expect("every resolution answers");
+    assert_eq!(loggers.len(), RESOLVERS);
+    assert!(loggers.iter().all(|logger| Arc::ptr_eq(logger, first)));
+    assert_eq!(catalog.in_memory_loggers().len(), 1);
+    assert_eq!(tracker.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

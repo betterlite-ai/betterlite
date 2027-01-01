@@ -12,7 +12,6 @@ use axum::routing::{post, put};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
-use betterlite_server_management::python_hooks::PythonHooks;
 use flate2::read::GzDecoder;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -27,7 +26,7 @@ use crate::app::start;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_from_process;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 const KEY: &str = "pf-delivery-key";
@@ -37,6 +36,7 @@ const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model
 const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#;
 const REDACTED: &str = "redacted-by-litellm";
 const PATIENCE: Duration = Duration::from_secs(20);
+const BODY_LIMIT: usize = 65_536;
 
 // PointFive's api and its object store on one address; each PUT waits at the gate until the test opens it
 #[derive(Clone)]
@@ -122,16 +122,20 @@ async fn boot(upstream: &str, api_url: &str, extra: &str) -> (Router, Arc<Server
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(5)).unwrap();
-    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
-    assert!(!shared.environment.contains_key("POINTFIVE_API_KEY"));
-    let live = &shared.live_secrets.environment;
+    let values = shared(
+        Arc::clone(&chat.model_cost),
+        chat.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let live = &values.live_secrets.environment;
     live.lock()
         .await
         .insert("POINTFIVE_API_KEY".to_owned(), KEY.to_owned());
     live.lock()
         .await
         .insert("POINTFIVE_API_URL".to_owned(), api_url.to_owned());
-    let (app, state) = application(&config, chat, shared, &TaskTracker::new())
+    let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
         .await
         .unwrap();
     start(&state).await.unwrap();
@@ -144,12 +148,15 @@ async fn exchange(app: &Router, recorder: &Recorder, status: StatusCode, uploade
         .header("content-type", "application/json")
         .body(Body::from(ASKED))
         .unwrap();
-    let answered = timeout(PATIENCE, app.clone().oneshot(request))
-        .await
-        .expect("the response waited on the upload")
-        .unwrap();
-    assert_eq!(answered.status(), status);
-    to_bytes(answered.into_body(), usize::MAX).await.unwrap();
+    let answered = timeout(PATIENCE, async {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let answered_status = response.status();
+        to_bytes(response.into_body(), BODY_LIMIT).await.unwrap();
+        answered_status
+    })
+    .await
+    .expect("the response waited on the upload");
+    assert_eq!(answered, status);
     assert_eq!(recorder.objects().len(), uploaded.saturating_sub(1));
     recorder.gate.add_permits(1);
     let landed = timeout(PATIENCE, async {

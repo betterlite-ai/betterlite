@@ -142,14 +142,14 @@ where
                 }
             }
         }
-        let configured = self
-            .secrets
-            .secret_if_text(API_KEY_VARIABLE)
+        let environment = self.secrets.environment.lock().await.clone();
+        self.secrets
+            .lookup
+            .get_secret_str(&environment, API_KEY_VARIABLE, None)
             .await
             .map_err(|source| HumanloopError::SecretRead {
                 name: API_KEY_VARIABLE,
                 source,
-            })?;
-        Ok(configured.map(SecretString::from))
+            })
     }
 }

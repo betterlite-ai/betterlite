@@ -20,7 +20,7 @@ pub fn build(
     inputs: &CatalogInputs,
     _runtime: Option<&LoggerRuntime>,
     _shared: &SharedOtel,
-    _in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
+    in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
     secrets: Option<&LiveSecrets>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
     let Some(live) = secrets else {
@@ -28,6 +28,20 @@ pub fn build(
             name: CALLBACK_NAME.to_owned(),
         });
     };
+    // the pointfive arm hands back the PointFiveLogger already in _in_memory_loggers before it builds another
+    if let Some(existing) = in_memory
+        .iter()
+        .find(|logger| logger.callback_name() == CALLBACK_NAME)
+    {
+        return Ok(Arc::clone(existing));
+    }
+    started(inputs, live)
+}
+
+fn started(
+    inputs: &CatalogInputs,
+    live: &LiveSecrets,
+) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
     let params = inputs
         .config
         .sections
