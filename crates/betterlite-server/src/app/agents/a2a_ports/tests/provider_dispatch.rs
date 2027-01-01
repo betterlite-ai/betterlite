@@ -19,11 +19,10 @@ use super::super::error::A2aProviderError;
 use super::super::providers::A2aProviders;
 use super::agentcore_runtime::{RPC_ANSWER, RUNTIME_MODEL, RUNTIME_PATH};
 use super::{
-    CHAT_STREAM, SLOW, TOKEN_ANSWER, agentcore, completion, exchange, pooled, respond, texts,
+    CHAT_STREAM, SLOW, TOKEN_ANSWER, agentcore, completion, exchange, only, pooled, respond, texts,
 };
 
-const HELLO: &str =
-    r#"{"message":{"role":"user","messageId":"m-1","parts":[{"kind":"text","text":"hello"}]}}"#;
+const HELLO: &str = r#"{"message":{"kind":"message","role":"user","messageId":"m-1","parts":[{"kind":"text","text":"hello"}]}}"#;
 const AGENT_TASK: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"id":"task-1","status":{"state":"completed"},"history":[{"role":"agent","messageId":"answer","parts":[{"kind":"text","text":"hello back"}]}]}}"#;
 const RUN_TEXT: &str = r#"{"run_id":"run-1","status":"completed","results":"wxo says hi"}"#;
 const AGENT_EVENTS: &str = "data: {\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"result\":{\"kind\":\"task\",\"id\":\"task-1\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"result\":{\"kind\":\"status-update\",\"taskId\":\"task-1\"}}\n\n";
@@ -114,6 +113,33 @@ async fn pydantic_stream_replays_the_task_as_paced_events() {
     );
 }
 
+async fn invoke_runtime(base: &str, params: &MessageSendParams, stream: bool) -> Vec<AgentJson> {
+    let litellm_params = texts(&[
+        ("model", RUNTIME_MODEL),
+        ("custom_llm_provider", "bedrock"),
+        ("api_key", "agent-jwt"),
+        ("aws_bedrock_runtime_endpoint", base),
+    ]);
+    let call = BridgeCall {
+        request_id: "req-1",
+        params,
+        litellm_params: &litellm_params,
+        api_base: None,
+        agent_extra_headers: None,
+    };
+    let config = A2AProviderConfig::BedrockAgentCore;
+    if stream {
+        streamed(&providers(), config, &call).await
+    } else {
+        vec![
+            providers()
+                .handle_non_streaming(config, &call)
+                .await
+                .unwrap(),
+        ]
+    }
+}
+
 #[rstest]
 #[case::send(false, "application/json", RPC_ANSWER, &["message"])]
 #[case::stream(true, "text/event-stream", AGENT_EVENTS, &["task", "status-update"])]
@@ -126,48 +152,82 @@ async fn agentcore_signs_with_the_agent_key_and_posts_to_the_runtime(
 ) {
     let scripted = respond(StatusCode::OK, content_type, body);
     let (events, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
-        let params = hello();
-        let litellm_params = texts(&[
-            ("model", RUNTIME_MODEL),
-            ("custom_llm_provider", "bedrock"),
-            ("api_key", "agent-jwt"),
-            ("aws_bedrock_runtime_endpoint", base.as_str()),
-        ]);
-        let call = BridgeCall {
-            request_id: "req-1",
-            params: &params,
-            litellm_params: &litellm_params,
-            api_base: None,
-            agent_extra_headers: None,
-        };
-        let config = A2AProviderConfig::BedrockAgentCore;
-        if stream {
-            streamed(&providers(), config, &call).await
-        } else {
-            vec![
-                providers()
-                    .handle_non_streaming(config, &call)
-                    .await
-                    .unwrap(),
-            ]
-        }
+        invoke_runtime(&base, &hello(), stream).await
     })
     .await;
     assert_eq!(kinds(&events), expected);
-    let posted: Vec<_> = seen
-        .iter()
-        .map(|request| {
-            let session = request.headers["x-amzn-bedrock-agentcore-runtime-session-id"]
-                .to_str()
-                .unwrap();
-            (
-                request.uri.as_str(),
-                request.headers["authorization"].to_str().unwrap(),
-                session.starts_with("litellm-session-"),
-            )
-        })
-        .collect();
-    assert_eq!(posted, [(RUNTIME_PATH, "Bearer agent-jwt", true)]);
+    let posted = only(seen);
+    assert_eq!(posted.uri, RUNTIME_PATH);
+    assert_eq!(posted.headers["authorization"], "Bearer agent-jwt");
+    let session = posted.headers["x-amzn-bedrock-agentcore-runtime-session-id"]
+        .to_str()
+        .unwrap();
+    assert!(session.starts_with("litellm-session-"));
+    let envelope: AgentJson = serde_json::from_slice(&posted.body).unwrap();
+    let expected_params = r#"{
+        "configuration":null,"metadata":null,
+        "message":{"kind":"message","role":"user","messageId":"m-1","contextId":null,"taskId":null,
+            "referenceTaskIds":null,"extensions":null,"metadata":null,
+            "parts":[{"kind":"text","text":"hello","metadata":null}]}
+    }"#;
+    assert_eq!(
+        envelope["params"],
+        serde_json::from_str::<AgentJson>(expected_params).unwrap()
+    );
+}
+
+#[rstest]
+#[case::no_push(
+    r#"{"acceptedOutputModes":["text"]}"#,
+    r#"{"acceptedOutputModes":["text"],"blocking":null,"historyLength":null,"pushNotificationConfig":null}"#
+)]
+#[case::no_auth(
+    r#"{"pushNotificationConfig":{"url":"https://example.org/hook","id":"p"}}"#,
+    r#"{"acceptedOutputModes":null,"blocking":null,"historyLength":null,
+        "pushNotificationConfig":{"url":"https://example.org/hook","id":"p","token":null,"authentication":null}}"#
+)]
+#[case::with_auth(
+    r#"{"blocking":false,"historyLength":0,
+        "pushNotificationConfig":{"url":"https://example.org/hook","authentication":{"schemes":["Bearer"]}}}"#,
+    r#"{"acceptedOutputModes":null,"blocking":false,"historyLength":0,
+        "pushNotificationConfig":{"url":"https://example.org/hook","id":null,"token":null,
+            "authentication":{"schemes":["Bearer"],"credentials":null}}}"#
+)]
+#[tokio::test]
+async fn agentcore_keeps_supplied_fields_and_fills_only_missing_options(
+    #[case] configuration: &str,
+    #[case] expected_config: &str,
+) {
+    let message = r#"{
+        "metadata":{"a":1},
+        "message":{"role":"user","kind":"message","messageId":"m-2","taskId":"t-1",
+            "contextId":"oracle-session-0123456789abcdef0123456789",
+            "referenceTaskIds":[],"extensions":["ext"],"metadata":{"b":2},
+            "parts":[{"kind":"file","file":{"bytes":"YQ==","name":"a"}},
+                     {"kind":"file","file":{"uri":"https://example.org/doc","mimeType":"text/plain"}},
+                     {"kind":"data","data":{"key":"value"},"metadata":{"c":3}}]}
+    }"#;
+    let mut params: MessageSendParams = serde_json::from_str(message).unwrap();
+    params.extra.insert(
+        "configuration".to_owned(),
+        serde_json::from_str(configuration).unwrap(),
+    );
+    let scripted = respond(StatusCode::OK, "application/json", RPC_ANSWER);
+    let (events, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
+        invoke_runtime(&base, &params, false).await
+    })
+    .await;
+    assert_eq!(kinds(&events), ["message"]);
+    let posted = only(seen);
+    let envelope: AgentJson = serde_json::from_slice(&posted.body).unwrap();
+    let mut expected = serde_json::to_value(params).unwrap();
+    expected["configuration"] = serde_json::from_str(expected_config).unwrap();
+    let parts = &mut expected["message"]["parts"];
+    parts[0]["metadata"] = AgentJson::Null;
+    parts[0]["file"]["mimeType"] = AgentJson::Null;
+    parts[1]["metadata"] = AgentJson::Null;
+    parts[1]["file"]["name"] = AgentJson::Null;
+    assert_eq!(envelope["params"], expected);
 }
 
 #[tokio::test]
