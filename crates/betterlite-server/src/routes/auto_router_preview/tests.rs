@@ -165,25 +165,27 @@ async fn auto_router_preview_boundaries() {
 }
 
 mod interrupted {
-    use super::{ADMIN, DecisionError, PreRoutingResponse, caller, pending, ready, route_probe};
+    use super::{
+        ADMIN, DecisionError, PreRoutingResponse, caller, pending, ready, route_probe, rstest,
+    };
     use futures_util::FutureExt as _;
-    #[test]
-    fn auto_router_preview_boundaries() {
+    #[rstest]
+    #[case::missing_response(false)]
+    #[case::missing_decision(true)]
+    fn auto_router_preview_boundaries(#[case] responded: bool) {
         let key = caller(&serde_json::from_str(ADMIN).unwrap()).unwrap();
         let mut request = route_probe(br#"{"prompt":"q","complexity_router_config":{}}"#).unwrap();
         request.prepare();
-        let response = PreRoutingResponse {
+        let response = responded.then_some(PreRoutingResponse {
             model: "small".to_owned(),
             messages: None,
             routing_decision: None,
             session_affinity_ttl_seconds: None,
             litellm_params: None,
-        };
-        for decision in [None, Some(response)] {
-            let call = request.preview(&key, |_kwargs| ready(Ok(decision)), pending());
-            let error = call.now_or_never().unwrap().unwrap_err();
-            assert!(matches!(error, DecisionError::NoDecision));
-        }
+        });
+        let empty = request.preview(&key, |_kwargs| ready(Ok(response)), pending());
+        let missing = empty.now_or_never().unwrap().unwrap_err();
+        assert!(matches!(missing, DecisionError::NoDecision));
         let failed = request.preview(&key, |_kwargs| ready(Err(DecisionError::Setup)), pending());
         let error = failed.now_or_never().unwrap().unwrap_err();
         assert!(matches!(error, DecisionError::Setup));

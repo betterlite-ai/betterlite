@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{MAX_BYTES, PreviewError, route_probe};
+use super::{PreviewError, route_probe, router_preview_validation::MAX_BYTES};
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
@@ -22,10 +22,8 @@ fn auto_router_preview_behaviors(#[case] fields: &str, #[case] expected: &str) {
     let body = format!(r#"{{"complexity_router_config":{{}},{fields}}}"#);
     let request = route_probe(body.as_bytes()).unwrap();
     assert_eq!(request.router_name, "auto_router_routing_test");
-    assert_eq!(
-        request.body,
-        serde_json::from_str::<JsonObject>(expected).unwrap()
-    );
+    let wire = serde_json::from_str::<JsonObject>(expected).unwrap();
+    assert_eq!(request.body, wire);
 }
 
 #[rstest]

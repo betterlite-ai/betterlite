@@ -134,6 +134,4 @@ fn checked(mut config: JsonObject) -> Result<JsonObject, PreviewError> {
     Ok(config)
 }
 
-#[cfg(test)]
-use crate::router_preview_validation::MAX_BYTES;
 mod tests;

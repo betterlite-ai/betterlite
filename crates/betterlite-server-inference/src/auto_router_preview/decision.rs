@@ -1,9 +1,9 @@
 use super::{Json, JsonObject, Request};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+// ast-grep-ignore: no-long-names - B1105 publishes the snapshot helper under this name
+use betterlite_core::api::request_metadata_safety::snapshot::refresh_proxy_server_request_body_snapshot as refresh_body;
 use betterlite_core::api::{
-    request_metadata_safety::{
-        metadata::MetadataField, snapshot::refresh_proxy_server_request_body_snapshot,
-    },
+    request_metadata_safety::metadata::MetadataField,
     request_principal_metadata::{
         PrincipalFacts, error::RequestPrincipalMetadataError, principal::add_principal_metadata,
     },
@@ -68,7 +68,7 @@ impl Request {
         let principal: PrincipalFacts = transcode(actor).map_err(DecisionError::Actor)?;
         let mut kwargs = self.body.clone();
         let _stripped = add_principal_metadata(&mut kwargs, MetadataField::Metadata, &principal)?;
-        refresh_proxy_server_request_body_snapshot(&mut kwargs, None, false);
+        refresh_body(&mut kwargs, None, false);
         let response = route(kwargs).await?.ok_or(DecisionError::NoDecision)?;
         let decision = response.routing_decision.ok_or(DecisionError::NoDecision)?;
         Ok(Response {
