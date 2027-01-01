@@ -1,3 +1,4 @@
+use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_core::api::skills::get_delete::call::LITELLM_PROXY_PROVIDER;
 use betterlite_core::api::skills::list::call::{ListSkillsCall, SkillListing};
 use betterlite_core::api::skills::list::error::{ListSkillsError, failure as list_failure};
@@ -17,7 +18,7 @@ pub(super) async fn skill(
     args: IndexMap<String, Json>,
 ) -> Result<SkillOutcome, SkillFailure> {
     let arguments = convert::list::arguments(args)?;
-    let call = ListSkillsCall {
+    let mut call = ListSkillsCall {
         params: arguments.params,
         limit: arguments.limit,
         page: arguments.page.as_deref(),
@@ -37,19 +38,21 @@ pub(super) async fn skill(
     .map_err(|error| SkillFailure {
         class: list_failure(ListSkillsError::from(error), &call, &session.redactor).class,
     })?;
-    listing(session, &call, &mut logging).await
+    let anthropic = session.anthropic(&mut call.params).await?;
+    listing(session, &call, &anthropic, &mut logging).await
 }
 
 // The shared read side, then the service that builds the query and pages the answer.
 async fn listing(
     session: &SkillCore,
     call: &ListSkillsCall<'_>,
+    anthropic: &AnthropicSettings,
     logging: &mut LoggingState,
 ) -> Result<SkillOutcome, SkillFailure> {
     let service = ListSkillsService {
         http: &session.http,
         hosted: &session.hosted,
-        anthropic: &session.anthropic,
+        anthropic,
         core: &session.core,
         redactor: &session.redactor,
     };

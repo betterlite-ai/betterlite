@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -342,8 +343,8 @@ fn strategy_switch_without_a_kept_dispatch_routes_on_the_applied_value() {
 struct Measured(Arc<LatencyObservations>);
 
 impl RouteServices for Measured {
-    fn latency(&self) -> Option<Arc<LatencyObservations>> {
-        Some(Arc::clone(&self.0))
+    fn latency(&self) -> Option<&LatencyObservations> {
+        Some(self.0.as_ref())
     }
 }
 
@@ -353,5 +354,5 @@ fn strategy_switch_synchronous_services_forward_the_latency_service() {
     let service =
         Arc::new(LatencyObservations::new(Settings::default(), Arc::new(|| 0.0_f64)).unwrap());
     let wrapped = SyncRouteServices(Arc::new(Measured(Arc::clone(&service))));
-    assert!(Arc::ptr_eq(&wrapped.latency().unwrap(), &service));
+    assert!(ptr::eq(wrapped.latency().unwrap(), service.as_ref()));
 }

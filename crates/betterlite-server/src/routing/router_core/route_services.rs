@@ -3,8 +3,11 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_router::cooldown_state::filter::HealthInputs;
+use betterlite_router::cost_routing::service::CostRouter;
+use betterlite_router::cost_routing::window::WindowCounters;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::latency_observations::LatencyObservations;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::prompt_affinity::service::PromptAffinity;
 use betterlite_router::request_scheduler::service::RequestScheduler;
@@ -14,14 +17,16 @@ use betterlite_router::router_core::services::{
     StrategySwitch,
 };
 use betterlite_router::routing_budgets::BudgetStage;
+use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_router::tag_routing::service::TagPolicy;
+use betterlite_router::usage_routing::window::UsageWindows;
+use betterlite_router::usage_v2_accounting::UsageV2Accounting;
 
 use super::RouterServices;
 use super::budgets::RouterBudgets;
 use crate::state::request_setup;
 
-// The reads a server route makes through its services, each from the state the server wired in
 impl RouteServices for RouterServices {
     fn tag_policy(&self) -> Option<&TagPolicy> {
         Some(&self.tags)
@@ -94,18 +99,39 @@ impl RouteServices for RouterServices {
         cooldowns.reads.cooling(model_ids)
     }
 
-    fn strategy_switch(&self) -> Option<&StrategySwitch> {
-        Some(&self.switch)
-    }
-
-    fn latency(&self) -> Option<Arc<LatencyObservations>> {
-        self.strategy.latency.load_full()
-    }
-
     fn health_inputs(&self) -> HealthInputsFuture<'_> {
         let Some(health) = &self.health else {
             return Box::pin(ready(HealthInputs::NONE));
         };
         health.inputs()
+    }
+
+    // a router without the strategy's selector has no state to read, so its arm picks as a cold router does
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        self.in_flight.as_ref().map(Arc::clone)
+    }
+
+    fn strategy_switch(&self) -> Option<&StrategySwitch> {
+        self.switch.as_ref()
+    }
+
+    fn latency(&self) -> Option<&LatencyObservations> {
+        self.strategies.as_ref()?.latency_service()
+    }
+
+    // LowestTPMLoggingHandler keeps its windows in Router.cache, the same windows the rpm check reads
+    fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
+        if !self.strategies.as_ref()?.usage {
+            return None;
+        }
+        self.rpm.windows.as_deref()
+    }
+
+    fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        self.strategies.as_ref()?.usage_v2.as_deref()
+    }
+
+    fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
+        self.strategies.as_ref()?.cost.as_deref()
     }
 }

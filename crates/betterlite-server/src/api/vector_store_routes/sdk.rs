@@ -25,6 +25,7 @@ use super::executor::Action;
 use super::provider::Provider;
 use super::reply::Failure;
 use crate::api::vector_file_routes::failure::detail_response;
+use crate::credentials::registry::CredentialRegistry;
 use crate::messages_call::merge_overrides;
 use crate::messages_call::steps::mock_params_disallowed;
 
@@ -50,36 +51,34 @@ pub(super) struct Arguments {
     kwargs: JsonObject,
 }
 
-impl Call<'_> {
-    pub(super) fn prepare(
-        &self,
-        action: Action,
-        prepared: &Object,
-    ) -> Result<Object, Box<Response>> {
-        let settings = &self.state.server.config.sections;
-        let allowed = settings.mock_testing_params.allowed;
-        if let Err(error) = mock_params_disallowed(prepared, allowed) {
-            return Err(Box::new(detail_response(400, &error.to_string())));
-        }
-        let mut fields = prepared.clone();
-        let direct = fields
-            .keys()
-            .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
-        if !direct {
-            merge_overrides(&mut fields);
-        }
-        // Update accepts a caller body and retains its configured credential field restrictions.
-        if matches!(action, Action::Update)
-            && let Some(name) = self
-                .stores
-                .credentials
-                .fill_missing(&mut fields)
-                .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
-        {
-            tracing::debug!(credential = %name, "unknown vector store credential");
-        }
-        Ok(fields)
+pub(super) fn prepare(
+    call: &Call<'_>,
+    action: Action,
+    prepared: &Object,
+) -> Result<Object, Box<Response>> {
+    let settings = &call.state.server.config.sections;
+    let allowed = settings.mock_testing_params.allowed;
+    if let Err(error) = mock_params_disallowed(prepared, allowed) {
+        return Err(Box::new(detail_response(400, &error.to_string())));
     }
+    let mut fields = prepared.clone();
+    let direct = fields
+        .keys()
+        .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
+    if !direct {
+        merge_overrides(&mut fields);
+    }
+    // Update accepts a caller body and retains its configured credential field restrictions.
+    if matches!(action, Action::Update)
+        && let Some(name) = call
+            .stores
+            .credentials
+            .fill_missing(&mut fields)
+            .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
+    {
+        tracing::debug!(credential = %name, "unknown vector store credential");
+    }
+    Ok(fields)
 }
 
 impl Arguments {
@@ -107,6 +106,20 @@ impl Arguments {
             .collect()
     }
 
+    // the parameters the SDK call sends, read after the named credential filled what the call left out
+    fn write_params(
+        &mut self,
+        registry: &CredentialRegistry,
+        operation: Action,
+    ) -> Result<WriteParams, Failure> {
+        self.fill_credentials(registry, operation)?;
+        Ok(WriteParams {
+            api_key: self.api_key.take(),
+            api_base: self.api_base.take(),
+            ssl_verify: self.ssl_verify,
+        })
+    }
+
     pub(super) async fn invoke<Source>(
         mut self,
         provider: &Provider<'_, Source>,
@@ -116,13 +129,8 @@ impl Arguments {
     where
         Source: ClientSource<Client: WriteTransport>,
     {
-        self.fill_credentials(&provider.server.shared.credentials, operation)?;
+        let params = self.write_params(&provider.server.shared.credentials, operation)?;
         let headers = self.extra_headers.map(Self::transport_headers);
-        let params = WriteParams {
-            api_key: self.api_key,
-            api_base: self.api_base,
-            ssl_verify: self.ssl_verify,
-        };
         let transport = read::TransportRequest {
             extra_query: None,
             extra_headers: headers.as_ref(),

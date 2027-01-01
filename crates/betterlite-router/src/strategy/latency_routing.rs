@@ -12,7 +12,7 @@ use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
 
 mod tests;
 
-// LowestLatencyLoggingHandler ranks by the "{model_group}_map" samples, and a router without the service ranks every deployment unseen.
+// _get_available_deployments reads the router's recorded samples, and a router that keeps none ranks an empty map.
 pub(super) fn select<R>(
     context: &StrategyContext<'_>,
     random: &mut R,
@@ -32,7 +32,7 @@ where
             ttft_percentile: arguments.ttft_percentile,
         },
     };
-    let samples = stored_samples(context);
+    let samples = recorded_samples(context);
     let minute = minute_label(SystemTime::now());
     let selection = Selection {
         deployments: context.deployments,
@@ -56,15 +56,18 @@ where
     )
 }
 
-// the router cache's get_cache logs a failed read and answers None, which ranks the pool unseen
-fn stored_samples(context: &StrategyContext<'_>) -> ModelGroupSamples {
-    let Some(service) = context.route.services.latency() else {
-        return ModelGroupSamples::default();
-    };
-    service
-        .samples(context.model_group)
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, model_group = context.model_group, "the latency samples are unreadable");
-            ModelGroupSamples::default()
+// the cache read LiteLLM makes answers nothing it cannot read, and the pick ranks that empty map
+fn recorded_samples(context: &StrategyContext<'_>) -> ModelGroupSamples {
+    context
+        .route
+        .services
+        .latency()
+        .map_or_else(ModelGroupSamples::default, |service| {
+            service
+                .samples(context.model_group)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "the latency samples are unreadable");
+                    ModelGroupSamples::default()
+                })
         })
 }

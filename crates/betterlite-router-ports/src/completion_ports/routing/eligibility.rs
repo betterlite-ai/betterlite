@@ -53,7 +53,7 @@ impl RouteServices for SyncRouteServices {
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         self.0.least_busy()
     }
-    fn latency(&self) -> Option<Arc<LatencyObservations>> {
+    fn latency(&self) -> Option<&LatencyObservations> {
         self.0.latency()
     }
 }

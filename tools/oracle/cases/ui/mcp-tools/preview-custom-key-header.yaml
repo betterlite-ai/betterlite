@@ -1,0 +1,91 @@
+# With litellm_key_header_name set, testMCPToolsListRequest sends the raw gateway key in x-litellm-api-key and Bearer key
+# in the dashboard's own header. Without an upstream OAuth token it sends no Authorization, and the upstream gets only the
+# form's bearer token; with the browser's oauth_delegate token, Authorization carries that token and reaches the upstream.
+# Neither gateway header reaches the upstream. The first step captures the mock's address from a configured deployment's
+# api_base, since step bodies get no {{upstream}} text. No answer sends a session id, so no GET stream or DELETE follows.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6619-L6664
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1719-L1776
+name: ui-mcp-tools-preview-custom-key-header
+config: |
+  general_settings:
+    master_key: oracle-b9762-header
+    litellm_key_header_name: X-Betterlite-Key
+  model_list:
+    - model_name: mock-anchor
+      litellm_params:
+        model: openai/mock-anchor
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: sk-mock-anchor-unused
+      model_info: {id: id-mock-anchor, mode: chat}
+env: {ORACLE_CASE_GROUP: ui-mcp-tools-preview-custom-key-header}
+upstream:
+  # the bearer-token preview
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {listChanged: false}}, serverInfo: {name: drafts, version: "1.0.0"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: draft_search
+            description: Search the draft notes
+            inputSchema: {type: object, properties: {query: {type: string}}, required: [query]}
+  # the oauth_delegate preview
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: delegated_search
+            description: Search the notes the signed-in user can read
+            inputSchema: {type: object, properties: {query: {type: string}}, required: [query]}
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # setup: the deployment's api_base is the mock's address, the only way a step body can name it
+  - request: {method: GET, path: "/v1/model/info?litellm_model_id=id-mock-anchor",
+      headers: {x-betterlite-key: Bearer oracle-b9762-header, content-type: application/json}, body: null}
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # no upstream token: x-litellm-api-key and the custom header carry the gateway key, and Authorization stays unset
+  - request:
+      method: POST
+      path: /mcp-rest/test/tools/list
+      headers: {content-type: application/json, x-litellm-api-key: oracle-b9762-header, x-betterlite-key: Bearer oracle-b9762-header}
+      body:
+        server_id: ""
+        server_name: draft_notes
+        url: "{{capture:mock:raw}}/__mcp_fixture/draft"
+        transport: http
+        auth_type: bearer_token
+        static_headers: {}
+        credentials: {auth_value: provider-draft-token}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, x-litellm-api-key, x-betterlite-key], ignore: []}
+  # the browser's upstream OAuth token goes in Authorization, beside both gateway headers
+  - request:
+      method: POST
+      path: /mcp-rest/test/tools/list
+      headers: {content-type: application/json, x-litellm-api-key: oracle-b9762-header, x-betterlite-key: Bearer oracle-b9762-header,
+        authorization: Bearer upstream-delegated-token}
+      body:
+        server_id: ""
+        server_name: delegated_notes
+        url: "{{capture:mock:raw}}/__mcp_fixture/delegated"
+        transport: http
+        auth_type: oauth_delegate
+        static_headers: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, x-litellm-api-key, x-betterlite-key], ignore: []}

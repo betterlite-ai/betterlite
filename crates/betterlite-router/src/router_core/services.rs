@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
 use crate::cooldown_state::filter::HealthInputs;
+use crate::cost_routing::service::CostRouter;
+use crate::cost_routing::window::WindowCounters;
 use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::generalization_integration::model_generalizations::ModelGeneralizations;
@@ -19,11 +21,14 @@ use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_groups::index::RoutingGroupIndex;
 use crate::routing_plugins::RoutingPlugin;
+use crate::routing_state_store::RoutingStateStore;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use crate::strategy_dispatch::selector::{SelectorId, SelectorState};
 use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 use crate::tag_routing::service::TagPolicy;
+use crate::usage_routing::window::UsageWindows;
+use crate::usage_v2_accounting::UsageV2Accounting;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -175,9 +180,27 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
-    // LowestLatencyLoggingHandler's samples in Router.cache, absent until a latency selector appears
+    // LowestLatencyLoggingHandler over Router.cache: the "{model_group}_map" samples the latency strategy ranks by
     #[must_use]
-    fn latency(&self) -> Option<Arc<LatencyObservations>> {
+    fn latency(&self) -> Option<&LatencyObservations> {
+        None
+    }
+
+    // LowestTPMLoggingHandler over Router.cache: the "{model_group}:tpm|rpm:{HH-MM}" windows the usage strategy reads
+    #[must_use]
+    fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
+        None
+    }
+
+    // LowestTPMLoggingHandler_v2 over Router.cache: the per-deployment minute counters the v2 strategy reads
+    #[must_use]
+    fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        None
+    }
+
+    // LowestCostLoggingHandler over Router.cache: the cost map's minute windows and the order it first saw each deployment
+    #[must_use]
+    fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
         None
     }
 

@@ -5,6 +5,7 @@ use betterlite_config::types::Config;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::error::RoutingError;
@@ -68,9 +69,12 @@ pub struct RouterServices {
     pub(crate) budgets: Option<RouterBudgets>,
     // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
     credentials: Option<Arc<CredentialRegistry>>,
-    // the stateful strategies' services, which a selection's strategy switch builds and every route reads
-    strategy: Arc<StrategyState>,
-    switch: StrategySwitch,
+    // the selectors' state routing_strategy_init and _init_routing_groups built once over the router cache
+    strategies: Option<Arc<StrategyState>>,
+    // the server's one in-flight store, read only when a strategy kind is least-busy
+    in_flight: Option<Arc<LeastBusy>>,
+    // the selection's kept dispatch, whose strategy switch builds a missing service into the strategy state
+    switch: Option<StrategySwitch>,
 }
 
 impl RouterServices {
@@ -83,8 +87,6 @@ impl RouterServices {
         Memory: MemoryCacheOps + 'static,
     {
         let dependencies = prompt_affinity::dependencies(&config.sections.prompt_affinity, inputs)?;
-        let strategy = Arc::new(StrategyState::default());
-        let changes = Arc::<StrategyState>::clone(&strategy);
         Ok(Self {
             tags: tag_routing::resolve(&config.sections.tag_routing),
             weighted_failover: config.sections.weighted_failover.enabled,
@@ -95,11 +97,9 @@ impl RouterServices {
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
             budgets: None,
             credentials: None,
-            strategy,
-            switch: StrategySwitch {
-                kept: Mutex::new(None),
-                changes,
-            },
+            strategies: None,
+            in_flight: None,
+            switch: None,
         })
     }
 
@@ -162,6 +162,22 @@ impl RouterServices {
             has_allowed_fails_policy: sections.cooldown_decisions.allowed_fails_policy.is_some(),
             scoped_groups: sections.health_probe_policy.model_groups.clone(),
         });
+        self
+    }
+
+    // Router.__init__ builds each strategy's selector over Router.cache once, and every route reads that same state
+    #[must_use]
+    pub fn with_strategy_state(
+        mut self,
+        state: Arc<StrategyState>,
+        in_flight: Option<Arc<LeastBusy>>,
+    ) -> Self {
+        self.in_flight = in_flight.filter(|_store| state.least_busy);
+        self.switch = Some(StrategySwitch {
+            kept: Mutex::new(None),
+            changes: Arc::<StrategyState>::clone(&state),
+        });
+        self.strategies = Some(state);
         self
     }
 

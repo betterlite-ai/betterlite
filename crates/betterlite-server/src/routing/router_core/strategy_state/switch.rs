@@ -12,7 +12,7 @@ use crate::routing::routing_value_store::wall_clock;
 // _build_strategy_selector over Router.cache: the first registered selector of a kind builds its service, and later ones share it
 impl SelectorChanges for StrategyState {
     fn changed(&self, state: &SelectorState) {
-        // the usage and cost arms have no read seam yet (B10424), and least-busy's counts follow a switch in B10431
+        // only the latency service builds here: the usage and cost services need the runtime's caches, and least-busy's counts follow a switch in B10431
         for selector in &state.callbacks {
             if let SelectorArgs::Latency(arguments) = selector.args {
                 self.build_latency(arguments);
@@ -22,9 +22,17 @@ impl SelectorChanges for StrategyState {
 }
 
 impl StrategyState {
+    // the latency service startup built, else the one a switch built after it
+    #[must_use]
+    pub fn latency_service(&self) -> Option<&LatencyObservations> {
+        self.latency
+            .as_deref()
+            .or_else(|| self.switched_latency.get().map(Arc::as_ref))
+    }
+
     // LowestLatencyLoggingHandler(router_cache, routing_args): the samples outlive the selector, so a later one reads them
     fn build_latency(&self, arguments: LatencyArgs) {
-        if self.latency.load().is_some() {
+        if self.latency_service().is_some() {
             return;
         }
         let settings = Settings {
@@ -36,9 +44,11 @@ impl StrategyState {
         match LatencyObservations::new(settings, wall_clock()) {
             // only an empty cell takes it, so a concurrent switch that built one first keeps its own
             Ok(service) => {
-                let empty: Option<Arc<LatencyObservations>> = None;
-                self.latency
-                    .compare_and_swap(&empty, Some(Arc::new(service)));
+                if self.switched_latency.set(Arc::new(service)).is_err() {
+                    tracing::debug!(
+                        "a concurrent switch built the latency routing samples cache first"
+                    );
+                }
             }
             Err(error) => {
                 tracing::error!(%error, "the latency routing samples cache cannot be built");

@@ -26,8 +26,8 @@ const IDS: [&str; 2] = ["first", "second"];
 struct Sampled(Arc<LatencyObservations>);
 
 impl RouteServices for Sampled {
-    fn latency(&self) -> Option<Arc<LatencyObservations>> {
-        Some(Arc::clone(&self.0))
+    fn latency(&self) -> Option<&LatencyObservations> {
+        Some(self.0.as_ref())
     }
 }
 
