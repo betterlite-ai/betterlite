@@ -84,7 +84,7 @@ async fn live_identity_reads_the_base_then_the_key_in_the_keyless_first_pass() {
         .oneshot(request("/v1/rerank", &body, Some("request-id")))
         .await
         .expect("the route answers");
-    let reads = recording.reads.lock().unwrap().clone();
+    let reads = recording.reads.lock().unwrap();
     let deepinfra: Vec<&str> = reads
         .iter()
         .map(String::as_str)
@@ -122,10 +122,10 @@ async fn live_identity_reads_the_endpoint_key_over_the_call_key() {
         String::from("vault-deepinfra-key"),
     );
     let state = reader_state(&recording, Some(vec![DEEPINFRA_API_KEY.to_owned()]));
-    let rerank = DirectRerank::from_server(&state);
+    let tables = DirectRerank::from_server(&state).tables;
     let identity = LiveIdentity {
-        snapshot: rerank.tables.model_cost.load(),
-        tables: Arc::clone(&rerank.tables),
+        snapshot: tables.model_cost.load(),
+        tables,
     };
     let call_key = SecretString::from("call-key");
     let request = ResolutionRequest {
@@ -138,8 +138,10 @@ async fn live_identity_reads_the_endpoint_key_over_the_call_key() {
     assert_eq!(resolved.provider.slug(), "deepinfra");
     let key = resolved.api_key.expect("the endpoint key");
     assert_eq!(key.expose_secret(), "vault-deepinfra-key");
-    let reads = recording.reads.lock().unwrap().clone();
-    assert_eq!(reads.first().map(String::as_str), Some(DEEPINFRA_API_KEY));
+    assert_eq!(
+        recording.reads.lock().unwrap().first().map(String::as_str),
+        Some(DEEPINFRA_API_KEY)
+    );
     // an unset DEEPINFRA_API_KEY leaves dynamic_api_key None, so the dispatcher falls back to the call's key
     recording.answers.lock().unwrap().clear();
     let unanswered = identity.resolve(&request).await.unwrap();
