@@ -49,6 +49,7 @@ pub struct RouterError {
     pub routing_timeout: Option<Box<TimeoutError>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
+    // boxed like timeout, for result_large_err's 128-byte limit
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
@@ -56,25 +57,6 @@ pub struct RouterError {
     pub sent_body: Option<Box<Json>>,
     // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
     pub context: Option<Box<ContextManagementError>>,
-}
-
-impl RouterError {
-    #[must_use]
-    const fn bare(class: ErrorClass) -> Self {
-        Self {
-            class,
-            kind: CallErrorKind::Normal,
-            num_retries: None,
-            timeout: None,
-            routing_timeout: None,
-            failed_deployment_id: None,
-            original: None,
-            no_deployment: None,
-            response_headers: None,
-            sent_body: None,
-            context: None,
-        }
-    }
 }
 
 impl From<CallError> for RouterError {
@@ -97,25 +79,25 @@ impl From<CallError> for RouterError {
 
 impl From<serde_json::Error> for RouterError {
     fn from(error: serde_json::Error) -> Self {
-        Self::bare(plain_error(&error.to_string()))
+        Self::from(plain_error(&error.to_string()))
     }
 }
 
 impl From<&str> for RouterError {
     fn from(text: &str) -> Self {
-        Self::bare(plain_error(text))
+        Self::from(plain_error(text))
     }
 }
 
 impl From<String> for RouterError {
     fn from(text: String) -> Self {
-        Self::bare(plain_error(&text))
+        Self::from(plain_error(&text))
     }
 }
 
 impl From<ErrorClass> for RouterError {
     fn from(class: ErrorClass) -> Self {
-        Self::bare(class)
+        Self::from(CallError::from(class))
     }
 }
 
