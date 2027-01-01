@@ -1,0 +1,20 @@
+# Without email alerting the key-created email returns False, and the probe ignores that result and answers success.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L571-L594
+name: alerting-composed-email-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=email
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

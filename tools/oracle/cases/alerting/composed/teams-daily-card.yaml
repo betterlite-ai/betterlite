@@ -1,0 +1,31 @@
+# With Slack and Teams both on and daily_reports mapped to an empty Slack URL list, the Slack probe queues one Teams
+# Adaptive Card and no Slack message, so the batch of 1 flushes exactly one POST to MS_TEAMS_WEBHOOK_URL.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1500-L1577
+name: alerting-composed-teams-daily-card
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack, ms_teams]
+    alert_types: [daily_reports]
+    alert_to_webhook_url:
+      daily_reports: []
+  model_list: []
+env:
+  MS_TEAMS_WEBHOOK_URL: "{{upstream}}/teams-daily"
+  DEFAULT_BATCH_SIZE: "1"
+  DEFAULT_FLUSH_INTERVAL_SECONDS: "86400"
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: text/plain}
+    body: "1"
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

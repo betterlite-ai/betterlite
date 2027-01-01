@@ -1,0 +1,24 @@
+# Slack is configured with no per-type map, so the probe sends one budget_alerts test through send_alert. With neither
+# SLACK_WEBHOOK_URL nor ALERTING_WEBHOOK_URL set that raises, and the route answers 500 auth_error.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1545-L1552
+name: alerting-composed-slack-missing-url
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

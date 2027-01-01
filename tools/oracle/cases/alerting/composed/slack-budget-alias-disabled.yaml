@@ -1,0 +1,22 @@
+# slack_budget_alerts is a second service name for the same Slack probe, so it answers the same 422 when slack is not configured.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L482-L538
+name: alerting-composed-slack-budget-alias-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=slack_budget_alerts
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

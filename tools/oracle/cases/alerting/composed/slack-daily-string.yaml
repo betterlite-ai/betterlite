@@ -1,0 +1,31 @@
+# daily_reports is the one active type and maps to one URL read from the environment. Its test text carries no timestamp,
+# and a batch size of 1 flushes it during the request, so the webhook gets one JSON POST before the route answers.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1478-L1577
+name: alerting-composed-slack-daily-string
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alert_types: [daily_reports]
+    alert_to_webhook_url:
+      daily_reports: os.environ/ALERT_DAILY_URL
+  model_list: []
+env:
+  ALERT_DAILY_URL: "{{upstream}}/slack-daily"
+  DEFAULT_BATCH_SIZE: "1"
+  DEFAULT_FLUSH_INTERVAL_SECONDS: "86400"
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: text/plain}
+    body: ok
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

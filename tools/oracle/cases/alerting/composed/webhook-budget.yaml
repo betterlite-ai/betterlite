@@ -1,0 +1,27 @@
+# service=webhook builds a KEY CallInfo with spend 1 and max_budget 0 for the admin caller and runs the user_budget alert.
+# The budget is crossed, so the structured WebhookEvent goes to WEBHOOK_URL as JSON and the route answers null.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L453-L470
+name: alerting-composed-webhook-budget
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [webhook]
+    alert_types: [budget_alerts]
+  model_list: []
+env:
+  WEBHOOK_URL: "{{upstream}}/budget"
+request:
+  method: GET
+  path: /health/services?service=webhook
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {received: true}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

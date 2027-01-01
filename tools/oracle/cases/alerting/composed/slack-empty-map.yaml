@@ -1,0 +1,23 @@
+# An explicitly empty alert_to_webhook_url is not None, so the probe loops over no alert type, sends nothing and still
+# succeeds with the default alert types.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L486-L534
+name: alerting-composed-slack-empty-map
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alert_to_webhook_url: {}
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

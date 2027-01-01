@@ -1,0 +1,31 @@
+# The daily_reports string case with a webhook that answers 503: batch delivery logs the failure and swallows it, so the
+# route still answers success after the one POST.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/batching_handler.py#L54-L76
+name: alerting-composed-slack-batch-rejection
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alert_types: [daily_reports]
+    alert_to_webhook_url:
+      daily_reports: os.environ/ALERT_DAILY_URL
+  model_list: []
+env:
+  ALERT_DAILY_URL: "{{upstream}}/slack-daily"
+  DEFAULT_BATCH_SIZE: "1"
+  DEFAULT_FLUSH_INTERVAL_SECONDS: "86400"
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {error: unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

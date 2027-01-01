@@ -1,0 +1,25 @@
+# The per-type map names only daily_reports while budget_alerts is the one active type, so the probe skips it, sends
+# nothing and answers success with the active list.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L486-L495
+name: alerting-composed-slack-inactive-map
+config: |
+  general_settings:
+    master_key: oracle-master
+    alerting: [slack]
+    alert_types: [budget_alerts]
+    alert_to_webhook_url:
+      daily_reports: "{{upstream}}/inactive"
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/services?service=slack
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
