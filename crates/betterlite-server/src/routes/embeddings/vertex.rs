@@ -243,8 +243,8 @@ impl EmbeddingCall for Selected {
         }
         let backend = model.to_owned();
         let (auth, key) = (&settings.credentials, settings.configured.key);
-        let row = &mut call.deployment;
-        let aws = auth.apply(server, &adapter, key, row).await?;
+        let deployment = &mut call.deployment;
+        let aws = auth.apply(server, &adapter, key, deployment).await?;
         context.settings = &aws;
         Ok(Box::pin(adapter.embed(&backend, &call, context)).await?)
     }
