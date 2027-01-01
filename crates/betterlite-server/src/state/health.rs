@@ -98,10 +98,8 @@ impl HealthSlot {
                 random: Arc::new(SystemRandom),
             },
         };
-        let readiness = readiness::routes(config, shared);
         Self {
             routes: health_status_routes::health_status_routes(status)
-                .merge(readiness)
                 .merge(connection_test)
                 .merge(shared_status),
             settings: config.sections.health_check_settings.clone(),
@@ -113,7 +111,8 @@ impl HealthSlot {
 
     pub(crate) fn mount(&self, server: &Arc<ServerState>) -> Router {
         let services = services::router(server);
-        self.routes.clone().merge(services)
+        let readiness = readiness::routes(server);
+        self.routes.clone().merge(services).merge(readiness)
     }
 
     pub(crate) fn start(&self) {

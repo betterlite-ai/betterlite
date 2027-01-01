@@ -12,7 +12,6 @@ use async_trait::async_trait;
 use betterlite_auth::auth_context_sources::sso::{
     SsoConfiguration, SsoRuntime, is_provider_configured,
 };
-use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_faults::{DbError, ErrorType};
@@ -28,9 +27,12 @@ use crate::admission_control::AdmissionControl;
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::readiness_routes;
 use crate::shared_ports::cache::ResponseCacheSlot;
+use crate::state::ServerState;
 use crate::state::shared::Shared;
 
-pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
+pub(super) fn routes(server: &ServerState) -> axum::Router {
+    let config = &server.config;
+    let shared = server.shared.as_ref();
     let probe: Arc<dyn DatabaseProbe> = Arc::new(Database::from(shared));
     let stall: Arc<dyn StallTracker> = Arc::new(NoStall);
     let readiness_config = &config.sections.health_readiness;
@@ -42,12 +44,15 @@ pub(super) fn routes(config: &Config, shared: &Shared) -> axum::Router {
         readiness_config.disable_no_redis_warning,
     ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let sso = SsoConfiguration::from(&config.sections.auth_context_sources);
+    let router_has_redis = server
+        .token_limits
+        .as_ref()
+        .is_some_and(|runtime| runtime.io.remote.is_some());
     let sources: Arc<dyn ReadinessSources> = Arc::new(Sources {
         callbacks: Arc::clone(&callbacks),
         response_cache: Arc::clone(&shared.response_cache),
-        redis_configured: shared.redis.usage.is_some(),
-        sso,
+        redis_configured: shared.redis.usage.is_some() || router_has_redis,
+        sso: Arc::clone(&server.auth_context_sources.sso),
     });
     let admission = Arc::new(AdmissionControl::from_settings(
         &config.sections.admission_control,
@@ -188,7 +193,7 @@ struct Sources {
     callbacks: Arc<Callbacks>,
     response_cache: Arc<ResponseCacheSlot>,
     redis_configured: bool,
-    sso: SsoConfiguration,
+    sso: Arc<SsoConfiguration>,
 }
 
 #[async_trait]

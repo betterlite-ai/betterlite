@@ -1,14 +1,17 @@
 #![cfg(test)]
 
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::worker_heartbeat::{HeartbeatDatabase as _, PostgresDatabase};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tower::ServiceExt as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
@@ -217,33 +220,45 @@ fn capture_logs() -> (LogBuffer, DefaultGuard) {
     (buffer, set_default(subscriber))
 }
 
+#[rstest]
+#[case::health(Method::GET, "/health")]
+#[case::history(Method::GET, "/health/history")]
+#[case::latest(Method::GET, "/health/latest")]
+#[case::shared_status(Method::GET, "/health/shared-status")]
+#[case::connection(Method::POST, "/health/test_connection")]
+#[case::test(Method::GET, "/test")]
+#[case::services(Method::GET, "/health/services")]
+#[case::readiness(Method::GET, "/health/readiness")]
+#[case::details(Method::GET, "/health/readiness/details")]
+#[case::backlog(Method::GET, "/health/backlog")]
+#[case::license(Method::GET, "/health/license")]
+#[case::settings(Method::GET, "/settings")]
+#[case::callbacks(Method::GET, "/active/callbacks")]
+#[case::drain(Method::GET, "/health/drain")]
+#[case::readiness_options(Method::OPTIONS, "/health/readiness")]
+#[case::liveliness_options(Method::OPTIONS, "/health/liveliness")]
+#[case::liveness_options(Method::OPTIONS, "/health/liveness")]
 #[tokio::test]
-async fn health_and_readiness_routes_are_composed_without_duplicate_paths() {
+async fn mounted_health_paths(#[case] method: Method, #[case] path: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  enable_drain_endpoint: true\n")
+    .load("general_settings:\n  enable_drain_endpoint: true\n  master_key: sk-health-master\n")
     .unwrap();
     let application = router(state_for(&config), axum::Router::new(), axum::Router::new());
-    for path in [
-        "/health",
-        "/health/history",
-        "/health/latest",
-        "/health/readiness",
-        "/health/readiness/details",
-        "/health/backlog",
-        "/health/license",
-        "/settings",
-        "/active/callbacks",
-        "/health/drain",
-    ] {
-        let response = application
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
-    }
+    let response = application
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    assert_ne!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{path}");
 }
 
 #[tokio::test]
@@ -322,6 +337,46 @@ async fn teams_without_webhook_is_rejected_by_the_mounted_service_adapter() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[rstest]
+#[case::accepted("200 OK", StatusCode::OK)]
+#[case::rejected("400 Bad Request", StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn teams_posts_an_adaptive_card(#[case] status: &str, #[case] expected: StatusCode) {
+    let webhook = serve(reply(status, &[], "teams reply"), Duration::ZERO).unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  alerting: [ms_teams]\n")
+    .unwrap();
+    let environment = BTreeMap::from([(
+        "MS_TEAMS_WEBHOOK_URL".to_owned(),
+        format!("http://{}/teams", webhook.address),
+    )]);
+    let app = router(
+        state_in(&config, environment),
+        axum::Router::new(),
+        axum::Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::get("/health/services?service=ms_teams")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let posted = webhook.finish().unwrap();
+    assert_eq!(response.status(), expected);
+    assert_eq!(posted.line, "POST /teams HTTP/1.1");
+    assert!(posted.body.contains("\"type\":\"AdaptiveCard\""));
+    assert!(
+        posted
+            .body
+            .contains("This is a test MS Teams alert message")
+    );
 }
 
 #[test]
