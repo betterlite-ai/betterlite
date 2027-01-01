@@ -148,8 +148,9 @@ impl CustomSecretManager for PythonSecretManager {
     ) -> Result<Option<SecretString>, CustomSecretError> {
         let params = optional_params_json(optional_params);
         self.host.attach(|py| {
-            sync_read_in_hooks(py, self.object.bind(py), secret_name, &params)
-                .map_err(|error| operation_failure(py, CustomSecretOperation::SyncRead, &error))
+            sync_read_in_hooks(py, self.object.bind(py), secret_name, &params).map_err(|error| {
+                operation_failure(py, CustomSecretOperation::ReadSynchronously, &error)
+            })
         })
     }
 }

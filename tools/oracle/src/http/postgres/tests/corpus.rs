@@ -59,16 +59,15 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         | "genai-generate-content-body-model.yaml"
         | "genai-generate-content-provider-error.yaml"
         | "genai-stream-generate-content.yaml"
-        | "genai-count-tokens.yaml"
-        | "genai-count-tokens-unauthenticated.yaml" => {
-            replay_genai_seed(result, Counted::Original).await;
-        }
+        | "genai-count-tokens-unauthenticated.yaml"
+        | "genai-count-tokens.yaml" => replay_genai_seed(result, Counted::Original).await,
         "genai-count-tokens-total.yaml" => replay_genai_seed(result, Counted::Total(41)).await,
         "genai-count-tokens-no-reply.yaml" => replay_genai_seed(result, Counted::None).await,
         "coordination-redis-settings-save.yaml" => assert_redis_seed(result),
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
         "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
+        "mcp-auth-parity-session-bearer-forged.yaml" => assert_mcp_auth_seed(result.unwrap()),
         _ if name.starts_with("mcp-gateway-parity-") || name.starts_with("mcp-llm-tools-") => {
             assert!(result.is_ok(), "{name} should decode");
         }
@@ -91,6 +90,19 @@ fn assert_vault_seed(case: HttpCase) {
     assert_eq!(
         steps[1].request.path,
         "/config_overrides/hashicorp_vault/test_connection"
+    );
+}
+
+fn assert_mcp_auth_seed(case: HttpCase) {
+    assert_eq!(case.upstream.len(), 1);
+    let steps = case.steps.unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].request.path, "/mcp/");
+    assert_eq!(steps[0].compare.headers_present, ["www-authenticate"]);
+    assert!(steps[2].compare.headers_present.is_empty());
+    assert_eq!(
+        steps[2].request.headers.get("x-litellm-api-key"),
+        Some(&String::from("sk-not-a-key"))
     );
 }
 

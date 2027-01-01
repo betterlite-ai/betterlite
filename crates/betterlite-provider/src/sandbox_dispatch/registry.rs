@@ -34,7 +34,7 @@ pub struct SandboxToolRegistry {
 
 impl SandboxToolRegistry {
     // the secret-reading step, kept off the caller's registry lock
-    pub fn resolve_tool_entries(
+    pub async fn resolve_tool_entries(
         entries: &[SandboxToolEntry],
         lookup: &SecretLookup,
         environment: &BTreeMap<String, String>,
@@ -61,8 +61,10 @@ impl SandboxToolRegistry {
                 config.api_key.as_ref().map(ExposeSecret::expose_secret),
                 lookup,
                 environment,
-            )?;
-            let api_base = resolve_value(config.api_base.as_deref(), lookup, environment)?
+            )
+            .await?;
+            let api_base = resolve_value(config.api_base.as_deref(), lookup, environment)
+                .await?
                 .map(|secret| secret.expose_secret().to_owned());
             tools.insert(
                 name.to_owned(),
@@ -77,7 +79,7 @@ impl SandboxToolRegistry {
     }
 }
 
-fn resolve_value(
+async fn resolve_value(
     raw: Option<&str>,
     lookup: &SecretLookup,
     environment: &BTreeMap<String, String>,
@@ -88,6 +90,7 @@ fn resolve_value(
     if value.starts_with(OS_ENVIRON_PREFIX) {
         return lookup
             .get_secret_str(environment, value, None)
+            .await
             .map_err(|source| SandboxRegistryError::Secret {
                 reference: value.to_owned(),
                 source,

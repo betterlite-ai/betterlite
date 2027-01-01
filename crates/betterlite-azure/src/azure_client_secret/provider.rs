@@ -12,7 +12,7 @@ use super::token::{self, AccessToken};
 use super::transport::{Clock, Transport};
 use super::{
     ClientSecretError, ClientSecretInput, DEFAULT_AUTHORITY_HOST, PROVIDER_CACHE_CAPACITY,
-    ResolvedCredentials, SecretResolver, resolve_client_secret,
+    ResolvedCredentials, SecretValues, resolve_client_secret,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -162,7 +162,7 @@ impl ProviderCache {
     pub fn provider(
         &mut self,
         input: &ClientSecretInput,
-        resolver: &dyn SecretResolver,
+        resolver: &dyn SecretValues,
         authority_host: Option<&str>,
     ) -> Result<Arc<ClientSecretProvider>, ClientSecretError> {
         let credentials = resolve_client_secret(input, resolver)?;

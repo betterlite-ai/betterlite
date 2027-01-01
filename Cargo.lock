@@ -1859,6 +1859,7 @@ dependencies = [
 name = "betterlite-db"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-config",
  "aws-credential-types",
  "aws-runtime",
@@ -5041,6 +5042,7 @@ dependencies = [
  "betterlite-bedrock",
  "betterlite-billing",
  "betterlite-cache",
+ "betterlite-compression",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",

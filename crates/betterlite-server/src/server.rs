@@ -122,11 +122,6 @@ async fn launch(
         Box::pin(serve(Router::clone(&gateway), shared, background, bound)).await
     }
     .await;
-    if let Some(runtime) = state.shared.pass_through_logging.get() {
-        runtime.stop_workers().await;
-    } else {
-        tracing::debug!("[LoggingWorker] atexit: No queue initialized");
-    }
     steps::stop_logging(&state).await?;
     served
 }

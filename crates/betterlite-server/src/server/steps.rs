@@ -124,6 +124,11 @@ pub(super) fn build_logging(
 }
 
 pub(crate) async fn stop_logging(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    if let Some(workers) = state.shared.pass_through_logging.get() {
+        workers.stop_workers().await;
+    } else {
+        tracing::debug!("[LoggingWorker] atexit: No queue initialized");
+    }
     logging_wiring::Slot::wiring(state)?.pipeline.stop().await;
     let Ok(Some(runtime)) = &state.callback_loggers.runtime else {
         return Ok(());

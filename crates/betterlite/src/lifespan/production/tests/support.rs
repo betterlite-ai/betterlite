@@ -200,7 +200,7 @@ async fn coordination_selection_rebinds_the_semantic_redis_origin() {
     let mut env = BootEnv::new(environment(&variables));
     Arc::get_mut(&mut env.wiring).unwrap().factory =
         Arc::new(LiveClientFactory::new(Some(Arc::new(TestRedisCredentials))));
-    let boot = env.boot(&config).unwrap();
+    let boot = env.boot(&config).await.unwrap();
     let before = semantic_connector(&boot.runtime);
     let usage = detached_startup()
         .select_usage_redis(UsageRedisInputs {
