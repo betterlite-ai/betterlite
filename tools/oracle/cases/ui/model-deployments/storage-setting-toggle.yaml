@@ -18,7 +18,13 @@ steps:
       path: &field_update /config/field/update
       headers: *session
       body: {field_name: store_model_in_db, field_value: true, config_type: general_settings}
-    compare: *same
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /last_run_at, why: "B8595 answers the config row as param_name and param_value only, without the Prisma row's last_run_at"}
+        - {pointer: /reload_revision, why: "B8595 answers the config row as param_name and param_value only, without the Prisma row's reload_revision"}
   - request: {method: GET, path: *list, headers: *session, body: null}
     compare: *same
   - request:
@@ -26,6 +32,6 @@ steps:
       path: *field_update
       headers: *session
       body: {field_name: store_model_in_db, field_value: false, config_type: general_settings}
-    compare: *same
+    compare: *row
   - request: {method: GET, path: *list, headers: *session, body: null}
     compare: *same

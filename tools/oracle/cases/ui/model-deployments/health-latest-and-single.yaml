@@ -60,12 +60,15 @@ steps:
       ignore:
         - {pointer: /unhealthy_endpoints/0/error, why: each gateway words the provider failure and its trace itself}
         - {pointer: /unhealthy_endpoints/0/raw_request_typed_dict, why: each gateway records its own raw request for the failed call}
-        - {pointer: /upstream/0/body/messages, why: LiteLLM picks one of two probe messages at random}
+        - {pointer: /upstream/1/body/messages, why: LiteLLM picks one of two probe messages at random}
   # LiteLLM stores each check from a background task, so the Health Status panel's list read (no exclude_auto_routers) sits between the last check and the table read
   - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50", headers: *session, body: null}
     compare: *same
-  # one row per checked model id, the failing one with its stored error
+  # one row per checked model id, the failing one with its stored error; the captures fail the case when either row is missing, so two empty tables never pass
   - request: {method: GET, path: *latest, headers: *session, body: null}
+    captures:
+      - {name: stored_ok, source: {body: {pointer: /latest_health_checks/id-health-ok/health_check_id}}}
+      - {name: stored_down, source: {body: {pointer: /latest_health_checks/id-health-down/health_check_id}}}
     compare:
       headers: [content-type]
       headers_present: []
