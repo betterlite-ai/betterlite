@@ -479,15 +479,16 @@ async fn queue_against(
     response_body
 }
 
+// the router's chat attempt reads the executor's empty catalog (server/chat_setup.rs), so /chat/completions drops user for a catalog model too
 #[rstest]
 #[case::catalog(
     "openai/gpt-4o-mini",
     r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#,
-    Some("caller")
+    None
 )]
-#[case::empty_user(
+#[case::allowed_user(
     "openai/gpt-4o-mini",
-    r#"{"model":"test","priority":0,"user":"","allowed_openai_params":[],"messages":[{"role":"user","content":"hi"}]}"#,
+    r#"{"model":"test","priority":0,"user":"","allowed_openai_params":["user"],"messages":[{"role":"user","content":"hi"}]}"#,
     Some("")
 )]
 #[case::explicit_drop(
