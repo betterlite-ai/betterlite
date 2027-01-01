@@ -1,7 +1,8 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -41,7 +42,7 @@ fn cache_on(state: &ServerState) {
 #[derive(Default)]
 struct Hooks {
     pre: AtomicUsize,
-    success: AtomicUsize,
+    successful_tools: Mutex<Vec<Json>>,
 }
 
 impl CallbackLogger for Hooks {
@@ -63,11 +64,12 @@ impl DeploymentHook for Hooks {
 
     async fn success_deployment_hook(
         &self,
-        _request_data: &RequestMap,
+        request_data: &RequestMap,
         _response: &Json,
         _call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
-        self.success.fetch_add(1, Ordering::SeqCst);
+        let tools = request_data.get("tools").unwrap();
+        self.successful_tools.lock().unwrap().push(tools.clone());
         Ok(None)
     }
 }
@@ -107,7 +109,12 @@ async fn websearch_rewrites_tools_before_both_cache_lookups() {
     assert_eq!(second.status, StatusCode::OK, "{}", second.body);
     assert!(header(&second.headers, KEY).is_some());
     assert_eq!(hooks.pre.load(Ordering::SeqCst), 2_usize);
-    assert_eq!(hooks.success.load(Ordering::SeqCst), 1_usize);
+    let wire: RequestMap = serde_json::from_str(&sent.body).unwrap();
+    let recorded = hooks.successful_tools.lock().unwrap();
+    assert_eq!(
+        recorded.as_slice(),
+        slice::from_ref(wire.get("tools").unwrap())
+    );
 }
 
 #[rstest]
