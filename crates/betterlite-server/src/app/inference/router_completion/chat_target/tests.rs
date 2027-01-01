@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
-use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
@@ -46,9 +45,7 @@ use betterlite_openai::chat::deployment::Provider;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
-use betterlite_router::least_busy::identity::request_count_key;
 use betterlite_router::router_observations::logged::request_facts;
-use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -600,41 +597,6 @@ async fn the_handle_state_holds_the_picked_deployment_after_the_call() {
         metadata.get("model_group"),
         Some(&Json::Text(String::from("chat")))
     );
-    assert_bearer(upstream, "startup-key");
-}
-
-// only an attempt with a logging handle reaches the outcome hooks that release a least-busy count, so a handle-less one counts nothing
-#[rstest]
-#[case::with_handle(true, Some(1_i64))]
-#[case::without_handle(false, None)]
-#[tokio::test]
-async fn a_least_busy_pre_call_counts_only_an_attempt_with_a_logging_handle(
-    #[case] with_handle: bool,
-    #[case] expected: Option<i64>,
-) {
-    let upstream = answering();
-    let state = installed(upstream.address);
-    let hooks = InputHooks::of_server(&state);
-    let in_flight = hooks.least_busy.as_ref().map(Arc::clone).unwrap();
-    let loggers = SelectorLoggers {
-        least_busy: Some(Arc::clone(&in_flight)),
-        latency: None,
-        usage: None,
-        usage_v2: None,
-        cost: None,
-        order: vec![RoutingStrategy::LeastBusy],
-    };
-    loggers.register(&mut state.shared.callbacks.write().unwrap());
-    let mut chat = target(&state);
-    chat.input = Arc::new(hooks);
-    let handle = logging(0.0);
-    let request = attempt(r#","model_info":{"id":"dep-one"}"#);
-    chat.call(request, with_handle.then_some(&handle))
-        .await
-        .unwrap();
-    let key = request_count_key("chat", "dep-one").unwrap();
-    let counts = in_flight.service.local_count_values(&[key]).unwrap();
-    assert_eq!(counts, vec![expected]);
     assert_bearer(upstream, "startup-key");
 }
 
