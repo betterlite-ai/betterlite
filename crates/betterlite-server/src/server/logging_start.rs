@@ -39,6 +39,7 @@ use thiserror::Error;
 use super::ServerError;
 use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
@@ -227,8 +228,9 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
     }
 }
 
-// Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
+// Router.__init__ registers its strategy selectors, adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; all come after load_config's callbacks and before the proxy hooks
 fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
+    SelectorLoggers::of_server(state).register(registry);
     if let Some(successes) = RouterSuccesses::of_server(state) {
         let identity = CallbackIdentity {
             class_name: SUCCESS_CALLBACK_NAME.to_owned(),

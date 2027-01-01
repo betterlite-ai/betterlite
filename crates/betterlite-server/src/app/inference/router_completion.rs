@@ -36,6 +36,8 @@ use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::router_core::strategy_state::loggers::SelectorLoggers;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
 use crate::routing::routing_timeouts::RoutingTimeoutError;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::error::ChatCallsError;
@@ -157,6 +159,10 @@ pub(crate) fn assemble_completion(
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
+    let input = Arc::new(InputHooks {
+        registry: Arc::clone(&state.shared.callbacks),
+        least_busy: SelectorLoggers::of_server(state).least_busy,
+    });
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
             picker: ChatTarget {
@@ -165,6 +171,7 @@ pub(crate) fn assemble_completion(
                 leg,
             },
             failure: Arc::clone(&failure),
+            input: Arc::clone(&input),
         })
     };
     assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))

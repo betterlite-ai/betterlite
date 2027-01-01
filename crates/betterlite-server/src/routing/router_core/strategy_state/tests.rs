@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -30,7 +32,7 @@ const USAGE_V2: [bool; 5] = [false, false, false, true, false];
 const COST: [bool; 5] = [false, false, false, false, true];
 
 // One chat deployment under the given router strategy, followed by the given router_settings lines
-fn strategy_config(strategy: &str, settings: &str) -> Config {
+pub(super) fn strategy_config(strategy: &str, settings: &str) -> Config {
     let source = format!(
         "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: key\nrouter_settings:\n  routing_strategy: {strategy}\n{settings}"
     );
@@ -42,7 +44,7 @@ fn strategy_config(strategy: &str, settings: &str) -> Config {
 }
 
 // router_settings lines that add one routing group per given strategy
-fn groups(strategies: &[&str]) -> String {
+pub(super) fn groups(strategies: &[&str]) -> String {
     let entries: String = strategies
         .iter()
         .enumerate()
@@ -55,8 +57,17 @@ fn groups(strategies: &[&str]) -> String {
     format!("  routing_groups:\n{entries}")
 }
 
+// the class names a registry list holds, in registration order
+pub(super) fn names(registry: &CallbackRegistry, list: CallbackList) -> Vec<String> {
+    registry
+        .list_identities(list)
+        .iter()
+        .map(|identity| identity.class_name.clone())
+        .collect()
+}
+
 // a minute that never rolls over between two checks
-fn fixed_minute() -> DateTime<Utc> {
+pub(super) fn fixed_minute() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
 }
 

@@ -26,6 +26,8 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::routing::usage_v2_accounting::resolve;
 
+pub mod loggers;
+pub mod switch;
 mod tests;
 
 // The selectors routing_strategy_init and _init_routing_groups build: one per strategy kind, since every selector keys Router.cache by model group
