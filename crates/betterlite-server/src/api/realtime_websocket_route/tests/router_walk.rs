@@ -8,6 +8,7 @@ use tokio::time::timeout;
 
 use super::super::attempt::tests::completed;
 use super::{CloseCode, Gateway, KEY, LIMIT, refusal};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::routes::tests::state_in;
 
 const PATH: &str = "/v1/realtime?model=primary";
@@ -43,7 +44,9 @@ model_list:
     }
     .load(&source)
     .unwrap();
-    Gateway::mounted(provider, state_in(&config, environment), None, None).await
+    let state = state_in(&config, environment);
+    assert!(install_router(&state, false));
+    Gateway::mounted(provider, state, None, None).await
 }
 
 #[tokio::test]

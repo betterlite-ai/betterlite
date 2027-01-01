@@ -49,12 +49,12 @@ use super::super::GatewayRouterMessages;
 use super::super::bridge::clients::stream_client;
 use super::super::bridge::logging::message_exception;
 use super::super::port::stream::host_stream;
-use super::bridge_log::{fixture, streamed, summary_fixture};
+use super::bridge_log::{fixture, routed_request, streamed, summary_fixture};
 use super::pending::register_pending;
 use super::{
     COMPLETION, GatewayMessagesDispatch, MESSAGE, answer_of, answering, anthropic_config,
     anthropic_request, anthropic_yaml, chat_config, clock, error_of, no_interceptors, object,
-    openai_request, text_of,
+    text_of,
 };
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::tests::support::{
@@ -838,7 +838,10 @@ async fn gateway_failure_log_a_failed_bridged_call_logs_once_on_the_requests_sta
     let run = fixture(&chat_config(&base));
     let failure = error_of(
         run.dispatch
-            .dispatch(openai_request(extra), Some(Arc::clone(&run.state)))
+            .dispatch(
+                routed_request(&run.server, extra),
+                Some(Arc::clone(&run.state)),
+            )
             .await,
     );
     assert_eq!(failure.status(), if reaches_upstream { 500 } else { 400 });
@@ -867,8 +870,9 @@ async fn gateway_failure_log_a_failed_summary_logs_its_own_row_and_the_request_a
     let summary_base = format!("http://{}/v1", summary.address);
     let run = summary_fixture(&base, &summary_base, Some(&summary_base), None);
     let history = "hello world ".repeat(30_000);
+    let main_id = &run.server.executor.deployments[0].model_id;
     let data = object(&format!(
-        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
+        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"model_info":{{"id":"{main_id}"}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
     ));
     let body = answer_of(run.send(data).await);
     assert_eq!(text_of(&body), Some("bridged"));

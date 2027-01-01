@@ -1,15 +1,23 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{mount, mount_public};
+use crate::app::inference::evals::tests::capture;
 use crate::routes::tests::{CatalogDatabase, empty_config, state_for};
 
 #[rstest]
@@ -63,4 +71,94 @@ async fn mounted_history_times_out_while_the_database_query_waits_for_a_lock() {
     drop(lock);
     drop(state);
     database.close().await;
+}
+
+const POINTFIVE_HEALTH: &str =
+    "litellm_settings:\n  pointfive_params:\n    api_url: http://127.0.0.1:9\n";
+const MISSING_KEY: &str = "pointfive logging requires an api key. Set POINTFIVE_API_KEY, or litellm_settings.pointfive_params.api_key in config.yaml";
+
+#[derive(Deserialize)]
+struct HealthAnswer {
+    status: String,
+    message: Option<String>,
+}
+
+async fn pointfive_health(app: &axum::Router) -> HealthAnswer {
+    let mut request = Request::get("/health/services?service=pointfive")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(master_caller());
+    let (status, body) = timeout(Duration::from_secs(30), async {
+        let answer = app.clone().oneshot(request).await.unwrap();
+        let answer_status = answer.status();
+        let answer_body = to_bytes(answer.into_body(), 8192_usize).await.unwrap();
+        (answer_status, answer_body)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_slice(&body).unwrap()
+}
+
+// LiteLLM's health route builds PointFiveLogger over the same reads, so a key written after startup reaches the next check
+#[tokio::test]
+async fn pointfive_health_reads_the_live_secrets() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(POINTFIVE_HEALTH)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(!state.shared.environment.contains_key("POINTFIVE_API_KEY"));
+    let app = mount(axum::Router::new(), &state);
+    let missing = pointfive_health(&app).await;
+    assert_eq!(missing.status, "unhealthy");
+    assert_eq!(missing.message.as_deref(), Some(MISSING_KEY));
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("POINTFIVE_API_KEY".to_owned(), "pf-live-key".to_owned());
+    let pinged = pointfive_health(&app).await;
+    assert_ne!(pinged.message.as_deref(), Some(MISSING_KEY));
+}
+
+#[tokio::test]
+async fn pointfive_health_checks_at_init_and_reads_again_for_one_ping() {
+    let state = state_for(&empty_config());
+    let app = mount(axum::Router::new(), &state);
+    let reader = Arc::new(RecordingReader::default());
+    let key = "POINTFIVE_API_KEY";
+    let url = "POINTFIVE_API_URL";
+    let installed = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![key.to_owned(), url.to_owned()]),
+        Arc::default(),
+    );
+    let manager = installed.lookup.manager.read().unwrap().clone();
+    *state.shared.live_secrets.lookup.manager.write().unwrap() = manager;
+    let missing = pointfive_health(&app).await;
+    assert_eq!(missing.message.as_deref(), Some(MISSING_KEY));
+    assert_eq!(*reader.reads.lock().unwrap(), [key]);
+
+    let api = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    reader.answers.lock().unwrap().extend([
+        (key.to_owned(), "pf-health-key".to_owned()),
+        (url.to_owned(), format!("http://{}", api.address)),
+    ]);
+    let healthy = pointfive_health(&app).await;
+    assert_eq!(healthy.status, "healthy");
+    assert_eq!(*reader.reads.lock().unwrap(), [key, key, url, key, url]);
+    let ping = timeout(Duration::from_secs(10), capture(api))
+        .await
+        .expect("the PointFive ping fixture finishes")
+        .unwrap();
+    assert_eq!(ping.line, "POST /ping HTTP/1.1");
+    assert!(
+        ping.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer pf-health-key")
+    );
 }

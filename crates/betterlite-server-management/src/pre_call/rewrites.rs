@@ -215,8 +215,17 @@ fn merge_headers(data: &mut Map<String, Value>, headers: &BTreeMap<String, Strin
         Some(Value::Object(existing)) => existing,
         Some(_) | None => Map::new(),
     };
+    let kept = |existing: &String, _value: &mut Value| {
+        !headers
+            .keys()
+            .any(|name| existing.eq_ignore_ascii_case(name))
+    };
+    merged.retain(kept);
+    // the transport sends headers and extra_headers both, so a client header under the CLI name goes from either map
+    if let Some(Value::Object(client)) = data.get_mut("headers") {
+        client.retain(kept);
+    }
     for (name, value) in headers {
-        merged.retain(|existing, _value| !existing.eq_ignore_ascii_case(name));
         merged.insert(name.clone(), Value::String(value.clone()));
     }
     data.insert("extra_headers".to_owned(), Value::Object(merged));

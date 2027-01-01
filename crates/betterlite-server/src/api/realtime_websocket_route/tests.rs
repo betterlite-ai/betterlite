@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 mod router_walk;
-use crate::app::inference::router_completion::tests::install_router;
 
 use super::resources::Resources;
 use super::settings::settings;
@@ -12,6 +11,8 @@ use crate::budget_services::tests::support::{cache, counter, seed_spend, service
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::proxy_router::handle::RouterHandle;
+use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::server::tests::serve_once;
@@ -26,6 +27,7 @@ use betterlite_auth::reservation_settlement::entry::ReservationEntry;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
@@ -40,7 +42,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::yield_now;
@@ -81,6 +83,7 @@ impl server::Callback for CaptureRequest<'_> {
 fn gateway_config(base: SocketAddr) -> Config {
     let yaml = format!("general_settings: {{master_key: sk-test}}
 litellm_settings: {{gemini_live_defer_setup: true, ssl_verify: false}}
+router_settings: {{model_group_alias: {{realtime-alias: realtime-a}}}}
 model_list:
   - model_name: live
     litellm_params: {{model: gemini/gemini-2.5-flash, api_base: 'http://{base}', api_key: sk-studio}}
@@ -98,6 +101,46 @@ model_list:
     .unwrap()
 }
 
+struct Installs {
+    router: Arc<RouterHandle>,
+    config: Config,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ModelReadThrough for Installs {
+    async fn attempt_model(&self, model: &str) -> bool {
+        self.asked.lock().unwrap().push(model.to_owned());
+        let construction = RouterConstruction::default();
+        self.router
+            .install_from_config(&self.config, false, construction)
+            .unwrap()
+    }
+}
+
+// startup installs the router the session selects through, unless the read-through is to install it on the first miss
+fn routed(state: &mut Arc<ServerState>, late: bool) -> Option<Arc<Installs>> {
+    if !late {
+        let construction = RouterConstruction::default();
+        let installed = &state.shared.router;
+        assert!(
+            installed
+                .install_from_config(&state.config, false, construction)
+                .unwrap()
+        );
+        return None;
+    }
+    let installs = Arc::new(Installs {
+        router: Arc::clone(&state.shared.router),
+        config: Config::clone(&state.config),
+        asked: Mutex::default(),
+    });
+    let dynamic: Arc<dyn ModelReadThrough> = Arc::<Installs>::clone(&installs);
+    let slot = &mut Arc::get_mut(state).unwrap().model_read_through;
+    slot.read_through = Some(dynamic);
+    Some(installs)
+}
+
 struct Gateway {
     listener: TcpListener,
     app: Router,
@@ -109,11 +152,20 @@ impl Gateway {
         step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
         key: Option<UserAPIKeyAuth>,
     ) -> Self {
+        Self::with(step, key, false).await.0
+    }
+    // late leaves the router to the model read-through, which installs it on the first miss
+    async fn with(
+        step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
+        key: Option<UserAPIKeyAuth>,
+        late: bool,
+    ) -> (Self, Option<Arc<Installs>>) {
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = provider.local_addr().unwrap();
         let config = gateway_config(base);
-        let state = state_for(&config);
-        Self::mounted(provider, state, step, key).await
+        let mut state = state_for(&config);
+        let reader = routed(&mut state, late);
+        (Self::mounted(provider, state, step, key).await, reader)
     }
     async fn mounted(
         provider: TcpListener,
@@ -121,7 +173,6 @@ impl Gateway {
         step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
         key: Option<UserAPIKeyAuth>,
     ) -> Self {
-        assert!(install_router(&state, false));
         let app = if step.is_none() && key.is_none() {
             router(Arc::clone(&state), Router::new(), Router::new())
         } else {
@@ -717,6 +768,19 @@ async fn live_provider_key_after_mount() {
     .unwrap();
 }
 
+// the old pick answered a model only the router knows as unknown
+#[tokio::test]
+async fn router_alias_reaches_its_row() {
+    let gateway = Gateway::start(None, None).await;
+    let relayed = gateway.relay(
+        "/v1/realtime?model=realtime-alias",
+        &[KEY],
+        None,
+        "model=realtime-a",
+    );
+    timeout(LIMIT, relayed).await.unwrap();
+}
+
 #[tokio::test]
 async fn upstream_internal_failure() {
     let gateway = Gateway::start(None, None).await;
@@ -751,4 +815,16 @@ async fn upstream_internal_failure() {
         }))
     );
     assert!(gateway.provider.accept().now_or_never().is_none());
+}
+
+// route_request's model read-through installs the first router on the miss, and the retry dials its row
+#[tokio::test]
+async fn read_through_serves_the_first_miss() {
+    let (gateway, reader) = Gateway::with(None, None, true).await;
+    assert!(gateway.state.shared.router.get().is_none());
+    timeout(LIMIT, gateway.relay(URL, &[KEY], None, "model=realtime-a"))
+        .await
+        .unwrap();
+    let asked = reader.unwrap().asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|model| model == "realtime-a"), "{asked:?}");
 }

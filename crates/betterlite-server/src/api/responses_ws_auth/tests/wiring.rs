@@ -4,6 +4,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::routing::post;
+use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::key_context::model_access::{
     FallbackRouteProbe as _, KeyModelAuthorizer as _, RequestModelSource as _,
@@ -44,7 +46,7 @@ use super::super::{
     managed::{Selected, TurnLogging, Turns},
     transport::{request_defaults, target_url},
 };
-use super::{FLAT, Mode, network, trace};
+use super::{Event as Frame, FLAT, Mode, Trace, network, trace};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -54,6 +56,7 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
 #[test]
 fn secure_url() {
@@ -116,6 +119,108 @@ async fn model_denials() {
         .await
         .unwrap_err();
     assert_eq!(missing.to_string(), "Model access checks unavailable");
+}
+
+// is_valid_fallback_model passes a model route_request routes, the router's own aliases included
+#[tokio::test]
+async fn fallback_probe_plans_on_the_router() {
+    let server = network::server("http://127.0.0.1:1");
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    source.probe("gpt-4o").await.unwrap();
+    source.probe("gpt-alias").await.unwrap();
+    let denial = source.probe("missing").await.unwrap_err();
+    assert!(
+        denial
+            .0
+            .message
+            .contains("Invalid model name passed in model=missing"),
+        "{}",
+        denial.0.message
+    );
+}
+
+// the plan runs route_a2a_agent_request's registry and URL checks, so an agent that can't be called is no valid fallback
+#[tokio::test]
+async fn fallback_probe_checks_the_agent() {
+    let server = network::server("http://127.0.0.1:1");
+    let agents = [
+        r#"{"agent_id":"agent-1","agent_name":"support","agent_card_params":{"url":"http://agent.example/a2a","name":"support"}}"#,
+        r#"{"agent_id":"agent-3","agent_name":"silent","agent_card_params":{"name":"silent"}}"#,
+    ];
+    let registry = &server.shared.agents.registry;
+    agents
+        .iter()
+        .map(|wire| serde_json::from_str::<AgentResponse>(wire).unwrap())
+        .for_each(|agent| registry.register_agent(agent));
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    source.probe("a2a/support").await.unwrap();
+    let absent = source.probe("a2a/missing").await.unwrap_err().0.message;
+    assert!(absent.contains("a2a/missing"), "{absent}");
+    let silent = source.probe("a2a/silent").await.unwrap_err().0.message;
+    assert!(silent.contains("a2a/silent"), "{silent}");
+    assert!(!silent.contains("not allowed"), "{silent}");
+}
+
+// the model read-through installs the first router during the probe's refresh, and the retry plans on it
+#[tokio::test]
+async fn fallback_probe_reads_through_a_missing_model() {
+    let server = network::late("http://127.0.0.1:1");
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    source.probe("gpt-4o").await.unwrap();
+    assert!(server.shared.router.get().is_some());
+}
+
+async fn session_error(state: &Arc<ServerState>, model: &str) -> Object {
+    let live = gateway(state, pre_call_step(state), Router::new());
+    let socket = trace(FLAT, Mode::Normal, false);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let request = Request::get(PATH).body(()).unwrap();
+    let parts = request.into_parts().0;
+    let shared = Arc::<Trace>::clone(&socket);
+    Box::pin(live.session(shared, parts, key, Some(model.to_owned()))).await;
+    let text = socket.observed().into_iter().find_map(|event| {
+        if let Frame::Text(sent) = event {
+            Some(sent)
+        } else {
+            None
+        }
+    });
+    serde_json::from_str(&text.unwrap()).unwrap()
+}
+
+// _raise_if_model_fully_blocked answers 403 before any pick, and an unknown model keeps route_request's 400
+#[tokio::test]
+async fn blocked_and_unknown_models_fail_the_session() {
+    let server = network::paused("http://127.0.0.1:1");
+    let blocked = session_error(&server, "gpt-4o").await;
+    assert_eq!(blocked.get("status").and_then(JsonValue::as_i64), Some(403));
+    let refused = blocked.get("error").unwrap().get("message").unwrap();
+    assert!(
+        refused.as_str().unwrap().contains("Model is blocked"),
+        "{refused}"
+    );
+    let unknown = session_error(&server, "unlisted").await;
+    assert_eq!(unknown.get("status").and_then(JsonValue::as_i64), Some(400));
+    let missing = unknown.get("error").unwrap().get("message").unwrap();
+    assert!(
+        missing
+            .as_str()
+            .unwrap()
+            .contains("Invalid model name passed in model=unlisted"),
+        "{missing}"
+    );
 }
 
 #[test]

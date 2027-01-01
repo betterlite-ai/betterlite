@@ -27,11 +27,9 @@ pub(crate) mod upload_handoff;
 mod vector;
 pub(crate) mod websocket_executors;
 
-use self::websocket_executors::SessionWalks;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
-use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
@@ -49,31 +47,32 @@ use betterlite_sdk::{router_batch_calls::RouterBatchCalls, router_completion::Ro
 use betterlite_sdk::{router_call_contract::GenericCallExecutor, router_generic::RouterGeneric};
 use betterlite_sdk::{router_call_types::RouterCallTypes, router_single_calls::RouterSingleCalls};
 
+use self::assistants::AssistantAdapter;
+use self::attempt_executor::{attempt_executors, cooled_walks::install_fallbacks};
 use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::ports::{CallPorts, call_ports};
 use self::upload_handoff::executors::{Uploads, upload_calls};
 use self::websocket_executors::{WebsocketHandoffs, session_calls};
-use self::{assistants::AssistantAdapter, attempt_executor::attempt_executors};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
 use self::{image_executors::ImageExecutor, responses_executors::responses_executors};
 use self::{responses_read_executors::responses_read_executors, text_executors::text_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
-use crate::app::inference::completion_target::Client;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::{GoogleSdkCall, executors::genai_executors};
 use crate::app::inference::route_ports::rerank_executor;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, attempt_logging};
+// the /v1/messages gateway builds the same picker its calls' router attempts use, and chat_target stays private to inference
+pub(crate) use crate::app::inference::router_completion::chat_target::ChatTarget;
+use crate::app::inference::router_completion::chat_target::attempt_logging;
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::app::inference::vector_files::executors::{FileRouting, vector_file_executors};
 use crate::routes::embeddings::vertex::calls as embedding_calls;
-use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
 
@@ -96,6 +95,8 @@ pub struct RouterCalls {
     pub(crate) websockets: Arc<WebsocketHandoffs>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
+    // the row resolution the router's own attempts run, for routes that dial their provider after the selection
+    pub(crate) picker: Arc<ChatTarget>,
     pub(crate) call_types: Arc<RouterCallTypes>,
     pub(crate) realtime_failure: Arc<FailureExit>,
     pub(crate) single: Arc<RouterSingleCalls>,
@@ -151,7 +152,7 @@ fn assemble(
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
     let mut ports = call_ports(state, seam, &assembled.completion)?;
-    install_fallbacks(&mut ports);
+    install_fallbacks(&mut ports, seam);
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
     unwrapped.extend(video_executors(video_client(state)?.entries()));
@@ -160,17 +161,17 @@ fn assemble(
     // A media attempt resolves the same startup rows and TLS overrides as the embedding cache.
     let (embedding, picker) = cache_executor(state, seam);
     let attempts = attempt_logging(state, seam)?;
-    let (sessions, websockets) = session_calls(state, &attempts, Arc::<ChatTarget>::clone(&picker));
-    let (audio, images, uploads) = upload_calls(state, seam, &attempts, picker, &mut unwrapped)?;
+    let (audio, images, uploads) =
+        upload_calls(state, seam, &attempts, Arc::clone(&picker), &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
-    listed.extend(sessions);
+    let websockets = session_calls(state, &mut ports, &attempts, &picker, &mut listed);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
-    let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
+    let (single, table) = single_and_table(state, ports, &generic, listed)?;
     Ok(RouterCalls {
         audio,
         batch: Arc::new(batch),
@@ -183,19 +184,13 @@ fn assemble(
         uploads,
         websockets,
         generic,
+        picker,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),
         single,
         semantic,
         embedding,
     })
-}
-
-fn install_fallbacks(ports: &mut CallPorts) {
-    ports.generic.fallbacks = Arc::new(SessionWalks(Arc::new(GenericFallbacksAdapter {
-        source: Arc::clone(&ports.source),
-        config: Arc::clone(&ports.fallbacks),
-    })));
 }
 
 fn bind_generic(
@@ -211,23 +206,8 @@ fn bind_generic(
     Ok(generic)
 }
 
-// the deployment picker an executor reads a routed attempt's row with, over the seam's calls and the config's rows
-fn chat_target(state: &ServerState, seam: &RouterSeam<'_>) -> ChatTarget {
-    let runtimes = state.embedding_runtimes();
-    ChatTarget {
-        client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows: Arc::new(RowInputs::new(
-            seam.config,
-            state.shared.environment.clone(),
-            Arc::clone(&seam.calls.executor.model_cost),
-            Arc::clone(runtimes.azure),
-        )),
-        leg: Leg::Async,
-    }
-}
-
 fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> (Executor, Arc<ChatTarget>) {
-    let deployments = Arc::new(chat_target(state, seam));
+    let deployments = Arc::new(ChatTarget::new(state, seam.config, &seam.calls));
     let direct = DirectEmbedding::new(state, Arc::clone(&deployments.rows));
     let calls = embedding_calls(
         Arc::clone(&seam.calls.executor),
@@ -266,10 +246,11 @@ fn single_calls(
 fn single_and_table(
     state: &Arc<ServerState>,
     ports: CallPorts,
-    generic: Arc<RouterGeneric>,
+    generic: &Arc<RouterGeneric>,
     executors: CallExecutors,
 ) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
     let single = single_calls(&ports, executors.clone())?;
+    let owned = Arc::clone(generic);
     let weak = Arc::downgrade(state);
     let owners = Owners {
         fallbacks: ports.fallbacks,
@@ -280,7 +261,7 @@ fn single_and_table(
             direct: Arc::new(move || vector::direct(&weak)),
         }),
     };
-    let mut table = call_types(ports.source, generic, &ports.generic, executors, owners)
+    let mut table = call_types(ports.source, owned, &ports.generic, executors, owners)
         .map_err(RouterCallsError::Executors)?;
     let types = Arc::get_mut(&mut table).ok_or(RouterCallsError::SharedTable)?;
     types.generic = Arc::new(FileRouting {

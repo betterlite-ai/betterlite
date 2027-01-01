@@ -26,7 +26,7 @@ use secrecy::ExposeSecret as _;
 use crate::api::responses_lifecycle_call::error::LifecycleFailure;
 use crate::api::responses_lifecycle_call::executor::{ReadRequest, ResponsesReadExecutor};
 use crate::api::responses_lifecycle_call::input::{ResponsesInputItemsCall, ResponsesRetrieveCall};
-use crate::api::responses_lifecycle_call::service::{LifecycleLog, ResponsesLifecycle};
+use crate::api::responses_lifecycle_call::service::{LifecycleLog, ReadLog, ResponsesLifecycle};
 use crate::api::responses_read_http::error::ReadError;
 use crate::api::responses_read_http::service::ReadOutcome;
 use crate::api::vector_store_http_write::error::BaseLlmException;
@@ -253,6 +253,10 @@ impl Fixture {
 
     pub(crate) fn state(&self) -> &LoggingState {
         &self.state
+    }
+
+    pub(crate) fn update(&mut self, read: ReadLog<'_>) -> Result<(), Box<LifecycleFailure>> {
+        self.service.update_logging(read, &mut self.state)
     }
 
     pub(crate) async fn retrieve(

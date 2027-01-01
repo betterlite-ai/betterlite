@@ -75,7 +75,10 @@ pub(super) async fn load(
     register_plugins(shared, config_state.as_ref())?;
     fill_alerts(runner, first, shared)?;
     let file = startup.path.map(Path::new);
-    router(runner, shared, startup.resolved, &cache, file).await?;
+    // LiteLLM builds its Router only in load_config, so `--model` without a config file keeps llm_router None
+    if file.is_some() || startup.cli_model.is_none() {
+        router(runner, shared, startup.resolved, &cache, file).await?;
+    }
     let guardrails = guardrails::load(runner.inputs, first, shared, startup, &cache).await?;
     let prompts = load_prompts(&runner.inputs.config, file, Arc::clone(&shared.callbacks)).await?;
     let loaded = Loaded {

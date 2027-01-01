@@ -18,17 +18,19 @@ use betterlite_server_management::key_block::request::BlockKeyRequest;
 use betterlite_server_management::key_block::service::{
     BlockDependencies, BlockRequest, set_blocked,
 };
+use betterlite_server_management::model_alerts::key_event::KeyEventAlerts;
 use chrono::Utc;
 
 use super::deps::KeyBlockState;
 use super::failure::{facts, failure_response};
 use super::record::prisma_record;
+use crate::alerting::bindings::ports::RuntimeAlertSender;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::key_create_caller::CreateCaller;
 use crate::management_effects::wrapper::{
-    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
+    ManagementCall, ManagementDeps, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 
@@ -196,13 +198,20 @@ async fn read_change(request: Request<Body>) -> Result<Incoming, Box<Response>> 
     })
 }
 
-// B865's wrapper around one block or unblock handler: no alert, no span and no cached key
+// B865's wrapper around one block or unblock handler: the runtime's alert transport, no span and no cached key
 #[cfg_attr(test, mutants::skip)]
 async fn manage_change(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyBlockError> {
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, change.auth);
+    let quiet = no_effect_deps(&body_settings, &limits, &effects, change.auth);
+    let deps = ManagementDeps {
+        alert: Some(&change.state.alerts),
+        span: quiet.span,
+        cache: quiet.cache,
+        default_auth: quiet.default_auth,
+        clock: quiet.clock,
+    };
     let call = ManagementCall {
         function_name: change.function_name,
         request_kwargs: JsonObject::new(),
@@ -215,7 +224,7 @@ async fn manage_change(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyB
         Option<UpdatedToken>,
         KeyBlockError,
         _,
-        NoEffects,
+        KeyEventAlerts<RuntimeAlertSender>,
         NoEffects,
         NoEffects,
     >(call, deps, async move {

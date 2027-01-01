@@ -202,6 +202,27 @@ async fn vertex_fallback_overrides_startup_row() {
     );
 }
 
+// the merged row's realtime_protocol, api_version and azure_ad_token reach the connect params, so an Azure row on beta dials beta with no client beta header
+#[test]
+fn row_transport_reaches_the_connect_params() {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
+        .load("model_list:\n  - model_name: voice\n    litellm_params: {model: openai/gpt-realtime, api_key: sk-voice}\n")
+        .unwrap();
+    let state = state_for(&config);
+    let row = state.executor.deployments.first().unwrap().clone();
+    let args: RequestMap = serde_json::from_str(
+        r#"{"api_base":"https://azure.example","api_version":"2024-10-01-preview","realtime_protocol":"beta","timeout":9,"azure_ad_token":"ad-token"}"#,
+    )
+    .unwrap();
+    let params = parameters(&args, &row).unwrap();
+    assert_eq!(params.realtime_protocol.as_deref(), Some("beta"));
+    assert_eq!(params.api_version.as_deref(), Some("2024-10-01-preview"));
+    assert_eq!(params.api_base.as_deref(), Some("https://azure.example"));
+    assert_eq!(params.timeout, Some(9.0_f64));
+    let token = params.azure_ad_token.as_ref().unwrap();
+    assert_eq!(token.expose_secret(), "ad-token");
+}
+
 // A close frame can be sent while the router is still deciding whether to retry.
 pub(crate) async fn completed(server: &ServerState, model: &str, attempts: u64) {
     let calls = server.shared.router_calls.get().unwrap();

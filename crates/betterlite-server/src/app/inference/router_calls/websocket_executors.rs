@@ -1,7 +1,7 @@
-use super::{CallExecutors, realtime_executors::realtime_executors, upload_handoff::UploadHandoff};
+use super::{CallExecutors, ChatTarget, ports::CallPorts};
+use super::{realtime_executors::realtime_executors, upload_handoff::UploadHandoff};
 use crate::api::realtime_secret_routes::call::logging_state;
 use crate::api::realtime_websocket_route::attempt::RealtimeAttempt;
-use crate::api::responses_routes::attempt::policy::Walks;
 use crate::api::responses_ws_auth::attempt::ResponsesAttempt;
 use crate::app::inference::attempt_logging::AttemptLogging;
 use crate::app::inference::completion_target::targets::DeploymentPick;
@@ -17,7 +17,6 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::{error::plain_error, state::LoggingHandle};
@@ -55,23 +54,33 @@ struct Sessions {
 }
 struct Executor<T>(Sessions, fn(&WebsocketHandoffs) -> &UploadHandoff<T>);
 
+// lists the realtime executors and both websocket executors, and puts their walk over the fallbacks already installed
 pub(super) fn session_calls(
     state: &Arc<ServerState>,
+    ports: &mut CallPorts,
     attempts: &Arc<AttemptLogging>,
-    picker: Arc<dyn DeploymentPick>,
-) -> (CallExecutors, Arc<WebsocketHandoffs>) {
+    picker: &Arc<ChatTarget>,
+    listed: &mut CallExecutors,
+) -> Arc<WebsocketHandoffs> {
+    ports.generic.fallbacks = Arc::new(SessionWalks {
+        owned: Arc::clone(&ports.generic.fallbacks),
+        engine: FallbacksAdapter {
+            source: Arc::clone(&ports.source),
+            config: Arc::clone(&ports.fallbacks),
+        },
+    });
     let entries = Arc::new(WebsocketHandoffs::default());
-    let mut listed = realtime_executors(state, attempts);
+    listed.extend(realtime_executors(state, attempts));
     let sessions = Sessions {
         entries: Arc::clone(&entries),
         attempts: Arc::clone(attempts),
-        picker,
+        picker: Arc::<ChatTarget>::clone(picker),
     };
     let realtime = Executor(sessions.clone(), RealtimeAttempt::handoff);
     let responses = Executor(sessions, ResponsesAttempt::handoff);
     listed.push((RealtimeAttempt::NAME.to_owned(), Arc::new(realtime)));
     listed.push((ResponsesAttempt::NAME.to_owned(), Arc::new(responses)));
-    (listed, entries)
+    entries
 }
 #[async_trait]
 impl<T: WebsocketAttempt> GenericCallExecutor for Executor<T> {
@@ -164,25 +173,25 @@ pub(crate) fn take_state(
     handle.replace_state(placeholder)
 }
 
-// Keep the deployment retry count when a websocket attempt fails without an HTTP status.
-pub(super) struct SessionWalks(pub(super) Arc<GenericFallbacksAdapter>);
+// Keep the deployment retry count when a websocket attempt fails without an HTTP status; every other call keeps the owned walks.
+struct SessionWalks {
+    owned: Arc<dyn GenericFallbacks>,
+    engine: FallbacksAdapter,
+}
 struct SessionCall(Arc<dyn GenericAttempt>);
 
 #[async_trait]
 impl GenericFallbacks for SessionWalks {
     fn update(&self, model: &str, args: &mut RequestMap, key: &str) -> Result<(), RouterError> {
-        self.0.update(model, args, key)
+        self.owned.update(model, args, key)
     }
     async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
         let name = text(&run.request, "original_generic_function");
         if !matches!(name, Some(RealtimeAttempt::NAME | ResponsesAttempt::NAME)) {
-            return Walks(Arc::clone(&self.0)).run(run, attempt).await;
+            return self.owned.run(run, attempt).await;
         }
-        let engine = FallbacksAdapter {
-            source: Arc::clone(&self.0.source),
-            config: Arc::clone(&self.0.config),
-        };
-        let _acknowledgement = engine
+        let _acknowledgement = self
+            .engine
             .run(run, Arc::new(SessionCall(attempt)))
             .await
             .map_err(|error| GenericError::from(error.class))?;

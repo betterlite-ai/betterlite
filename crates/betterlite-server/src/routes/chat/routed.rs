@@ -2,18 +2,24 @@ mod direct;
 mod headers;
 pub(super) mod stream;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_logging::logging_state::LoggingState;
 use chrono::Utc;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use self::stream::routed_answer;
 use crate::app::inference::completion_target::CompletionError;
+use crate::app::inference::gateway_compaction::GatewayCompaction;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::app::inference::router_routing::completion::CompletionCall;
+use crate::app::inference::router_routing::single::direct_timeout;
 use crate::custom_headers::input::CustomHeadersError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -21,10 +27,10 @@ use crate::server::error::ChatCallsError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
 use super::blocked::Asked;
-use super::call_hooks::{CallFailure, Hooked};
+use super::call_hooks::CallFailure;
 use super::failed_call::{hook_failed, routed_failure};
 use super::failure::internal_failure;
-use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
+use super::{CallContext, ChatRouteState, JsonMap, PreparedChat, Stepped};
 
 const ACOMPLETION: &str = "acompletion";
 
@@ -61,7 +67,7 @@ pub(super) async fn router_chat(
         .defer_for_guardrails(&step.hooked.logging, streaming)
         .await;
     step.hooked.prepare_chat_log();
-    match Box::pin(hooked_call(&steps, &mut step.hooked, call.id)).await {
+    match Box::pin(hooked_call(&steps, step, call.id)).await {
         Ok(outcome) => Box::pin(routed_answer(outcome, call, state, prepared))
             .await
             .unwrap_or_else(|error| internal_failure(&error.to_string(), call, None)),
@@ -93,20 +99,47 @@ fn call_steps(step: &Stepped) -> Result<MessagesCallSteps, Box<RouterCallsError>
     };
     let routing = agents.routing(&server.shared, ACOMPLETION, calls.generic, Some(completion));
     let parts = MessagesCallParts {
-        dispatch,
+        dispatch: if routing.is_none() {
+            Arc::new(DirectChat {
+                inner: dispatch,
+                global: server.config.sections.routing_timeouts.global,
+            })
+        } else {
+            dispatch
+        },
         routing,
         read_through: server.model_read_through.read_through.clone(),
         mock: server.config.sections.mock_testing_params,
-        user_model: None,
+        user_model: server.shared.cli.user_model.clone(),
     };
     Ok(MessagesCallSteps::new(ACOMPLETION, parts))
 }
 
+struct DirectChat {
+    inner: Arc<dyn MessagesDispatch>,
+    global: RequestTimeout,
+}
+
+#[async_trait]
+impl MessagesDispatch for DirectChat {
+    async fn dispatch(
+        &self,
+        mut data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        // MessagesCallSteps must merge router_settings_override.timeout before the CLI fallback.
+        direct_timeout(ACOMPLETION, &mut data, self.global);
+        self.inner.dispatch(data, logging).await
+    }
+}
+
 async fn hooked_call(
     steps: &MessagesCallSteps,
-    hooked: &mut Hooked,
+    step: &mut Stepped,
     call_id: &str,
 ) -> Result<MessagesOutcome, CallFailure<MessagesCallError>> {
+    let hooked = &mut step.hooked;
+    let compaction = GatewayCompaction::from(&step.parts);
     let admin = auth_is_proxy_admin(&hooked.hooks.key);
     let logging = Arc::clone(&hooked.logging);
     let data = hooked.data.clone();
@@ -114,7 +147,8 @@ async fn hooked_call(
         let answer = Box::pin(steps.call(data, admin, Some(&logging))).await;
         hooked.answered_at = Utc::now().fixed_offset();
         answer
-    };
+    }
+    .with_context(Context::current_with_value(compaction));
     hooked
         .hooks
         .during(&mut hooked.data, call_id, stamped)
