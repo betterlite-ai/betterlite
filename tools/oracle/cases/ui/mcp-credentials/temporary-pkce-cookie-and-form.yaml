@@ -1,8 +1,9 @@
 # The create form's useMcpOAuthFlow for a server it has not saved yet. The admin logs in through /v2/login, caches the
-# draft with the gateway key on POST /v1/mcp/server/oauth/session (never with the cookie alone), registers a client,
-# opens /authorize as a browser navigation that carries only the token cookie, then trades the code at /token with the
+# draft with the gateway key on POST /v1/mcp/server/oauth/session (never with the cookie alone), registers a client
+# through the draft's registration endpoint because it has no stored client id, opens /authorize as a browser
+# navigation that carries only the token cookie, then trades the code, verifier and registered client at /token with the
 # hard-coded Authorization header. The first data step captures the mock's address from a deployment's api_base,
-# since step bodies get no {{upstream}} text, so the draft's token_url reaches the mock.
+# since step bodies get no {{upstream}} text, so the draft's registration and token URLs reach the mock.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6619-L6841
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2010-L2078
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2208-L2352
@@ -23,6 +24,10 @@ env:
   UI_USERNAME: admin
   UI_PASSWORD: dashboard-password
 upstream:
+  # the identity provider's registration endpoint mints the dashboard's client
+  - status: 201
+    headers: {content-type: application/json}
+    body: {client_id: oracle-dcr-client, client_secret: oracle-dcr-secret, client_id_issued_at: 1767225600, token_endpoint_auth_method: client_secret_post, redirect_uris: ["http://proxy.example.test/callback"]}
   # the identity provider's token endpoint answers the code exchange
   - status: 200
     headers: {content-type: application/json}
@@ -72,7 +77,8 @@ steps:
         auth_type: oauth2
         authorization_url: https://idp.example.test/authorize
         token_url: "{{capture:mock:raw}}/oauth/token"
-        credentials: {client_id: oracle-dashboard-client, client_secret: oracle-dashboard-secret, scopes: [ledger.read]}
+        registration_url: "{{capture:mock:raw}}/oauth/register"
+        credentials: {scopes: [ledger.read]}
         mcp_info: {server_name: ledger, description: Invoice ledger}
         mcp_access_groups: []
         allowed_tools: []
@@ -92,7 +98,7 @@ steps:
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-member, content-type: application/json}
       body: *draft
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  # cacheTemporaryMcpServer: the full create payload with the gateway key; the answer drops the client secret
+  # cacheTemporaryMcpServer: the full create payload with the gateway key
   - request:
       method: POST
       path: /v1/mcp/server/oauth/session
@@ -107,8 +113,8 @@ steps:
         - {pointer: /server_id, why: &id with a database each proxy mints its own UUID v4 for a new draft}
         - {pointer: /created_at, why: &clock each proxy stamps the draft with its own clock}
         - {pointer: /updated_at, why: *clock}
-  # registerMcpOAuthClient, the branch the form takes without a stored client id: the server already has one, so
-  # LiteLLM hands back its placeholder client under the draft id with the browser callback as the redirect
+  # registerMcpOAuthClient: with no stored client secret the form asks for a public client; the gateway registers its
+  # own /callback upstream and hands back the minted client with the browser callback as the redirect
   - request:
       method: POST
       path: "/v1/mcp/server/oauth/{{capture:server:query}}/register"
@@ -121,7 +127,7 @@ steps:
         client_name: ledger
         grant_types: [authorization_code, refresh_token]
         response_types: [code]
-        token_endpoint_auth_method: client_secret_post
+        token_endpoint_auth_method: none
         redirect_uris: ["http://proxy.example.test/ui/mcp/oauth/callback"]
     captures:
       - {name: registered-client, source: {body: {pointer: /client_id}}}
@@ -129,14 +135,13 @@ steps:
     compare:
       headers: [content-type]
       headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /client_id, why: *id}
+      upstream_headers: [accept, content-type]
+      ignore: []
   # buildMcpOAuthAuthorizeUrl as a browser navigation: no bearer header, only the jar's token cookie; the same-origin
   # callback is trusted, and the 307 names the IdP with the gateway /callback and a fresh relay state
   - request:
       method: GET
-      path: "/v1/mcp/server/oauth/{{capture:server:query}}/authorize?redirect_uri=http%3A%2F%2Fproxy.example.test%2Fui%2Fmcp%2Foauth%2Fcallback&state=oracle-dashboard-state&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&client_id=oracle-dashboard-client&scope=ledger.read"
+      path: "/v1/mcp/server/oauth/{{capture:server:query}}/authorize?redirect_uri=http%3A%2F%2Fproxy.example.test%2Fui%2Fmcp%2Foauth%2Fcallback&state=oracle-dashboard-state&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&client_id={{capture:registered-client:query}}&scope=ledger.read"
       headers: {host: proxy.example.test}
       body: null
     captures:
@@ -147,15 +152,14 @@ steps:
       headers_present: [location, set-cookie]
       upstream_headers: []
       ignore: []
-  # exchangeMcpOAuthToken: a urlencoded form with the explicit Authorization header; the draft's own client id and
-  # secret authenticate the upstream call, the upstream redirect_uri is the gateway /callback, and the answer is
-  # never cached
+  # exchangeMcpOAuthToken: a urlencoded form with the explicit Authorization header, the registered client, the PKCE
+  # verifier and the browser callback; the upstream call presents the gateway /callback, and the answer is never cached
   - request:
       method: POST
       path: "/v1/mcp/server/oauth/{{capture:server:query}}/token"
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body_kind: bytes
-      body: {fixture: mcp-oauth-routes/token-code.form, content_type: application/x-www-form-urlencoded}
+      body: {fixture: mcp-credentials/temporary-token.form, content_type: application/x-www-form-urlencoded}
     compare:
       headers: [content-type, cache-control, pragma]
       headers_present: []

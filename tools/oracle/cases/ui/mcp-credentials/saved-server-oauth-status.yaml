@@ -95,7 +95,7 @@ steps:
       path: /v1/mcp/server/oauth/oracle-ledger/token
       headers: {host: proxy.example.test, authorization: Bearer sk-dash-admin}
       body_kind: bytes
-      body: {fixture: mcp-oauth-routes/token-code.form, content_type: application/x-www-form-urlencoded}
+      body: {fixture: mcp-credentials/saved-token.form, content_type: application/x-www-form-urlencoded}
     compare:
       headers: [content-type, cache-control, pragma]
       headers_present: []
