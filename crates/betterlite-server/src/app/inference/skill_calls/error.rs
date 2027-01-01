@@ -37,15 +37,6 @@ impl SkillCallError {
             headers: metadata.allowed_response_headers,
         }
     }
-    // the headers the provider answered with replace the class's allowed ones
-    #[must_use]
-    pub fn with_headers(mut self, headers: BTreeMap<String, String>) -> Self {
-        if !headers.is_empty() {
-            self.headers = headers;
-        }
-        self
-    }
-
     #[must_use]
     pub fn field(provider: &str, name: &str) -> Self {
         let mut details = ResponseDetails::for_provider(

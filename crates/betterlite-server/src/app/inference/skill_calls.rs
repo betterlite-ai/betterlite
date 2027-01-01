@@ -50,7 +50,11 @@ macro_rules! invoke {
             redactor: &$calls.executor.redactor,
         };
         let answer = service.$method($request).await.map_err(|failure| {
-            SkillCallError::from_class(failure.class).with_headers(failure.response_headers)
+            let mut error = SkillCallError::from_class(failure.class);
+            if !failure.response_headers.is_empty() {
+                error.headers = failure.response_headers;
+            }
+            error
         })?;
         to_json(&answer)
     }};
