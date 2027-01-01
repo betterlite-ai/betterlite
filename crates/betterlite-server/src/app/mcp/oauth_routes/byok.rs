@@ -1,5 +1,6 @@
 mod tests;
 
+use std::mem;
 use std::sync::{Arc, Mutex, Once, PoisonError, Weak};
 use std::time::Duration;
 
@@ -40,11 +41,10 @@ use crate::routes::mcp_byok_consent;
 use crate::routes::mcp_byok_oauth::{self, ByokOauthRoutes, RequestBaseUrl};
 use crate::state::ServerState;
 
-pub(super) fn router<S: ByokCredentialSink + 'static>(
-    facts: &Discovery,
-    suffix: &str,
-    credentials: Option<S>,
-) -> Router {
+pub(super) fn router<S>(facts: &Discovery, suffix: &str, credentials: Option<S>) -> Router
+where
+    S: ByokCredentialSink + 'static,
+{
     let state = &facts.server;
     let config = &state.config;
     let prefixes = &config.sections.request_root_paths.server_root_paths;
@@ -72,7 +72,7 @@ async fn buffer_form(
 ) -> Response {
     const FORM_BYTES: usize = 0x0010_0000;
     if request.method() == Method::POST {
-        let body = std::mem::take(request.body_mut());
+        let body = mem::take(request.body_mut());
         match timeout(super::READ_TIMEOUT, to_bytes(body, FORM_BYTES)).await {
             Ok(Ok(bytes)) => *request.body_mut() = Body::from(bytes),
             Ok(Err(_)) => {

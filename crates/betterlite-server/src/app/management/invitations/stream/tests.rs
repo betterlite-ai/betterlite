@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::http::HeaderMap;
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use futures_util::stream::{self, StreamExt as _};
 use rstest::rstest;
 
@@ -13,7 +13,12 @@ use crate::stream_chunks::{ChunkKind, StreamItem};
 
 fn answer(parts: Vec<Result<Vec<u8>, HttpError>>) -> ChatStreamAnswer {
     ChatStreamAnswer {
-        body: stream::iter(parts).boxed(),
+        body: stream::iter(
+            parts
+                .into_iter()
+                .map(|part| part.map_err(StreamReadError::from)),
+        )
+        .boxed(),
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     }

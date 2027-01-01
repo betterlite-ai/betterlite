@@ -15,9 +15,12 @@ use convert::{
     RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
     resolved_scalar, text_param,
 };
+use text_params::TextDefaults;
 
+pub mod collection_limits;
 mod convert;
 mod tests;
+pub mod text_params;
 #[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -55,13 +58,16 @@ macro_rules! options {
             $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
             $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
             #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
-            allowed_openai_params: Option<RawModalities>,
+            best_of: Option<RawParam>, echo: Option<RawParam>, allowed_openai_params: Option<RawModalities>,
+            api_version: Option<String>,
             $($direct: Option<$shape>,)+
         }
         #[serde_with::skip_serializing_none]
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
         pub struct DeploymentRequestParams {
             $($($(#[serde(rename = $key)])? pub $chat: Option<$output>,)+)+
+            #[serde(skip)]
+            pub text: TextDefaults,
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
@@ -231,6 +237,7 @@ where
     params.parallel_tool_calls = flag(raw.parallel_tool_calls.take(), "parallel_tool_calls")?;
     params.logprobs = flag(raw.logprobs.take(), "logprobs")?;
     params.store = flag(raw.store.take(), "store")?;
+    params.text = TextDefaults::resolve(&mut raw, prefix, lookup)?;
     fill_shapes(&mut params, raw, prefix)?;
     Ok(params)
 }
@@ -267,8 +274,7 @@ fn fill_shapes(
     params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
-    // The router supplies the resolved list. Validate it with the same parser as text completions.
-    modalities(raw.allowed_openai_params, &path("allowed_openai_params")).map(|_| ())
+    Ok(())
 }
 impl fmt::Debug for EmbeddingDefaults {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

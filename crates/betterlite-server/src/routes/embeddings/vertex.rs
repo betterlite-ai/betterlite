@@ -1,24 +1,15 @@
+use std::time::Duration;
 use std::{collections::BTreeSet, sync::Arc};
-use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
-use betterlite_config::loader::parse_deployment;
-use betterlite_config::sections::deployment_request_params::{
-    EmbeddingDefaults, Raw as RawDefaults,
-};
-use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, bedrock_settings::AwsSettings,
-    mock_response::MockResponse,
-};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
-use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
-use betterlite_config::sections::mock_response::selection::resolve_mock;
+use betterlite_config::sections::mock_response::{MockResponse, selection::resolve_mock};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
@@ -35,11 +26,13 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 use super::provider_route::embed as provider_embed;
 use super::{EmbeddingState, embedding_port_failure, wildcard};
-use crate::server::chat_setup::entry::{RowError, RowInputs};
-use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::{RowSource, provider_embedding_with};
-use crate::server::chat_setup::provider_call::embedding::{Source, validate_without_adapter};
+use crate::server::chat_setup::provider_call::embedding::validate_without_adapter;
+use crate::server::chat_setup::provider_call::embedding::{Source, provider_embedding_with};
+
+mod settings;
+pub(super) use settings::{Settings, resolve, startup_settings};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -171,47 +164,32 @@ pub(super) async fn pooled(
     client.tracker = base.tracker.clone();
     Ok(client)
 }
-pub(super) struct Settings {
-    pub verify: Option<bool>,
-    pub configured: Configured,
-    pub mock: Option<MockResponse>,
-    pub aws: AwsSettings,
-    pub defaults: EmbeddingDefaults,
-    pub row: RowSource,
-}
-pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
-    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
-    let index = server.executor.deployments.iter().position(is_selected)?;
-    let (config, sections) = (&server.config, &server.config.sections);
-    let defaults = sections.deployment_request_params.embeddings.get(index)?;
-    let params = &config.model_list.get(index)?.litellm_params;
-    Some(Settings {
-        verify: params.ssl_verify,
-        configured: Configured::from(params),
-        mock: sections.mock_response.deployments.get(index)?.clone(),
-        aws: sections.bedrock_settings.deployments.get(index)?.clone(),
-        defaults: defaults.clone(),
-        row: RowSource::startup(config, index)?,
-    })
-}
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
+fn mocked(
+    chat: &ChatExecutor,
+    call: &EmbeddingCallInput<'_>,
+    row: EmbeddingRow,
+    mock: &MockResponse,
+) -> Outcome {
+    validate_without_adapter(chat, call, row).map_err(embedding_port_failure)?;
+    let name = call.deployment.litellm_model.as_str();
+    let model = name.split_once('/').map_or(name, |(_, model)| model);
+    Ok(EmbeddingResult {
+        response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    })
+}
 #[async_trait]
 impl EmbeddingCall for Selected {
-    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+    async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
         let Self(state, server, settings) = self;
         let chat = &server.executor;
         let options = settings.row.options(&settings.defaults);
         let row = options.map_err(embedding_port_failure)?;
         if let Some(mock) = &settings.mock {
-            validate_without_adapter(chat, &call, row).map_err(embedding_port_failure)?;
-            let name = call.deployment.litellm_model.as_str();
-            let model = name.split_once('/').map_or(name, |(_, model)| model);
-            return Ok(EmbeddingResult {
-                response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
-                upstream_headers: HeaderMap::new(),
-                upstream_time: Duration::ZERO,
-            });
+            return mocked(chat, &call, row, mock);
         }
         let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
             let runtimes = server.embedding_runtimes();
@@ -228,11 +206,16 @@ impl EmbeddingCall for Selected {
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
-        let context = self.context().await?;
+        let mut context = self.context().await?;
         if matches!(adapter, Adapter::Bedrock) {
             wildcard::bedrock(model, call.request, context.defaults)?;
         }
-        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
+        let backend = model.to_owned();
+        let (auth, key) = (&settings.credentials, settings.configured.key);
+        let row = &mut call.deployment;
+        let aws = auth.apply(server, &adapter, key, row).await?;
+        context.settings = &aws;
+        Ok(Box::pin(adapter.embed(&backend, &call, context)).await?)
     }
 }
 
@@ -253,45 +236,10 @@ impl Selected {
             shared: server.anthropic_runtime.runtime.as_deref().ok(),
             azure: &server.azure_runtime.composition,
             workers: &state.workers,
-            settings: &settings.aws,
-            token: settings.row.token.as_ref(),
+            settings: &settings.credentials.aws,
+            token: None,
             hub: &server.config.sections.model_hub_credentials.inner,
             defaults: &settings.defaults,
         })
     }
-}
-type Resolved = Result<(ChatDeployment, Settings), RowError>;
-pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
-    let params = &spec.litellm_params;
-    let encoded = serde_json::to_string(&spec.to_json())?;
-    let azure_api = Arc::clone(&server.azure_runtime.composition);
-    let costs = Arc::clone(&server.executor.model_cost);
-    let mut env = server.shared.environment.clone();
-    // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
-    env.remove("LITELLM_DROP_PARAMS");
-    let inputs = RowInputs::new(&server.config, env, costs, azure_api);
-    let lookup = &inputs.environment;
-    let entry = parse_deployment(&encoded, lookup)?;
-    let deployment = inputs.resolve(&entry, params)?;
-    // The caller can still select a mock after routing, even for a provider without a live adapter.
-    let document = format!(r#"{{"model_list":[{encoded}]}}"#);
-    let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
-    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
-    let (raw, _) = RawDefaults::parse(&document)?;
-    let mut converted = raw.convert(lookup)?;
-    let row = RowSource {
-        params: converted.deployments.pop().unwrap_or_default(),
-        api_version: entry.litellm_params.api_version.clone(),
-        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
-        client: RowSource::client_options(params),
-    };
-    let settings = Settings {
-        verify: entry.litellm_params.ssl_verify,
-        configured: Configured::from(&entry.litellm_params),
-        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        aws: aws.deployments.pop().unwrap_or_default(),
-        defaults: converted.embeddings.pop().unwrap_or_default(),
-        row,
-    };
-    Ok((deployment, settings))
 }

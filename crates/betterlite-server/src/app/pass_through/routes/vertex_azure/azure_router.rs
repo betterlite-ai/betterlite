@@ -71,33 +71,12 @@ impl AzureRouterPort for AzureRouter {
     }
 
     // open_sse_before_first_byte(_relay_azure_router_model(...)); the route passes no ping interval for a buffered call
-    async fn relay(&self, call: AzureRelayCall) -> Response {
-        let AzureRelayCall {
-            model,
-            endpoint,
-            request,
-            body,
-            streaming,
-            ping_interval_seconds,
-            key,
-        } = call;
+    async fn relay(&self, mut call: AzureRelayCall) -> Response {
+        let ping_interval_seconds = call.ping_interval_seconds.take();
         let hop = Arc::clone(&self.hop);
         let settings = self.keepalive.clone();
         let produced = async move {
-            let deps = RouterRelayDeps {
-                router: hop.as_ref(),
-                keepalive: &CommentPingKeepalive,
-                settings: &settings,
-            };
-            let relay = RouterRelayCall {
-                model: &model,
-                endpoint: &endpoint,
-                request,
-                body: &body,
-                streaming,
-                auth: &key,
-            };
-            let answer = relay_router_model(&deps, relay).await;
+            let answer = relay_answer(&hop, &settings, call).await;
             // _relay_late_response frames a body that is not a StreamingResponse, and only a buffered body knows its size
             let produced = if answer.body().size_hint().exact().is_some() {
                 ProducedResponse::Plain(answer)
@@ -119,4 +98,35 @@ impl AzureRouterPort for AzureRouter {
             }
         }
     }
+}
+
+// _relay_azure_router_model: the router hop answers the call for its model and endpoint
+async fn relay_answer(
+    hop: &RouterHop,
+    settings: &assistant_keepalive::Settings,
+    call: AzureRelayCall,
+) -> Response {
+    let AzureRelayCall {
+        model,
+        endpoint,
+        request,
+        body,
+        streaming,
+        key,
+        ..
+    } = call;
+    let deps = RouterRelayDeps {
+        router: hop,
+        keepalive: &CommentPingKeepalive,
+        settings,
+    };
+    let relay = RouterRelayCall {
+        model: &model,
+        endpoint: &endpoint,
+        request,
+        body: &body,
+        streaming,
+        auth: &key,
+    };
+    relay_router_model(&deps, relay).await
 }

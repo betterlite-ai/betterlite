@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{BillingPolicy, CallContext, CallInputs};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::{HttpError, StreamReadError};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest as ClientChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
@@ -375,17 +375,17 @@ fn embedding_response() -> EmbeddingResponse {
     }
 }
 
-fn body_stream(end: StreamEnd) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+fn body_stream(end: StreamEnd) -> BoxStream<'static, Result<Vec<u8>, StreamReadError>> {
     match end {
         StreamEnd::Ends => {
             stream::iter(vec![Ok(b"chunk-one".to_vec()), Ok(b"chunk-two".to_vec())]).boxed()
         }
         StreamEnd::Pending => stream::iter(vec![Ok(b"chunk-one".to_vec())])
-            .chain(stream::pending::<Result<Vec<u8>, HttpError>>())
+            .chain(stream::pending::<Result<Vec<u8>, StreamReadError>>())
             .boxed(),
         StreamEnd::Fails => stream::iter(vec![
             Ok(b"chunk-one".to_vec()),
-            Err(HttpError::Timeout),
+            Err(StreamReadError::Transport(HttpError::Timeout)),
             Ok(b"chunk-after-error".to_vec()),
         ])
         .boxed(),
