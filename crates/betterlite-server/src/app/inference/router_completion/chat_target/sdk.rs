@@ -27,7 +27,7 @@ use super::{ChatTarget, Client, Leg, handoff, text};
 use crate::app::inference::attempt_logging::record_attempt;
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick as _, send,
+    Attempt, CallKind, DeploymentPick, call_target,
 };
 use crate::app::inference::provider_chat_step::attempt::ProviderAttempt;
 use crate::app::inference::router_completion::deadlines::{
@@ -204,9 +204,29 @@ pub(super) async fn direct(
     .await
     .map_err(|error| error.classify(&deployment.litellm_model))?;
     let context = Context::current_with_value(Arc::new(provider));
-    send(&picker.client, deployment, request, logging, kind)
+    let picked = Picked {
+        client: &picker.client,
+        deployment,
+    };
+    call_target(&picked, request, logging, kind)
         .with_context(context)
         .await
+}
+
+// the row the provider attempt has already prepared, so the dispatch doesn't resolve it again
+struct Picked<'call> {
+    client: &'call Client,
+    deployment: ChatDeployment,
+}
+
+impl DeploymentPick for Picked<'_> {
+    fn client(&self) -> &Client {
+        self.client
+    }
+
+    fn pick(&self, _request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        Ok(self.deployment.clone())
+    }
 }
 
 pub(super) fn direct_key(
