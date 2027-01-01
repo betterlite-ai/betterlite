@@ -29,8 +29,8 @@ pub fn endpoint_id(endpoint: &JsonObject) -> Option<&str> {
 }
 
 // {**litellm_params, **result}, filtered to the approved display fields before the id is added
-fn endpoint_json(deployment: &DeploymentSpec, result: &JsonObject, details: bool) -> JsonObject {
-    let mut merged = deployment.litellm_params.clone();
+fn endpoint_json(params: &JsonObject, result: &JsonObject, details: bool) -> JsonObject {
+    let mut merged = params.clone();
     for (key, value) in result {
         merged.insert(key.clone(), value.clone());
     }
@@ -57,30 +57,29 @@ fn response_json(response: &ProbeResponse) -> JsonObject {
 
 // The exception object never enters the JSON: its status becomes the integer a shared cache can reconstruct the filter from
 fn separate_one(
-    deployment: &DeploymentSpec,
+    params: &JsonObject,
+    id: Option<&str>,
     outcome: &ProbeOutcome,
     details: bool,
     result: &mut HealthCheckResult,
 ) {
     let (mut row, failure) = match outcome {
         ProbeOutcome::Healthy(response) => {
-            let mut healthy = endpoint_json(deployment, &response_json(response), details);
-            if let Some(model_id) = deployment_id(deployment) {
+            let mut healthy = endpoint_json(params, &response_json(response), details);
+            if let Some(model_id) = id {
                 healthy.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
             }
             result.healthy_endpoints.push(healthy);
             return;
         }
-        ProbeOutcome::Failed(failure) => (
-            endpoint_json(deployment, &failure.to_json(), details),
-            failure,
-        ),
-        ProbeOutcome::Raised(failure) => (
-            endpoint_json(deployment, &JsonObject::new(), details),
-            failure,
-        ),
+        ProbeOutcome::Failed(failure) => {
+            (endpoint_json(params, &failure.to_json(), details), failure)
+        }
+        ProbeOutcome::Raised(failure) => {
+            (endpoint_json(params, &JsonObject::new(), details), failure)
+        }
     };
-    if let Some(model_id) = deployment_id(deployment) {
+    if let Some(model_id) = id {
         row.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
         row.insert(
             "exception_status".to_owned(),
@@ -93,16 +92,28 @@ fn separate_one(
     result.unhealthy_endpoints.push(row);
 }
 
-// _perform_health_check's loop: a dict without "error" is healthy, and a failed probe is filed under its model id when it has one
+// _perform_health_check's loop over each row's params and id: a dict without "error" is healthy, and a failed probe is filed under its model id when it has one
+#[must_use]
+pub fn separate_rows<'row>(
+    rows: impl Iterator<Item = (&'row JsonObject, Option<&'row str>)>,
+    outcomes: &[ProbeOutcome],
+    details: bool,
+) -> HealthCheckResult {
+    let mut result = HealthCheckResult::default();
+    for ((params, id), outcome) in rows.zip(outcomes) {
+        separate_one(params, id, outcome, details, &mut result);
+    }
+    result
+}
+
 #[must_use]
 pub fn separate_results(
     checked: &[DeploymentSpec],
     outcomes: &[ProbeOutcome],
     details: bool,
 ) -> HealthCheckResult {
-    let mut result = HealthCheckResult::default();
-    for (deployment, outcome) in checked.iter().zip(outcomes) {
-        separate_one(deployment, outcome, details, &mut result);
-    }
-    result
+    let rows = checked
+        .iter()
+        .map(|deployment| (&deployment.litellm_params, deployment_id(deployment)));
+    separate_rows(rows, outcomes, details)
 }

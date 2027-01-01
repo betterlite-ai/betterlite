@@ -1,4 +1,4 @@
-# A proxy_admin key whose models grant only probe-a is still restricted: probe-b is a 403 and GET /health probes probe-a alone, api_base shown.
+# A proxy_admin key in a team that owns both deployments, whose models grant only probe-a, is still restricted: probe-b is a 403 and GET /health probes probe-a alone, api_base shown.
 name: health-routes-access-scoped-grant-limits-team-access
 config: |
   general_settings:
@@ -6,15 +6,17 @@ config: |
   model_list:
     - model_name: probe-a
       litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
-      model_info: {id: probe-a-id}
+      model_info: {id: probe-a-id, team_id: team-scoped}
     - model_name: probe-b
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key-b}
-      model_info: {id: probe-b-id}
+      model_info: {id: probe-b-id, team_id: team-scoped}
 env: {ORACLE_CASE_GROUP: health-routes-access-scoped-grant-limits-team-access}
 database:
   seed:
     users: [{user_id: health-scoped-admin}]
-    keys: [{token: sk-health-scoped, user_id: health-scoped-admin, role: proxy_admin, models: [probe-a]}]
+    teams: [{team_id: team-scoped}]
+    memberships: [{user_id: health-scoped-admin, team_id: team-scoped}]
+    keys: [{token: sk-health-scoped, user_id: health-scoped-admin, team_id: team-scoped, role: proxy_admin, models: [probe-a]}]
 upstream:
   - status: 200
     headers: {content-type: application/json, x-ratelimit-remaining-requests: "99", x-ratelimit-remaining-tokens: "9999"}

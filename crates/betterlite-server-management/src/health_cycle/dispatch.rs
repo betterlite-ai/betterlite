@@ -1,7 +1,8 @@
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
+use crate::health::router::deployment_id;
 use crate::health_cycle::concurrency::run_probes;
-use crate::health_cycle::endpoints::{HealthCheckResult, separate_results};
+use crate::health_cycle::endpoints::{HealthCheckResult, separate_rows};
 use crate::health_cycle::ports::ProviderHealth;
 use crate::health_cycle::probe::PreparedProbe;
 use crate::health_cycle::telemetry::{CycleTrace, dispatch_summary};
@@ -30,29 +31,15 @@ pub async fn perform_health_checks(
         settings.max_concurrency,
         peak_in_flight,
     );
-    separate_results(
-        &displayed_deployments(checked, prepared),
-        &outcomes,
-        settings.details,
-    )
-}
-
-// LiteLLM edits the copied litellm_params in place before the call and builds the row from that dict, so a probe that ran shows its prepared params
-fn displayed_deployments(
-    checked: &[DeploymentSpec],
-    prepared: &[PreparedProbe],
-) -> Vec<DeploymentSpec> {
-    checked
+    // LiteLLM edits the copied litellm_params in place before the call and builds the row from that dict, so a probe that ran shows its prepared params
+    let rows = checked
         .iter()
         .zip(prepared)
         .map(|(deployment, probe)| match probe {
-            PreparedProbe::Ready { request, .. } => DeploymentSpec {
-                model_name: deployment.model_name.clone(),
-                litellm_params: request.params.clone(),
-                model_info: deployment.model_info.clone(),
-                extra: deployment.extra.clone(),
-            },
-            PreparedProbe::Skipped | PreparedProbe::Failed(_) => deployment.clone(),
-        })
-        .collect()
+            PreparedProbe::Ready { request, .. } => (&request.params, deployment_id(deployment)),
+            PreparedProbe::Skipped | PreparedProbe::Failed(_) => {
+                (&deployment.litellm_params, deployment_id(deployment))
+            }
+        });
+    separate_rows(rows, &outcomes, settings.details)
 }
