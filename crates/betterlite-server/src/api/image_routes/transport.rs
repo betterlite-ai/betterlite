@@ -139,7 +139,7 @@ pub(crate) struct RecordingClient {
     pub(crate) inner: ProxiedClient,
     pub(super) extra: HeaderMap,
     pub(crate) record: Arc<Mutex<Recorded>>,
-    // a direct litellm.aimage_edit logs on the request's own object; a routed attempt leaves it None
+    // the router and a direct call both hand litellm.aimage_edit the request's own object; a call with no request object leaves it None
     pub(crate) logging: Option<LoggingHandle>,
 }
 
@@ -155,7 +155,7 @@ impl From<&ImageCalls> for RecordingClient {
 }
 
 impl RecordingClient {
-    // the handler logged pre_call on a state of the edit's own, so a direct edit moves those details onto the request's object
+    // the handler logged pre_call on a state of the edit's own, so its details move onto the request's object
     pub(super) fn carry(&self, provider: &mut LoggingState) {
         if let Some(handle) = &self.logging {
             carry_call_details(handle, provider);

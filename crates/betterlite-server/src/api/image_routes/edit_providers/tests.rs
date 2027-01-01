@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use betterlite_core::api::fal::edit::error::FalEditError;
 use betterlite_core::api::fal::images::error::FalImageError;
 use betterlite_core::api::image_edit_call::error::ImageEditError;
@@ -7,9 +9,13 @@ use betterlite_core::operation::image_edit::{
     ImageEditCall as EditPort, ImageEditFiles, ImageEditResult,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use betterlite_openai::image_edits::file::ImageEditFile;
+use chrono::DateTime;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::RecordingClient;
@@ -18,6 +24,8 @@ use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::{
     STABILITY_REPLY, answering, body, loaded, parsed, reads, recorded,
 };
+use crate::api::image_routes::provider::Attempt;
+use crate::app::inference::attempt_metadata::tests::logging;
 
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8="}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3}}"#;
 const OPENAI_ANSWER: &str = r#"{"created":7,"data":[{"b64_json":"aGVsbG8=","revised_prompt":null,"url":null,"provider_specific_fields":null}],"usage":{"input_tokens":2,"input_tokens_details":{"image_tokens":1,"text_tokens":1},"output_tokens":1,"total_tokens":3},"background":null,"output_format":null,"quality":null,"size":null}"#;
@@ -108,6 +116,68 @@ async fn edit_route_azure_edit_posts_to_the_deployment_images_edits_url() {
     assert!(sent.body.contains(&field("prompt", "repaint the door")));
     assert!(!sent.body.contains("name=\"model\""), "{}", sent.body);
     assert!(reads(&reader).is_empty());
+}
+
+// async_image_edit_handler logs pre_call on a state of its own, and the attempt moves the prompt, the complete URL and the call time onto the request's object whether the call answers or fails
+#[rstest]
+#[case::answered("200 OK", OPENAI_REPLY, true)]
+#[case::failed(
+    "500 Internal Server Error",
+    r#"{"error":{"message":"provider failed"}}"#,
+    false
+)]
+#[tokio::test]
+async fn edit_route_azure_edit_logs_its_pre_call_on_the_request_object(
+    #[case] status: &str,
+    #[case] answered_body: &str,
+    #[case] answers: bool,
+) {
+    let headers = [("content-type", "application/json")];
+    let reply = http_reply(status, &headers, answered_body);
+    let serving = serve(reply, Duration::ZERO).expect("the fixture serves");
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: azure/my-edits\n      api_base: \"http://{}\"\n      api_key: azure-key\n      api_version: \"2024-02-01\"\n",
+        serving.address
+    ));
+    let (route, _reader) = recorded(&config, &[]);
+    let handle = logging(0.0);
+    let mut client = RecordingClient::from(&route);
+    client.logging = Some(handle.clone());
+    let attempt = Attempt {
+        calls: &route,
+        client,
+    };
+    let deployment = route.executor.deployments[0].clone();
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: None,
+    }];
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    let prompt = Some("repaint the door");
+    let answer = EditPort::edit(&attempt, deployment, prompt, files, &one_image()).await;
+    assert_eq!(answer.is_ok(), answers);
+    let held = handle.state.lock().unwrap();
+    let url = format!(
+        "http://{}/openai/deployments/my-edits/images/edits?api-version=2024-02-01",
+        serving.address
+    );
+    assert_eq!(held.litellm_params.get("api_base"), Some(&Json::Text(url)));
+    let details = &held.model_call_details;
+    let input = Json::Text(String::from("repaint the door"));
+    assert_eq!(details.get("input"), Some(&input));
+    let Some(Json::Text(started)) = details.get("api_call_start_time") else {
+        panic!("pre_call stamped the provider call: {details:?}");
+    };
+    DateTime::parse_from_rfc3339(started).unwrap();
+    // image_edit's update carries the request's own id into the call's litellm_params
+    let Some(Json::Object(call_params)) = details.get("litellm_params") else {
+        panic!("image_edit wrote the call's litellm_params: {details:?}");
+    };
+    let call_id = Json::Text(String::from("state-call"));
+    assert_eq!(call_params.get("litellm_call_id"), Some(&call_id));
 }
 
 // with no key or base of its own the Stability edit reads STABILITY_API_KEY, then STABILITY_API_BASE, and posts the form to the model's endpoint
