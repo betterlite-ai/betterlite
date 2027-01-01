@@ -6,6 +6,7 @@ mod tests;
 use betterlite_models::decisions::Json;
 
 use self::error::VectorFileReadError;
+use self::service::log::ReadLog;
 use self::service::{ReadSession, entry_from_flag, read_attachment};
 use crate::api::vector_file_http_read::service::{Operation, ReadTransport};
 use crate::api::vector_store_http_write::service::ClientSource;
@@ -15,9 +16,10 @@ use betterlite_http::client_kind::ClientKind;
 pub type ReadResult = Result<Json, VectorFileReadError>;
 
 // The read session's four operations, each picking the handler and the wrapper flag it pops
-impl<S> ReadSession<'_, '_, '_, '_, S>
+impl<S, Log> ReadSession<'_, '_, S, Log>
 where
     S: ClientSource<Client: ReadTransport>,
+    Log: ReadLog,
 {
     // retrieve: only a literal true selects the asynchronous handler
     pub async fn retrieve(&mut self) -> ReadResult {

@@ -141,6 +141,15 @@ fn mapped_embedding(
 
 impl Adapter for XaiMistral {
     const NAME: &'static str = "xai_mistral";
+
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        target::fill_live(request, deployment).await
+    }
+
     fn prepare(
         &self,
         request: &OperationRequest,

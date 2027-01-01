@@ -8,21 +8,29 @@ use std::time::Duration;
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
 use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
-use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::app::callbacks::telemetry::{self, LangfuseStreamAssembler, ManagementTelemetry};
 use crate::server::logging_start::live_privacy;
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
-use betterlite_logging::generic_api_logger::compat_callbacks::{
-    CompatibleCallbacks, is_callback_compatible,
-};
+use betterlite_logging::generic_api_logger::compat_callbacks::{self, CompatibleCallbacks};
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
+use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
+use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
+use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
 use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
-use betterlite_logging::registry::catalog::{CatalogInputs, CatalogSources, LoggerCatalog};
+use betterlite_logging::registry::catalog::otel::{self, attributes::AttributeSettings};
+use betterlite_logging::registry::catalog::{
+    CatalogError, CatalogInputs, CatalogSources, LoggerCatalog,
+};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
+use chrono::{Local, Utc};
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -54,6 +62,7 @@ struct ServerLoggers {
 pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
+    pub(crate) runtime: Result<Option<Arc<LoggerRuntime>>, Arc<RuntimeError>>,
     pub(crate) catalog: Arc<LoggerCatalog>,
     // the two dynamic limiter builds, which hooks::hook_for and this resolver share
     pub(crate) limiters: Arc<LimiterHandlers>,
@@ -87,28 +96,71 @@ impl LoggerResolver for Slot {
             || HookName::try_from(name).is_ok()
             || InterceptionName::from_name(name).is_some()
             || self.server.generic_only.contains(name)
-            || is_callback_compatible(&self.server.compatible, name)
+            || compat_callbacks::is_callback_compatible(&self.server.compatible, name)
         {
             return Ok(None);
+        }
+        if name == "otel"
+            && let Err(error) = &self.runtime
+        {
+            tracing::error!(%error, "OpenTelemetry startup failed");
+            return Err(RegistryError::UnavailableAdapter {
+                name: name.to_owned(),
+            });
         }
         self.catalog.resolve_logger(name)
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RuntimeError {
+    #[error("cannot configure the OpenTelemetry clients: {0}")]
+    Clients(#[from] CatalogError),
+    #[error("cannot configure the OpenTelemetry runtime: {0}")]
+    Runtime(#[from] ProxyRuntimeError),
+}
+
+fn configured_runtime(
+    inputs: &CatalogInputs,
+    enabled: bool,
+) -> Result<Option<Arc<LoggerRuntime>>, RuntimeError> {
+    if !enabled || !telemetry::otel_listed(&inputs.config) {
+        return Ok(None);
+    }
+    let settings = &inputs.config.sections.otel_settings;
+    let runtime = build_proxy_runtime(ProxyRuntimeInputs {
+        config: &inputs.config,
+        environment: Arc::clone(&inputs.env),
+        http_clients: otel::otlp_http_clients(inputs)?,
+        callback_settings: Arc::new(AttributeSettings::from_settings(settings)),
+        configured_exclusions: settings.configured_excluded_services.clone(),
+        assembler: Arc::new(LangfuseStreamAssembler {
+            now: || Utc::now().timestamp(),
+            ids: UuidV4,
+        }),
+        utc_offset: *Local::now().offset(),
+        sources: Arc::new(ProxyTraceSources::new(inputs.env.as_ref())),
+    })?;
+    Ok(Some(runtime))
+}
+
 impl Slot {
+    // Selection needs the complete callback list, including callbacks registered after otel.
+    pub(crate) fn select_provider(&self) {
+        let Ok(Some(active)) = &self.runtime else {
+            return;
+        };
+        let built = self.catalog.in_memory_loggers();
+        // The runtime remembers the selected provider. Each application owns its HTTP tracer.
+        if let Err(error) = publish_global_v2_provider(active, &built, &|_provider| {}) {
+            tracing::debug!(%error, "OpenTelemetry provider selection failed");
+        }
+    }
+
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let otel_v2_enabled = telemetry::otel_v2_enabled(&shared.environment);
-        let management = telemetry::management_transport(
-            config,
-            &shared.environment,
-            &shared.client.policy,
-            otel_v2_enabled,
-        )
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "the management span transport is unavailable");
-            None
-        });
+        let management = telemetry::management(config, shared, otel_v2_enabled);
         let shutdown = CancellationToken::new();
         let sources = CatalogSources {
             privacy: live_privacy(config, shared),
@@ -122,12 +174,16 @@ impl Slot {
                 aws: Arc::new(shared.aws_credentials.clone()),
             },
         };
-        let catalog =
-            Arc::new(LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone()));
+        let runtime = configured_runtime(&sources.inputs, otel_v2_enabled).map_err(Arc::new);
+        let mut catalog = LoggerCatalog::new(sources).with_zerobus(shared.live_secrets.clone());
+        if let Ok(Some(active)) = &runtime {
+            catalog = catalog.with_runtime(Arc::clone(active));
+        }
         Self {
             management,
             otel_v2_enabled,
-            catalog,
+            runtime,
+            catalog: Arc::new(catalog),
             limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
@@ -145,6 +201,7 @@ impl Slot {
         Arc::new(Self {
             management: self.management.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
+            runtime: self.runtime.clone(),
             catalog: Arc::clone(&self.catalog),
             limiters: Arc::clone(&self.limiters),
             server: Arc::clone(&self.server),
