@@ -116,6 +116,8 @@ fn parts(
                 handle: Arc::clone(handle),
             },
             target: RouterTarget::Generic(calls.generic),
+            completion: None,
+            agents: None,
             single: Some(Single {
                 calls: calls.single,
                 scope,

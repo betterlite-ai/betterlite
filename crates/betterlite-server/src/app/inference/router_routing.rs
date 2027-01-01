@@ -1,3 +1,5 @@
+pub mod agents;
+pub mod completion;
 pub mod failure;
 pub(crate) mod single;
 mod table;
@@ -26,6 +28,7 @@ use futures_util::stream;
 
 use self::failure::{class_failure, generic_failure, stream_failure};
 pub(crate) use self::table::table_call_type;
+use self::{agents::AgentRoute, completion::CompletionCall};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::RouterCalls;
 use crate::keepalive_interval::DeploymentLookup;
@@ -53,6 +56,8 @@ struct RouterRouting {
     route_type: &'static str,
     views: RouterViews,
     target: RouterTarget,
+    completion: Option<CompletionCall>,
+    agents: Option<AgentRoute>,
     single: Option<single::Single>,
 }
 
@@ -67,6 +72,8 @@ pub fn router_routing(
         route_type,
         views: RouterViews { handle: router },
         target: RouterTarget::Generic(generic),
+        completion: None,
+        agents: None,
         single: None,
     })
 }
@@ -91,6 +98,8 @@ pub fn calls_routing(
         route_type,
         views,
         target,
+        completion: None,
+        agents: None,
         single: None,
     })
 }
@@ -175,6 +184,9 @@ impl MessagesRouting for RouterRouting {
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
+        if let ("acompletion", Some(call)) = (self.route_type, &self.completion) {
+            return call.route(request, specific_deployment, logging).await;
+        }
         if let Some(single) = &self.single {
             return single
                 .call(self.route_type, request, specific_deployment)
@@ -195,14 +207,8 @@ impl MessagesRouting for RouterRouting {
         routed(outcome.map_err(generic_failure)?)
     }
 
-    // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
-        let model = data.get("model").and_then(JsonValue::as_str)?;
-        model.starts_with(A2A_PREFIX).then(|| {
-            Err(class_failure(&plain_error(&format!(
-                "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
-            ))))
-        })
+        Box::pin(self.agent_call(data)).await
     }
 }
 

@@ -1,3 +1,5 @@
+use super::stream_codec::Live;
+use opentelemetry::{Context, context::FutureExt as _};
 use std::mem;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +27,7 @@ use betterlite_sdk::router_completion::types::{
 use rand::Rng;
 
 use super::chains::ParsedChains;
-use super::errors::{RETRY_SKIPPED, text};
+use super::errors::RETRY_SKIPPED;
 use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::router::ProxyRouter;
 
@@ -158,14 +160,10 @@ where
                 }
                 Response::Opaque
             }
-            Answer::Async(AsyncAnswer::Stream(stream))
-                if text(&self.hop.request, "original_function") == Some("_atext_completion") =>
-            {
+            Answer::Async(AsyncAnswer::Stream(stream)) => {
                 Response::Attributed(stream.hidden_params())
             }
-            Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_)) => {
-                Response::Stream
-            }
+            Answer::Sync(SyncAnswer::Stream(_)) => Response::Stream,
         };
         // The engine can stamp the metadata while the walk retains the live iterator.
         let mut held = self
@@ -206,7 +204,11 @@ where
             attempts.insert(RETRY_SKIPPED.to_owned(), Json::List(skipped));
         }
         let answer = match &self.source.kind {
-            AttemptKind::Async(attempt) => attempt.call(attempts).await.map(Answer::Async),
+            AttemptKind::Async(attempt) => attempt
+                .call(attempts)
+                .with_context(Context::current_with_value(Live::default()))
+                .await
+                .map(Answer::Async),
             AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
         }
         .map_err(|error| {

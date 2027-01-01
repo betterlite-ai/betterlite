@@ -20,9 +20,12 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::oci_common::SystemClock as A2aClock;
+use betterlite_provider::ollama_chat::ids::RandomIds;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::genai::session::call::GenaiCall;
 use betterlite_vertex::genai::session::clients::NativeClients;
@@ -35,6 +38,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use self::adapter::ChatAdapter;
+use crate::app::agents::services::a2a_lookup::RegistryA2aLookup;
+use crate::app::inference::google_generation::agent::failure::a2a_class;
+use crate::app::inference::google_generation::agent::{A2A_PREFIX, A2aCompletion};
 use crate::app::inference::router_routing::failure::{class_failure, stream_failure};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -62,6 +68,7 @@ pub struct GoogleSdkCall {
     pub session: GenaiSession,
     // the router seam's: the adapter finds the picked row among that router's own deployments, never config.yaml's
     pub executor: Arc<ChatExecutor>,
+    pub(crate) a2a: A2aCompletion,
 }
 
 impl GoogleSdkCall {
@@ -71,19 +78,35 @@ impl GoogleSdkCall {
         executor: Arc<ChatExecutor>,
     ) -> Result<Self, RedactionError> {
         let sections = &state.config.sections;
+        let catalog = Arc::clone(&state.shared.model_cost.load().catalog);
+        let counter = runtime_counter(&state.config, &Arc::new(executor.client.clone()), &catalog)
+            .inspect_err(|error| tracing::warn!(%error, "A2A replies get no usage estimate"));
+        let a2a = A2aCompletion {
+            client: executor.client.clone(),
+            agents: RegistryA2aLookup {
+                registry: Arc::clone(&state.shared.agents.registry),
+            },
+            ids: Arc::new(RandomIds),
+            clock: Arc::new(A2aClock),
+            counter: counter.ok().map(Arc::new),
+        };
         let session = GenaiSession::new(SessionParts {
             environment: environment.clone(),
             studio: sections.studio_identity.clone(),
             vertex: sections.vertex_credential_sources.clone(),
             schema: sections.vertex_schema_shaping.clone(),
             request_timeout: sections.routing_timeouts.global,
-            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+            catalog,
             clients: NativeClients::new(state.shared.client.clone(), user_agent(environment)),
             clock: Arc::new(SystemClock),
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             aws: Arc::new(state.shared.aws_credentials.clone()),
         });
-        Ok(Self { session, executor })
+        Ok(Self {
+            session,
+            executor,
+            a2a,
+        })
     }
 
     pub async fn call(
@@ -127,17 +150,16 @@ impl GoogleSdkCall {
             state: logging,
             env: &env,
         };
-        let answer = Box::pin(
-            self.session
-                .run(&call.request(timeout), &adapter, &mut log, entry),
-        )
-        .await
-        .map_err(|failure| failure.class)?;
-        let mut hidden = JsonMap::new();
-        if let Some(id) = model_id {
-            hidden.insert("model_id".to_owned(), JsonValue::String(id));
-        }
-        answered(answer, hidden)
+        let request = call.request(timeout);
+        let answer = match call.model.strip_prefix(A2A_PREFIX) {
+            Some(name) => Box::pin(self.session.run(&request, &self.a2a, &mut log, entry))
+                .await
+                .map_err(|failure| a2a_class(failure, name, &self.session.redactor))?,
+            None => Box::pin(self.session.run(&request, &adapter, &mut log, entry))
+                .await
+                .map_err(|failure| failure.class)?,
+        };
+        answered(answer, model_id)
     }
 }
 
@@ -181,8 +203,12 @@ fn genai_call(mut data: JsonMap) -> Result<GenaiCall, ErrorClass> {
 
 fn answered(
     answer: GenerateContentAnswer<GenerateContentResponse>,
-    hidden: JsonMap,
+    model_id: Option<String>,
 ) -> Result<MessagesOutcome, ErrorClass> {
+    let mut hidden = JsonMap::new();
+    if let Some(id) = model_id {
+        hidden.insert("model_id".to_owned(), JsonValue::String(id));
+    }
     let body = match answer {
         GenerateContentAnswer::Mock(json) => converted(json)?,
         GenerateContentAnswer::Adapter(AdapterOutcome::Response(response)) => converted(response)?,
