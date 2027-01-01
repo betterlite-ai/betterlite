@@ -15,6 +15,10 @@ use super::Provider;
 
 // The core streaming transport returns only payloads. Filter the response headers before handing off its body.
 impl CreateTransport for Provider {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "try_stream!'s ? desugaring always calls Into::into to build the yielded Err; ordinary ? elsewhere still uses From::from and stays checked"
+    )]
     async fn send(
         &self,
         request: CreateRequest,

@@ -52,8 +52,13 @@ impl GenericAttempt for Hop {
 
 #[async_trait]
 impl GenericFallbacks for Walks {
-    fn update(&self, model: &str, request: &mut RequestMap, key: &str) -> Result<(), RouterError> {
-        self.0.update(model, request, key)
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError> {
+        self.0.update(model, request, metadata_key)
     }
     async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
         if text(run.request.get("original_generic_function")) == Some(CALL_TYPE)
@@ -120,6 +125,6 @@ pub(crate) async fn open(mut items: ItemStream, hidden: &mut HiddenParams) -> It
         }
     }.boxed();
     let first = frames.next().await;
-    *hidden = steps.state.lock().await.hidden.clone();
+    hidden.clone_from(&steps.state.lock().await.hidden);
     stream::iter(first).chain(frames).boxed()
 }
