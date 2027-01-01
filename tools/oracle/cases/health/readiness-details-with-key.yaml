@@ -1,0 +1,20 @@
+name: health-readiness-details-with-key
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-health-master
+env: {}
+request:
+  method: GET
+  path: /health/readiness/details
+  headers:
+    Authorization: Bearer sk-health-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /litellm_version
+      why: betterlite reports its own version

@@ -55,6 +55,7 @@ pub fn mount_public(application: Router, state: &Arc<ServerState>) -> Router {
 
 #[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    health::start(state).await?;
     let mcp = McpState::shared(state);
     let upstream = mcp.upstream.as_ref().map_err(Arc::clone)?;
     upstream.validate_tls().await?;
@@ -69,7 +70,6 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     guardrails::start(state).await;
     management::start(state).await;
     admin::start(state).await;
-    health::start(state).await;
     edge::start(state).await;
     Ok(())
 }
