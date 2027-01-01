@@ -1,3 +1,4 @@
+use std::iter::once;
 use std::time::Instant;
 
 use axum::http::request::Parts;
@@ -102,10 +103,7 @@ async fn routed_completion(
     };
     // the callbacks keep the request data, and the cache and the provider read it with the defaults merged
     let kwargs = with_text_defaults(hooked.data.clone(), &deployment);
-    let controls = CUSTOM_PROMPT_PARAMS
-        .into_iter()
-        .chain(TEXT_CONTROLS.split_whitespace());
-    let mut fields = provider_body(&request.data, &kwargs, controls);
+    let mut fields = text_fields(&request.data, &kwargs);
     // The request overrides the deployment default, but the global flag always enables dropping.
     let call_drop = match fields.get("drop_params") {
         None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
@@ -135,6 +133,13 @@ async fn routed_completion(
         exit: None,
     };
     Box::pin(cached_call(state, parsed, &deployment, call, &kwargs)).await
+}
+
+fn text_fields(client: &JsonMap, kwargs: &JsonMap) -> JsonMap {
+    let controls = CUSTOM_PROMPT_PARAMS
+        .into_iter()
+        .chain(TEXT_CONTROLS.split_whitespace());
+    provider_body(client, kwargs, controls)
 }
 
 fn with_text_defaults(data: JsonMap, deployment: &ChatDeployment) -> JsonMap {
@@ -252,7 +257,7 @@ async fn prepare(
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     let fields = serde_json::from_value(extra).map_err(invalid)?;
-    let nested = [(String::from("extra_body"), fields)].into_iter().collect();
+    let nested = once((String::from("extra_body"), fields)).collect();
     let mut kept = apply_nested_drop_params(nested, &paths).map_err(|error| {
         TextCompletionFailure::new(400, Some("invalid_request_error"), error.to_string())
     })?;
