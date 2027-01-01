@@ -8,6 +8,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::Utc;
 
@@ -102,8 +103,7 @@ async fn served(
         }
     };
     state.hooks.succeeded(call_id);
-    let reply =
-        full_reply(&outcome.body).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let reply = full_reply(&outcome).map_err(|error| Box::new(internal(&error.to_string())))?;
     let post_call = post_call(state, &mut read.data, auth, &read.logging, &outcome.body);
     let hooked = exit
         .log_around_hook(&read.logging, reply, post_call)
@@ -157,12 +157,19 @@ pub(super) fn provider_json(body: &ProviderBody) -> Result<JsonValue, ResponseRe
     }
 }
 
-// the call's own answer, logged before the post-call hook or the route rewrites it
-fn full_reply(body: &ProviderBody) -> Result<FullReply, ResponseRewriteError> {
-    let result = match body {
-        ProviderBody::Response(response) => SuccessResult::Typed(transcode(response)?),
-        ProviderBody::Delete(result) => SuccessResult::Typed(transcode(result)?),
-        ProviderBody::InputItems(items) => SuccessResult::Other(items.clone()),
+// the call's own answer with its _hidden_params, logged before the post-call hook or the route rewrites it
+fn full_reply(outcome: &ProviderOutcome) -> Result<FullReply, ResponseRewriteError> {
+    let mut logged: Json = match &outcome.body {
+        ProviderBody::Response(response) => transcode(response)?,
+        ProviderBody::Delete(result) => transcode(result)?,
+        ProviderBody::InputItems(items) => items.clone(),
+    };
+    if let Json::Object(fields) = &mut logged {
+        fields.insert(String::from("_hidden_params"), transcode(&outcome.hidden)?);
+    }
+    let result = match &outcome.body {
+        ProviderBody::InputItems(_) => SuccessResult::Other(logged),
+        ProviderBody::Response(_) | ProviderBody::Delete(_) => SuccessResult::Typed(logged),
     };
     Ok(FullReply {
         result,
