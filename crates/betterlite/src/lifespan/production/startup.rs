@@ -1,3 +1,4 @@
+use super::tracing::{start as start_receiver, unavailable};
 use std::future;
 use std::io;
 use std::sync::{Arc, PoisonError};
@@ -6,6 +7,7 @@ use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHan
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
 use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -22,6 +24,7 @@ use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use rust_decimal::Decimal;
+use std::sync::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -42,7 +45,7 @@ use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, Db, Env, ModelInfoRefreshRequest, StartupSteps,
-    StepFuture, StepResult, StepUnit, TracingSession, UsageRedisInputs,
+    StepFuture, StepResult, StepUnit, TraceStep, UsageRedisInputs,
 };
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
@@ -261,7 +264,11 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("roi_scheduled_sync", error))
         })
     }
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
-        Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })
+    fn start_tracing<'run>(
+        &'run self,
+        config: &'run Config,
+        callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> TraceStep<'run> {
+        Box::pin(start_receiver(config, callbacks, unavailable))
     }
 }

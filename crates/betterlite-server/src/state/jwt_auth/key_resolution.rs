@@ -42,7 +42,7 @@ use crate::key_persistence::generation::generate_key_helper_fn;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot as KeySlot;
-use crate::state::central_auth_checks::build::{GatewayCache, tracker};
+use crate::state::central_auth_checks::build::GatewayCache;
 use crate::state::end_user_identity::production_cache;
 use crate::state::jwt_key_resolution::{Services, generate_input};
 use crate::state::shared::routed_stores;
@@ -80,7 +80,7 @@ fn source(state: &Arc<ServerState>) -> Option<Arc<dyn JwtMappingSource>> {
     Some(Arc::new(DatabaseJwtMappings {
         stores: routed_stores(state)?,
         default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-        tracker: Arc::new(tracker()),
+        tracker: Arc::clone(&state.lookup_stalls),
         tasks: state.auth_key_lookup.tasks.clone(),
     }))
 }

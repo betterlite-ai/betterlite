@@ -115,7 +115,7 @@ impl Shared {
                 value: limits.max_concurrency,
                 slot: Mutex::new(None),
             }),
-            tracker: Arc::new(build::tracker()),
+            tracker: Arc::clone(&self.lookup_stalls),
             tasks: tasks.clone(),
             default_deadline_seconds: limits.deadline_seconds,
         }))

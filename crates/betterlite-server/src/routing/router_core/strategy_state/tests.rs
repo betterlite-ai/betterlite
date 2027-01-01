@@ -9,12 +9,14 @@ use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::static_eligibility::optional::PreCallError;
+use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck as _, PreCallError};
 use betterlite_router::usage_routing::window::Counts;
 use betterlite_router_ports::router_caches::RouterCaches;
 use chrono::{DateTime, Utc};
@@ -22,6 +24,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::StrategyState;
+use super::loggers::SelectorLoggers;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::routing::router_core::startup::startup_services;
 
@@ -33,7 +36,7 @@ const USAGE_V2: [bool; 5] = [false, false, false, true, false];
 const COST: [bool; 5] = [false, false, false, false, true];
 
 // One chat deployment under the given router strategy, followed by the given router_settings lines
-fn strategy_config(strategy: &str, settings: &str) -> Config {
+pub(super) fn strategy_config(strategy: &str, settings: &str) -> Config {
     let source = format!(
         "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: key\nrouter_settings:\n  routing_strategy: {strategy}\n{settings}"
     );
@@ -45,7 +48,7 @@ fn strategy_config(strategy: &str, settings: &str) -> Config {
 }
 
 // router_settings lines that add one routing group per given strategy
-fn groups(strategies: &[&str]) -> String {
+pub(super) fn groups(strategies: &[&str]) -> String {
     let entries: String = strategies
         .iter()
         .enumerate()
@@ -58,8 +61,17 @@ fn groups(strategies: &[&str]) -> String {
     format!("  routing_groups:\n{entries}")
 }
 
+// the class names a registry list holds, in registration order
+pub(super) fn names(registry: &CallbackRegistry, list: CallbackList) -> Vec<String> {
+    registry
+        .list_identities(list)
+        .iter()
+        .map(|identity| identity.class_name.clone())
+        .collect()
+}
+
 // a minute that never rolls over between two checks
-fn fixed_minute() -> DateTime<Utc> {
+pub(super) fn fixed_minute() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
 }
 
@@ -199,8 +211,10 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
     let cache = Arc::clone(&server.shared.cache);
     let routing = server.token_limits.as_ref();
     let services = startup_services(&server, &server.config, routing, &cache).unwrap();
-    // no strategy kind is least-busy, so the router counts no in-flight calls
+    // The router reads the server's in-flight store only once a switch turns least-busy on, and no logger counts into it yet.
     assert!(services.least_busy().is_none());
+    assert!(server.routing.services().least_busy().is_some());
+    assert!(SelectorLoggers::of_server(&server).least_busy.is_none());
     let windows = services.usage().unwrap();
     let mut counts = Counts::new();
     counts.insert("dep-a".to_owned(), 3);
@@ -213,34 +227,29 @@ async fn the_usage_strategy_reads_the_rpm_checks_windows() {
 #[tokio::test]
 async fn v2_pre_call_runs_for_the_configured_v2_strategy() {
     let strategies = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = strategies.pre_call_checks();
-    assert_eq!(checks.len(), 1);
-    let registered = strategies.pre_call.as_ref().unwrap();
+    let registered = strategies.active_v2().unwrap();
     assert!(Arc::ptr_eq(
         &registered.accounting,
         strategies.usage_v2.as_ref().unwrap()
     ));
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(1));
-    let check = checks.first().unwrap();
-    assert_eq!(check.check(&limited, &request), Ok(()));
-    assert_eq!(check.check(&limited, &request), rate_limited("dep-a"));
+    assert_eq!(strategies.check(&limited, &request), Ok(()));
+    assert_eq!(strategies.check(&limited, &request), rate_limited("dep-a"));
     let unlimited = deployment("dep-b", None);
-    assert_eq!(check.check(&unlimited, &request), Ok(()));
-    assert_eq!(check.check(&unlimited, &request), Ok(()));
+    assert_eq!(strategies.check(&unlimited, &request), Ok(()));
+    assert_eq!(strategies.check(&unlimited, &request), Ok(()));
 }
 
 #[tokio::test]
 async fn v2_pre_call_async_check_refuses_a_deployment_at_its_rpm_limit() {
     let strategies = state(&strategy_config("usage-based-routing-v2", ""));
-    let checks = strategies.pre_call_checks();
-    let check = checks.first().unwrap();
     let request = JsonMap::new();
     let limited = deployment("dep-a", Some(2));
-    assert_eq!(check.async_check(&limited, &request).await, Ok(()));
-    assert_eq!(check.async_check(&limited, &request).await, Ok(()));
+    assert_eq!(strategies.async_check(&limited, &request).await, Ok(()));
+    assert_eq!(strategies.async_check(&limited, &request).await, Ok(()));
     assert_eq!(
-        check.async_check(&limited, &request).await,
+        strategies.async_check(&limited, &request).await,
         rate_limited("dep-a")
     );
 }
@@ -262,7 +271,7 @@ fn v2_pre_call_is_one_check_when_the_router_or_a_group_names_v2(
         groups(group_strategies)
     };
     let strategies = state(&strategy_config(strategy, &settings));
-    assert_eq!(strategies.pre_call_checks().len(), expected);
+    assert_eq!(usize::from(strategies.active_v2().is_some()), expected);
     assert_eq!(strategies.pre_call.is_some(), expected == 1);
     if let Some(registered) = &strategies.pre_call {
         let accounting = strategies.usage_v2.as_ref().unwrap();

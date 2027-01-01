@@ -52,6 +52,7 @@ use self::tls::{serve_tls, server_identity};
 use super::{ChatSetupError, chat_executor, chat_executor_over};
 
 mod row_resolution;
+mod strategy_boot;
 
 #[test]
 fn row_live_and_startup_share_custom_provider_names() {

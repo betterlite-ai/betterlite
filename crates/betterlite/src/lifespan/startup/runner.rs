@@ -8,6 +8,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server::state::shared::SharedCli;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
@@ -71,17 +72,19 @@ impl Booting<'_, '_> {
             worker_prompt,
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
+        let overrides = Arc::new(RuntimeOverrides::default());
         let non_llm = non_llm::load(
             &self.runner.inputs.config,
             config_path.as_deref(),
             &resolved,
             &shared.python_hooks,
-            &first.tasks,
+            (&first.tasks, &overrides),
         )
         .await?;
         database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
-        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
+        let synced = (&non_llm, overrides);
+        let config_sync = sync::step(self, &shared, (&loaded, read), synced, &built).await?;
         let assembled = Assembled {
             prometheus_directory: directory,
             shared,
@@ -236,7 +239,7 @@ impl Booting<'_, '_> {
             model_info,
             scheduler: self.registration.scheduler.clone(),
             heartbeat: self.registration.heartbeat.clone(),
-            tracing: self.runner.tracing().await?,
+            tracing: self.runner.tracing(shared).await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
             config_workers: Arc::clone(&loaded.config_workers),

@@ -82,6 +82,7 @@ impl From<NoRouter> for GenericError {
     }
 }
 pub struct RoutingConfig {
+    pub clock: Box<routing_helpers::SelectionClock>,
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
     pub params: Arc<dyn ParamSupport + Send + Sync>,
@@ -115,8 +116,11 @@ impl RoutingAdapter {
         let context = route_context(self, &request, inputs);
         let aliases = indexes.alias_targets();
         let view = RoutingView {
-            tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
-                .then(|| Cell::new(inputs.model.to_owned())),
+            tag_group: Some(routing_helpers::TagGroup {
+                name: Cell::new(inputs.model.to_owned()),
+                grants: inputs.grants.as_ref(),
+                now: (self.config.clock)(),
+            }),
             router,
             snapshot: &inputs.snapshot,
             indexes,
@@ -141,7 +145,7 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
-        inputs.tags = route_inputs::resolved_tags(self, view, kwargs)?;
+        inputs.tags = route_inputs::resolved_tags(self, view, kwargs, inputs.shape.kind)?;
         Ok((dispatch, resolved))
     }
     async fn route_with(

@@ -1,6 +1,7 @@
+use betterlite_logging::registry::CallbackRegistry;
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
@@ -100,7 +101,14 @@ fn general_settings_store_omits_secret_values_from_the_live_projection() {
 async fn adaptive_router_flusher_and_tracing_are_no_ops() {
     let startup = detached_startup();
     startup.adaptive_router_flusher().await.unwrap();
-    assert!(startup.start_tracing().await.unwrap().is_none());
+    let registry = Arc::new(RwLock::new(CallbackRegistry::new(12)));
+    assert!(
+        startup
+            .start_tracing(&load_config("", &[]), &registry)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

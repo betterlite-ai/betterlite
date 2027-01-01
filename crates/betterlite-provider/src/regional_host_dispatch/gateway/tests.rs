@@ -24,10 +24,12 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
 use url::Url;
 
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
@@ -497,4 +499,176 @@ fn mistral_refuses_reasoning_effort_a_qualified_entry_turns_off() {
         panic!("an explicit false must not fall back to the bare entry")
     };
     assert_eq!(names, ["reasoning_effort".to_owned()]);
+}
+
+#[tokio::test]
+async fn text_headers() {
+    gigachat_headers().await;
+    dashscope_headers();
+}
+
+fn dashscope_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::{Call, RegionalRequest};
+    let mut target = deployment();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    target.regional = Some(Arc::new(
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            secrets,
+        )
+        .unwrap(),
+    ));
+    target.model_id = Some(String::from("dep-regional"));
+    let mut operation = chat();
+    fixture::supply(&mut operation);
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(&operation, &target, &catalog())
+        .unwrap();
+    let PreparedRequest::Regional(plan) = prepared else {
+        panic!("expected regional call")
+    };
+    let Call::Compatible(sent) = plan.call else {
+        panic!("expected compatible chat")
+    };
+    fixture::wire(&sent.chat.http.headers, &sent.chat.http.body);
+    let RegionalRequest::Chat(copy) = plan.request else {
+        panic!("expected retained chat")
+    };
+    fixture::private(&copy);
+}
+
+async fn gigachat_headers() {
+    use super::{Call, RegionalRequest};
+    use crate::prepared::tests::text_headers as fixture;
+    use betterlite_context::non_default_params::Params;
+    use betterlite_openai::text_completion_request::CompletionRequest;
+    let runtime = regional_calls::token_runtime();
+    let (listener, base) = regional_calls::loopback().await;
+    let target = regional_calls::regional_entry("GigaChat-2", &base, runtime);
+    let mut operation = regional_calls::chat_request(regional_calls::CHAT, false);
+    let text = CompletionRequest::parse(br#"{"prompt":"hi","extra_headers":{"x-trace":"visible","CoOkIe":"credential-sentinel","X-McP-AuTh":"mcp-secret","authorization":"untrusted"}}"#).unwrap();
+    let headers = TextHeaders::prepare(&text, &Params::new(), "gigachat", None).unwrap();
+    fixture::attach(&mut operation, headers);
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&operation, &target, &catalog())
+        .unwrap();
+    let PreparedRequest::Regional(plan) = &prepared else {
+        panic!("expected regional call")
+    };
+    let RegionalRequest::Chat(copy) = &plan.request else {
+        panic!("expected retained chat")
+    };
+    fixture::private(copy);
+    let Call::Gigachat(call) = &plan.call else {
+        panic!("expected GigaChat")
+    };
+    assert!(call.call.headers.is_none());
+    sensitive_gigachat(&target, call.text_headers.as_deref().unwrap()).await;
+    capture_gigachat(listener, &prepared, &target).await;
+}
+
+async fn capture_gigachat(listener: TcpListener, prepared: &PreparedRequest, target: &Deployment) {
+    use crate::prepared::tests::text_headers as fixture;
+    let provider = Provider::Regional(Regional::Gigachat);
+    let transport = client();
+    let reply = regional_calls::reply(
+        500,
+        "application/json",
+        r#"{"message":"overloaded","status":500}"#,
+    );
+    let (result, (head, body)) = tokio::join!(
+        provider.execute(&transport, prepared, target),
+        regional_calls::serve_once(listener, &reply)
+    );
+    assert!(matches!(result, Err(OperationError::Provider { .. })));
+    assert!(head.contains("x-trace: visible"));
+    assert!(head.contains("cookie: credential-sentinel"));
+    assert!(head.contains("x-mcp-auth: mcp-secret"));
+    assert!(head.contains("authorization: Bearer route-token"));
+    assert!(!head.contains("untrusted"));
+    fixture::clean(&body);
+    assert!(!str::from_utf8(&body).unwrap().contains("mcp-secret"));
+}
+
+async fn sensitive_gigachat(target: &Deployment, text: &TextHeaders) {
+    use super::execute::build_outbound;
+    use betterlite_openai::gigachat_chat::request::{CompletionInput, completion_request};
+    use betterlite_openai::openai_base_config::Object;
+    let runtime = target.regional.as_ref().unwrap();
+    let settings = GigachatFilesSettings {
+        api_base: Some(&target.api_base),
+        api_base_env: None,
+        credentials: target.api_key.as_ref(),
+    };
+    let uploader = runtime.uploader("dep-regional", &settings);
+    let bearer = GigachatTokenBearer {
+        tokens: Arc::clone(&runtime.tokens),
+    };
+    let config = chat_config(&bearer, &*uploader);
+    let input = CompletionInput {
+        model: &target.model,
+        messages: &[],
+        api_base: settings.api_base,
+        env_base: None,
+        api_key: settings.credentials,
+        caller_headers: &BTreeMap::new(),
+        optional_params: &Object::new(),
+    };
+    let built = completion_request(&config, &input).await.unwrap();
+    let sent = build_outbound(&built, Some(text), target.timeout).unwrap();
+    assert!(sent.headers["cookie"].is_sensitive());
+    assert_eq!(sent.headers["x-mcp-auth"], "mcp-secret");
+    assert!(sent.headers["x-mcp-auth"].is_sensitive());
+    assert_eq!(sent.headers["authorization"], "Bearer route-token");
+    assert!(sent.headers["authorization"].is_sensitive());
+}
+
+#[rstest]
+#[case::configured(br#"{"prompt":"hi"}"#, true, "x-default", "global", 1)]
+#[case::keyed(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#, true, "x-trace", "explicit", 1)]
+#[case::unkeyed(br#"{"prompt":"hi","headers":{"Authorization":"Bearer caller","authorization":"Bearer other","x-trace":"explicit"}}"#, false, "x-trace", "explicit", 2)]
+#[tokio::test]
+async fn edenai_authentication_and_header_fallback(
+    #[case] source: &[u8],
+    #[case] keyed: bool,
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] count: usize,
+) {
+    use crate::prepared::tests::text_headers as fixture;
+    use betterlite_context::non_default_params::Params;
+    use betterlite_openai::text_completion_request::CompletionRequest;
+    let mut runtime = regional_calls::token_runtime();
+    Arc::get_mut(&mut runtime).unwrap().keys.headers = Some(BTreeMap::from([(
+        String::from("x-default"),
+        String::from("global"),
+    )]));
+    let mut target = fixture::target("openai/gpt-4o");
+    target.regional = Some(runtime);
+    if !keyed {
+        target.api_key = None;
+    }
+    let provider = Provider::from_slug("edenai", &Arc::default()).unwrap();
+    let mut request = fixture::chat("openai/gpt-4o");
+    let text = CompletionRequest::parse(source).unwrap();
+    let protected = TextHeaders::prepare(&text, &Params::new(), "edenai", None).unwrap();
+    fixture::attach(&mut request, protected);
+    let prepared = provider.prepare(&request, &target, &catalog()).unwrap();
+    let PreparedRequest::Chat(plan) = prepared else {
+        panic!("expected EdenAI chat")
+    };
+    let sent = &plan.http.headers;
+    assert_eq!(sent[name], value);
+    assert_eq!(sent.contains_key("x-default"), name == "x-default");
+    assert_eq!(sent.get_all("authorization").iter().count(), count);
+    if keyed {
+        assert_eq!(sent["authorization"], "Bearer provider-key");
+    }
 }

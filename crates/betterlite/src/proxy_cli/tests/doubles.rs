@@ -16,6 +16,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -34,6 +35,7 @@ use betterlite_server_ops::worker_options::LaunchPlan;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
+use std::sync::RwLock;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::background_jobs::ports::WorkerHeartbeat;
@@ -47,8 +49,7 @@ use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
-    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
-    UsageRedisInputs,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TraceStep, UsageRedisInputs,
 };
 use crate::lifespan::{LifespanInputs, ProxyLifespanInputs};
 use crate::proxy_cli::deps::ports::{
@@ -509,7 +510,11 @@ impl StartupSteps for RecordingStartup {
         self.record_step("RoiScheduledSync")
     }
 
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
+    fn start_tracing<'run>(
+        &'run self,
+        _config: &'run Config,
+        _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> TraceStep<'run> {
         self.recorder.push("start_tracing".to_owned());
         Box::pin(async { Ok(None) })
     }

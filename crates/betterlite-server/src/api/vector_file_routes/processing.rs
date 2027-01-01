@@ -1,12 +1,12 @@
 use async_trait::async_trait;
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use http::HeaderMap;
 use http::request::Parts;
 
-use crate::pre_call::failure::PreCallFailure;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::pre_call::route_type::RouteType;
 
 // The proxy-wide settings base_process_llm_request receives unchanged, beside model=None
@@ -20,9 +20,10 @@ pub struct ProcessorSettings {
     pub version: Option<String>,
 }
 
-// One attached-file read: the data the route built, the request, the caller's key and the route type B004 logs
+// One attached-file call: the data the route built, the request, the caller's key and the route type B004 logs
 pub struct VectorFileCall<'call> {
-    pub data: &'call JsonObject,
+    // the processor leaves self.data here as its steps left it, since _handle_llm_api_exception reads that data
+    pub data: &'call mut JsonObject,
     pub request: &'call Parts,
     pub key: &'call UserAPIKeyAuth,
     pub route_type: RouteType,
@@ -39,12 +40,14 @@ pub struct VectorFileReply {
 // B004's common request processing and its exception handling, supplied when the routes are wired
 #[async_trait]
 pub trait VectorFileProcessing: Send + Sync {
-    async fn process(&self, call: VectorFileCall<'_>) -> Result<VectorFileReply, PreCallFailure>;
+    async fn process(&self, call: VectorFileCall<'_>) -> Result<VectorFileReply, LlmApiFailure>;
 
+    // the route hands the same settings to both calls, so a failure carries the version a success would
     async fn handle_exception(
         &self,
-        failure: PreCallFailure,
+        failure: LlmApiFailure,
         data: &JsonObject,
         key: &UserAPIKeyAuth,
-    ) -> ProxyException;
+        settings: &ProcessorSettings,
+    ) -> Response;
 }

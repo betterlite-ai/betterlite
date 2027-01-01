@@ -29,9 +29,23 @@ where
     if requested.is_empty() {
         return ServedNames::default();
     }
+    served_names(requested, registry, catalog, policy).await
+}
+
+// _gateway_served_names: the names a registry server answers to, then the toolsets the database knows
+pub async fn served_names<Registry, Catalog>(
+    names: BTreeSet<String>,
+    registry: &Registry,
+    catalog: &Catalog,
+    policy: &PrefixPolicy,
+) -> ServedNames
+where
+    Registry: McpServerRegistry,
+    Catalog: ToolsetCatalog,
+{
     let servers = registry.registered_servers();
     let mut served = ServedNames::default();
-    for name in requested {
+    for name in names {
         if registry_serves(&name, &servers, policy) {
             served.names.insert(name);
             continue;

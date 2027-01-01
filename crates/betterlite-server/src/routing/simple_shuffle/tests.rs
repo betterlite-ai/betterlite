@@ -12,7 +12,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::pick_deployment;
-use crate::server::chat_setup::{ChatSetupError, chat_executor};
+use crate::server::chat_setup::chat_executor;
 
 fn config(router_settings: &str, params: &[&str]) -> Config {
     let entries: String = params
@@ -118,21 +118,4 @@ fn rpm_beats_tpm() {
 fn simple_shuffle_and_no_strategy_both_serve(#[case] router_settings: &str) {
     let config = config(router_settings, &["a\n"]);
     chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-}
-
-#[rstest]
-#[case::least_busy("least-busy")]
-#[case::usage_based("usage-based-routing")]
-#[case::latency_based("latency-based-routing")]
-#[case::cost_based("cost-based-routing")]
-fn any_other_strategy_is_refused_by_name(#[case] strategy: &str) {
-    let config = config(
-        &format!("router_settings:\n  routing_strategy: {strategy}\n"),
-        &["a\n"],
-    );
-    let error = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .err()
-        .unwrap();
-    assert!(matches!(error, ChatSetupError::RoutingStrategy { .. }));
-    assert!(error.to_string().contains("routing_strategy"), "{error}");
 }

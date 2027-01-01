@@ -19,7 +19,7 @@ use url::Url;
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
 use crate::prepared::body::{
     self,
-    headers::{compatible_headers, supplied_error},
+    headers::{CallerHeaders as _, compatible_headers, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -52,7 +52,7 @@ pub(super) fn prepare(
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
     let request = &operation.request;
-    let entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let entries = request.caller_entries().map_err(supplied_error)?;
     let headers = authorization(deployment, &entries)?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(

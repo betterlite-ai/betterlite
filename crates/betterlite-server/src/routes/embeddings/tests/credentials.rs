@@ -201,7 +201,7 @@ async fn empty_base_never_redirects(#[case] catalog: bool) {
 }
 
 #[derive(Default)]
-struct Issuer {
+pub(super) struct Issuer {
     calls: AtomicUsize,
     fail: bool,
     defaults: AtomicUsize,
@@ -244,6 +244,8 @@ impl CredentialSources for Issuer {
         record: &UsernamePasswordRecord,
     ) -> Provider<'source> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(record.client_id, "client");
+        assert_eq!(record.scope, "custom");
         assert_eq!(record.username, "user");
         assert_eq!(record.password.expose_secret(), "password");
         Ok(Arc::new(Grant(Some("user-token"))))
@@ -373,7 +375,7 @@ async fn live_foundry_keys_rotate_before_grants() {
     check_tokens(mock.finish().unwrap(), &["first", "second"]);
 }
 
-fn check_tokens(sent: Vec<Request>, expected: &[&str]) {
+pub(super) fn check_tokens(sent: Vec<Request>, expected: &[&str]) {
     assert_eq!(sent.len(), expected.len());
     for (request, token) in sent.into_iter().zip(expected) {
         assert!(
