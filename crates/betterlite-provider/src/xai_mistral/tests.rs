@@ -3,6 +3,8 @@ mod account;
 mod bindings;
 mod contract;
 mod failure_logging;
+mod live_audio;
+mod live_mistral;
 mod live_target;
 mod reasoning;
 mod text_headers;
@@ -255,9 +257,10 @@ fn web_search_switches_only_non_null_xai_calls(
 #[case::mistral("mistral", "https://api.mistral.ai/v1")]
 #[case::xai("xai", "https://api.x.ai/v1")]
 fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case] base: &str) {
+    let arm = target::Arm::of(slug).unwrap();
     let mut deployment = listed(&format!("{slug}/a"));
     deployment.api_base.clear();
-    let fallback = target::resolve(&deployment, slug).unwrap();
+    let fallback = target::resolve(&deployment, arm).unwrap();
     assert_eq!(fallback.api_base, base);
     assert_eq!(
         fallback.endpoint.as_str(),
@@ -266,7 +269,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
     assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
-    let explicit = target::resolve(&custom, slug).unwrap();
+    let explicit = target::resolve(&custom, arm).unwrap();
     assert_eq!(explicit.api_base, "https://example.com/v1");
     assert!(explicit.api_key.is_none());
 }
@@ -353,7 +356,8 @@ async fn audio_uses_prepared_uploads_and_binary_speech(#[case] model: &str, #[ca
         &OpenAiDefaults::default(),
     )
     .unwrap();
-    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let secrets = environment_secrets(BTreeMap::new());
+    let provider = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let error = AudioError::Operation(OperationError::Provider {
         response: Box::new(UpstreamResponse {
             status: 429,
@@ -499,7 +503,8 @@ async fn transcription_refuses_a_parameter_the_provider_lacks(
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let (config, mut deployment) = transcription_deployment(listed_model, false);
     deployment.drop_policy.drop_params = drop_flag;
-    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let secrets = environment_secrets(BTreeMap::new());
+    let provider = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let upload = audio_clip();
     let data = serde_json::from_str(wire).unwrap();
     let Err(error) = provider.transcribe(&data, &upload).await else {
@@ -538,7 +543,8 @@ async fn transcription_drops_an_unsupported_parameter(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let secrets = environment_secrets(BTreeMap::new());
+    let provider = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let upload = audio_clip();
     let data = if additional_drop {
         r#"{"prompt":"context","language":"en"}"#
@@ -589,7 +595,8 @@ async fn transcription_honours_a_request_level_drop_flag(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let provider = Audio::bind(&client, &redactor, &config, &deployment);
+    let secrets = environment_secrets(BTreeMap::new());
+    let provider = Audio::bind(&client, &redactor, &config, &deployment, &secrets);
     let upload = audio_clip();
     let data = serde_json::from_str(wire).unwrap();
     provider.transcribe(&data, &upload).await.unwrap();
