@@ -28,6 +28,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use indexmap::IndexMap;
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -501,6 +502,16 @@ async fn router_direct_bedrock_base() {
     assert!(!sent.body.contains("session-token"));
 }
 
+fn assert_invalid_secret(result: &Result<Settings, GenericError>, field: &str, secret: &str) {
+    let Err(error) = result else {
+        panic!("credential must be a string");
+    };
+    let message = error.to_string();
+    assert!(message.contains(field));
+    assert!(!message.contains(secret));
+    assert!(!format!("{error:?}").contains(secret));
+}
+
 #[rstest]
 #[case::aws("aws_session_token")]
 #[case::azure("azure_ad_token")]
@@ -508,11 +519,8 @@ async fn router_direct_bedrock_base() {
 fn router_direct_invalid_secret(#[case] field: &str) {
     let raw = format!(r#"{{"model":"azure_ai/embed","{field}":123456789}}"#);
     let params = serde_json::from_str(&raw).unwrap();
-    let Err(error) = Settings::direct(&params, &BTreeMap::new()) else {
-        panic!("credential must be a string");
-    };
-    assert!(error.to_string().contains(field));
-    assert!(!format!("{error:?}").contains("123456789"));
+    let result = Settings::direct(&params, &BTreeMap::new());
+    assert_invalid_secret(&result, field, "123456789");
 }
 
 #[rstest]
@@ -524,11 +532,7 @@ fn router_routed_invalid_secret(#[case] field: &str) {
     let settings = Settings::direct(&JsonObject::new(), &BTreeMap::new()).unwrap();
     let invalid = Json::List(vec![Json::Text("secret-value".to_owned())]);
     let params = JsonObject::from([(field.to_owned(), invalid)]);
-    let Err(error) = settings.routed(&params) else {
-        panic!("credential must be a string");
-    };
-    assert!(error.to_string().contains(field));
-    assert!(!format!("{error:?}").contains("secret-value"));
+    assert_invalid_secret(&settings.routed(&params), field, "secret-value");
 }
 
 #[test]
