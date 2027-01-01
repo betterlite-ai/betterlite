@@ -4,6 +4,11 @@ use betterlite_logging::langfuse_prompt_management::LangfusePromptManagementErro
 use betterlite_models::generic_prompt_api::error::{PromptCompileError, PromptFetchError};
 use betterlite_prompts::bitbucket::error::{BitBucketFailure, BitBucketPromptError};
 use betterlite_prompts::bitbucket_prompt_manager::error::ManagerError as BitbucketManager;
+use betterlite_prompts::dotprompt_compilation::compile::{
+    CompileError as DotpromptError, CompileFailure,
+};
+use betterlite_prompts::dotprompt_templates::render::RenderError;
+use betterlite_prompts::dotprompt_templates::validation::ValidationError;
 use betterlite_prompts::gitlab_prompt_compiler::error::{
     CompileError as GitLabError, GetPromptError,
 };
@@ -148,13 +153,29 @@ fn compile_status(source: &PromptFactoryError) -> u16 {
             ..
         }) => 502,
         PromptFactoryError::GitLab(cause) => gitlab_status(cause),
+        PromptFactoryError::Dotprompt(cause) => dotprompt_status(cause),
         PromptFactoryError::Generic(_)
         | PromptFactoryError::BitBucket(_)
         | PromptFactoryError::Humanloop(_)
         | PromptFactoryError::Langfuse(_)
-        | PromptFactoryError::Dotprompt(_)
         | PromptFactoryError::CacheControl(_) => 400,
     }
+}
+
+fn dotprompt_status(error: &DotpromptError) -> u16 {
+    // A malformed schema is a configuration error. A caller can only correct the supplied variables.
+    if matches!(
+        error,
+        DotpromptError::Compile {
+            source: CompileFailure::Render(RenderError::Validation(
+                ValidationError::SchemaTypeNotString { .. }
+            )),
+            ..
+        }
+    ) {
+        return 500;
+    }
+    400
 }
 
 fn gitlab_status(cause: &GitLabError) -> u16 {

@@ -15,7 +15,7 @@ config: |
           metadata:
             model: oracle-model
             input:
-              schema: {name: integer}
+              schema: {name: {type: integer}}
 env: {ORACLE_CASE_GROUP: prompts-memory}
 request:
   method: POST

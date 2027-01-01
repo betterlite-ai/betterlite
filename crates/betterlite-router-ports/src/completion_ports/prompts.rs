@@ -1,8 +1,11 @@
+use betterlite_prompts::orchestration::prompt_orchestration::PromptOrchestrationError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_core::api::responses_create_call::deps::prompt_status;
-use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
+use betterlite_core::api::responses_provider_selection::prompting::{
+    PromptFactoryError as BackendError, PromptRuntimeError,
+};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -38,6 +41,16 @@ impl From<PromptFailure> for RouterError {
     fn from(error: PromptFailure) -> Self {
         let details = context(error.to_string(), None, None);
         let class = match prompt_status(&error.source) {
+            502 if matches!(
+                error.source.as_ref(),
+                PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+                    source: BackendError::GitLab(_),
+                    ..
+                })
+            ) =>
+            {
+                ErrorClass::Unclassified(Box::new(details))
+            }
             400 => ErrorClass::BadRequest(Box::new(ResponseDetails::from(details))),
             502 => ErrorClass::BadGateway(Box::new(details)),
             _ => ErrorClass::InternalServer(Box::new(details)),

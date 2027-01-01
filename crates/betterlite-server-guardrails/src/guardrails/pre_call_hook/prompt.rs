@@ -20,7 +20,10 @@ use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 use self::apply::apply_compiled;
 use self::convert::{as_json, wire};
 use self::prepare::{PreparedPrompt, prepare_request, text_of};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use super::PreCallHook;
+use super::walk::ports::PreCallMode;
+use crate::guardrails::callback_caps::errors::{PreCallHookError, ProxyHookError};
+use betterlite_core::routes::CallType;
 
 pub(super) const PROMPT_ID: &str = "prompt_id";
 const PROMPT_ENVIRONMENT: &str = "prompt_environment";
@@ -74,6 +77,32 @@ pub struct PromptCompile<'request> {
     pub request_kwargs: &'request mut JsonObject,
 }
 
+impl PreCallHook {
+    pub async fn prepare_prompt(
+        &self,
+        data: &mut JsonMap,
+        logging: &mut LoggingState,
+        call_type: HookCallType,
+        mode: PreCallMode,
+    ) -> Result<(), PreCallHookError> {
+        if matches!(mode, PreCallMode::GuardrailsOnly)
+            || !matches!(
+                call_type,
+                HookCallType::Known(
+                    CallType::Completion | CallType::Acompletion | CallType::Aresponses
+                )
+            )
+            || data.get(PROMPT_ID).is_none_or(JsonValue::is_null)
+        {
+            return Ok(());
+        }
+        let Some(templates) = self.prompt_templates() else {
+            return Ok(());
+        };
+        apply_template(data, logging, call_type, templates.as_ref()).await
+    }
+}
+
 // LiteLLM's ProxyLogging._process_prompt_template
 pub async fn process_prompt_template(
     data: &mut JsonMap,
@@ -81,6 +110,17 @@ pub async fn process_prompt_template(
     call_type: HookCallType,
     templates: &dyn PromptTemplates,
 ) -> Result<(), ProxyHookError> {
+    apply_template(data, logging, call_type, templates)
+        .await
+        .map_err(ProxyHookError::from)
+}
+
+async fn apply_template(
+    data: &mut JsonMap,
+    logging: &mut LoggingState,
+    call_type: HookCallType,
+    templates: &dyn PromptTemplates,
+) -> Result<(), PreCallHookError> {
     let Some(requested_id) = text_of(data.get(PROMPT_ID), "prompt_id must be a string")? else {
         return Ok(());
     };
@@ -110,7 +150,7 @@ pub async fn process_prompt_template(
     for (name, value) in &prepared.request_kwargs {
         data.insert(name.clone(), wire(value)?);
     }
-    apply_compiled(data, &prepared, compiled)
+    apply_compiled(data, &prepared, compiled).map_err(PreCallHookError::from)
 }
 
 async fn run_compile(
@@ -119,7 +159,7 @@ async fn run_compile(
     spec: &PromptSpec,
     registration: &Registration,
     prepared: &mut PreparedPrompt,
-) -> Result<ChatCompletionPrompt, ProxyHookError> {
+) -> Result<ChatCompletionPrompt, PromptManagerError> {
     let request = PromptCompile {
         logging,
         spec,
@@ -133,8 +173,5 @@ async fn run_compile(
         prompt_version: prepared.version,
         request_kwargs: &mut prepared.request_kwargs,
     };
-    templates
-        .compile(request)
-        .await
-        .map_err(ProxyHookError::from)
+    templates.compile(request).await
 }

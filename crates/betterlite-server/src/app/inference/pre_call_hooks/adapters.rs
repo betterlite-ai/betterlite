@@ -19,7 +19,7 @@ use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as NameError, StrDeserializer};
 
 use super::compression::ArmingState;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{PreCallHookError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::walk::ports::PreCallMode;
@@ -31,6 +31,8 @@ use crate::pre_call_step::step::{finish_video_guardrails, is_video_prompt_route}
 use crate::proxy_logging::ports::PreCall;
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
 use crate::proxy_logging::stream_guardrails::stream_parts;
+use betterlite_core::api::responses_create_call::deps::prompt_status;
+use betterlite_core::api::responses_provider_selection::prompting::PromptManagerError;
 
 // the v3 and legacy limiters raise ProxyRateLimitError, which reaches the hook's caller as a 429 proxy exception
 const RATE_LIMIT_CODE: &str = "429";
@@ -110,7 +112,7 @@ where
 }
 
 fn route_failure(
-    error: ProxyHookError,
+    error: PreCallHookError,
     route: RouteType,
     call_id: Option<String>,
     logging: &ProxyLogging,
@@ -122,9 +124,9 @@ fn route_failure(
         finish_video_guardrails(&parts.pipelines.hooks);
     }
     // The video endpoints wrap guardrail rejections through the common API exception handler.
-    if let ProxyHookError::GuardrailRaised {
+    if let PreCallHookError::Hook(ProxyHookError::GuardrailRaised {
         message, status, ..
-    } = error
+    }) = error
     {
         let mut exception = proxy_exception(message, openai_error_type_for(status), status);
         if let Some(id) = call_id {
@@ -142,7 +144,14 @@ pub(super) fn hook_call_type(route_type: RouteType) -> HookCallType {
     CallType::deserialize(deserializer).map_or(HookCallType::Unlisted(name), HookCallType::Known)
 }
 
-pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
+pub(super) fn hook_failure<Failure>(failure: Failure) -> PreCallFailure
+where
+    PreCallHookError: From<Failure>,
+{
+    let error = match PreCallHookError::from(failure) {
+        PreCallHookError::Hook(error) => error,
+        PreCallHookError::Prompt(prompt) => return prompt_failure(prompt),
+    };
     match error {
         ProxyHookError::Proxy(exception) if exception.code == RATE_LIMIT_CODE => {
             rate_limited(*exception)
@@ -168,6 +177,15 @@ pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
             RAISED_STATUS,
         ))),
     }
+}
+
+fn prompt_failure(prompt: PromptManagerError) -> PreCallFailure {
+    let (message, status) = match prompt.source {
+        Some(source) => (source.to_string(), prompt_status(&source)),
+        None => (prompt.message, RAISED_STATUS),
+    };
+    let exception = proxy_exception(message, openai_error_type_for(status), status);
+    PreCallFailure::Proxy(Box::new(exception))
 }
 
 fn rate_limited(exception: ProxyException) -> PreCallFailure {

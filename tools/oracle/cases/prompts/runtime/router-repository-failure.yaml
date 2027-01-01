@@ -1,0 +1,39 @@
+name: prompts-runtime-router-repository-failure
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: prompt-group
+      litellm_params:
+        model: gitlab/writer
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        prompt_id: default
+        prompt_variables: {name: Default}
+  litellm_settings:
+    callbacks: [gitlab]
+    global_gitlab_config: {project: team/prompts, branch: main, access_token: gitlab-fixture, base_url: '{{upstream}}/api/v4', prompts_path: templates}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: prompt-group
+    messages:
+      - {role: user, content: 'and you?'}
+    prompt_id: requested
+    prompt_variables: {name: Ada}
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {message: repository unavailable}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type, private-token]
+  ignore:
+    - {pointer: /error/message, why: The gateway redacts the backend error and repository path.}

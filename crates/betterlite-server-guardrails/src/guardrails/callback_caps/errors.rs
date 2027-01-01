@@ -58,14 +58,25 @@ pub enum ProxyHookError {
     Other(String),
 }
 
-impl From<PromptManagerError> for ProxyHookError {
-    fn from(error: PromptManagerError) -> Self {
-        match error.source {
-            Some(source) => Self::Provider {
-                status: prompt_status(&source),
-                message: error.message,
+#[derive(Debug, thiserror::Error)]
+pub enum PreCallHookError {
+    #[error("{0}")]
+    Prompt(#[from] PromptManagerError),
+    #[error("{0}")]
+    Hook(#[from] ProxyHookError),
+}
+
+impl From<PreCallHookError> for ProxyHookError {
+    fn from(error: PreCallHookError) -> Self {
+        match error {
+            PreCallHookError::Hook(hook) => hook,
+            PreCallHookError::Prompt(prompt) => match prompt.source {
+                Some(source) => Self::Http {
+                    status: prompt_status(&source),
+                    detail: source.to_string(),
+                },
+                None => Self::Other(prompt.message),
             },
-            None => Self::Other(error.message),
         }
     }
 }

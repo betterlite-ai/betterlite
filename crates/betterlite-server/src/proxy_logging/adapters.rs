@@ -221,7 +221,11 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        Box::pin(logged_hook::run(&self.pre_call, call, PreCallMode::Full))
+        Box::pin(async move {
+            logged_hook::run(&self.pre_call, call, PreCallMode::Full)
+                .await
+                .map_err(ProxyHookError::from)
+        })
     }
 
     fn during_call_hook<'call>(
