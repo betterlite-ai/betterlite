@@ -12,7 +12,4 @@ deviations:
   - what: An MCP chat stream whose last first-round chunk carries mcp_tool_calls but no mcp_call_results relays that chunk without its finish_reason and sends the reason in the closing frame. LiteLLM puts the finish_reason on the chunk that carries the MCP metadata.
     why: Without call results no follow-up round starts, and the relay's closing frame already sends the held finish_reason, so putting it on the metadata chunk too would send it twice.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1041-L1055
-  - what: A delta whose only output is an empty annotations or reasoning_items list is relayed only when the event reports no usage. An event that also carries usage keeps that delta hidden, while LiteLLM counts any non-null annotations or reasoning_items as output.
-    why: The relay already hides such a priced delta (openai_dispatch test empty_extensions_do_not_make_a_priced_delta_visible from B10656), and that file is outside this task's scope, so the new rule covers the unpriced event the review named.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L853-L862
 kept_bugs: []
