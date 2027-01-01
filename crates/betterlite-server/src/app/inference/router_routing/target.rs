@@ -6,18 +6,20 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_types::RouterCallTypes;
-use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_completion::{RouterSettings, types::AttemptScope};
 use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
 use super::audio::Audio;
 use super::failure::{class_failure, generic_failure};
-use super::{A2A_PREFIX, RouterRouting, responses, routed};
+use super::{A2A_PREFIX, RouterRouting, images, responses, routed};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 
 pub(super) enum RouterTarget {
     Audio(Audio),
     Generic(Arc<RouterGeneric>),
+    Generation(Arc<RouterSingleCalls>, Arc<RouterSettings>),
     Table {
         call_type: &'static str,
         call_types: Arc<RouterCallTypes>,
@@ -52,6 +54,9 @@ impl RouterRouting {
                 generic
                     .dispatch_generic_call_type(self.route_type, request, scope)
                     .await
+            }
+            RouterTarget::Generation(single, settings) => {
+                images::generation(single, settings, request, scope).await
             }
             RouterTarget::Table {
                 call_type,

@@ -1,0 +1,30 @@
+name: pass-through-integration-managed-true-stream-ids
+config: |
+  general_settings:
+    master_key: oracle-master
+    passthrough_managed_object_ids: true
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-upstream-key
+request:
+  method: POST
+  path: /openai_passthrough/v1/responses
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    model: gpt-4o-mini
+    input: Hello
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_raw","object":"response","status":"in_progress"}}'
+      - '{"type":"response.completed","sequence_number":1,"response":{"id":"resp_raw","object":"response","status":"completed","output":[]}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, api-key, openai-beta]
+  ignore: []
