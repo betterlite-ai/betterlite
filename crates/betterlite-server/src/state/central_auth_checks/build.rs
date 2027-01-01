@@ -72,6 +72,20 @@ struct BuildParts<'build> {
     max_end_user_budget_id: Option<String>,
 }
 
+// These three concrete stores have different lookup traits but the same routed database inputs.
+macro_rules! serving_store {
+    ($kind:ident, $state:ident, $stores:ident, $settings:ident, $tasks:ident) => {
+        Arc::new($kind {
+            reader: $stores.reader.as_ref().clone(),
+            writer: $stores.writer.as_ref().clone(),
+            availability: Arc::clone(&$stores.availability),
+            default_deadline_seconds: $settings.deadline_seconds,
+            tracker: Arc::clone(&$state.lookup_stalls),
+            tasks: $tasks.clone(),
+        })
+    };
+}
+
 pub(super) fn build(
     state: &Arc<ServerState>,
     slot: &PortsInstall,
@@ -97,31 +111,13 @@ pub(super) fn build(
         cache,
     };
     if let Some(stores) = store {
-        attach_identity_stores(&mut parts, stores)?;
+        let org = serving_store!(DatabaseOrgStore, state, stores, settings, tasks);
+        let users = serving_store!(DatabaseUserStore, state, stores, settings, tasks);
+        Arc::get_mut(&mut parts.org)?.store = Some(org);
+        Arc::get_mut(&mut parts.users)?.store = Some(users);
+        Arc::get_mut(parts.rows.as_mut()?)?.tracker = Arc::clone(&state.lookup_stalls);
     }
     Some(central_ports(&parts))
-}
-
-// Bind the serving tracker before the lookup handles are shared with any request.
-fn attach_identity_stores(parts: &mut BuildParts<'_>, stores: &RoutedStores) -> Option<()> {
-    Arc::get_mut(&mut parts.org)?.store = Some(Arc::new(DatabaseOrgStore {
-        reader: stores.reader.as_ref().clone(),
-        writer: stores.writer.as_ref().clone(),
-        availability: Arc::clone(&stores.availability),
-        default_deadline_seconds: parts.deadline_seconds,
-        tracker: Arc::clone(&parts.state.lookup_stalls),
-        tasks: parts.tasks.clone(),
-    }));
-    Arc::get_mut(&mut parts.users)?.store = Some(Arc::new(DatabaseUserStore {
-        reader: stores.reader.as_ref().clone(),
-        writer: stores.writer.as_ref().clone(),
-        availability: Arc::clone(&stores.availability),
-        default_deadline_seconds: parts.deadline_seconds,
-        tracker: Arc::clone(&parts.state.lookup_stalls),
-        tasks: parts.tasks.clone(),
-    }));
-    Arc::get_mut(parts.rows.as_mut()?)?.tracker = Arc::clone(&parts.state.lookup_stalls);
-    Some(())
 }
 
 fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
@@ -225,14 +221,7 @@ fn team_lookup(
         invalidation,
     });
     let database = store.map(|stores| TeamDatabase {
-        store: Arc::new(DatabaseTeamStore {
-            reader: stores.reader.as_ref().clone(),
-            writer: stores.writer.as_ref().clone(),
-            availability: Arc::clone(&stores.availability),
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::clone(&state.lookup_stalls),
-            tasks: tasks.clone(),
-        }),
+        store: serving_store!(DatabaseTeamStore, state, stores, settings, tasks),
         permission_reader: serving_permissions(state, stores, tasks, false),
         permission_writer: serving_permissions(state, stores, tasks, true),
     });

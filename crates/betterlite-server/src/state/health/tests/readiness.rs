@@ -125,16 +125,33 @@ async fn readiness_details_use_litellm_log_levels(
 }
 
 enum Lookup {
-    Identity(Identity),
+    User,
+    EndUser,
+    Project,
     Team,
     ProxyBudget,
     PermissionReader,
     PermissionWriter,
 }
 
+async fn stall_permission(ports: &CentralPorts, writer: bool) {
+    let database = ports.team_lookup.database.as_ref().unwrap();
+    let store = if writer {
+        &database.permission_writer
+    } else {
+        &database.permission_reader
+    };
+    let result = store.find_permission("stalled-permission").await;
+    assert!(matches!(
+        result,
+        Err(PermissionError::Lookup(DbLookupError::Deadline(_)))
+    ));
+}
+
 async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
     match lookup {
-        Lookup::Identity(identity) => stall_identity(ports, identity).await,
+        Lookup::PermissionReader => stall_permission(ports, false).await,
+        Lookup::PermissionWriter => stall_permission(ports, true).await,
         Lookup::Team => {
             let result = ports.fetches.team("stalled-team").await;
             assert!(matches!(result, Err(TeamSlotFailure::Lookup(_))));
@@ -143,31 +160,7 @@ async fn stall_lookup(ports: &CentralPorts, lookup: Lookup) {
             let result = ports.fetches.global_spend("sk-readiness").await;
             assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
         }
-        Lookup::PermissionReader | Lookup::PermissionWriter => {
-            let database = ports.team_lookup.database.as_ref().unwrap();
-            let store = if matches!(lookup, Lookup::PermissionWriter) {
-                &database.permission_writer
-            } else {
-                &database.permission_reader
-            };
-            let result = store.find_permission("stalled-permission").await;
-            assert!(matches!(
-                result,
-                Err(PermissionError::Lookup(DbLookupError::Deadline(_)))
-            ));
-        }
-    }
-}
-
-enum Identity {
-    User,
-    EndUser,
-    Project,
-}
-
-async fn stall_identity(ports: &CentralPorts, lookup: Identity) {
-    match lookup {
-        Identity::User => {
+        Lookup::User => {
             let request = UserFetch {
                 user_id: "stalled-user",
                 upsert: false,
@@ -175,7 +168,7 @@ async fn stall_identity(ports: &CentralPorts, lookup: Identity) {
             let result = ports.fetches.user(request).await;
             assert!(matches!(result, Err(SlotFailure::Swallowed(_))));
         }
-        Identity::EndUser => {
+        Lookup::EndUser => {
             let request = EndUserFetch {
                 end_user_id: "stalled-end-user",
                 token_end_user_max_budget: Some(Decimal::ONE),
@@ -184,7 +177,7 @@ async fn stall_identity(ports: &CentralPorts, lookup: Identity) {
             // The end-user lookup catches the read error and treats the row as absent.
             assert!(ports.fetches.end_user(request).await.unwrap().is_none());
         }
-        Identity::Project => {
+        Lookup::Project => {
             let result = ports.fetches.project("stalled-project").await;
             assert!(matches!(
                 result,
@@ -195,21 +188,9 @@ async fn stall_identity(ports: &CentralPorts, lookup: Identity) {
 }
 
 #[rstest]
-#[case::user(
-    Lookup::Identity(Identity::User),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::end_user(
-    Lookup::Identity(Identity::EndUser),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
-#[case::project(
-    Lookup::Identity(Identity::Project),
-    false,
-    StatusCode::SERVICE_UNAVAILABLE
-)]
+#[case::user(Lookup::User, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::end_user(Lookup::EndUser, false, StatusCode::SERVICE_UNAVAILABLE)]
+#[case::project(Lookup::Project, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::team(Lookup::Team, false, StatusCode::SERVICE_UNAVAILABLE)]
 #[case::team_allowed(Lookup::Team, true, StatusCode::OK)]
 #[case::proxy_budget(Lookup::ProxyBudget, false, StatusCode::SERVICE_UNAVAILABLE)]
