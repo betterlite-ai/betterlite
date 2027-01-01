@@ -123,7 +123,8 @@ impl LoggedFallbacks {
             let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
             self.service.trigger_for_failed_deployment(&lookup, call)
         };
-        pending.await;
+        // Keep the service's nested future out of the fallback callback's layout.
+        Box::pin(pending).await;
     }
 }
 
