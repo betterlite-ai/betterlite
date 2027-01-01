@@ -203,7 +203,8 @@ pub(super) async fn direct(
     // CompletionTimeout.resolve on a direct call reads timeout, then request_timeout, then the configured global or 600, never stream_timeout
     let global = picker.rows.defaults.request_timeout.map(Seconds);
     let resolved = ordinary_timeout(&request, None)?.or(global);
-    set_timeout(&mut deployment, resolved.unwrap_or(COMPLETION_FALLBACK))?;
+    let deadline = resolved.unwrap_or(COMPLETION_FALLBACK);
+    set_timeout(&mut deployment, deadline)?;
     // the row's params came from this request, and the provider attempt below remaps them, as apply_model clears them on a routed call
     deployment.request_params = DeploymentRequestParams::default();
     // the OpenAI preparation a routed call gets (drops, reasoning, the provider hooks' inputs) rides in the context
@@ -211,7 +212,7 @@ pub(super) async fn direct(
         &mut deployment,
         &mut request,
         &picker.client.calls,
-        picker.rows.defaults.request_timeout,
+        Some(deadline.0),
     ))
     .await
     .map_err(|error| error.classify(&deployment.litellm_model))?;

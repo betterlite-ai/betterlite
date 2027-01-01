@@ -6,6 +6,7 @@ use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
@@ -476,6 +477,8 @@ fn router_rows_read_the_router() {
     Some("30.0")
 )]
 #[case::completion_falls_back_to_600(COMPLETION, "{}", None, Some("600.0"))]
+#[case::chat_reads_the_global("acompletion", "{}", Some(1.0_f64), Some("1.0"))]
+#[case::chat_falls_back_to_600("acompletion", "{}", None, Some("600.0"))]
 #[case::embedding_defaults_to_600(
     EMBEDDING,
     r#"{"request_timeout":1.5}"#,
@@ -487,9 +490,14 @@ fn router_rows_read_the_router() {
 fn cli_model_direct_calls_resolve_their_timeout(
     #[case] route: &str,
     #[case] data: &str,
-    #[case] global: Option<f64>,
+    #[case] configured: Option<f64>,
     #[case] expected: Option<&str>,
 ) {
+    // a config or REQUEST_TIMEOUT value sets the flag, and without one the package default stays unset
+    let global = RequestTimeout {
+        seconds: configured.unwrap_or(RequestTimeout::DEFAULT_SECONDS),
+        explicitly_set: configured.is_some(),
+    };
     let mut fields = serde_json::from_str(data).unwrap();
     direct_timeout(route, &mut fields, global);
     let resolved = fields.get("timeout").map(ToString::to_string);

@@ -16,6 +16,7 @@ use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::agents::AgentRoute;
 use crate::app::inference::router_routing::completion::CompletionCall;
+use crate::app::inference::router_routing::single::direct_timeout;
 use crate::custom_headers::input::CustomHeadersError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -113,7 +114,12 @@ async fn hooked_call(
     let compaction = GatewayCompaction::from(&step.parts);
     let admin = auth_is_proxy_admin(&hooked.hooks.key);
     let logging = Arc::clone(&hooked.logging);
-    let data = hooked.data.clone();
+    let mut data = hooked.data.clone();
+    // with no routing view the call goes direct, so its deadline is resolved here, where the config is
+    if step.server.shared.router_views.current().is_none() {
+        let global = step.server.config.sections.routing_timeouts.global;
+        direct_timeout(ACOMPLETION, &mut data, global);
+    }
     let stamped = async {
         let answer = Box::pin(steps.call(data, admin, Some(&logging))).await;
         hooked.answered_at = Utc::now().fixed_offset();

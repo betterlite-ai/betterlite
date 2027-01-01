@@ -154,25 +154,17 @@ where
 
 // the SDK's chat body leaves the caller's headers out, so each provider request carries them in its header passthrough
 fn headed_calls(calls: &Arc<ChatCalls>, request: &RequestMap) -> Arc<dyn ChatCall> {
-    let mut separate = Vec::new();
-    let mut merged = RequestMap::new();
+    let mut headers = Vec::new();
     for name in ["headers", "extra_headers"] {
         if let Some(Json::Object(entries)) = request.get(name) {
-            separate.push((name, entries.clone()));
-            merged.extend(entries.clone());
+            headers.push((name, entries.clone()));
         }
     }
-    if separate.is_empty() {
+    if headers.is_empty() {
         return Arc::<ChatCalls>::clone(calls);
     }
     let inner = Arc::clone(calls);
-    // text_completion takes one header map, the extra_headers updating the headers
-    let text_headers = [("extra_headers", merged)];
-    Arc::new(HeaderedCalls {
-        inner,
-        separate,
-        merged: text_headers,
-    })
+    Arc::new(HeaderedCalls { inner, headers })
 }
 
 type Answer<T> = Result<T, ChatFailure>;
@@ -180,8 +172,7 @@ type Headers = [(&'static str, RequestMap)];
 
 struct HeaderedCalls {
     inner: Arc<ChatCalls>,
-    separate: Vec<(&'static str, RequestMap)>,
-    merged: [(&'static str, RequestMap); 1],
+    headers: Vec<(&'static str, RequestMap)>,
 }
 
 // the headed request lives in the caller's slot for as long as the call borrows it
@@ -209,13 +200,13 @@ impl ChatCall for HeaderedCalls {
 
     async fn complete(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Buffered> {
         let mut slot = None;
-        let input = headed(call, &mut slot, &self.separate)?;
+        let input = headed(call, &mut slot, &self.headers)?;
         self.inner.complete(input, control).await
     }
 
     async fn stream(&self, call: ChatCallInput<'_>, control: ControlOptions) -> Answer<Streamed> {
         let mut slot = None;
-        let input = headed(call, &mut slot, &self.separate)?;
+        let input = headed(call, &mut slot, &self.headers)?;
         self.inner.stream(input, control).await
     }
 
@@ -224,8 +215,11 @@ impl ChatCall for HeaderedCalls {
     }
 
     async fn text(&self, call: ChatCallInput<'_>, mode: TextCallMode) -> Answer<ChatResult> {
+        // text_completion takes one header map, the extra_headers updating the headers
+        let entries = self.headers.iter().flat_map(|(_, map)| map.clone());
+        let merged = [("extra_headers", entries.collect::<RequestMap>())];
         let mut slot = None;
-        let input = headed(call, &mut slot, &self.merged)?;
+        let input = headed(call, &mut slot, &merged)?;
         self.inner.text(input, mode).await
     }
 }

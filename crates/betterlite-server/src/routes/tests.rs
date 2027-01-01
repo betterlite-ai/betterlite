@@ -801,7 +801,8 @@ async fn cli_app(
     cli: SharedCli,
     environment: BTreeMap<String, String>,
 ) -> (Router, Arc<ServerState>) {
-    let lookup = BTreeMap::<String, String>::new();
+    // the loader reads REQUEST_TIMEOUT and the other settings from the same environment the process starts with
+    let lookup = environment.clone();
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let (executor, mut shared) = executor_and_shared(&config, environment.clone(), None);
     // the direct branch reads provider keys through the live secrets, not the startup environment
@@ -889,25 +890,31 @@ async fn cli_model_requests_take_the_direct_branch(
 }
 
 #[rstest]
-#[case::chat_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
-#[case::chat_without_a_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, StatusCode::OK)]
-#[case::stream_ignores_stream_timeout(("/v1/chat/completions", r#"{"model":"client-model","stream":true,"stream_timeout":5,"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
-#[case::text_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, Some(0.5_f64), StatusCode::REQUEST_TIMEOUT)]
-#[case::embedding_keeps_its_own_timeout(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, Some(0.5_f64), StatusCode::OK)]
+#[case::chat_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::chat_without_a_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, None, StatusCode::OK)]
+#[case::chat_environment_deadline(("/v1/chat/completions", CLI_CHAT), "openai/gpt-cli", CLI_CHAT_ANSWER, None, Some("0.5"), StatusCode::REQUEST_TIMEOUT)]
+#[case::stream_ignores_stream_timeout(("/v1/chat/completions", r#"{"model":"client-model","stream":true,"stream_timeout":5,"messages":[{"role":"user","content":"hi"}]}"#), "openai/gpt-cli", CLI_CHAT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::text_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, Some(0.5_f64), None, StatusCode::REQUEST_TIMEOUT)]
+#[case::text_environment_deadline(("/v1/completions", CLI_PROMPT), CLI_TEXT_MODEL, CLI_TEXT_ANSWER, None, Some("0.5"), StatusCode::REQUEST_TIMEOUT)]
+#[case::embedding_keeps_its_own_timeout(("/v1/embeddings", CLI_EMBEDDING), "openai/text-embedding-3-small", CLI_EMBEDDING_ANSWER, Some(0.5_f64), Some("0.5"), StatusCode::OK)]
 #[tokio::test]
 async fn cli_model_request_timeout_bounds_the_direct_calls(
     #[case] route: (&str, &str),
     #[case] cli_model: &str,
     #[case] answer: &str,
     #[case] request_timeout: Option<f64>,
+    #[case] environment_timeout: Option<&str>,
     #[case] expected: StatusCode,
 ) {
     let (path, request) = route;
     let upstream = serve(reply("200 OK", &CLI_JSON, answer), Duration::from_secs(2)).unwrap();
-    let base = format!("http://{}/v1", upstream.address);
+    let mut environment = cli_environment(Some(format!("http://{}/v1", upstream.address)));
+    if let Some(seconds) = environment_timeout {
+        environment.insert("REQUEST_TIMEOUT".to_owned(), seconds.to_owned());
+    }
     let mut cli = cli_values(Some(cli_model), None, None);
     cli.cli_overrides.request_timeout = request_timeout;
-    let (app, state) = cli_app("", cli, cli_environment(Some(base))).await;
+    let (app, state) = cli_app("", cli, environment).await;
     let (status, body) = cli_answer(app, path, request).await;
     assert_eq!(status, expected, "{body}");
     let sent: SentBody = serde_json::from_str(&cli_sent(upstream).await.unwrap().body).unwrap();
