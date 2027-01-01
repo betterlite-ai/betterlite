@@ -19,7 +19,6 @@ pub trait DeploymentSyncPort: Send + Sync {
         })
     }
 
-    // clear_cache already holds MODEL_RECONCILE_LOCK, so the public wrapper would deadlock.
     fn add_deployment_locked(&self) -> Pin<Box<dyn Future<Output = ReconcileOutcome> + Send + '_>> {
         Box::pin(ready(ReconcileOutcome::default()))
     }

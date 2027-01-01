@@ -79,7 +79,6 @@ fn responses(
         state.config.general_settings.master_key.is_some(),
         service.caller,
     );
-
     responses_messages(input, false, ApiLimits::default(), &cache)
 }
 

@@ -212,7 +212,6 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
             .is_some_and(|handle| handle.pending(request_kwargs))
     }
 
-    // Router.deployments_for_request: the alias target, team-first then global, then across teams for an admin
     fn deployments_for_request(
         &self,
         model: &str,
@@ -235,7 +234,6 @@ impl CacheRoutingHost for ProxyCacheHost<'_> {
             request_kwargs: &mut bookkeeping,
             health_check_probe: false,
         };
-        // _available catches the router's refusal, so a failed probe leaves the candidate without a healthy deployment
         let pool = self
             .request
             .eligibility

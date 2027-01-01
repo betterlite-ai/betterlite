@@ -1,6 +1,5 @@
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_selection::{SnapshotCell, StateSnapshot};
-
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Serialize;

@@ -226,7 +226,7 @@ where
     E: RouteEmbedder + 'static,
 {
     let messages = messages::resolve(service, call).await?;
-    let routed = decide(
+    let chosen = decide(
         router,
         (call.messages.is_some() || !messages.is_empty()).then_some(messages.as_slice()),
         &caller_request(call.request_kwargs),
@@ -234,7 +234,7 @@ where
     )
     .await
     .map_err(internal)?;
-    Ok(routed.map(|decision| PreRoutingResponse {
+    Ok(chosen.map(|decision| PreRoutingResponse {
         model: decision.model,
         messages: call.messages.map(<[Message]>::to_vec),
         routing_decision: None,

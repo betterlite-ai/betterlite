@@ -70,7 +70,6 @@ impl WriteReload for SyncReload<'_> {
                 let mut router = self.shared.router.get().map(|_| Serving(self.shared));
                 return clear_cache(gate, router.as_mut(), Some(repository)).await;
             }
-            // Creation refreshes UI settings before the sync service takes the lock.
             let sync = &self.shared.model_sync.deployment_sync;
             sync.add_with_outcome().await
         };

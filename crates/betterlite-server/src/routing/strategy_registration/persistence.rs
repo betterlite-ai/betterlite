@@ -81,6 +81,18 @@ pub(super) struct Binding {
     feedback: Option<Arc<Mutex<AdaptiveFeedback>>>,
 }
 
+impl AdaptiveObservations {
+    async fn live(&self, now: u64) -> RouterLive {
+        let queue = self.service.queue_size().await;
+        let feedback = self.feedback.lock().unwrap_or_else(PoisonError::into_inner);
+        RouterLive {
+            feedback: feedback.counters(),
+            feedback_contexts_live: feedback.live_feedback_context_count(now),
+            queue,
+        }
+    }
+}
+
 impl LiveStrategies {
     pub(in crate::routing) fn observations(
         &self,
@@ -108,24 +120,15 @@ impl LiveStrategies {
         for (model_name, tagged) in &published.adaptive.entries {
             let mut rows = Vec::new();
             for entry in tagged {
-                let Some(snapshot) = entry.strategy.snapshot() else {
-                    continue;
-                };
                 let key = StrategyKey {
                     model_name: model_name.clone(),
                     tags: entry.tags.clone(),
                 };
-                let mut live = FRESH_ROUTER;
-                if let Some(source) = self.observations(&key, &entry.strategy) {
-                    live.queue = source.service.queue_size().await;
-                    let feedback = source
-                        .feedback
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    live.feedback = feedback.counters();
-                    live.feedback_contexts_live = feedback.live_feedback_context_count(now);
-                }
-                rows.push((snapshot, live));
+                let live = match self.observations(&key, &entry.strategy) {
+                    Some(source) => source.live(now).await,
+                    None => FRESH_ROUTER,
+                };
+                rows.extend(entry.strategy.snapshot().map(|snapshot| (snapshot, live)));
             }
             routers.push(rows);
         }

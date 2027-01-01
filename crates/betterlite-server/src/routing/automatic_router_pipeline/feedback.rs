@@ -208,10 +208,11 @@ fn update_cells(entry: &AdaptiveEntry, deltas: &[BanditDelta]) {
         return;
     };
     for delta in deltas {
+        let model = &delta.model_name;
         let Some(cell) = snapshot
             .cells
             .iter_mut()
-            .find(|cell| cell.request_type == delta.request_type && cell.model == delta.model_name)
+            .find(|cell| cell.request_type == delta.request_type && cell.model == *model)
         else {
             continue;
         };

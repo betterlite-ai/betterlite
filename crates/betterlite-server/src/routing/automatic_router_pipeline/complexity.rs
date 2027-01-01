@@ -31,6 +31,7 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
+use futures_util::FutureExt as _;
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::messages::ClassificationError;
@@ -247,7 +248,8 @@ impl<'call> Attempt<'call> {
                 .then_some::<&ResolveItem<'_, ClassificationError>>(&resolve),
             random: self.take_random()?,
         };
-        Box::pin(decide(strategy, ports, turn))
+        decide(strategy, ports, turn)
+            .boxed()
             .await
             .map(|result| result.map(|decision| decision.response))
             .map_err(pipeline_error)
