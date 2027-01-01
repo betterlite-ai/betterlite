@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Mutex;
 
 use axum::response::Response;
@@ -22,14 +23,17 @@ use serde_path_to_error::Segment;
 
 use super::Call;
 use super::executor::Action;
+use super::projection::FailureReply;
 use super::provider::Provider;
 use super::reply::Failure;
-use crate::api::vector_file_routes::failure::detail_response;
+use crate::api::vector_search_routes::registry::Stores;
+use crate::api::vector_search_routes::router_port::dispatch::{check_mock, take_user_config};
 use crate::credentials::registry::CredentialRegistry;
 use crate::messages_call::merge_overrides;
-use crate::messages_call::steps::mock_params_disallowed;
+use crate::pre_call::step_port::PreCallOutput;
 
 mod credentials;
+mod tests;
 
 #[derive(Deserialize)]
 pub(super) struct Arguments {
@@ -51,39 +55,75 @@ pub(super) struct Arguments {
     kwargs: JsonObject,
 }
 
+// the fields the call sends, and an update's user_config when route_request hands it to its own router
 pub(super) fn prepare(
     call: &Call<'_>,
     action: Action,
-    prepared: &Object,
-) -> Result<Object, Box<Response>> {
-    let settings = &call.state.server.config.sections;
-    let allowed = settings.mock_testing_params.allowed;
-    if let Err(error) = mock_params_disallowed(prepared, allowed) {
-        return Err(Box::new(detail_response(400, &error.to_string())));
-    }
-    let mut fields = prepared.clone();
-    let direct = fields
-        .keys()
-        .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
-    if !direct {
-        merge_overrides(&mut fields);
-    }
-    // Update accepts a caller body and retains its configured credential field restrictions.
-    if matches!(action, Action::Update)
-        && let Some(name) = call
-            .stores
-            .credentials
-            .fill_missing(&mut fields)
-            .map_err(|error| Box::new(detail_response(400, &error.to_string())))?
-    {
-        tracing::debug!(credential = %name, "unknown vector store credential");
-    }
-    Ok(fields)
+    prepared: &PreCallOutput,
+) -> Result<(Object, Option<JsonValue>), Box<Response>> {
+    let reply = FailureReply {
+        state: call.state,
+        key: call.key,
+        id: &prepared.logging.litellm_call_id,
+    };
+    check_mock(&reply, call.request, &prepared.data)?;
+    let mut fields = prepared.data.clone();
+    let user_config = if matches!(action, Action::Update) {
+        take_user_config(&mut fields)
+    } else {
+        let direct = fields
+            .keys()
+            .any(|name| matches!(name.as_str(), "api_key" | "api_base" | "user_config"));
+        if !direct {
+            merge_overrides(&mut fields);
+        }
+        None
+    };
+    Ok((fields, user_config))
 }
 
 impl Arguments {
-    pub(super) fn parse(arguments: JsonValue) -> Result<Self, Failure> {
-        serde_path_to_error::deserialize(arguments).map_err(|error| {
+    // Bind only SDK inputs. Credential values must never spill into the logged kwargs.
+    fn fill_credentials(
+        &mut self,
+        registry: &CredentialRegistry,
+        action: Action,
+    ) -> Result<(), Failure> {
+        let Some(name) = self.litellm_credential_name.as_deref() else {
+            return Ok(());
+        };
+        if matches!(action, Action::Update) {
+            return Ok(());
+        }
+        let Some(mut item) = registry.find_credential(name) else {
+            tracing::warn!(
+                "litellm_credential_name={name} matched none of the {} loaded credentials; the request runs without it",
+                registry.credential_list().len()
+            );
+            return Ok(());
+        };
+        credentials::fill_defaults(self, &mut item.credential_values, action)
+    }
+
+    // the direct branch and the router's executor bind here; the outer error is the registry's own credential error, answered by each caller
+    pub(super) fn bind(
+        stores: &Stores,
+        action: Action,
+        mut arguments: JsonValue,
+    ) -> Result<Result<Self, Failure>, impl StdError + Send + Sync + use<>> {
+        // Update accepts a caller body and retains its configured credential field restrictions.
+        if matches!(action, Action::Update)
+            && let JsonValue::Object(fields) = &mut arguments
+        {
+            match stores.credentials.fill_missing(fields) {
+                Ok(Some(name)) => {
+                    tracing::debug!(credential = %name, "unknown vector store credential");
+                }
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let parsed = serde_path_to_error::deserialize(arguments).map_err(|error| {
             let field = error
                 .path()
                 .iter()
@@ -96,7 +136,8 @@ impl Arguments {
                 field: field.to_owned(),
                 source: error.into_inner(),
             }
-        })
+        });
+        Ok(parsed)
     }
 
     fn transport_headers(headers: BTreeMap<String, SecretString>) -> BTreeMap<String, String> {
