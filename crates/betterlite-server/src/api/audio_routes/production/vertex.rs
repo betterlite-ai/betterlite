@@ -6,6 +6,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
 
+use super::ProviderCall;
 use super::support::{call_logging, pre_post_env};
 use super::transcription::served;
 use crate::api::audio_routes::calls::{
@@ -13,13 +14,15 @@ use crate::api::audio_routes::calls::{
     generic_failure,
 };
 use crate::state::ServerState;
+use betterlite_provider::api::speech_http::error::SpeechError;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
-pub(super) async fn speech(
+pub(super) async fn speech<Context>(
     server: &ServerState,
     deployment: &ChatDeployment,
     model: &str,
     call: SpeechCallInput<'_>,
-    mint: &CredentialCache,
+    provider: &ProviderCall<'_, Context>,
 ) -> Result<ServedSpeech, AudioFailure> {
     let mut logging = call_logging(server, "speech", model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
@@ -40,10 +43,17 @@ pub(super) async fn speech(
         timeout: deployment.timeout,
     };
     let snapshot = server.executor.model_cost.load();
-    let response = bind(server, &snapshot.catalog, deployment, mint)
+    let response = bind(server, &snapshot.catalog, deployment, provider.vertex_mint)
         .speech(input, &mut log)
         .await
-        .map_err(|error| AudioFailure::Other(AudioError::exception(error)))?;
+        .map_err(|error| {
+            if let AudioError::Handler(SpeechError::Provider(failure)) = &error {
+                provider
+                    .headers
+                    .get_or_init(|| ResponseHeaders(failure.headers.clone()));
+            }
+            AudioFailure::Other(error.exception())
+        })?;
     Ok(ServedSpeech {
         response_cost: None,
         content_type: response.content_type,

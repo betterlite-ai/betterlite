@@ -1,4 +1,6 @@
-use std::{collections::VecDeque, mem::take, sync::Arc};
+use std::collections::VecDeque;
+use std::mem::take;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
@@ -76,6 +78,10 @@ pub(crate) async fn create(
     let scope = context.get::<Arc<Attempts>>().map(Arc::as_ref);
     let provider = handler::provider(server, deployment, request.caller.as_deref(), scope)?;
     let (call, args, data) = deployment_hooked(&provider, &request.args).await?;
+    if let (Some(handle), Some(stream)) = (&request.logging, call.stream) {
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.stream = Some(stream);
+    }
     let logging = request.logging.as_ref().map(|log| Arc::clone(&log.state));
     let looked = if let Some(steps) = scope {
         let input = Lookup {
@@ -96,7 +102,7 @@ pub(crate) async fn create(
     let result = cached::create(looked, &dispatched, call, &provider.sdk, &args)
         .await
         .map_err(|error| dispatched.raised(error))?;
-    finish(provider, result, looked_cache, scope, &data).await
+    Box::pin(finish(provider, result, looked_cache, scope, &data)).await
 }
 
 async fn finish(
@@ -141,17 +147,21 @@ async fn finish(
 }
 
 async fn project_reply(
-    mut created: ResponsesResult,
+    created: ResponsesResult,
     redactor: Arc<Redactor>,
     hidden: &mut HiddenParams,
 ) -> Result<(Answer, Shape), GenericError> {
-    let body = match created {
-        ResponsesResult::Responses(ref mut stamped) => {
+    let (body, kept) = match created {
+        ResponsesResult::Responses(mut stamped) => {
             *hidden = take(&mut stamped.hidden);
-            transcode(&stamped.response).map_err(|error| plain_error(&error.to_string()))?
+            let body =
+                transcode(&stamped.response).map_err(|error| plain_error(&error.to_string()))?;
+            (body, ResponsesResult::Responses(stamped))
         }
-        ResponsesResult::Raw(ref raw) => {
-            serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?
+        ResponsesResult::Raw(raw) => {
+            let body =
+                serde_json::from_str(raw.get()).map_err(|error| plain_error(&error.to_string()))?;
+            (body, ResponsesResult::Raw(raw))
         }
         ResponsesResult::Live(stream) => return Ok(Events::project(*stream, redactor)),
         ResponsesResult::Synthetic(value) => {
@@ -162,5 +172,5 @@ async fn project_reply(
         }
         ResponsesResult::Chat(_) => return Err(GenericError::from(plain_error("unadapted chat"))),
     };
-    Ok((Answer::Body(body), Shape::Body(created)))
+    Ok((Answer::Body(body), Shape::Body(kept)))
 }
