@@ -8,6 +8,7 @@ use super::pre_routing::PreRoutingHook;
 use crate::automatic_router_pipeline::HookCall;
 use crate::automatic_router_pipeline::error::HookError;
 use crate::automatic_router_pipeline::seams::CompactionArm;
+use crate::cache_cost_routing::PreRoutingResponse;
 use crate::complexity_placement::params_on_request::restore_ceiling_without_pin;
 use crate::fallback_attempts::metadata::{request_metadata, write_metadata_state};
 use crate::fallback_plans::groups::record_pre_routing_selection;
@@ -85,20 +86,7 @@ where
     Route: SelectionRoute,
 {
     let responses_call = call.input.is_some() && call.messages.is_none();
-    let response = match hooked.hook {
-        Some(hook) => {
-            let hook_call = HookCall {
-                model: call.model,
-                request_kwargs: &mut *request_kwargs,
-                messages: call.messages,
-                input: call.input,
-                specific_deployment: call.specific_deployment,
-                request: call.request,
-            };
-            hook.pre_route(hook_call, hooked.arm).await?
-        }
-        None => None,
-    };
+    let response = run_hook(hooked, call, request_kwargs).await?;
     let model = response
         .as_ref()
         .map_or(call.model, |answer| answer.model.as_str());
@@ -128,4 +116,24 @@ where
         request_kwargs,
     };
     route.route(routed).await.map_err(SelectError::Route)
+}
+
+// Router.async_pre_routing_hook; a router with no registered strategy answers None
+async fn run_hook(
+    hooked: Hooked<'_>,
+    call: SelectionCall<'_>,
+    request_kwargs: &mut JsonMap,
+) -> Result<Option<PreRoutingResponse>, HookError> {
+    let Some(hook) = hooked.hook else {
+        return Ok(None);
+    };
+    let hook_call = HookCall {
+        model: call.model,
+        request_kwargs,
+        messages: call.messages,
+        input: call.input,
+        specific_deployment: call.specific_deployment,
+        request: call.request,
+    };
+    hook.pre_route(hook_call, hooked.arm).await
 }
