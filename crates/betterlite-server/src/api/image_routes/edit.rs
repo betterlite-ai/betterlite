@@ -102,11 +102,9 @@ async fn run_pre_call(
     };
     match state.pre_call_edit.pre_call(input).await {
         Ok(output) => Ok(output),
-        Err(source) => {
-            let failure = error::pre_call_failure(&source);
-            let response = failure_response(state, &source.data, &failure, &incoming.call_id);
-            Err(Box::new(response.await))
-        }
+        Err(source) => Err(Box::new(
+            error::exits::pre_call_failed(state, incoming, source).await,
+        )),
     }
 }
 

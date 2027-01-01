@@ -13,6 +13,7 @@ use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::prompt_affinity::service::PromptAffinity;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::responses_affinity::config::AffinitySettings;
+use betterlite_router::router_core::pipeline::pre_routing::PreRoutingHook;
 use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, HealthInputsFuture, RouteServices,
     StrategySwitch,
@@ -59,6 +60,10 @@ impl RouteServices for RouterServices {
 
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
         self.request_scheduler.as_deref()
+    }
+
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
+        self.pre_routing.as_deref()
     }
 
     fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {

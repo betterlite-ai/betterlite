@@ -4,6 +4,7 @@ mod check_loggers;
 mod deadlines;
 mod identity;
 mod inputs;
+mod pre_routing;
 mod settings;
 mod source;
 pub(crate) mod tests;
@@ -18,6 +19,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
+use betterlite_router_ports::completion_ports::routing::eligibility::DeploymentHealth;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_tokenizer::count::error::CountError;
@@ -75,6 +77,8 @@ pub enum RouterPortError {
 pub struct AssembledCompletion {
     pub completion: RouterCompletion,
     pub summary: Arc<RouterSummary>,
+    // Preview probes must see the same catalog and health filters as a live selection.
+    pub eligibility: Arc<dyn DeploymentHealth>,
 }
 
 // the assembled completion and the router services its selection reads, whose checks the proxy slot registers as loggers
@@ -185,9 +189,9 @@ fn assemble_with_targets(
 ) -> Result<Assembled, RouterPortError> {
     let settings = Arc::new(router_settings(seam)?);
     let summary = Arc::new(RouterSummary::default());
-    let (built_parts, services) = parts(state, seam, async_target, sync_target, &summary)?;
+    let built = parts(state, seam, async_target, sync_target, &summary)?;
     let completion = RouterCompletion {
-        parts: Arc::new(built_parts),
+        parts: Arc::new(built.completion),
         settings,
         counters: Arc::new(Mutex::new(BTreeMap::new())),
     };
@@ -196,7 +200,8 @@ fn assemble_with_targets(
         assembled: AssembledCompletion {
             completion,
             summary,
+            eligibility: built.eligibility,
         },
-        services,
+        services: built.services,
     })
 }

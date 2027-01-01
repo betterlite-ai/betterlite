@@ -8,11 +8,15 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::prompt_dispatch::factory::{PromptFactoryError, prompt_factory};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt, PromptPorts};
+use betterlite_router::prompt_dispatch::ports::{
+    CompilePromptCall, CompiledPrompt, PromptPorts, PromptSelection,
+};
 use betterlite_router::prompt_dispatch::predicate::is_prompt_model;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, Picked, PromptCalls, RouterError, Selection,
+};
 
 use super::error_classes::context;
 use super::errors::{deployment_spec, request_model, sdk_deployment};
@@ -53,6 +57,31 @@ struct AdapterPorts<'call> {
     calls: PromptCalls<'call>,
 }
 
+impl AdapterPorts<'_> {
+    async fn pick(
+        &self,
+        call: PromptSelection<'_>,
+        request: &JsonObject,
+    ) -> Result<Picked, RouterError> {
+        let model = call.model;
+        let messages = Json::List(call.messages.to_vec());
+        // specific_deployment is bool | None: True pins the deployment the model names
+        let specific = match call.specific_deployment {
+            None | Some(Json::Null | Json::Bool(false)) => None,
+            Some(Json::Bool(true)) => Some(model),
+            Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+                let message = String::from("specific_deployment must be a boolean");
+                return Err(RouterError::from(ErrorClass::BadRequest(Box::new(
+                    ResponseDetails::<400>::from(context(message, Some(model), Some(""))),
+                ))));
+            }
+        };
+        let caller = self.calls.1.caller.as_deref();
+        let selection = Selection(model, &messages, specific, request, caller, None);
+        self.adapter.routing.select_editing(&selection).await
+    }
+}
+
 #[async_trait]
 impl PromptPorts for AdapterPorts<'_> {
     type Error = RouterError;
@@ -65,20 +94,23 @@ impl PromptPorts for AdapterPorts<'_> {
         specific_deployment: Option<&Json>,
         request: &JsonObject,
     ) -> Result<DeploymentSpec, Self::Error> {
-        let messages_value = Json::List(messages.to_vec());
-        // specific_deployment is bool | None: True pins the deployment the model names
-        let specific = match specific_deployment {
-            None | Some(Json::Null | Json::Bool(false)) => None,
-            Some(Json::Bool(true)) => Some(model),
-            Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-                let message = String::from("specific_deployment must be a boolean");
-                return Err(RouterError::from(ErrorClass::BadRequest(Box::new(
-                    ResponseDetails::<400>::from(context(message, Some(model), Some(""))),
-                ))));
-            }
+        let call = PromptSelection {
+            model,
+            messages,
+            specific_deployment,
         };
-        let selection = Selection(model, &messages_value, specific, request, None, None);
-        deployment_spec(&self.adapter.routing.select(&selection).await?)
+        let picked = self.pick(call, request).await?;
+        deployment_spec(&picked.deployment)
+    }
+
+    async fn select_editing(
+        &self,
+        call: PromptSelection<'_>,
+        request: &mut JsonObject,
+    ) -> Result<DeploymentSpec, Self::Error> {
+        let picked = self.pick(call, request).await?;
+        // the hook's messages stay a local of async_get_available_deployment, so only the request keeps its writes
+        deployment_spec(&picked.apply(request, &mut Json::Null))
     }
 
     fn update_with_deployment(&self, request: &mut JsonObject, deployment: &DeploymentSpec) {
