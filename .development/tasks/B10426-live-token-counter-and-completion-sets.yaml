@@ -46,6 +46,10 @@ description: >-
   policy_catalog_routes tests (the suggestion's chat model set grows with the swap).
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/realtime/production.rs"
+    - "crates/betterlite-server/src/app/inference/router_routing/realtime.rs"
+    - "crates/betterlite-server/src/api/responses_routes/answer.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes/flow.rs"
     - "crates/betterlite-server/src/app/spend/shadow_eval.rs"
     - "crates/betterlite-server/src/app/inference/suggest_model/tests.rs"
     - "crates/betterlite-server/src/app/inference/suggest_model.rs"
