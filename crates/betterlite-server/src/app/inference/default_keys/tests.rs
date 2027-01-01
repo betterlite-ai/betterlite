@@ -540,7 +540,7 @@ async fn default_key_audio_xai_row_reads_the_hosted_key_per_attempt() {
     );
 }
 
-// the audio transports take the key, base and organization from the deployment, and no chat bridge rewrites the call
+// the call's organization stays out of the audio deployment, and no chat bridge rewrites the call
 #[tokio::test]
 async fn default_key_audio_openai_row_takes_the_manager_key() {
     let state = server(
@@ -555,7 +555,7 @@ async fn default_key_audio_openai_row_takes_the_manager_key() {
     let request = attempt("openai/whisper-1", r#""organization":"team","#);
     let (picked, arguments) = pick(&state, request, AttemptCall::Audio).await;
     assert_eq!(picked.api_key.unwrap().expose_secret(), "managed");
-    assert_eq!(picked.organization.as_deref(), Some("team"));
+    assert!(picked.organization.is_none());
     assert!(!arguments.contains_key("custom_llm_provider"));
     assert!(!arguments.contains_key("api_base"));
     assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_API_KEY"]);

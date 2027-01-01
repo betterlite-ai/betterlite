@@ -34,7 +34,7 @@ type Resolved = (ChatTarget, RequestMap, bool);
 pub(crate) enum AttemptCall<'call> {
     Completion,
     Embedding,
-    // transcription() and speech(), whose OpenAI transports take the key, base and organization only from the deployment
+    // transcription() and speech(): transcription never sends the call's organization, and speech puts it first at its transport
     Audio,
     TextCompletion {
         execution: &'call CompletionExecutor,
@@ -51,7 +51,7 @@ pub(crate) async fn attempt_deployment(
     let (own_organization, withheld, bridged, deferred) = match call {
         AttemptCall::Completion => (true, None, true, None),
         AttemptCall::Embedding => (false, None, false, None),
-        AttemptCall::Audio => (true, None, false, None),
+        AttemptCall::Audio => (false, None, false, None),
         AttemptCall::TextCompletion { execution } => {
             (true, Some(OPENAI_ORGANIZATION), false, Some(execution))
         }
