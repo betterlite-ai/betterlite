@@ -161,16 +161,18 @@ async fn effective_embedding_timeout() {
 }
 
 pub(in crate::app::inference::router_calls) async fn check_marengo() {
-    let upstream = answering_upstream(r#"{"data":[{"embedding":[0.25,0.5]}]}"#);
+    let upstream = answering_upstream(
+        r#"{"invocationArn":"arn:aws:bedrock:eu-west-1:123456789012:async-invoke/abc"}"#,
+    );
     let config = format!(
-        "model_list:\n  - model_name: video\n    model_info: {{id: marengo}}\n    litellm_params: {{model: 'bedrock/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
+        "model_list:\n  - model_name: video\n    model_info: {{id: marengo}}\n    litellm_params: {{model: 'bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
         upstream.address
     );
     let state = installed(&config);
     let seam = proxy_seam(&state).unwrap();
     let completion = completion_parts(&state).unwrap().completion;
     let registered = text_executors(&state, &seam, &completion);
-    let args = r#"{"model":"bedrock/twelvelabs.marengo-embed-2-7-v1:0","model_info":{"id":"marengo"},"input":"hello","textTruncate":"none","embeddingOption":["visual-text"],"num_retries":2}"#;
+    let args = r#"{"model":"bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0","model_info":{"id":"marengo"},"input":"hello","model_id":"sdk-target","output_s3_uri":"s3://bucket/sdk","textTruncate":"none","embeddingOption":["visual-text"],"num_retries":2}"#;
     let request = GenericRequest {
         call_type: String::from("aembedding"),
         args: serde_json::from_str(args).unwrap(),
@@ -180,8 +182,13 @@ pub(in crate::app::inference::router_calls) async fn check_marengo() {
     let _answer = registered[1].1.call(request).await.unwrap();
     let sent = upstream.finish().unwrap();
     let fields: JsonMap = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(fields["textTruncate"], "none");
-    assert_eq!(fields["embeddingOption"][0], "visual-text");
+    assert_eq!(fields["modelId"], "sdk-target");
+    assert_eq!(
+        fields["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"],
+        "s3://bucket/sdk"
+    );
+    assert_eq!(fields["modelInput"]["textTruncate"], "none");
+    assert_eq!(fields["modelInput"]["embeddingOption"][0], "visual-text");
     assert!(!fields.contains_key("aws_secret_access_key"));
     assert!(!fields.contains_key("num_retries"));
 }

@@ -543,10 +543,10 @@ async fn router_marengo_fallback_options() {
         Duration::ZERO,
     )
     .unwrap();
-    let body = r#"{"data":[{"embedding":[0.25,0.5]}]}"#;
+    let body = r#"{"invocationArn":"arn:aws:bedrock:eu-west-1:123456789012:async-invoke/abc"}"#;
     let backup = serve(reply("200 OK", &JSON, body), Duration::ZERO).unwrap();
     let extra = format!(
-        "  - model_name: backup\n    litellm_params: {{model: 'bedrock/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', {AWS}}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{routed: [{{model: backup, textTruncate: none}}]}}]",
+        "  - model_name: backup\n    litellm_params: {{model: 'bedrock/async_invoke/twelvelabs.marengo-embed-2-7-v1:0', api_base: 'http://{}', {AWS}}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{routed: [{{model: backup, textTruncate: none, model_id: backup-target, output_s3_uri: 's3://bucket/fallback'}}]}}]",
         backup.address
     );
     let (app, state, _) = routed_app(EMBEDDING.model, first.address, &extra).await;
@@ -555,6 +555,11 @@ async fn router_marengo_fallback_options() {
     assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
     assert!(first.finish().unwrap().body.contains("input"));
     let sent: JsonValue = serde_json::from_str(&response.sent).unwrap();
-    assert_eq!(sent["textTruncate"], "none");
+    assert_eq!(sent["modelId"], "backup-target");
+    assert_eq!(
+        sent["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"],
+        "s3://bucket/fallback"
+    );
+    assert_eq!(sent["modelInput"]["textTruncate"], "none");
     drain_tasks(&state).await;
 }

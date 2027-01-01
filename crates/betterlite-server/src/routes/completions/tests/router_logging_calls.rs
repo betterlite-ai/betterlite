@@ -6,14 +6,15 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt as _;
 
 use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::server::{serve, serve_each};
 
 use super::{ANSWER, CHAT_ANSWER, STREAM};
-use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::embeddings::tests::router_logging_calls::{Endpoint, routed_app};
 
 const TEXT: Endpoint = Endpoint {
@@ -195,4 +196,94 @@ async fn router_refresh_before_agent_lookup() {
         ..TEXT
     };
     endpoint.empty_handle(true).await;
+}
+
+#[rstest]
+#[case::group(false, "backup")]
+#[case::raw(true, "gpt-3.5-turbo-instruct")]
+#[tokio::test]
+async fn router_stream_fallback_model(#[case] raw: bool, #[case] model: &str) {
+    let primary = serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"failed","type":"server_error"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let headers = [("content-type", "text/event-stream")];
+    let backup = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
+    let extra = format!(
+        "  - model_name: backup\n    litellm_params: {{model: {}, api_key: backup, api_base: http://{}/v1}}\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{routed: [backup]}}]",
+        TEXT.model, backup.address
+    );
+    let (app, state, _) = routed_app(TEXT.model, primary.address, &extra).await;
+    let data = format!(
+        r#"{{"model":"routed","prompt":"hi","stream":true,"metadata":{{"_complexity_router_return_raw_model_name":{raw}}}}}"#
+    );
+    let response = exchanged(app, posted(TEXT.path, &data), backup).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert!(primary.finish().unwrap().body.contains("hi"));
+    assert_eq!(response.headers["x-litellm-attempted-fallbacks"], "1");
+    let stamp = format!(r#""model":"{model}""#);
+    assert_eq!(
+        response.body.matches(&stamp).count(),
+        2,
+        "{}",
+        response.body
+    );
+    assert!(response.body.ends_with("data: [DONE]\n\n"));
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::engines("/engines/routed/completions")]
+#[case::deployments("/openai/deployments/routed/completions")]
+#[tokio::test]
+async fn router_stream_path_model(#[case] path: &str) {
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve(reply("200 OK", &headers, STREAM), Duration::ZERO).unwrap();
+    let (app, state, _) = routed_app(TEXT.model, upstream.address, "").await;
+    let request = posted(path, r#"{"prompt":"hi","stream":true}"#);
+    let response = exchanged(app, request, upstream).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(
+        response.body.matches(r#""model":"routed""#).count(),
+        2,
+        "{}",
+        response.body
+    );
+    drain_tasks(&state).await;
+}
+
+#[tokio::test]
+async fn router_stream_error_envelope() {
+    let events = concat!(
+        r#"data: {"id":"c","model":"m","object":"chat.completion.chunk","created":1,"choices":[{"index":0,"delta":{"content":"hello"}}]}"#,
+        "\n\n",
+        r#"data: {"error":{"message":"upstream failed sk-private","type":"rate_limit_error","param":null,"code":429}}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve(reply("200 OK", &headers, events), Duration::ZERO).unwrap();
+    let (app, state, _) = routed_app("openai/gpt-4o", upstream.address, "").await;
+    let request = posted(
+        TEXT.path,
+        r#"{"model":"routed","prompt":"hi","stream":true}"#,
+    );
+    let response = exchanged(app, request, upstream).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    let mut frames = response
+        .body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "));
+    let first: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(first["model"], "routed");
+    let error: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(error["error"]["code"], "429");
+    assert_eq!(error.as_object().unwrap().len(), 1);
+    assert!(!response.body.contains("sk-private"));
+    assert!(frames.next().is_none());
+    drain_tasks(&state).await;
 }
