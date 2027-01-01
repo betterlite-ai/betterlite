@@ -2,7 +2,9 @@ mod audio;
 mod image;
 pub(crate) mod logging;
 pub(crate) mod moderation;
+mod refusal;
 mod rerank;
+pub(crate) mod settlement;
 pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex};

@@ -30,6 +30,8 @@ use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
+use crate::app::inference::handler_hooks::logging::RequestLog;
+use crate::app::inference::handler_hooks::settlement::{SettleGuard, settle_guard};
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
 use crate::app::inference::router_routing::images::steps;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
@@ -51,10 +53,11 @@ pub(crate) type Logging = Arc<Mutex<LoggingState>>;
 pub(super) struct Answer<'call> {
     pub(super) incoming: &'call Incoming,
     pub(super) data: JsonMap,
-    pub(super) logging: Option<Logging>,
+    pub(super) logging: Option<RequestLog>,
     // an edit's success exit, settled before the call; generation builds its own logging object
     exit: Option<SuccessExit>,
     deferred: Option<FullReply>,
+    pub(super) settle: Option<Box<SettleGuard>>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -63,6 +66,20 @@ pub(super) struct ImageMetadata {
     pub(super) hidden: ImageHiddenParams,
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub(super) optional_params: ImageParams,
+}
+
+fn edit_guard(
+    server: &ServerState,
+    incoming: &Incoming,
+    edit: Option<&(Uploads, Logging)>,
+) -> Option<Box<SettleGuard>> {
+    let (_, logging) = edit?;
+    let held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(Box::new(settle_guard(
+        server,
+        &held.litellm_call_id,
+        &incoming.auth,
+    )))
 }
 
 pub(super) async fn execute(
@@ -74,6 +91,7 @@ pub(super) async fn execute(
     let Some(server) = incoming.parts.extensions.get::<Arc<ServerState>>() else {
         return detail_response(500, "missing server state for the image route");
     };
+    let settle = edit_guard(server, incoming, edit.as_ref());
     let calls = match router_calls(server) {
         Ok(calls) => calls,
         Err(error) => return detail_response(500, &error.to_string()),
@@ -95,9 +113,10 @@ pub(super) async fn execute(
     let mut answer = Answer {
         incoming,
         data,
-        logging,
+        logging: logging.map(RequestLog::from),
         exit,
         deferred: None,
+        settle,
     };
     let outcome = edit_log::called(&pipeline, server, &mut answer).await;
     drop(guard);
@@ -159,9 +178,12 @@ async fn complete(
     hooks.success_status(&incoming.call_id);
     let reply = JsonValue::Object(body);
     let key = &incoming.auth;
-    let logging = answer.logging.as_ref();
+    let logging = answer.logging.as_ref().map(|log| &log.state);
     let post = hooks.post_call_hook(&mut answer.data, key, reply, &mut hidden, logging);
     let mut final_body = post.await?;
+    if let Some(guard) = &mut answer.settle {
+        guard.settled = true;
+    }
     let headers = route_headers(state, answer, &hidden);
     if let (Some(exit), Some(log), Some(full)) = (&answer.exit, logging, answer.deferred.take()) {
         exit.log_full_reply(log, full);
@@ -243,7 +265,7 @@ fn route_headers(
     let cost = hidden.get("response_cost").cloned();
     let mut input = header_input(key, call_id, hidden, &answer.data, cost);
     if let Some(logging) = &answer.logging {
-        let state_guard = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        let state_guard = logging.state.lock().unwrap_or_else(PoisonError::into_inner);
         input.logging = Some(header_view(&state_guard)?);
         input.response_cost = header_cost(hidden, &answer.data);
     } else {

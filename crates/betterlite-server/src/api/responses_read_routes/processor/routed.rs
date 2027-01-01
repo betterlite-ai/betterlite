@@ -16,6 +16,7 @@ use super::{
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::handler_hooks::logging::RequestLog;
 use crate::app::inference::router_calls::responses_read_executors::route::route_request;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::MessagesCallError;
@@ -54,7 +55,8 @@ impl ResponsesProcessor for ServerProcessor {
     ) -> Response {
         let failure =
             LlmApiFailure::from((error.status_code(), JsonValue::String(error.to_string())));
-        Self::failed(&self.state, failure, data, auth, Some(&shared)).await
+        let logging = RequestLog::from(shared);
+        Self::failed(&self.state, failure, data, auth, Some(&logging)).await
     }
 }
 

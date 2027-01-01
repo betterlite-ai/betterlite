@@ -34,6 +34,7 @@ use crate::api::llm_api_exception::{
 };
 use crate::api::responses_read_routes::error::{denial_response, pre_call_failure};
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::handler_hooks::logging::RequestLog;
 use crate::app::inference::router_calls::router_calls;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
@@ -210,14 +211,14 @@ impl ServerProcessor {
         failure: LlmApiFailure,
         data: JsonMap,
         auth: &UserAPIKeyAuth,
-        logging: Option<&Arc<Mutex<LoggingState>>>,
+        logging: Option<&RequestLog>,
     ) -> Response {
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         let model_id = logging.and_then(|shared| {
-            logged_model_id(&shared.lock().unwrap_or_else(PoisonError::into_inner))
+            logged_model_id(&shared.state.lock().unwrap_or_else(PoisonError::into_inner))
         });
         let exit = router_calls(state).ok().map(|calls| calls.realtime_failure);
         let call = FailureCall {
@@ -231,7 +232,7 @@ impl ServerProcessor {
             timing: state.config.sections.detailed_timing,
             logging: logging
                 .zip(exit)
-                .map(|(shared, failures)| failures.logging(shared)),
+                .map(|(shared, failures)| shared.failure_logging(&failures)),
         };
         let sections = &state.config.sections;
         handle_llm_api_exception(failure, call, &state.shared.proxy_logging)

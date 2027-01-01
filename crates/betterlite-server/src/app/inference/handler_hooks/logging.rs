@@ -15,7 +15,7 @@ use crate::app::inference::success_logging::SuccessExit;
 use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 use crate::state::ServerState;
 
-type Logging = Arc<Mutex<LoggingState>>;
+pub(super) type Logging = Arc<Mutex<LoggingState>>;
 
 pub(crate) fn deferred(state: &Mutex<LoggingState>) -> bool {
     state
@@ -25,23 +25,39 @@ pub(crate) fn deferred(state: &Mutex<LoggingState>) -> bool {
         .defer_async_logging
 }
 
-// Dropping the provider future leaves an attempt's blocking failure callbacks running on the original state.
-pub(crate) async fn after_cancel(
-    exit: &SuccessExit,
-    state: &Logging,
-    server: &ServerState,
-) -> Option<Logging> {
-    let callbacks = Arc::clone(&exit.handler);
-    let shared = Arc::clone(state);
-    let redactor = Arc::clone(&server.redactor);
-    let task = exit
-        .tracker
-        .spawn_blocking(move || snapshot(callbacks, &shared, &redactor));
-    match task.await {
-        Ok(logging) => logging,
-        Err(error) => {
-            tracing::error!(%error, "could not isolate the cancelled attempt's logging state");
-            None
+pub(crate) struct RequestLog {
+    pub(crate) state: Logging,
+    pub(super) attempt: Option<Logging>,
+}
+
+impl From<Logging> for RequestLog {
+    fn from(state: Logging) -> Self {
+        Self {
+            state,
+            attempt: None,
+        }
+    }
+}
+
+impl RequestLog {
+    // The proxy needs its own details, but a queued attempt still claims failure on the original.
+    pub(crate) async fn after_cancel(&mut self, exit: &SuccessExit, server: &ServerState) -> bool {
+        let callbacks = Arc::clone(&exit.handler);
+        let shared = Arc::clone(&self.state);
+        let redactor = Arc::clone(&server.redactor);
+        let task = exit
+            .tracker
+            .spawn_blocking(move || snapshot(callbacks, &shared, &redactor));
+        match task.await {
+            Ok(Some(copy)) => {
+                self.attempt = Some(mem::replace(&mut self.state, copy));
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::error!(%error, "could not isolate the cancelled attempt's logging state");
+                false
+            }
         }
     }
 }

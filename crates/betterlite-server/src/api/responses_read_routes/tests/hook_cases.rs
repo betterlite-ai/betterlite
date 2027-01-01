@@ -1,3 +1,5 @@
+mod queued;
+
 use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -89,15 +91,15 @@ struct Rig {
 fn rig(reply: FakeReply, polling: Arc<dyn PollingRouteStore>) -> Rig {
     let fake = FakeProcessor::new(reply);
     let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
-    rig_over(processor, fake, polling)
+    rig_over(state_for(&master_config()), processor, fake, polling)
 }
 
 fn rig_over(
+    server: Arc<ServerState>,
     processor: Arc<dyn ResponsesProcessor>,
     fake: Arc<FakeProcessor>,
     polling: Arc<dyn PollingRouteStore>,
 ) -> Rig {
-    let server = state_for(&master_config());
     let logging = Arc::clone(&server.shared.proxy_logging);
     let hooks = Arc::new(RecordingProxyHooks::default());
     install_hooks_service(&logging, Arc::<RecordingProxyHooks>::clone(&hooks));
@@ -152,7 +154,12 @@ fn routed_rig(reply: FakeReply, failure: Option<LlmApiFailure>) -> Rig {
         failure,
         hidden: serde_json::from_str(r#"{"model_id": "dep-read"}"#).unwrap(),
     };
-    rig_over(Arc::new(routed), fake, no_cache_store())
+    rig_over(
+        state_for(&master_config()),
+        Arc::new(routed),
+        fake,
+        no_cache_store(),
+    )
 }
 
 fn not_found() -> LlmApiFailure {
