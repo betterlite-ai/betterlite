@@ -5,12 +5,10 @@ use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
 const ASK: &str = r#"{"messages":[{"role":"user","content":" hi "}]}"#;
+const TURN: &str = r#""messages":[{"role":"user","content":" hi "}],"system":null,"tools":null"#;
 #[rstest]
 #[case::prompt(r#""prompt":" hi ""#, ASK)]
-#[case::turn(
-    r#""messages":[{"role":"user","content":" hi "}],"system":null,"tools":null"#,
-    ASK
-)]
+#[case::turn(TURN, ASK)]
 #[case::blocks(r#""messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]"#, r#"{"messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]}"#)]
 #[case::missing_content(
     r#""messages":[{"role":"assistant"}],"system":"s""#,

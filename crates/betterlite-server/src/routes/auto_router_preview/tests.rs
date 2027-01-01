@@ -86,12 +86,9 @@ async fn auto_router_preview_boundaries() {
     assert_eq!(object(none.get("detail")).unwrap()["error"], expected);
 }
 
-mod cancellation;
-
 #[path = "fixtures/validation.rs"]
 mod bad;
-mod validation;
-
 mod billing;
-
+mod cancellation;
 mod catalog;
+mod validation;

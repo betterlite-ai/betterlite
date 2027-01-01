@@ -348,3 +348,103 @@ probes:
         body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm_v2","classifier_llm_config":{"model":"judge"},"tiers":{"SIMPLE":"fast","REASONING":"strong"},"llm_v2_config":{"efficient_profile":"Fast","capable_profile":"Strong","harness":"Tools","max_quality_gap":0.5},"classifier_fallback":"default_model"},"saved_model_id":"saved-id"}'
 compare:
   ignore: []
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":0.0,"intercept":-20.0}}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":0.0,"intercept":-20.0}}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":20.0,"intercept":20.0}}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":20.0,"intercept":20.0}}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"heuristic_v2","heuristic_v2_success_threshold":0.0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"heuristic_v2","heuristic_v2_success_threshold":0.0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"hybrid","classifier_llm_config":{"model":"judge"},"hybrid_boundary_margin":0.0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"hybrid","classifier_llm_config":{"model":"judge"},"hybrid_boundary_margin":0.0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"heuristic_v2","heuristic_v2_success_threshold":1.0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"heuristic_v2","heuristic_v2_success_threshold":1.0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"hybrid","classifier_llm_config":{"model":"judge"},"hybrid_boundary_margin":1.0}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"hybrid","classifier_llm_config":{"model":"judge"},"hybrid_boundary_margin":1.0},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":1.0,"intercept":0.0,"other":1}}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"capability","classifier_llm_config":{"model":"judge"},"capability_classifier_config":{"efficient_tier":"SIMPLE","capable_tier":"COMPLEX","base_threshold":0.5,"calibration":{"version":"v","slope":1.0,"intercept":0.0,"other":1}}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"tiers":{"SIMPLE":["a","a"]},"tier_model_configs":{"SIMPLE":[{"model_name":"a","litellm_params":{"temperature":0.1}}]}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"tiers":{"SIMPLE":["a","a"]},"tier_model_configs":{"SIMPLE":[{"model_name":"a","litellm_params":{"temperature":0.1}}]}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{"NON_REASONING":[{"model_name":"fast","litellm_params":{"temperature":0.2}}]}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{"NON_REASONING":[{"model_name":"fast","litellm_params":{"temperature":0.2}}]}},"saved_model_id":"saved-id"}'

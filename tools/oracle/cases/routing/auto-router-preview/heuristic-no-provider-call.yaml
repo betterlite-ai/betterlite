@@ -103,3 +103,35 @@ steps:
           stall_escalation_repeat_threshold: 2
           tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
     compare: *exact
+  - name: custom-tool-without-function
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - role: assistant
+            tool_calls: [{type: custom, custom: {name: search, input: hello}}]
+          - {role: user, content: hello}
+        complexity_router_config:
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    compare: *exact
+  - name: stall-on-repeated-functions-without-ids
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages:
+          - {role: user, content: hello}
+          - role: assistant
+            tool_calls: [{function: {name: retry, arguments: '{}'}}]
+          - role: assistant
+            tool_calls: [{function: {name: retry, arguments: '{}'}}]
+          - {role: user, content: hello}
+        complexity_router_config:
+          stall_escalation_enabled: true
+          stall_escalation_repeat_threshold: 2
+          tiers: {SIMPLE: fast, MEDIUM: strong, COMPLEX: strong, REASONING: strong}
+    compare: *exact

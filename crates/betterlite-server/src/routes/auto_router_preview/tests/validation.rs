@@ -13,20 +13,25 @@ use super::{Json, bad, empty_config, rstest, send, state_for};
 #[case::missing_tier(bad::TIER)]
 #[case::negative_step(bad::STEP)]
 #[case::zero_output(bad::TOKENS)]
+#[case::duplicate(bad::DUPLICATE)]
+#[case::extra(bad::EXTRA)]
+#[case::slope_low(bad::SLOPE_LOW)]
+#[case::slope_high(bad::SLOPE_HIGH)]
+#[case::intercept_low(bad::INTERCEPT_LOW)]
+#[case::intercept_high(bad::INTERCEPT_HIGH)]
+#[case::heuristic_low(bad::HEURISTIC_LOW)]
+#[case::heuristic_high(bad::HEURISTIC_HIGH)]
+#[case::hybrid_low(bad::HYBRID_LOW)]
+#[case::hybrid_high(bad::HYBRID_HIGH)]
 #[tokio::test]
 async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
-    let (config, kind, path) = input;
+    let (config, expected) = input;
     let state = state_for(&empty_config());
     let user = r#"{"user_role":"internal_user"}"#;
     let (status, body) = send(&state, user, config).await;
     assert_eq!(status, 422);
-    let Json::List(issues) = &body["detail"] else {
-        panic!("expected validation issues")
-    };
-    let issue = super::object(issues.first()).unwrap();
-    let loc = format!(r#"["body","complexity_router_config",{path}]"#);
-    assert_eq!(issue["loc"], serde_json::from_str::<Json>(&loc).unwrap());
-    assert_eq!(issue["type"], Json::Text(kind.to_owned()));
+    let issues: Json = serde_json::from_str(expected).unwrap();
+    assert_eq!(body["detail"], issues);
     let saved = format!(r#"{config},"saved_model_id":"missing""#);
     assert_eq!(send(&state, user, &saved).await, (status, body));
 }

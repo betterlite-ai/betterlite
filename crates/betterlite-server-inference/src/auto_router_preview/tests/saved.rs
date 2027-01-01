@@ -26,16 +26,15 @@ async fn auto_router_preview_boundaries(
     #[case] status: u16,
 ) {
     let (result, router, fallback, settings) = lookup(id, info, model, actor).await;
-    if let Err(refusal) = result {
-        if let Error::Invalid(error) = refusal {
-            assert_eq!(error.rejection().status.as_u16(), status);
-        } else {
-            let expected = matches!(
-                (refusal, status),
-                (Error::Foreign, 403) | (Error::WrongKind, 400)
-            );
-            assert!(expected);
-        }
+    if let Err(Error::Invalid(error)) = result {
+        assert_eq!(error.rejection().status.as_u16(), status);
+        return;
+    }
+    if let Err(other) = result {
+        assert!(matches!(
+            (other, status),
+            (Error::Foreign, 403) | (Error::WrongKind, 400)
+        ));
         return;
     }
     assert_eq!(status, 200);
