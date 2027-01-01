@@ -2,9 +2,6 @@ use super::ProviderCall;
 use betterlite_core::api::runway::tasks::poll::TaskTransport;
 use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::service::OpenAiSpeech;
-use betterlite_core::api::transcription_call::dispatch::{
-    TranscriptionAnswer, TranscriptionProviderReply,
-};
 use betterlite_core::api::transcription_call::plan::openai_credentials;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
@@ -41,8 +38,7 @@ use uuid::Uuid;
 
 use super::support::AudioContext;
 use super::{
-    ConnectionBase, OPENAI_MAX_RETRIES, connection_base, speech_failure, transcription,
-    transcription_failure,
+    ConnectionBase, OPENAI_MAX_RETRIES, connection_base, speech_failure, transcription_failure,
 };
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedTranscription, SpeechCallInput, TranscriptionCallInput, generic_failure,
@@ -55,7 +51,7 @@ enum Endpoint<'call> {
 }
 
 // Chat deployments include startup defaults. Only borrow the sanitized URL for an explicit base.
-fn declared<'call>(
+pub(super) fn declared<'call>(
     deployment: &'call ChatDeployment,
     server: &'call ServerState,
     index: Option<usize>,
@@ -209,13 +205,13 @@ where
         boundary: Uuid::new_v4(),
     };
     let reply = run_transcription(executor, &exchange, &request, &provider.headers).await?;
-    transcription::served(
-        TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
-            response: reply.response,
-            provider_headers: reply.provider_headers,
-        })),
-        deployment,
-    )
+    Ok(ServedTranscription {
+        response: reply.response,
+        additional_headers: reply.provider_headers.additional_headers,
+        model_id: deployment.model_id.clone(),
+        api_base: provider.reported_base(deployment),
+        cache_key: None,
+    })
 }
 
 pub(super) async fn run_transcription(
