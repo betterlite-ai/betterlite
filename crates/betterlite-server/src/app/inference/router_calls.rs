@@ -45,6 +45,7 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_generic::ports::GenericDeployments;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
@@ -78,6 +79,7 @@ use crate::state::ServerState;
 
 type Executor = Arc<dyn GenericCallExecutor>;
 pub(crate) type CallExecutors = Vec<(String, Executor)>;
+type Deployments = Arc<dyn GenericDeployments>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
 #[derive(Clone)]
@@ -94,6 +96,7 @@ pub struct RouterCalls {
     pub(crate) genai: Arc<GoogleSdkCall>,
     pub(crate) images: Arc<ImageExecutor>,
     pub(crate) generic: Arc<RouterGeneric>,
+    pub(crate) deployments: Deployments,
     // the row resolution the router's own attempts run, for routes that dial their provider after the selection
     pub(crate) picker: Arc<ChatTarget>,
     pub(crate) call_types: Arc<RouterCallTypes>,
@@ -172,7 +175,7 @@ fn assemble(
         .map_err(RouterCallsError::Agents)?;
     let cache = vec![(String::from("aembedding"), Arc::clone(&embedding))];
     let semantic = single_calls(&ports, cache)?;
-    let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
+    let (single, table, deployments) = single_and_table(state, ports, &generic, listed)?;
     Ok(RouterCalls {
         audio,
         batch: Arc::new(batch),
@@ -183,6 +186,7 @@ fn assemble(
         genai,
         images,
         generic,
+        deployments,
         picker,
         call_types: table,
         realtime_failure: Arc::clone(&attempts.exit),
@@ -252,10 +256,12 @@ fn single_calls(
 fn single_and_table(
     state: &Arc<ServerState>,
     ports: CallPorts,
-    generic: Arc<RouterGeneric>,
+    generic: &Arc<RouterGeneric>,
     executors: CallExecutors,
-) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>, Deployments), RouterCallsError> {
     let single = single_calls(&ports, executors.clone())?;
+    let deployments = Arc::clone(&ports.generic.deployments);
+    let owned = Arc::clone(generic);
     let weak = Arc::downgrade(state);
     let owners = Owners {
         fallbacks: ports.fallbacks,
@@ -266,13 +272,13 @@ fn single_and_table(
             direct: Arc::new(move || vector::direct(&weak)),
         }),
     };
-    let mut table = call_types(ports.source, generic, &ports.generic, executors, owners)
+    let mut table = call_types(ports.source, owned, &ports.generic, executors, owners)
         .map_err(RouterCallsError::Executors)?;
     let types = Arc::get_mut(&mut table).ok_or(RouterCallsError::SharedTable)?;
     types.generic = Arc::new(FileRouting {
         engine: Arc::clone(&types.generic),
     });
-    Ok((single, table))
+    Ok((single, table, deployments))
 }
 
 fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {

@@ -41,6 +41,11 @@ struct RowTransport {
     realtime_protocol: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct KwargsToken {
+    azure_ad_token: Option<SecretString>,
+}
+
 pub(super) struct Session {
     pub(super) routes: Arc<Routes>,
     pub(super) resources: Resources,
@@ -174,22 +179,7 @@ impl Session {
         query: &IndexMap<String, String>,
     ) -> Result<(Cleanup, Result<(), RealtimeSessionError>), RelayError> {
         let server = &self.routes.server;
-        let target = output
-            .data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .unwrap_or(&self.model);
-        let calls = request_calls(server).await?;
-        let dial = DialCall {
-            route_type: "_arealtime",
-            model: target,
-            data: &output.data,
-            caller: Some(&self.resources.key),
-        };
-        let picked = Box::pin(served(server, &calls, dial)).await?;
-        let deployment = &picked.deployment;
-        let transport = serde_json::from_value(serde_json::to_value(&picked.row.litellm_params)?)?;
-        let params = self.parameters(&output.data, deployment, &transport)?;
+        let (deployment, params) = Box::pin(self.connect_setup(&output.data)).await?;
         let mut logged = output.logging.litellm_params.clone();
         let info = JsonObject::from([("id".to_owned(), Json::Text(deployment.model_id.clone()))]);
         logged.insert("model_info".to_owned(), Json::Object(info));
@@ -208,6 +198,29 @@ impl Session {
             logging.detail(FAILURE_LOGGED_KEY),
         );
         Ok((cleanup, result))
+    }
+
+    // route_request's plan and the router's pick, then the connect params: _arealtime reads {**row, **kwargs}, so a token the router's defaults put in the kwargs wins over the row's
+    async fn connect_setup(
+        &self,
+        data: &Object,
+    ) -> Result<(ChatDeployment, RealtimeConnectParams), RelayError> {
+        let server = &self.routes.server;
+        let target = data.get("model").and_then(JsonValue::as_str);
+        let calls = request_calls(server).await?;
+        let dial = DialCall {
+            route_type: "_arealtime",
+            model: target.unwrap_or(&self.model),
+            data,
+            caller: Some(&self.resources.key),
+        };
+        let picked = Box::pin(served(server, &calls, dial)).await?;
+        let row = serde_json::to_value(&picked.row.litellm_params)?;
+        let mut transport: RowTransport = serde_json::from_value(row)?;
+        let kwargs: KwargsToken = serde_json::from_value(serde_json::to_value(&picked.request)?)?;
+        transport.azure_ad_token = kwargs.azure_ad_token.or(transport.azure_ad_token);
+        let params = self.parameters(data, &picked.deployment, &transport)?;
+        Ok((picked.deployment, params))
     }
 
     fn parameters(

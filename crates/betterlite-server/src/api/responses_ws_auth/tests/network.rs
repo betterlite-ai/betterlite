@@ -12,6 +12,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -76,22 +77,45 @@ pub(super) fn server(base: &str) -> Arc<ServerState> {
     installed(configured(&source(base)))
 }
 
+// a plain row under the fixture's groups, named for the test that reads it
+fn plain(base: &str, name: &str) -> String {
+    format!(
+        "{}  - model_name: {name}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n",
+        source(base)
+    )
+}
+
+// the config loader takes no Responses params on a row, so they go on the live router's entry before it installs
+fn extended(yaml: &str, model: &str, params: &str) -> Arc<ServerState> {
+    let state = configured(yaml);
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let added: JsonObject = serde_json::from_str(params).unwrap();
+    let entry = parts
+        .entries
+        .iter_mut()
+        .find(|entry| entry.model_name == model);
+    entry.unwrap().litellm_params.extend(added);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
 // a row whose litellm_params carry request defaults for every response.create
 fn tuned(base: &str) -> Arc<ServerState> {
-    let row = format!(
-        "  - model_name: tuned\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n      instructions: speak\n      extra_body: {{service_tier: flex}}\n"
-    );
-    installed(configured(&format!("{}{row}", source(base))))
+    let params = r#"{"instructions":"speak","extra_body":{"service_tier":"flex"}}"#;
+    extended(&plain(base, "tuned"), "tuned", params)
 }
 
 // the router's default instructions under a row that also names instructions and a previous_response_id
 fn defaulted(base: &str) -> Arc<ServerState> {
-    let row = format!(
-        "  - model_name: chained\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {base}/v1\n      api_key: sk-provider\n      instructions: speak\n      previous_response_id: resp_row\n"
-    );
     let settings = "router_settings:\n  default_litellm_params: {instructions: from-default}\n";
-    let yaml = format!("{}{row}", source(base)).replacen("router_settings:\n", settings, 1);
-    installed(configured(&yaml))
+    let yaml = plain(base, "chained").replacen("router_settings:\n", settings, 1);
+    let params = r#"{"instructions":"speak","previous_response_id":"resp_row"}"#;
+    extended(&yaml, "chained", params)
 }
 
 // the proxy before its first router: the model read-through installs it on the first miss

@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::response_id_codecs::encrypted::{
     build_encrypted_item_id, wrap_encrypted_content,
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Deployment;
 use rstest::rstest;
@@ -16,6 +20,7 @@ use crate::app::inference::router_completion::tests::{install_router, state_from
 use crate::app::inference::router_routing::selection::{
     DialCall, routed_row, row_deployment, served,
 };
+use crate::state::ServerState;
 
 const SOURCE: &str = "model_list:
   - model_name: named
@@ -239,4 +244,57 @@ async fn served_keeps_the_override_out_when_the_request_brings_a_key() {
     let picked = Box::pin(served(&state, &calls, dial)).await.unwrap();
     assert!(!picked.request.contains_key("enable_tag_filtering"));
     assert!(picked.request.contains_key("router_settings_override"));
+}
+
+const TOOLED: &str = "router_settings:
+  default_litellm_params: {tools: [{type: function, name: from_default}], tool_choice: none}
+model_list:
+  - model_name: tooled
+    model_info: {id: tooled-one}
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:9/v1', api_key: sk-a}
+";
+
+// the config loader takes no tools on a row, so the live router's entry gets them
+fn tooled() -> Arc<ServerState> {
+    let state = state_from(TOOLED, &BTreeMap::new());
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let added: JsonObject = serde_json::from_str(
+        r#"{"tools":[{"type":"function","name":"from_row"}],"tool_choice":"required"}"#,
+    )
+    .unwrap();
+    parts.entries[0].litellm_params.extend(added);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+// _update_kwargs_with_deployment merges the row's tools and fills its tool_choice before the router's defaults can
+#[rstest]
+#[case::row_only(r#"{"model":"tooled"}"#, r#"[{"type":"function","name":"from_row"}]"#)]
+#[case::row_then_request(
+    r#"{"model":"tooled","tools":[{"type":"function","name":"mine"}]}"#,
+    r#"[{"type":"function","name":"from_row"},{"type":"function","name":"mine"}]"#
+)]
+#[tokio::test]
+async fn served_merges_row_tools_before_router_defaults(#[case] body: &str, #[case] tools: &str) {
+    let state = tooled();
+    let calls = router_calls(&state).unwrap();
+    let data: Object = serde_json::from_str(body).unwrap();
+    let dial = DialCall {
+        route_type: "_aresponses_websocket",
+        model: "tooled",
+        data: &data,
+        caller: None,
+    };
+    let picked = Box::pin(served(&state, &calls, dial)).await.unwrap();
+    let expected: Json = serde_json::from_str(tools).unwrap();
+    assert_eq!(picked.request.get("tools"), Some(&expected));
+    assert_eq!(
+        text(&picked.request, "tool_choice").as_deref(),
+        Some("required")
+    );
 }

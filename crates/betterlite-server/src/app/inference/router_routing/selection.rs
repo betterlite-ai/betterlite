@@ -31,8 +31,8 @@ use crate::route_read_through::route_with_read_through;
 use crate::state::ServerState;
 
 const ACOMPLETION: &str = "acompletion";
-// _get_router_metadata_variable_name for _ageneric_api_call_with_fallbacks
-const LITELLM_METADATA: &str = "litellm_metadata";
+// the function name _update_kwargs_with_deployment picks its metadata key, tool merge and timeout by
+const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
 
 #[derive(Debug, Error)]
 pub(crate) enum SelectionError {
@@ -100,7 +100,7 @@ pub(crate) async fn routed_row(
     Ok(row)
 }
 
-// route_request's steps and plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs and the router's default params
+// route_request's steps and plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs, and _update_kwargs_with_deployment: the row's tools first, then the router's default params
 pub(crate) async fn served(
     state: &Arc<ServerState>,
     calls: &RouterCalls,
@@ -120,10 +120,10 @@ pub(crate) async fn served(
     let routing = &calls.completion.parts.routing;
     let picked = routing.select_editing(&selection).await;
     let mut row = picked.map_err(Box::new)?.apply(&mut request, &mut messages);
-    calls
-        .completion
-        .update_kwargs_with_default_litellm_params(&mut request, LITELLM_METADATA)
-        .map_err(Box::new)?;
+    let updated = calls
+        .deployments
+        .update(&row, &mut request, GENERIC_FUNCTION);
+    updated.map_err(Box::new)?;
     let deployment = row_deployment(state, calls, &row, &request)?;
     load_credentials(state, &mut row.litellm_params);
     Ok(Served {
