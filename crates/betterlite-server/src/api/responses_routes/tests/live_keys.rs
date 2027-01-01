@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -16,6 +17,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{JSON_TYPE, RESPONSE, install};
+use crate::api::responses_routes::handler::{placed, projected};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::router;
 use crate::server::chat_setup::chat_executor;
@@ -188,5 +190,29 @@ async fn live_keys_manager_base_userinfo_sends_basic_authorization(#[case] body:
     assert_eq!(authorization(&sent.head), Some("Basic dXNlcjpwYXNz"));
     assert!(!sent.head.contains("manager-key"), "{}", sent.head);
     assert!(!sent.head.contains("client-key"), "{}", sent.head);
+    drain_tasks(&routed.state).await;
+}
+
+#[tokio::test]
+async fn live_keys_placed_call_debug_omits_the_basic_credential() {
+    let params = "model: openai/gpt-4o, api_base: 'http://user:pass@127.0.0.1:1/v1'";
+    let routed = served(params, &[], &[]);
+    let deployment = routed.state.executor.deployments.first().unwrap();
+    let fields = BTreeMap::from([
+        (
+            String::from("model"),
+            JsonValue::Text(String::from("resp-model")),
+        ),
+        (
+            String::from("input"),
+            JsonValue::Text(String::from("hello")),
+        ),
+    ]);
+    let call = placed(projected(&fields).unwrap(), deployment);
+    let headers = call.extra_headers.as_ref().unwrap();
+    assert_eq!(headers["Authorization"], "Basic dXNlcjpwYXNz");
+    let printed = format!("{call:?}");
+    assert!(printed.contains("Authorization"), "{printed}");
+    assert!(!printed.contains("dXNlcjpwYXNz"), "{printed}");
     drain_tasks(&routed.state).await;
 }
