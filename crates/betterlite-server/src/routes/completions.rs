@@ -3,12 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::request::Parts;
-use axum::response::Response;
-use axum::routing::post;
+use axum::{Router, body::Bytes, http::request::Parts, response::Response, routing::post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::deployment_request_params::collection_limits::Layout;
 use betterlite_core::dispatch::{Dispatch, NoRules, error::DispatchError, log::TracingCallLog};
@@ -16,27 +12,24 @@ use betterlite_core::operation::text_completion::{
     ChatCallAnswer, ChatCallMode, TextCompletionCall, TextCompletionCallInput,
     TextCompletionFailure, TextCompletionRequest, TextCompletionResult,
 };
-use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_core::operation::{CallResult, Operation};
+use betterlite_core::operation::{CallResult, Operation, text_stream::TextStreamAnswer};
 use betterlite_core::xai_mistral::fim;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::{CompletionEndpoint, reasoning::KeyCache};
-use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionExecutor};
+use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
-use opentelemetry::Context;
 use tokio::sync::OnceCell;
 
-use crate::app::health::probes::diagnostics::{ProbeLog, capture_chat};
+use crate::app::health::probes::diagnostics::capture_chat;
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::router_calls::text_executors::COMPLETION;
 use crate::app::inference::router_routing::single::unrouted;
-use crate::pre_call::rewrites::resolve_call_id;
-use crate::pre_call::step_port::PreCall;
+use crate::pre_call::{rewrites::resolve_call_id, step_port::PreCall};
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
@@ -74,24 +67,17 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 pub(super) fn completion_state(state: &Arc<ServerState>) -> CompletionState {
-    let executor = Arc::clone(&state.executor);
+    let shared = &state.executor;
+    let settings = &state.config.sections.error_body_call_id;
+    let rows = shared.deployments.clone();
+    let dispatch = Dispatch::new(rows, Arc::new(NoRules), Arc::new(TracingCallLog));
+    let execution = CompletionExecutor::new(shared.client.clone(), Arc::clone(&shared.model_cost));
     CompletionState {
         state: Arc::clone(state),
         catalog_keys: Arc::default(),
-        execution: Arc::new(CompletionExecutor::new(
-            executor.client.clone(),
-            Arc::clone(&executor.model_cost),
-        )),
-        dispatch: Arc::new(Dispatch::new(
-            executor.deployments.clone(),
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        )),
-        include_call_id: state
-            .config
-            .sections
-            .error_body_call_id
-            .include_call_id_in_error_body,
+        execution: Arc::new(execution),
+        dispatch: Arc::new(dispatch),
+        include_call_id: settings.include_call_id_in_error_body,
         counter: None,
         step: pre_call_step(state),
         cache: Arc::new(OnceCell::new()),
@@ -140,15 +126,7 @@ impl TextCompletionCall for CompletionCalls {
         &self,
         call: TextCompletionCallInput<'_>,
     ) -> Result<TextCompletionResult, TextCompletionFailure> {
-        let context = Context::current();
-        let Some(log) = context.get::<ProbeLog>().cloned() else {
-            return text_answer(self, &call).await;
-        };
-        let sent = Box::pin(log.send(&self.execution, &self.state, call)).await;
-        let CompletionCallAnswer::Buffered(reply) = sent.map_err(bridge::bridge_failure)? else {
-            return Err(TextCompletionFailure::internal(bridge::MISMATCHED));
-        };
-        Ok(bridge::text_result(reply))
+        text_answer(self, &call).await
     }
 
     async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
@@ -216,18 +194,6 @@ pub(super) async fn completions(
         };
         return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
-    let request = match CompletionRequest::parse(&body) {
-        Ok(request) => request,
-        Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
-    };
-    let model = path_model.as_deref().or(request.model.as_deref());
-    let read = state.state.model_read_through.read_through.as_deref();
-    let lookup = unrouted(&state.state.executor.deployments, model, read, COMPLETION);
-    let missing = |error| provider::not_found(&state.state, error);
-    let deployment = match lookup.await.map_err(missing) {
-        Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
-    };
     let call = RouteCall {
         id: &call_id,
         started,
@@ -235,7 +201,28 @@ pub(super) async fn completions(
         stepped: None,
         exit: None,
     };
-    Box::pin(execute(&state, request, deployment, call)).await
+    direct(&state, &body, path_model.as_deref(), call).await
+}
+
+async fn direct(
+    state: &CompletionState,
+    body: &[u8],
+    path_model: Option<&str>,
+    call: RouteCall<'_>,
+) -> Response {
+    let request = match CompletionRequest::parse(body) {
+        Ok(request) => request,
+        Err(error) => return request_failure(&error, body, call.id, call.include_call_id),
+    };
+    let model = path_model.or(request.model.as_deref());
+    let read = state.state.model_read_through.read_through.as_deref();
+    let lookup = unrouted(&state.state.executor.deployments, model, read, COMPLETION);
+    let missing = |error| provider::not_found(&state.state, error);
+    let deployment = match lookup.await.map_err(missing) {
+        Ok(deployment) => deployment,
+        Err(answer) => return render(&answer, Some(call.id), call.include_call_id),
+    };
+    Box::pin(execute(state, request, deployment, call)).await
 }
 
 async fn execute(

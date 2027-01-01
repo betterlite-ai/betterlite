@@ -89,7 +89,7 @@ impl EmbeddingProbeCall for DirectProbes {
             request.args.insert("api_key".to_owned(), marker);
         }
         let mut provider = self.provider_call(&request, row)?;
-        let context = diagnostics::context(&provider, None);
+        let context = diagnostics::context(request.logging.as_ref(), Some(&provider.row.api_base));
         probe_reply(Box::pin(provider.embed()).with_context(context).await)
     }
 }
@@ -113,7 +113,8 @@ impl TextCompletionProbeCall for DirectProbes {
         let endpoint = execution.endpoint(&provider.row);
         provider.fields = completion_fields(&provider.fields, &provider.row, endpoint)?;
         let slot = diagnostics::ChatHeaders::default();
-        let context = diagnostics::context(&provider, Some(endpoint)).with_value(slot.clone());
+        let context = diagnostics::context(request.logging.as_ref(), Some(&provider.row.api_base))
+            .with_value(slot.clone());
         // An empty SDK option must not change the bridge's choice of model policy.
         provider.fields.retain(|key, value| {
             key != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())

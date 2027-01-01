@@ -12,6 +12,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_redact::structured::REDACTED;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -344,7 +345,7 @@ async fn background_loop_entry_dispatches_supplied_inputs_without_a_router(
 ) {
     let upstream = provider("200 OK", body);
     let state = state_for(&empty_config());
-    let reader = managed_key(&state);
+    let reader = managed_key(&state, OPENAI_KEY, "first-key");
     let (probe, _) = background_probe(&state);
     let cycle = probe.cycle.load_full();
     let request = ProbeRequest {
@@ -580,20 +581,20 @@ async fn background_loop_filters_disabled_rows_before_deduplicating_ids() {
     assert!(matches!(disabled.finish(), Err(FixtureError::NoRequest)));
 }
 
-fn set_managed_key(reader: &RecordingReader, key: &str) {
+fn set_managed_key(reader: &RecordingReader, name: &str, key: &str) {
     reader
         .answers
         .lock()
         .unwrap()
-        .insert(OPENAI_KEY.to_owned(), key.to_owned());
+        .insert(name.to_owned(), key.to_owned());
 }
 
-fn managed_key(state: &ServerState) -> Arc<RecordingReader> {
+fn managed_key(state: &ServerState, name: &str, key: &str) -> Arc<RecordingReader> {
     let reader = Arc::new(RecordingReader::default());
-    set_managed_key(&reader, "first-key");
+    set_managed_key(&reader, name, key);
     let live = live_with_reader(
         Arc::clone(&reader),
-        Some(vec![OPENAI_KEY.to_owned()]),
+        Some(vec![name.to_owned()]),
         Arc::default(),
     );
     *state.shared.secrets.manager.write().unwrap() = live.lookup.manager.read().unwrap().clone();
@@ -624,11 +625,11 @@ async fn background_loop_replaces_the_published_result_each_interval(
     let settings = "background_health_checks: true\n  health_check_interval: 1";
     let state = state_for(&config(settings, &row));
     install_deployments(&state, &row);
-    let reader = managed_key(&state);
+    let reader = managed_key(&state, OPENAI_KEY, "first-key");
     start(&state).await.unwrap();
     published(&state, 1).await;
     assert_eq!(state.health.results.snapshot().healthy_count, 1);
-    set_managed_key(&reader, "rotated-key");
+    set_managed_key(&reader, OPENAI_KEY, "rotated-key");
     let failed = async {
         while state.health.results.snapshot().unhealthy_count != 1 {
             yield_now().await;
@@ -787,122 +788,6 @@ async fn background_loop_configured_mock_needs_no_upstream_request(
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
-#[rstest]
-#[case::embedding("embedding", "text-embedding-3-small", "embeddings", "input", "")]
-#[case::completion("completion", "gpt-3.5-turbo-instruct", "completions", "prompt", "")]
-#[case::bridge("completion", "gpt-4o-mini", "chat/completions", "messages", "")]
-#[case::custom_headers(
-    "completion",
-    "gpt-3.5-turbo-instruct",
-    "completions",
-    "prompt",
-    ", health_check_params: {headers: {x-health-source: operator, x-api-key: private-header}, min_tokens: 2}"
-)]
-#[case::extra_headers(
-    "completion",
-    "gpt-3.5-turbo-instruct",
-    "completions",
-    "prompt",
-    ", health_check_params: {extra_headers: {x-health-source: operator}}"
-)]
-#[case::merged_headers(
-    "completion",
-    "gpt-3.5-turbo-instruct",
-    "completions",
-    "prompt",
-    ", health_check_params: {headers: {x-health-source: overridden, x-api-key: private-header}, extra_headers: {x-health-source: operator}, min_tokens: 2}"
-)]
-#[tokio::test]
-async fn background_loop_failed_probe_includes_a_masked_raw_request(
-    #[case] mode: &str,
-    #[case] model: &str,
-    #[case] path: &str,
-    #[case] input: &str,
-    #[case] options: &str,
-) {
-    let upstream = provider("401 Unauthorized", DENIED);
-    let row = format!(
-        "  - model_name: failing
-    litellm_params: {{model: openai/{model}, api_base: 'http://{}/v1', api_key: key-sensitive}}
-    model_info: {{id: failing, mode: {mode}{options}}}",
-        upstream.address
-    );
-    let settings = "background_health_checks: true\n  health_check_details: true";
-    let state = state_for(&config(settings, &row));
-    install_deployments(&state, &row);
-    let app = mount(Router::new(), &state);
-    start(&state).await.unwrap();
-    published(&state, 1).await;
-    stop(&state).await;
-    let sent_body = sent(upstream, path, "sensitive");
-    let report = get_health(app).await;
-    let failed = &report.unhealthy_endpoints[0];
-    assert_denied(failed, "failing");
-    assert_raw_request(failed, &sent_body, input, options);
-}
-
-fn assert_raw_request(failed: &JsonObject, sent_body: &JsonObject, input: &str, options: &str) {
-    let record = diagnostics::object(failed, "raw_request_typed_dict");
-    let body = diagnostics::object(record, "raw_request_body");
-    assert!(sent_body.contains_key(input));
-    if input == "input" {
-        assert_eq!(body, sent_body);
-    } else if options.is_empty() {
-        assert_eq!(body[input], sent_body[input]);
-        assert_eq!(body["model"], sent_body["model"]);
-        assert_eq!(body["extra_body"], Json::Object(JsonObject::new()));
-    }
-    assert_eq!(record["raw_request_api_base"], failed["api_base"]);
-    let headers = diagnostics::object(record, "raw_request_headers");
-    if input == "input" {
-        assert!(headers.is_empty());
-    } else if !options.is_empty() {
-        assert_text_arguments(body, headers, sent_body, options.contains("min_tokens"));
-    } else {
-        if input == "prompt" {
-            assert_eq!(
-                headers["content-type"],
-                Json::Text("application/json".to_owned())
-            );
-        } else {
-            assert!(!body.contains_key("prompt"));
-        }
-        let Json::Text(authorization) = &headers["Authorization"] else {
-            panic!("missing masked authorization header");
-        };
-        assert!(authorization.contains("****"));
-    }
-    let written = serde_json::to_string(record).unwrap();
-    assert!(!written.contains("key-sensitive"));
-    assert!(!written.contains("private-header"));
-}
-
-fn assert_text_arguments(
-    body: &JsonObject,
-    headers: &JsonObject,
-    sent: &JsonObject,
-    extension: bool,
-) {
-    let Json::Object(extra_headers) = &body["extra_headers"] else {
-        panic!("missing SDK headers");
-    };
-    assert_eq!(
-        headers["x-health-source"],
-        Json::Text("operator".to_owned())
-    );
-    assert_eq!(extra_headers["x-health-source"], headers["x-health-source"]);
-    assert_eq!(body["prompt"], sent["prompt"]);
-    assert!(!body.contains_key("min_tokens"));
-    if extension {
-        assert!(headers.contains_key("x-api-key"));
-        let Json::Object(extra_body) = &body["extra_body"] else {
-            panic!("missing SDK extra_body");
-        };
-        assert_eq!(extra_body["min_tokens"], Json::Number(Number::from(2_u32)));
-        assert_eq!(sent["min_tokens"], extra_body["min_tokens"]);
-    }
-}
-
 #[tokio::test]
 async fn background_loop_failed_titan_embedding_logs_the_signed_provider_request() {
     let upstream = provider("401 Unauthorized", r#"{"message":"access denied"}"#);
@@ -946,14 +831,11 @@ fn assert_titan_record(failed: &JsonObject, endpoint: &str, sent: &str) {
     let Json::Object(headers) = &record["raw_request_headers"] else {
         panic!("missing signed headers");
     };
-    let masked = |name| {
-        headers.iter().any(|(key, value)| {
-            key.eq_ignore_ascii_case(name)
-                && matches!(value, Json::Text(text) if text.contains("****"))
-        })
-    };
-    assert!(masked("authorization"));
-    assert!(masked("x-amz-security-token"));
+    assert_eq!(headers["authorization"], Json::Text(REDACTED.to_owned()));
+    assert_eq!(
+        headers["x-amz-security-token"],
+        Json::Text(REDACTED.to_owned())
+    );
     assert!(!serde_json::to_string(record).unwrap().contains("probe-"));
 }
 
