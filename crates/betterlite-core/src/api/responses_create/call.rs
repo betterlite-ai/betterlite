@@ -55,7 +55,7 @@ pub struct ResponsesCreateCall {
     #[serde(default)]
     pub kwargs: ParameterMap,
 }
-// The placed call's headers carry the deployment's Basic credential, and kwargs may hold keys, so Debug shows names only
+// A client's extra_headers and kwargs can carry credentials, so Debug shows names only
 impl fmt::Debug for ResponsesCreateCall {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let headers = self

@@ -14,6 +14,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use super::{JSON_TYPE, RESPONSE, install};
@@ -194,10 +195,15 @@ async fn live_keys_manager_base_userinfo_sends_basic_authorization(#[case] body:
 }
 
 #[tokio::test]
-async fn live_keys_placed_call_debug_omits_the_basic_credential() {
+async fn live_keys_placed_call_carries_no_managed_credential() {
     let params = "model: openai/gpt-4o, api_base: 'http://user:pass@127.0.0.1:1/v1'";
     let routed = served(params, &[], &[]);
     let deployment = routed.state.executor.deployments.first().unwrap();
+    let basic = deployment
+        .authorization
+        .as_ref()
+        .map(SecretString::expose_secret);
+    assert_eq!(basic, Some("Basic dXNlcjpwYXNz"));
     let fields = BTreeMap::from([
         (
             String::from("model"),
@@ -208,11 +214,16 @@ async fn live_keys_placed_call_debug_omits_the_basic_credential() {
             JsonValue::Text(String::from("hello")),
         ),
     ]);
-    let call = placed(projected(&fields).unwrap(), deployment);
-    let headers = call.extra_headers.as_ref().unwrap();
-    assert_eq!(headers["Authorization"], "Basic dXNlcjpwYXNz");
+    let mut call = placed(projected(&fields).unwrap(), deployment);
+    assert!(call.extra_headers.is_none(), "{call:?}");
+    let client = (
+        String::from("authorization"),
+        String::from("Bearer client-key"),
+    );
+    call.extra_headers = Some(BTreeMap::from([client]));
     let printed = format!("{call:?}");
-    assert!(printed.contains("Authorization"), "{printed}");
+    assert!(printed.contains("authorization"), "{printed}");
+    assert!(!printed.contains("client-key"), "{printed}");
     assert!(!printed.contains("dXNlcjpwYXNz"), "{printed}");
     drain_tasks(&routed.state).await;
 }
