@@ -247,9 +247,16 @@ impl SharedCall {
         client: &ProxiedClient,
         deployment: &Deployment,
         headers: &BTreeMap<String, String>,
+        format: Option<&str>,
     ) -> Result<Upstream, OperationError> {
         let runtime = runtime_for(self.member, deployment)?;
-        let inputs = SharedInputs::convert(&self.call).map_err(dispatch_error)?;
+        let mut inputs = SharedInputs::convert(&self.call).map_err(dispatch_error)?;
+        if let Some(text) = format {
+            inputs.optional_params.insert(
+                String::from("encoding_format"),
+                DecisionsJson::Text(text.to_owned()),
+            );
+        }
         let mut view = shared_view(&self.call, &inputs.input, &inputs.optional_params);
         view.headers = Some(headers);
         let (mut state, env) = call_logging(runtime, view.model)?;

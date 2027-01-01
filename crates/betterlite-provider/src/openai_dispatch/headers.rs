@@ -1,7 +1,7 @@
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
 use betterlite_openai::request::{EmbeddingRow, passthrough_headers};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::azure_dispatch::{
     call_environment::PrepareWithSecrets as _, embedding::prepare_with_deployment,
 };
-use crate::operation::embedding::EXCLUDED;
+use crate::operation::embedding::{EXCLUDED, Supported, checked_request};
 use crate::operation::{OperationError, OperationRequest};
 use crate::prepared::body::authorization_value;
 use crate::prepared::body::convert;
@@ -18,8 +18,8 @@ use crate::prepared::body::headers::supplied_error;
 use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
-use crate::provider::Provider;
-use crate::self_hosted_dispatch::SelfHostedPrepared;
+use crate::provider::{Adapter as _, Provider};
+use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared};
 
 use super::call::Composition;
 use super::error::OpenAiProviderError;
@@ -217,8 +217,70 @@ impl Provider {
         {
             let headers = passthrough_headers(&embedding.request.passthrough, None, [None, None])
                 .map_err(supplied_error)?;
-            return Box::pin(shared.send_with_headers(client, deployment, &headers)).await;
+            let format = embedding
+                .request
+                .passthrough
+                .get("encoding_format")
+                .and_then(|v| v.as_str());
+            return Box::pin(shared.send_with_headers(client, deployment, &headers, format)).await;
         }
         self.execute(client, prepared, deployment).await
     }
+}
+
+pub fn checked_input(
+    mut request: EmbeddingRequest,
+    slug: &str,
+    deployment: &Deployment,
+    bypasses_adapter: bool,
+) -> Result<EmbeddingRequest, OperationError> {
+    if Supported::should_check(slug, &deployment.model, bypasses_adapter) {
+        return checked_request(&request, slug, deployment);
+    }
+    // The live self-hosted helper reconstructs typed parameters. Give B5363 just the
+    // free-text format it cannot reconstruct, with the same merged drop policy.
+    if request.passthrough.contains_key("encoding_format") && SelfHosted::from_slug(slug).is_some()
+    {
+        let mut format = request.clone();
+        format.dimensions = None;
+        format.user = None;
+        format.passthrough.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "encoding_format"
+                    | "drop_params"
+                    | "additional_drop_params"
+                    | "allowed_openai_params"
+            )
+        });
+        let checked = checked_request(&format, slug, deployment)?;
+        request.passthrough.shift_remove("encoding_format");
+        forward_format(&mut request, slug, checked)?;
+    }
+    Ok(request)
+}
+
+// The compatible self-hosted wires flatten extra_body after their typed parameters.
+// Llamafile uses the shared JSON handler, which takes the format as a named option.
+fn forward_format(
+    request: &mut EmbeddingRequest,
+    slug: &str,
+    mut checked: EmbeddingRequest,
+) -> Result<(), OperationError> {
+    let name = String::from("encoding_format");
+    let Some(value) = checked.passthrough.shift_remove(&name) else {
+        return Ok(());
+    };
+    let fields = &mut request.passthrough;
+    if slug == "llamafile" {
+        fields.insert(name, value);
+    } else {
+        let extra = fields
+            .shift_remove("extra_body")
+            .filter(|item| !item.is_null());
+        let mut overrides: Object = extra.map(convert).transpose()?.unwrap_or_default();
+        overrides.entry(name).or_insert(value);
+        fields.insert(String::from("extra_body"), convert(overrides)?);
+    }
+    Ok(())
 }

@@ -204,3 +204,24 @@ async fn live_self_hosted_calls_reject_or_drop_free_text_before_dispatch(
     assert!(!sent.contains("encoding_format"));
     assert!(!sent.contains("drop_params"));
 }
+
+#[rstest]
+#[tokio::test]
+async fn llamafile_keeps_a_free_text_format_beside_the_shared_headers(
+    #[values(false, true)] routed: bool,
+) {
+    let upstream = json_server(AZURE_ANSWER);
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: llamafile/embed-up, api_base: 'http://{}/v1', api_key: own, headers: {{x-row: keep}}}}\n",
+        upstream.address
+    );
+    let body = r#"{"model":"emb","input":"hello","encoding_format":"int8"}"#;
+    assert_eq!(posted(&list, routed, body).await.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap().body;
+    assert!(sent.contains(r#""encoding_format":"int8""#), "{sent}");
+    assert!(
+        sent.contains(r#""extra_headers":{"x-row":"keep"}"#),
+        "{sent}"
+    );
+    assert!(!sent.contains("extra_body"));
+}

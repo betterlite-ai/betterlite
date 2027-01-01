@@ -178,8 +178,7 @@ impl Supported {
             Slug::Gemini => Self(&VERTEX, Native, Rechecked),
             Slug::Bedrock => Self(bedrock_params(model)?, Native, Adapter),
             Slug::Watsonx | Slug::Triton => Self(&[], Config, Adapter),
-            // the self-hosted check rebuilds encoding_format from the typed field alone, so a free-text row format is checked here
-            Slug::LmStudio => Self(&STUDIO, Native, Standard),
+            Slug::LmStudio => Self(&STUDIO, Native, Adapter),
             Slug::Sagemaker => Self(sagemaker(model), Config, Adapter),
             Slug::Oci => Self(&OCI, Config, Adapter),
             Slug::SapGenerativeAiHub if model.contains("text-embedding-3") => {

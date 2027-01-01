@@ -20,8 +20,9 @@ use betterlite_openai::request::EmbeddingRow;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::openai_dispatch::OpenAi;
-use betterlite_provider::openai_dispatch::headers::{Transport, is_row_option, merged_request};
-use betterlite_provider::operation::embedding::{Supported, checked_request};
+use betterlite_provider::openai_dispatch::headers::{
+    Transport, checked_input, is_row_option, merged_request,
+};
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -177,10 +178,9 @@ fn embedding_operation(
     row: EmbeddingRow,
     bypasses_adapter: bool,
 ) -> Result<(EmbeddingOperation, Transport), CallError<EmbeddingError>> {
-    let (mut sent, mut transport) = merged_request(request, row).map_err(embedding_error)?;
-    if Supported::should_check(slug, &inputs.model, bypasses_adapter) {
-        sent = checked_request(&sent, slug, inputs).map_err(embedding_error)?;
-    }
+    let (merged, mut transport) = merged_request(request, row).map_err(embedding_error)?;
+    let mut sent =
+        checked_input(merged, slug, inputs, bypasses_adapter).map_err(embedding_error)?;
     transport.route(slug, &mut sent).map_err(embedding_error)?;
     let operation = EmbeddingOperation {
         model: inputs.model.clone(),

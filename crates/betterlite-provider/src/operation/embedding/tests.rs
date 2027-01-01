@@ -23,8 +23,8 @@ use url::Url;
 
 use super::{Supported, checked_request};
 use crate::anthropic_dispatch::gateway::logging::{self, TracingSink};
-use crate::compatible_embedding_call::{SharedEmbedding, shared_plan};
-use crate::openai_dispatch::headers::{is_row_option, merged_request};
+use crate::compatible_embedding_call::{SharedEmbedding, send_shared, shared_plan};
+use crate::openai_dispatch::headers::{checked_input, is_row_option, merged_request};
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 
@@ -731,11 +731,11 @@ fn lm_studio_checks_a_rows_free_text_format_before_the_adapter(
     #[case] body: &str,
     #[case] dropping: bool,
 ) {
-    assert!(Supported::should_check("lm_studio", NEWER, false));
+    assert!(!Supported::should_check("lm_studio", NEWER, false));
     let row: EmbeddingRow = serde_json::from_str(r#"{"encoding_format":"int8"}"#).unwrap();
     let (merged, _) = merged_request(&request(body), row).unwrap();
     assert!(merged.passthrough.contains_key("encoding_format"));
-    match checked_request(&merged, "lm_studio", &deployment(NEWER)) {
+    match checked_input(merged, "lm_studio", &deployment(NEWER), false) {
         Ok(sent) => {
             assert!(dropping);
             assert!(!sent.passthrough.contains_key("encoding_format"));
@@ -817,4 +817,61 @@ fn shared_call(base: &str) -> EmbeddingCall {
         mode: Mode::Async,
     }
     .handler_call()
+}
+
+#[rstest]
+#[case::keep("{}", Some("int8"))]
+#[case::caller_wins(r#"{"encoding_format":"float"}"#, Some("float"))]
+fn hosted_vllm_preserves_extra_body_precedence(
+    #[case] extra: &str,
+    #[case] expected: Option<&str>,
+) {
+    let body =
+        format!(r#"{{"input":"a","encoding_format":"int8","extra_body":{extra},"dimensions":9}}"#);
+    let input = EmbeddingRequest::parse(body.as_bytes()).unwrap();
+    let given = checked_input(input, "hosted_vllm", &deployment(NEWER), false).unwrap();
+    assert_eq!(given.dimensions, Some(9));
+    assert_eq!(
+        given.passthrough["extra_body"]["encoding_format"].as_str(),
+        expected
+    );
+    assert!(!given.passthrough.contains_key("encoding_format"));
+}
+
+#[rstest]
+#[case::ollama("ollama")]
+#[case::lm_studio("lm_studio")]
+#[case::hosted_vllm("hosted_vllm")]
+fn a_named_format_drop_keeps_other_self_hosted_options_for_the_adapter(#[case] slug: &str) {
+    let input = EmbeddingRequest::parse(
+        br#"{"input":"a","encoding_format":"int8","additional_drop_params":["encoding_format"],"user":"u"}"#,
+    ).unwrap();
+    let given = checked_input(input, slug, &deployment(NEWER), false).unwrap();
+    assert!(!given.passthrough.contains_key("encoding_format"));
+    assert!(!given.passthrough.contains_key("extra_body"));
+    assert_eq!(given.user.as_deref(), Some("u"));
+}
+
+#[rstest]
+#[case::bad_request("400 Bad Request", 400)]
+#[case::redirect_without_location("300 Multiple Choices", 300)]
+#[case::overloaded("503 Service Unavailable", 503)]
+#[tokio::test]
+async fn shared_header_posts_preserve_failure_status_and_body(
+    #[case] status: &str,
+    #[case] code: u16,
+) {
+    let upstream = serve(reply(status, &[], "rejected"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let now = Utc::now().fixed_offset();
+    let (mut state, env) = logging::state(&TracingSink, &redactor, "embed", "call", now).unwrap();
+    let error = send_shared(shared_call(&base), &client, &mut state, &env)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status_code(), Some(code));
+    assert_eq!(error.to_string(), "rejected");
+    assert!(upstream.finish().unwrap().body.contains("hidden-value"));
 }
