@@ -112,8 +112,7 @@ fn translate_failure(error: MessagesCallError) -> MessagesExecuteError {
         | MessagesCallError::Context(_)
         | MessagesCallError::Blocked
         | MessagesCallError::MissingModel
-        | MessagesCallError::NotFound(_)
-        | MessagesCallError::UserConfig) => {
+        | MessagesCallError::NotFound(_)) => {
             let status = failed.status();
             let class = status_class(Some(status)).to_owned();
             (class, failed.to_string(), Some(status), None)

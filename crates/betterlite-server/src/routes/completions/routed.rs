@@ -106,8 +106,7 @@ fn exception(
         },
         other @ (MessagesCallError::Context(_)
         | MessagesCallError::Blocked
-        | MessagesCallError::MissingModel
-        | MessagesCallError::UserConfig) => FailureAnswer {
+        | MessagesCallError::MissingModel) => FailureAnswer {
             status: other.status(),
             message: other.to_string(),
             error_type: None,

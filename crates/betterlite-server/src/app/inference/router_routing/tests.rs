@@ -191,12 +191,17 @@ fn router_plain(body_type: Option<&str>) -> ErrorClass {
     ErrorClass::Unclassified(context)
 }
 
+#[rstest]
+#[case::generic(routing_for)]
+#[case::table_fallback(table_routing)]
 #[tokio::test]
-async fn agenerate_content_reaches_the_upstream_through_the_router() {
+async fn agenerate_content_reaches_the_upstream_through_the_router(
+    #[case] routing_for_call: fn(&'static str, &Arc<ServerState>) -> Arc<dyn MessagesRouting>,
+) {
     let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = fallback_state(primary.address, backup.address);
-    let routing = routing_for("agenerate_content", &state);
+    let routing = routing_for_call("agenerate_content", &state);
     let outcome = routing
         .route_call(request("primary"), false, None)
         .await
