@@ -73,11 +73,8 @@ impl ChatCalls {
         executor: Arc<ChatExecutor>,
         state: &ServerState,
     ) -> Result<Self, ChatCallsError> {
-        let counter = runtime_counter(
-            config,
-            &Arc::new(executor.client.clone()),
-            &executor.model_cost,
-        )?;
+        let client = Arc::new(executor.client.clone());
+        let counter = runtime_counter(config, &client, &executor.model_cost)?;
         let content = &config.sections.openai_chat_content;
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
