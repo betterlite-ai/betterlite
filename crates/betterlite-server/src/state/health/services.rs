@@ -30,8 +30,7 @@ use super::readiness::Callbacks;
 pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
     let config = &server.config;
     let shared = &server.shared;
-    let callbacks: Arc<dyn CallbackSource> = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let state = HealthServicesState {
+    health_services_routes(HealthServicesState {
         mock: Arc::new(completion_ports(server)),
         checks: Arc::new(checks::Checks::new(config, shared)),
         alerts: Arc::new(Alerts {
@@ -42,12 +41,11 @@ pub(super) fn router(server: &Arc<ServerState>) -> axum::Router {
             tasks: shared.http.tracker.clone(),
             report_slots: Arc::new(Semaphore::new(2)),
         }),
-        callbacks,
+        callbacks: Arc::new(Callbacks(Arc::clone(&shared.callbacks))),
         clock: Arc::new(LocalClock),
         settings: config.sections.health_services.clone(),
         alerting: config.sections.alert_settings.alerting.clone(),
-    };
-    health_services_routes(state)
+    })
 }
 
 struct CompletionPorts {

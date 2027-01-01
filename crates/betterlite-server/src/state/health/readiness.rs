@@ -40,28 +40,26 @@ pub(super) fn routes(server: &ServerState) -> axum::Router {
     let shared = server.shared.as_ref();
     let readiness_config = &config.sections.health_readiness;
     let stalls = Arc::clone(&server.lookup_stalls);
-    let db = Arc::new(DbReadiness::new(
-        Arc::new(Database::from(shared)),
-        stalls,
-        config.sections.database_availability.allow_requests.clone(),
-        readiness_config.db_lookup_stall_window_seconds,
-        readiness_config.disable_no_redis_warning,
-    ));
     let callbacks = Arc::new(Callbacks(Arc::clone(&shared.callbacks)));
-    let sources = Sources {
-        callbacks: Arc::clone(&callbacks),
-        response_cache: Arc::clone(&shared.response_cache),
-        redis_configured: shared.redis.usage.is_some(),
-        usage: Arc::clone(&shared.cache_reinit.usage),
-        router: Arc::clone(&shared.router),
-        sso: Arc::clone(&server.auth_context_sources.sso),
-    };
     readiness_routes(ReadinessState {
         shutdown: Arc::clone(&shared.shutdown),
         in_flight: Arc::<InFlightRequests>::clone(&shared.in_flight),
         admission: Arc::new(AdmissionMetrics(Arc::clone(&shared.prometheus_registry))),
-        db,
-        sources: Arc::new(sources),
+        db: Arc::new(DbReadiness::new(
+            Arc::new(Database::from(shared)),
+            stalls,
+            config.sections.database_availability.allow_requests.clone(),
+            readiness_config.db_lookup_stall_window_seconds,
+            readiness_config.disable_no_redis_warning,
+        )),
+        sources: Arc::new(Sources {
+            callbacks: Arc::clone(&callbacks),
+            response_cache: Arc::clone(&shared.response_cache),
+            redis_configured: shared.redis.usage.is_some(),
+            usage: Arc::clone(&shared.cache_reinit.usage),
+            router: Arc::clone(&shared.router),
+            sso: Arc::clone(&server.auth_context_sources.sso),
+        }),
         callbacks,
         settings: readiness_config.clone(),
         env_credential_login: config.sections.env_credential_login.clone(),

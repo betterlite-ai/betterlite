@@ -32,10 +32,9 @@ pub struct HealthSlot {
 impl HealthSlot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let shared_status = shared_status::router(config, shared)
-            .map_err(|SharedHealthSettingsError::Environment(source)| source);
         Self {
-            shared_status,
+            shared_status: shared_status::router(config, shared)
+                .map_err(|SharedHealthSettingsError::Environment(source)| source),
             results: Arc::new(HealthResultsCache::default()),
         }
     }
@@ -62,13 +61,6 @@ fn health_status(
     let shared = &server.shared;
     let settings = &server.config.sections.health_check_settings;
     let policy = &server.config.sections.health_probe_policy;
-    let cycle = HealthCycleState {
-        provider,
-        models: Arc::clone(&shared.model_cost.load().catalog),
-        policy: policy.clone(),
-        catalog: None,
-        random: Arc::new(SystemRandom),
-    };
     HealthStatusState {
         deployments: None,
         router: None,
@@ -100,6 +92,12 @@ fn health_status(
         }),
         clock: Arc::new(SystemClock),
         tasks: shared.http.tracker.clone(),
-        cycle,
+        cycle: HealthCycleState {
+            provider,
+            models: Arc::clone(&shared.model_cost.load().catalog),
+            policy: policy.clone(),
+            catalog: None,
+            random: Arc::new(SystemRandom),
+        },
     }
 }
