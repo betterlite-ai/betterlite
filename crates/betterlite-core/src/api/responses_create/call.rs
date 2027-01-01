@@ -57,13 +57,12 @@ pub struct ResponsesCreateCall {
 }
 // A client's extra_headers and kwargs can carry credentials, so Debug shows names only
 impl fmt::Debug for ResponsesCreateCall {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let headers = self
             .extra_headers
             .as_ref()
             .map(|names| names.keys().collect::<Vec<_>>());
-        formatter
-            .debug_struct("ResponsesCreateCall")
+        f.debug_struct("ResponsesCreateCall")
             .field("model", &self.model)
             .field("custom_llm_provider", &self.custom_llm_provider)
             .field("extra_headers", &headers)
