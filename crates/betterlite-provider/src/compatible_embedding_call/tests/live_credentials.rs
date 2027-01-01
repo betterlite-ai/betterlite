@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::params::ParameterError;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -260,7 +261,13 @@ async fn live_openai_like_a_key_written_into_the_map_after_the_build_reaches_the
         .await
         .expect("the embedding after the write");
 
-    assert!(matches!(before, Err(OperationError::MissingApiKey)));
+    let Err(OperationError::Parameters {
+        source: ParameterError::Encode { source },
+    }) = before
+    else {
+        panic!("the first call must fail key validation");
+    };
+    assert!(source.to_string().contains("Missing API Key"));
     assert_eq!(authorization(&after), "Bearer map-openai-like");
     assert!(asked(&reader).is_empty());
 }
