@@ -9,3 +9,6 @@ deviations:
   - what: --headers (a JSON object) goes out on every rewritten upstream call through extra_headers, a CLI header replacing a client header of the same name in any case; LiteLLM never sends it.
     why: LiteLLM stores the headers in user_headers and dynamic_config and reads neither.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9248-L9250
+  - what: With --model, no config file and no --api_base in the request, /v1/completions and /v1/embeddings still answer ProxyModelNotFoundError (400); LiteLLM calls litellm directly with the CLI model. Chat and /v1/messages take the direct branch, and a CLI --api_base takes it on all four routes.
+    why: The completions and embeddings call steps are built in app/inference/router_routing/single.rs (fn parts, user_model None), which is outside this task's scope, and routes/completions.rs and routes/embeddings.rs can't pass the CLI model through single::invoke.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L717-L718
