@@ -699,6 +699,58 @@ fn an_unresolvable_provider_raises(ops: &FakeOps) {
 }
 
 #[test]
+fn a_provider_lookup_that_never_ran_raises_a_server_fault() {
+    let ops = FakeOps::default();
+    let error = run_one(
+        &FakeIdentity::unstarted(),
+        &ops,
+        &defaults(),
+        &[],
+        rerank_call("cohere"),
+    )
+    .expect_err("a lookup that never ran raises");
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+    assert!(error.message.contains("the provider lookup never started"));
+    assert!(ops.sends().is_empty());
+    let missing = run_one(
+        &FakeIdentity::missing(),
+        &ops,
+        &defaults(),
+        &[],
+        rerank_call("cohere"),
+    )
+    .expect_err("an unresolvable provider raises");
+    let ErrorClass::BadRequest(details) = missing.class else {
+        panic!("get_llm_provider's refusal is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert!(missing.message.starts_with("LLM Provider NOT provided."));
+}
+
+// exception_type's timeout phrases never see a BadRequestError that get_llm_provider already raised
+#[test]
+fn a_refused_provider_lookup_stays_a_bad_request_for_a_timeout_phrase() {
+    let ops = FakeOps::default();
+    let mut call = rerank_call("cohere");
+    call.model = String::from("unknown-provider/Request timed out");
+    call.custom_llm_provider = None;
+    let error = run_one(&FakeIdentity::missing(), &ops, &defaults(), &[], call)
+        .expect_err("a refused lookup raises");
+    let ErrorClass::BadRequest(details) = error.class else {
+        panic!("a refused lookup is a bad request");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.provider.as_deref(), Some(""));
+    assert_eq!(
+        details.model.as_deref(),
+        Some("unknown-provider/Request timed out")
+    );
+    assert!(error.message.starts_with("LLM Provider NOT provided."));
+    assert!(ops.sends().is_empty());
+}
+
+#[test]
 fn an_empty_environment_snapshot_falls_through() {
     let ops = FakeOps::default();
     let identity = FakeIdentity::new(

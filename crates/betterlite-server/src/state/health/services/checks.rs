@@ -20,9 +20,8 @@ use betterlite_logging::datadog_logging::logger::{DatadogDeps, DatadogLogger, uu
 use betterlite_logging::datadog_logging::settings::DatadogInit;
 use betterlite_logging::datadog_logging::transport::PooledTransport;
 use betterlite_logging::exporter_options::health::IntegrationHealthStatus;
-use betterlite_logging::finops::pointfive::logger::client::{
-    PointFiveService, UploadClientSource as _,
-};
+use betterlite_logging::finops::pointfive::logger::client::{PointFiveService, UploadClientSource};
+use betterlite_logging::finops::pointfive::logger::{PointFiveDeps, PointFiveLogger};
 use betterlite_logging::finops::pointfive::upload::transport::PointFiveHttp;
 use betterlite_logging::galileo::delivery::config::GalileoConfig;
 use betterlite_logging::http_analytics_loggers::delivery::PooledDelivery;
@@ -44,6 +43,7 @@ use betterlite_logging::sqs_logging::settings::{
 };
 use betterlite_logging::sqs_logging::{SqsDeps, SqsLogger};
 use indexmap::IndexMap;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::service_error;
@@ -61,7 +61,7 @@ pub(super) struct Checks {
     sqs_entry: Option<CallbackEntry>,
     langfuse: LangfuseSettings,
     pointfive_params: PointFiveInitParams,
-    pointfive_service: PointFiveService,
+    pointfive_service: Arc<dyn UploadClientSource>,
     privacy: PrivacySettings,
     tasks: TaskTracker,
 }
@@ -80,7 +80,7 @@ impl Checks {
                 &sections.user_url_policy.user_url_allowed_hosts,
                 &Verification::Enabled,
             )),
-            Arc::clone(&environment),
+            shared.live_secrets.clone(),
         );
         let sqs_entry = sections
             .callback_settings
@@ -95,7 +95,7 @@ impl Checks {
             sqs_entry,
             langfuse: sections.langfuse_settings.clone(),
             pointfive_params: pointfive.cloned().unwrap_or_default(),
-            pointfive_service,
+            pointfive_service: Arc::new(pointfive_service),
             privacy: sections.logging_privacy,
             tasks: shared.http.tracker.clone(),
         }
@@ -216,19 +216,23 @@ impl IntegrationChecks for Checks {
     }
 
     async fn pointfive(&self) -> Result<IntegrationHealthStatus, PointFiveSetupError> {
-        match self
-            .pointfive_service
+        // The health route checks the key at init, then the ping reads a fresh client.
+        self.pointfive_service
             .upload_client(&self.pointfive_params)
             .await
-        {
-            Ok(upload) => match upload.ping().await {
-                Ok(()) => Ok(IntegrationHealthStatus::healthy()),
-                Err(error) => Ok(IntegrationHealthStatus::unhealthy(error.detail)),
-            },
-            Err(error) => Err(PointFiveSetupError {
+            .map_err(|error| PointFiveSetupError {
                 message: error.to_string(),
-            }),
-        }
+            })?;
+        let deps = PointFiveDeps {
+            source: Arc::clone(&self.pointfive_service),
+            given_upload_client: None,
+            privacy: Arc::new(self.privacy),
+            start_periodic_flush: false,
+            tasks: self.tasks.clone(),
+            shutdown: CancellationToken::new(),
+        };
+        let logger = PointFiveLogger::new(self.pointfive_params.clone(), deps);
+        Ok(logger.async_health_check().await)
     }
 
     async fn langfuse_auth_check(&self) -> Result<Option<String>, ServiceTestError> {

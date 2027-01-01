@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 
 use crate::exporter_options::health::HealthState;
@@ -86,7 +87,12 @@ async fn a_client_that_cannot_be_built_is_only_warned_about() {
         available: Arc::clone(&available),
         lapse: Lapse::Secret,
     });
-    let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
+    let core = PointFiveCore::new(
+        PointFiveInitParams::default(),
+        None,
+        source,
+        Arc::new(Settings::default()),
+    );
     available.store(false, Ordering::SeqCst);
     let ((), text) = logged(ping(&core)).await;
     assert!(text.contains("liveness ping skipped"));
