@@ -2,23 +2,22 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use crate::api::realtime_routes::{
-    RealtimeCallsEnrich, RealtimeCallsRouting, RealtimeFailure, RoutedCalls,
+    RealtimeCallsDispatch, RealtimeCallsEnrich, RealtimeCallsExchange, RealtimeCallsRouting,
+    RealtimeFailure, RoutedCalls, UpstreamAnswer,
 };
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::app::inference::router_calls::realtime_executors::CALLS;
+use crate::app::inference::router_routing::realtime;
 use crate::state::ServerState;
-
-const ROUTE_TYPE: &str = "arealtime_calls";
 
 // The wall clock the handler's expiry check reads; the route tests inject a fixed one instead.
 #[cfg_attr(test, mutants::skip)]
@@ -111,48 +110,47 @@ impl Enrich {
     }
 }
 
-// B014's route_request: the router's weighted pick over the model group.
 pub(super) struct Routing {
-    pub(super) executor: Arc<ChatExecutor>,
+    pub(super) state: Arc<ServerState>,
+}
+
+// The handler asks for a model before it hands over the SDP. Selection waits for the full exchange.
+#[async_trait]
+impl RealtimeCallsRouting for Routing {
+    async fn route(&self, model: &str) -> Result<RoutedCalls, RealtimeFailure> {
+        Ok(RoutedCalls {
+            litellm_model: model.to_owned(),
+            api_base: None,
+            api_key: None,
+            api_version: None,
+            timeout_seconds: self.state.realtime_timeout(),
+            extra_headers: None,
+        })
+    }
 }
 
 #[async_trait]
-impl RealtimeCallsRouting for Routing {
-    #[cfg_attr(test, mutants::skip)]
-    async fn route(&self, model: &str) -> Result<RoutedCalls, RealtimeFailure> {
-        match pick_deployment(&self.executor, model) {
-            Ok(deployment) => Ok(routed(deployment)),
-            Err(_error) => {
-                let endpoint = route_endpoint(ROUTE_TYPE).unwrap_or(ROUTE_TYPE);
-                let not_found = ProxyModelNotFoundError::new(endpoint, model, true);
-                let status = ProxyModelNotFoundError::STATUS.as_u16();
-                Err(RealtimeFailure::http(
-                    status,
-                    http_exception_text(&not_found),
-                ))
-            }
-        }
+impl RealtimeCallsDispatch for Routing {
+    async fn exchange(
+        &self,
+        exchange: RealtimeCallsExchange<'_>,
+    ) -> Result<UpstreamAnswer, RealtimeFailure> {
+        let sdp = STANDARD.encode(&exchange.data.sdp_body);
+        let mut data = exchange.data.fields.clone();
+        data.insert(
+            String::from("model"),
+            Json::Text(exchange.routed.litellm_model.clone()),
+        );
+        data.insert(String::from("sdp_body"), Json::Text(sdp));
+        realtime::send(&self.state, CALLS, &data, None)
+            .await
+            .map_err(|error| RealtimeFailure {
+                status: error.code.parse().ok(),
+                message: error.message,
+                error_type: Some(error.error_type),
+                param: error.param,
+            })
     }
-}
-
-// response_kwargs = {**litellm_params, **kwargs, "model": litellm_params["model"]} for this call.
-#[cfg_attr(test, mutants::skip)]
-fn routed(deployment: &ChatDeployment) -> RoutedCalls {
-    RoutedCalls {
-        litellm_model: deployment.litellm_model.clone(),
-        api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
-        api_key: deployment.api_key.clone(),
-        timeout_seconds: deployment.timeout_seconds,
-        extra_headers: None,
-        api_version: None,
-    }
-}
-
-// str(HTTPException): "<status>: <detail>", and the detail is the {"error": ...} mapping.
-#[cfg_attr(test, mutants::skip)]
-fn http_exception_text(error: &ProxyModelNotFoundError) -> String {
-    let status = ProxyModelNotFoundError::STATUS.as_u16();
-    format!("{status}: {{'error': '{}'}}", error.detail.error)
 }
 
 // B1103's two preparation stages report the same facts: the status, the OpenAI type, the param and the message.
