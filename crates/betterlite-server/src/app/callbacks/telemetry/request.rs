@@ -12,28 +12,18 @@ use betterlite_logging::otel::logger_runtime::legacy::set_response_status_code;
 use betterlite_logging::otel::model::metadata::wire::MetadataMap;
 use betterlite_logging::otel::model::utils::coercion::OtelModelValue;
 use betterlite_logging::otel::proxy_runtime::slot::request_slot_scope;
-use betterlite_logging::otel::v2_callback::phase::PhaseSpan;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use opentelemetry::trace::{Status, TraceContextExt as _};
 use opentelemetry::{Context, ContextGuard};
+use scopeguard::{ScopeGuard, guard};
 use std::future::{Future, poll_fn, ready};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::{cell::Cell, collections::BTreeMap, str};
 use tokio::sync::OnceCell;
-
-// B8680 takes ownership of the SERVER span after dispatch returns headers.
-struct Pending(Option<Context>);
-impl Drop for Pending {
-    fn drop(&mut self) {
-        if let Some(server) = &self.0 {
-            server.span().end();
-        }
-    }
-}
 
 pub(crate) async fn mount<F, Serving>(request: Request, dispatch: F) -> Response
 where
@@ -46,7 +36,12 @@ where
         return dispatch(request).await;
     };
     let v2 = server_state.callback_loggers.otel_v2_enabled;
-    let mut pending = Pending(v2.then(Context::current));
+    // B8680 takes ownership of the SERVER span after dispatch returns headers.
+    let pending = guard(v2.then(Context::current), |context| {
+        if let Some(server) = context {
+            server.span().end();
+        }
+    });
     let (parts, body) = request.into_parts();
     let active = Arc::new(RequestState {
         route: request_route(&parts),
@@ -62,14 +57,14 @@ where
     let mut serving = pin!(dispatch(Request::from_parts(parts, body)));
     let (_, response) = request_slot_scope(poll_fn(|cx| {
         let _base = active.sealed.get().unwrap_or(&context).clone().attach();
-        let _scope = PollScope(ATTACHED.take());
+        let _scope = guard(ATTACHED.take(), |previous| ATTACHED.set(previous));
         if let Some(phase) = active.phase.get().and_then(Weak::upgrade) {
             ATTACHED.set(Some(phase.attach()));
         }
         serving.as_mut().poll(cx)
     }))
     .await;
-    pending.0 = None;
+    drop(ScopeGuard::into_inner(pending));
     let live = active.sealed.get().cloned().unwrap_or(context);
     observe(response, &active, live)
 }
@@ -86,24 +81,26 @@ fn controls(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
 }
 
 fn observe(response: Response, state: &RequestState, live: Context) -> Response {
-    let code = response.status().as_u16();
-    if let Some(failure) = state.rejection.get() {
-        failure.record(&live, code);
-    } else if response.status().is_client_error() {
-        live.span()
-            .set_status(Status::error(response.status().to_string()));
+    let status = response.status();
+    let code = status.as_u16();
+    match state.rejection.get() {
+        Some(failure) => failure.record(&live, code),
+        None if status.is_client_error() => {
+            live.span().set_status(Status::error(status.to_string()))
+        }
+        None => (),
     }
     set_response_status_code(state.legacy.get(), Some(i64::from(code)));
     let kind = response.headers().get("content-type");
     let streaming = kind.is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
     let observation = state.observation.get().map(Arc::clone);
-    let capture = response.status().is_success() && observation.is_some();
+    let capture = status.is_success() && observation.is_some();
     response.map(|body| {
         Body::new(Observed {
             body,
             live,
             streaming,
-            capture: Capture(capture.then(Vec::new)),
+            capture: capture.then(Vec::new),
             observation,
         })
     })
@@ -112,20 +109,6 @@ fn observe(response: Response, state: &RequestState, live: Context) -> Response 
 // OTel guards are thread-bound. Only the phase and baggage cross a yield. Nested polls restore the outer guard.
 thread_local! {
     pub(super) static ATTACHED: Cell<Option<ContextGuard>> = const { Cell::new(None) };
-}
-struct PollScope(Option<ContextGuard>);
-impl Drop for PollScope {
-    fn drop(&mut self) {
-        ATTACHED.set(self.0.take());
-    }
-}
-pub(super) struct Phase(pub(super) Arc<PhaseSpan>);
-impl Drop for Phase {
-    fn drop(&mut self) {
-        if Context::current().span().span_context() == &self.0.span.context {
-            ATTACHED.set(None);
-        }
-    }
 }
 pub(super) struct Observation {
     logger: Arc<LangfuseContentOtel>,
@@ -152,13 +135,15 @@ impl Observation {
     fn complete(&self, bytes: Vec<u8>, streaming: bool) {
         let empty = MetadataMap::new();
         if streaming {
-            let chunks = relay(bytes, self.messages);
-            let frames = stream::iter(chunks);
-            let logger = &self.logger;
+            let frames = stream::iter(relay(bytes, self.messages));
             let stamped =
-                logger.async_post_call_streaming_iterator_hook(&empty, frames, &self.input);
+                self.logger
+                    .async_post_call_streaming_iterator_hook(&empty, frames, &self.input);
             let _finished = stamped.for_each(|_chunk| ready(())).now_or_never();
-        } else if let Ok(value) = serde_json::from_slice::<OtelModelValue>(&bytes) {
+        } else {
+            let Ok(value) = serde_json::from_slice::<OtelModelValue>(&bytes) else {
+                return;
+            };
             let output = if self.messages {
                 OutputResponse::Other(&value)
             } else {
@@ -182,16 +167,13 @@ fn relay(bytes: Vec<u8>, messages: bool) -> Vec<RelayedChunk> {
         .filter_map(|event| transcode(event).ok().map(RelayedChunk::Chat))
         .collect()
 }
-pub(super) struct Capture(pub(super) Option<Vec<u8>>);
-impl Capture {
-    pub(super) fn append(&mut self, data: &[u8]) {
-        if let Some(bytes) = &mut self.0 {
-            if bytes.len().saturating_add(data.len()) > ApiLimits::default().max_json_bytes {
-                self.0 = None;
-            } else {
-                bytes.extend_from_slice(data);
-            }
-        }
+
+pub(super) fn capture_bytes(capture: &mut Option<Vec<u8>>, data: &[u8]) {
+    let Some(bytes) = capture else { return };
+    if bytes.len().saturating_add(data.len()) > ApiLimits::default().max_json_bytes {
+        *capture = None;
+    } else {
+        bytes.extend_from_slice(data);
     }
 }
 
@@ -201,7 +183,7 @@ struct Observed {
     observation: Option<Arc<Observation>>,
     live: Context,
     streaming: bool,
-    capture: Capture,
+    capture: Option<Vec<u8>>,
 }
 type RelayFrame = Poll<Option<Result<Frame<Bytes>, axum::Error>>>;
 impl HttpBody for Observed {
@@ -214,13 +196,13 @@ impl HttpBody for Observed {
         if let Poll::Ready(Some(Ok(part))) = &frame
             && let Some(data) = part.data_ref()
         {
-            this.capture.append(data);
+            capture_bytes(&mut this.capture, data);
         }
         if matches!(frame, Poll::Ready(Some(Err(_)))) {
-            this.capture.0 = None;
+            this.capture = None;
         }
         if (matches!(frame, Poll::Ready(None)) || this.body.is_end_stream())
-            && let Some(bytes) = this.capture.0.take()
+            && let Some(bytes) = this.capture.take()
             && let Some(observation) = &this.observation
         {
             observation.complete(bytes, this.streaming);

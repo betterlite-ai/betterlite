@@ -1,7 +1,8 @@
+use super::super::auth::RequestState;
+use super::super::published::{Published, start};
 use super::super::rejection::{Failures, Mode};
+use super::super::request::mount;
 use super::super::{auth, management_transport};
-use super::super::{auth::RequestState, published::Published};
-use super::super::{request::mount, start};
 use super::{REMOTE, TRACE};
 use crate::app::callbacks::auth_failure;
 use crate::app::callbacks::tenant_destinations::tests::support::build_auth;
@@ -466,22 +467,20 @@ fn recording_legacy(list: &str) -> (Arc<ServerState>, InMemorySpanExporter, SdkT
         &state.shared.environment,
         &state.shared.client.policy,
         false,
-        Arc::new(config.sections.logging_privacy),
     )
     .unwrap()
     .unwrap();
     let transport = Arc::get_mut(&mut adapter).unwrap();
-    // Release the erased logger's lifecycle while substituting the recording tracer.
-    transport.logger = state.callback_loggers.existing("otel").unwrap();
     Arc::get_mut(&mut transport.lifecycle).unwrap().tracer = provider.tracer("test");
     let privacy = Arc::new(config.sections.logging_privacy);
-    transport.logger = Arc::new(LegacyOtelLogger::new(
+    let logger = Arc::new(LegacyOtelLogger::new(
         Arc::clone(&transport.lifecycle),
         privacy,
     ));
     let gateway = Arc::get_mut(&mut state).unwrap();
     gateway.auth_key_validation.has_database = true;
     gateway.callback_loggers.management = Some(adapter);
+    gateway.callback_loggers.legacy_logger = Some(logger);
     auth::install(&mut gateway.virtual_key_auth, &gateway.callback_loggers);
     (state, sink, provider)
 }

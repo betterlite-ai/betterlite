@@ -110,7 +110,7 @@ async fn launch(
             listening,
         };
         app::start(&state).await?;
-        telemetry::start(&state);
+        telemetry::published::start(&state);
         // The ROI gateway holds a weak reference, so keep the router alive while serving.
         let gateway = Arc::new(match routes {
             Some(component) => app.layer(Extension(component)),

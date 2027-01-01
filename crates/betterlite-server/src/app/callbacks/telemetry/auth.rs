@@ -1,4 +1,4 @@
-use super::request::{ATTACHED, Observation, Phase};
+use super::request::{ATTACHED, Observation};
 use super::{LegacyLifecycle, LiveSpan, LoggerRuntime};
 use super::{published::SharedSpan, rejection::Rejection};
 use crate::state::{callback_loggers, virtual_key_auth};
@@ -24,6 +24,7 @@ use betterlite_models::key_digest::{hashing::hash_token, is_valid_sha256_hash};
 use chrono::{DateTime, Utc};
 use opentelemetry::trace::{TraceContextExt as _, Tracer as _, TracerProvider as _};
 use opentelemetry::{Context, KeyValue};
+use scopeguard::guard;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use tokio::sync::OnceCell;
@@ -102,10 +103,11 @@ impl RequestTelemetry for RequestParent {
             }
         };
         // ParentOtelSpan::Opaque cannot cross the serde boundary in tenant admission.
-        let fields = inject_trace_context(&trace, &BTreeMap::new(), None);
-        let entries = fields.into_iter();
-        let pairs = entries.map(|(key, value)| (key, JsonData::String(value)));
-        ParentOtelSpan::Json(JsonData::Object(pairs.collect()))
+        let fields = inject_trace_context(&trace, &BTreeMap::new(), None)
+            .into_iter()
+            .map(|(key, value)| (key, JsonData::String(value)))
+            .collect();
+        ParentOtelSpan::Json(JsonData::Object(fields))
     }
     fn has_route_setter(&self) -> bool {
         matches!(self, Self::Legacy(_))
@@ -144,7 +146,12 @@ impl AuthScopes for V2 {
         }));
         let _live = state.phase.set(Arc::downgrade(&phase));
         ATTACHED.set(Some(phase.attach()));
-        Box::new((self.spend.enter(), Phase(phase)))
+        let restore = guard(phase, |completed| {
+            if Context::current().span().span_context() == &completed.span.context {
+                ATTACHED.set(None);
+            }
+        });
+        Box::new((self.spend.enter(), restore))
     }
 }
 impl IdentitySeal for V2 {

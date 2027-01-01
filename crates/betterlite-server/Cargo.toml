@@ -108,6 +108,7 @@ redis.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
 rustls = { workspace = true, features = ["std", "tls12"] }
+scopeguard = "1.2.0"
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde-saphyr.workspace = true

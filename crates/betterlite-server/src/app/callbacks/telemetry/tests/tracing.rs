@@ -1,5 +1,5 @@
 use super::super::auth::RequestState;
-use super::super::request::{Capture, mount};
+use super::super::request::{capture_bytes, mount};
 use betterlite_core::routes::CallType;
 
 use self::Recording::{Enabled, Unreachable};
@@ -154,7 +154,7 @@ async fn launch(
     .await
     .unwrap();
     app::start(&state).await.unwrap();
-    telemetry::start(&state);
+    telemetry::published::start(&state);
     verify_logger(&state, callback, capture);
     Boot {
         router,
@@ -641,10 +641,10 @@ async fn observer_preserves_body() {
 #[case::exact(0, true)]
 #[case::above(1, false)]
 fn capture_budget(#[case] extra: usize, #[case] captured: bool) {
-    let mut capture = Capture(Some(Vec::new()));
-    capture.append(&vec![0; ApiLimits::default().max_json_bytes]);
-    capture.append(&vec![0; extra]);
-    assert_eq!(capture.0.is_some(), captured);
+    let mut capture = Some(Vec::new());
+    capture_bytes(&mut capture, &vec![0; ApiLimits::default().max_json_bytes]);
+    capture_bytes(&mut capture, &vec![0; extra]);
+    assert_eq!(capture.is_some(), captured);
 }
 
 #[rstest]

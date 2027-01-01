@@ -1,21 +1,17 @@
 mod assembly;
 pub(crate) mod auth;
 mod boundary;
-mod otlp_clients;
+#[cfg(any(test, feature = "testing"))]
+#[path = "telemetry/fixtures/receiver.rs"]
+pub mod fixtures;
 pub(crate) mod published;
+pub mod receiver;
 mod rejection;
 pub(crate) mod request;
 mod signals;
-use self::auth::RequestState;
-use self::rejection::{Failures, Mode};
-use crate::state::ServerState;
-use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::otel::legacy_lifecycle::logger::LegacyOtelLogger;
-use std::sync::PoisonError;
-#[cfg(any(test, feature = "testing"))]
-pub mod fixtures;
-pub mod receiver;
 mod tests;
+
+use self::auth::RequestState;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -24,16 +20,18 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::otel_settings::FeatureFlag;
+use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
-use betterlite_http::otlp_client::OtlpClientError;
-use betterlite_http::tls::TlsError;
+use betterlite_http::otlp_client::{OtlpClient, OtlpClientError};
+use betterlite_http::tls::{TlsError, websocket_client_config};
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
 use betterlite_logging::clickhouse::clickhouse_logging::settings::{
     ClickHouseSettings, ClickHouseSettingsError,
 };
-use betterlite_logging::logging_privacy::PrivacySource;
-use betterlite_logging::otel::config::OTelConfigError;
+use betterlite_logging::otel::config::{
+    OTelConfigError, OtlpHttpTls, Signal, resolve_otlp_http_tls,
+};
 use betterlite_logging::otel::legacy_exporters::error::LegacyExporterError;
 use betterlite_logging::otel::legacy_exporters::tracer_cache::MAX_DYNAMIC_TRACER_PROVIDERS;
 use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
@@ -42,7 +40,7 @@ use betterlite_logging::otel::legacy_lifecycle::lifecycle::{
 use betterlite_logging::otel::legacy_metrics::error::LegacyMetricsError;
 use betterlite_logging::otel::legacy_policy::config::OpenTelemetryConfig;
 use betterlite_logging::otel::logger_runtime::LoggerRuntime;
-use betterlite_logging::otel::plumbing::exporters::ExporterFactories;
+use betterlite_logging::otel::plumbing::exporters::{ExporterFactories, HttpClients};
 use betterlite_logging::otel::proxy_runtime::error::ProxyRuntimeError;
 use betterlite_logging::otel::proxy_runtime::runtime::{ProxyRuntimeInputs, build_proxy_runtime};
 use betterlite_logging::otel::proxy_runtime::sources::ProxyTraceSources;
@@ -104,16 +102,9 @@ pub enum TelemetryError {
 
 // B3858's legacy management hooks behind B865's transport port
 pub struct ManagementTelemetry {
-    pub(crate) logger: Arc<dyn CallbackLogger>,
     pub(crate) lifecycle: Arc<LegacyLifecycle>,
     error_info: ErrorInformationConfig,
     _providers: GlobalProviders,
-}
-
-fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
-    explicit
-        .cloned()
-        .or_else(|| RequestState::current()?.legacy.get().cloned())
 }
 
 // the two span hooks as one async pair, the shape the mcp routes' ManagementSpanHooks uses
@@ -122,6 +113,12 @@ trait ManagementHooks: Send + Sync {
     async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
 
     async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>);
+}
+
+fn management_parent(explicit: Option<&LiveSpan>) -> Option<LiveSpan> {
+    explicit
+        .cloned()
+        .or_else(|| RequestState::current()?.legacy.get().cloned())
 }
 
 #[async_trait]
@@ -141,6 +138,7 @@ impl ManagementHooks for ManagementTelemetry {
 impl ManagementSpanTransport for ManagementTelemetry {
     type Error = Infallible;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
@@ -149,6 +147,7 @@ impl ManagementSpanTransport for ManagementTelemetry {
         self.success(payload, parent_otel_span).map(Ok).await
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn failure_hook(
         &self,
         payload: &ManagementPayload,
@@ -174,7 +173,6 @@ pub fn management_transport(
     environment: &BTreeMap<String, String>,
     policy: &Arc<ProxyPolicy>,
     otel_v2_enabled: bool,
-    privacy: Arc<dyn PrivacySource>,
 ) -> Result<Option<Arc<ManagementTelemetry>>, TelemetryError> {
     if otel_v2_enabled || !otel_listed(config) {
         return Ok(None);
@@ -185,10 +183,9 @@ pub fn management_transport(
         log_client_error_tracebacks: false,
     };
     let providers = GlobalProviders::default();
-    let lifecycle = Arc::new(build_lifecycle(config, environment, policy, &providers)?);
+    let lifecycle = build_lifecycle(config, environment, policy, &providers)?;
     Ok(Some(Arc::new(ManagementTelemetry {
-        logger: Arc::new(LegacyOtelLogger::new(Arc::clone(&lifecycle), privacy)),
-        lifecycle,
+        lifecycle: Arc::new(lifecycle),
         error_info,
         _providers: providers,
     })))
@@ -216,7 +213,7 @@ fn build_lifecycle(
     let proxy = ProxyRegistry::default();
     let otel_environment = LegacyOtelEnvironment {
         env: environment,
-        clients: otlp_clients::http_clients(config, environment, policy)?,
+        clients: http_clients(config, environment, policy)?,
         shared_exporter: InMemorySpanExporter::default(),
         globals,
         proxy: Some(&proxy),
@@ -230,6 +227,37 @@ fn build_lifecycle(
     };
     let otel = init_legacy_otel(init, &otel_environment).map_err(TelemetryError::Init)?;
     signals::lifecycle(otel, config, environment).map_err(TelemetryError::Metrics)
+}
+
+fn http_clients(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    policy: &Arc<ProxyPolicy>,
+) -> Result<HttpClients, TelemetryError> {
+    Ok(HttpClients {
+        traces: exporter_client(config, environment, Signal::Traces, policy)?,
+        metrics: exporter_client(config, environment, Signal::Metrics, policy)?,
+        logs: exporter_client(config, environment, Signal::Logs, policy)?,
+    })
+}
+
+fn exporter_client(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    signal: Signal,
+    policy: &Arc<ProxyPolicy>,
+) -> Result<Arc<OtlpClient>, TelemetryError> {
+    let wire =
+        resolve_otlp_http_tls(config, environment, signal).map_err(TelemetryError::ResolveTls)?;
+    let verification = match wire {
+        OtlpHttpTls::NoVerify => Verification::Disabled,
+        OtlpHttpTls::CertificateFile(path) => Verification::CaFile(path),
+        OtlpHttpTls::DefaultVerified => Verification::Enabled,
+    };
+    let tls = websocket_client_config(&verification).map_err(TelemetryError::Tls)?;
+    OtlpClient::with_tls(tls, policy)
+        .map(Arc::new)
+        .map_err(TelemetryError::Client)
 }
 
 pub struct LangfuseStreamAssembler;
@@ -256,31 +284,4 @@ pub(crate) fn build(
         active.factories = factories;
     }
     Ok(runtime)
-}
-
-pub(crate) fn start(state: &ServerState) {
-    let slot = &state.callback_loggers;
-    let Ok(runtime) = &slot.runtime else { return };
-    let selection = if runtime.v2_enabled {
-        published::publish(state, runtime)
-    } else {
-        slot.management
-            .as_ref()
-            .map(|legacy| (Mode::Legacy(Arc::clone(legacy)), Arc::clone(&legacy.logger)))
-    };
-    let Some((mode, callback)) = selection else {
-        return;
-    };
-    let configured = &state.config.sections.callback_settings.callbacks;
-    let mut loggers = configured.iter().filter_map(|name| slot.existing(name));
-    let post_call = loggers.any(|logger| Arc::ptr_eq(&logger, &callback));
-    let hooks = &state.auth_errors.hook;
-    let mut hook = hooks.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(previous) = hook.take() {
-        *hook = Some(Arc::new(Failures {
-            previous,
-            mode,
-            post_call,
-        }));
-    }
 }

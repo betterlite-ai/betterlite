@@ -50,19 +50,17 @@ impl<S: ClickHouseStorage> ReceiverHandle for Receiver<S> {
     }
 }
 
-pub struct Factory<'config, F> {
-    pub settings: &'config Settings,
-    pub connect: F,
-}
-impl<S, F> ReceiverFactory for Factory<'_, F>
+pub struct Factory<F>(pub F);
+
+impl<S, F> ReceiverFactory for Factory<F>
 where
     S: ClickHouseStorage,
-    F: Fn(&Settings) -> Result<Receiver<S>, BackendError<S::Error>> + Send + Sync,
+    F: Fn() -> Result<Receiver<S>, BackendError<S::Error>> + Send + Sync,
 {
     type Error = BackendError<S::Error>;
     type Receiver = Receiver<S>;
     fn build(&self) -> Result<Self::Receiver, Self::Error> {
-        (self.connect)(self.settings)
+        (self.0)()
     }
 }
 
@@ -72,16 +70,15 @@ pub fn spend_loggers(
     privacy: Arc<dyn PrivacySource>,
 ) -> ClickHouseSpendLoggers {
     // The automatic logger shares the receiver's connection. Its own tracker drains with the batch, after server shutdown.
-    let batch = ClickHouseSettings {
-        database: settings.clickhouse_database.clone(),
-        url: settings.clickhouse_url.clone().unwrap_or_default(),
-        batch_size: DEFAULT_BATCH_SIZE,
-        flush_interval: Duration::from_secs(1),
-        max_buffered_rows: DEFAULT_MAX_BUFFERED_ROWS,
-        max_retries: DEFAULT_MAX_RETRIES,
-    };
     ClickHouseSpendLoggers {
-        settings: batch,
+        settings: ClickHouseSettings {
+            database: settings.clickhouse_database.clone(),
+            url: settings.clickhouse_url.clone().unwrap_or_default(),
+            batch_size: DEFAULT_BATCH_SIZE,
+            flush_interval: Duration::from_secs(1),
+            max_buffered_rows: DEFAULT_MAX_BUFFERED_ROWS,
+            max_retries: DEFAULT_MAX_RETRIES,
+        },
         tasks: TaskTracker::new(),
         lens: LensAnalysis::default(),
         privacy,

@@ -5123,6 +5123,7 @@ dependencies = [
  "rstest",
  "rust_decimal",
  "rustls",
+ "scopeguard",
  "secrecy",
  "serde",
  "serde-saphyr",

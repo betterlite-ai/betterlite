@@ -1,9 +1,12 @@
+use super::LiveSpan;
 use super::boundary::{Boundary, Source};
-use super::{CallbackLogger, LiveSpan, LoggerRuntime, rejection::Mode};
+use super::rejection::{Failures, Mode};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::state::ServerState;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
 use betterlite_logging::otel::logger_runtime::publish::publish_global_v2_provider;
-use betterlite_logging::otel::logger_runtime::types::{CallbackHooks, V2Logger};
+use betterlite_logging::otel::logger_runtime::types::CallbackHooks;
 use betterlite_logging::otel::v2_callback::registry::{CALLBACK_LISTS, V2Registry};
 use betterlite_logging::registry::{identity::CallbackIdentity, sink::CallbackSink};
 use indexmap::IndexMap;
@@ -57,37 +60,25 @@ impl Span for SharedSpan {
     fn set_status(&mut self, status: Status) {
         self.0.lock().set_status(status);
     }
-    fn update_name<T: Into<Cow<'static, str>>>(&mut self, name: T) {
+    fn update_name<T>(&mut self, name: T)
+    where
+        T: Into<Cow<'static, str>>,
+    {
         self.0.lock().update_name(name);
     }
-    fn add_event_with_timestamp<T: Into<Cow<'static, str>>>(
-        &mut self,
-        name: T,
-        time: SystemTime,
-        attributes: Vec<KeyValue>,
-    ) {
-        let mut span = self.0.lock();
-        span.add_event_with_timestamp(name, time, attributes);
+    fn add_event_with_timestamp<T>(&mut self, name: T, time: SystemTime, attributes: Vec<KeyValue>)
+    where
+        T: Into<Cow<'static, str>>,
+    {
+        self.0
+            .lock()
+            .add_event_with_timestamp(name, time, attributes);
     }
     fn add_link(&mut self, context: SpanContext, attributes: Vec<KeyValue>) {
         self.0.lock().add_link(context, attributes);
     }
     fn end_with_timestamp(&mut self, timestamp: SystemTime) {
         self.0.lock().end_with_timestamp(timestamp);
-    }
-}
-
-// register merges lists by the same name and empty attributes as register_configured.
-fn register(state: &ServerState, selected: &V2Logger) {
-    let shared = &state.shared.callbacks;
-    let mut registry = shared.write().unwrap_or_else(PoisonError::into_inner);
-    let identity = CallbackIdentity {
-        class_name: selected.callback.callback_name().to_owned(),
-        attributes: IndexMap::new(),
-    };
-    for list in CALLBACK_LISTS {
-        let sink = CallbackSink::Logger(Arc::clone(&selected.callback));
-        let _registration = registry.register(identity.clone(), sink, list);
     }
 }
 
@@ -112,7 +103,7 @@ pub(crate) async fn stop(state: &ServerState) {
     }
 }
 
-pub(super) fn publish(
+fn publish(
     state: &ServerState,
     runtime: &LoggerRuntime,
 ) -> Option<(Mode, Arc<dyn CallbackLogger>)> {
@@ -127,7 +118,18 @@ pub(super) fn publish(
     let selected = result
         .inspect_err(|error| tracing::debug!(%error, "OTel publication failed"))
         .ok()?;
-    register(state, &selected);
+    // Match register_configured's identity so the selected callback runs once per phase.
+    let callbacks = &state.shared.callbacks;
+    let mut registry = callbacks.write().unwrap_or_else(PoisonError::into_inner);
+    let identity = CallbackIdentity {
+        class_name: selected.callback.callback_name().to_owned(),
+        attributes: IndexMap::new(),
+    };
+    for list in CALLBACK_LISTS {
+        let sink = CallbackSink::Logger(Arc::clone(&selected.callback));
+        let _registration = registry.register(identity.clone(), sink, list);
+    }
+    drop(registry);
     if let Some(hooks) = &selected.hooks {
         let source = Source(Arc::new(Boundary(hooks.clone())));
         add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(source));
@@ -138,5 +140,32 @@ pub(super) fn publish(
     } else {
         Mode::Wrapped
     };
-    Some((mode, Arc::clone(&selected.callback)))
+    Some((mode, selected.callback))
+}
+
+pub(crate) fn start(state: &ServerState) {
+    let slot = &state.callback_loggers;
+    let Ok(runtime) = &slot.runtime else { return };
+    let selection = if runtime.v2_enabled {
+        publish(state, runtime)
+    } else {
+        slot.management
+            .as_ref()
+            .zip(slot.existing("otel"))
+            .map(|(legacy, logger)| (Mode::Legacy(Arc::clone(legacy)), logger))
+    };
+    let Some(selected) = selection else { return };
+    let (mode, callback) = selected;
+    let configured = &state.config.sections.callback_settings.callbacks;
+    let mut loggers = configured.iter().filter_map(|name| slot.existing(name));
+    let post_call = loggers.any(|logger| Arc::ptr_eq(&logger, &callback));
+    let hooks = &state.auth_errors.hook;
+    let mut hook = hooks.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(previous) = hook.take() {
+        *hook = Some(Arc::new(Failures {
+            previous,
+            mode,
+            post_call,
+        }));
+    }
 }
