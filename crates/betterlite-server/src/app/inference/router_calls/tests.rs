@@ -3,6 +3,8 @@
 // the attempt step's tests sit beside its file, under the name the task's check filters on
 #[path = "attempt_executor/tests.rs"]
 mod attempt_executor_logging_in_the_list;
+#[path = "audio_executors/tests.rs"]
+mod audio_executors_tests;
 mod batch;
 mod call_types_vector;
 mod compaction;
@@ -44,12 +46,10 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
-use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
-use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
+use betterlite_sdk::router_generic::{ANTHROPIC_MESSAGES, ports::MessagesStreamSource as _};
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
-use futures_util::future::BoxFuture;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{StreamExt as _, future::BoxFuture, stream};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use serde_json::Number;

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
@@ -48,6 +48,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::configs::RouteConfigs;
@@ -68,8 +69,8 @@ mod volcengine;
 pub(super) struct Provider {
     pub(super) caller: Option<Caller>,
     // Nested model rounds share the attempt's rejection because DispatchError drops its class and headers.
-    pub(super) rejection: Arc<OnceLock<(ErrorClass, ResponseHeaders)>>,
-    pub(super) stream_headers: Arc<OnceLock<HiddenParams>>,
+    pub(super) rejection: Arc<OnceCell<(ErrorClass, ResponseHeaders)>>,
+    pub(super) stream_headers: Arc<OnceCell<HiddenParams>>,
     pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
