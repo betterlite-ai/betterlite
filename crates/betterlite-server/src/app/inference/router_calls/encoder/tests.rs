@@ -1,16 +1,21 @@
 #![cfg(test)]
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::GuardrailDetails;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve_each};
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_semantic::EmbedError;
 use betterlite_server_mcp::mcp::search_handlers::ports::RouterEmbedders as _;
+use rstest::rstest;
 use serde::Deserialize;
 
-use super::{EncoderCall, RouterEncoder};
+use super::{EncoderCall, RouterEncoder, router_failure};
 use crate::app::inference::router_calls::tests::{installed, sdk_call};
 use crate::app::inference::router_calls::{
     CallExecutors, RouterCalls, assemble, cache_executor, completion_parts, proxy_seam,
@@ -68,8 +73,9 @@ fn sent(served: Serving<Vec<Request>>) -> SentBody {
 async fn encoder_embedding_sends_the_list_through_the_blocking_call() {
     let served = upstream("200 OK", EMBEDDINGS);
     let state = installed(&config(served.address));
+    let calls = production(&state);
     let encoder = RouterEncoder {
-        single: Arc::clone(&production(&state).single),
+        single: Arc::downgrade(&calls.single),
         call: EncoderCall::Embedding,
     };
     let vectors = encoder.embedder("embed").embed(&texts()).await.unwrap();
@@ -86,8 +92,9 @@ async fn encoder_embedding_sends_the_list_through_the_blocking_call() {
 async fn encoder_aembedding_sends_the_list_through_the_async_call() {
     let served = upstream("200 OK", EMBEDDINGS);
     let state = installed(&config(served.address));
+    let calls = only(&state, "aembedding");
     let encoder = RouterEncoder {
-        single: Arc::clone(&only(&state, "aembedding").single),
+        single: Arc::downgrade(&calls.single),
         call: EncoderCall::Aembedding,
     };
     let vectors = encoder.embedder("embed").embed(&texts()).await.unwrap();
@@ -103,8 +110,9 @@ async fn encoder_aembedding_sends_the_list_through_the_async_call() {
 #[tokio::test]
 async fn encoder_aembedding_never_reaches_the_blocking_executor() {
     let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let calls = only(&state, "embedding");
     let encoder = RouterEncoder {
-        single: Arc::clone(&only(&state, "embedding").single),
+        single: Arc::downgrade(&calls.single),
         call: EncoderCall::Aembedding,
     };
     let Err(EmbedError::Other(text)) = encoder.embedder("embed").embed(&texts()).await else {
@@ -116,8 +124,9 @@ async fn encoder_aembedding_never_reaches_the_blocking_executor() {
 #[tokio::test]
 async fn encoder_embedding_never_reaches_the_async_executor() {
     let state = installed(&config(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let calls = only(&state, "aembedding");
     let encoder = RouterEncoder {
-        single: Arc::clone(&only(&state, "aembedding").single),
+        single: Arc::downgrade(&calls.single),
         call: EncoderCall::Embedding,
     };
     let Err(EmbedError::Other(text)) = encoder.embedder("embed").embed(&texts()).await else {
@@ -129,16 +138,77 @@ async fn encoder_embedding_never_reaches_the_async_executor() {
     );
 }
 
+// the encoder raises the router's exception, so a provider 500 keeps its status on both legs, unlike router_embedder's catch
+#[rstest]
+#[case::embedding(EncoderCall::Embedding, "embedding")]
+#[case::aembedding(EncoderCall::Aembedding, "aembedding")]
 #[tokio::test]
-async fn encoder_maps_a_provider_500_as_the_router_embedder_does() {
+async fn encoder_keeps_a_provider_500_as_an_http_error(
+    #[case] call: EncoderCall,
+    #[case] call_type: &str,
+) {
     let served = upstream("500 Internal Server Error", FAILURE);
     let state = installed(&config(served.address));
+    let calls = only(&state, call_type);
     let encoder = RouterEncoder {
-        single: Arc::clone(&production(&state).single),
-        call: EncoderCall::Embedding,
+        single: Arc::downgrade(&calls.single),
+        call,
     };
     let error = encoder.embedder("embed").embed(&texts()).await.unwrap_err();
-    assert!(matches!(error, EmbedError::Other(_)), "{error}");
+    let EmbedError::Http { status_code, .. } = error else {
+        panic!("the provider's 500 lost its status: {error}");
+    };
+    assert_eq!(status_code, 500_u16);
     let body = sent(served);
     assert_eq!(body.input, texts());
+}
+
+#[tokio::test]
+async fn encoder_answers_an_error_once_the_router_calls_are_gone() {
+    let encoder = RouterEncoder {
+        single: Weak::new(),
+        call: EncoderCall::Embedding,
+    };
+    let Err(EmbedError::Other(text)) = encoder.embedder("embed").embed(&texts()).await else {
+        panic!("an encoder without router calls embedded");
+    };
+    assert_eq!(text, "the router calls are gone");
+}
+
+fn guardrail() -> GenericError {
+    GenericError::from(ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        guardrail_name: None,
+        message: String::from("blocked by policy"),
+        status_code: 403,
+        blocked_content: true,
+    })))
+}
+
+#[test]
+fn encoder_failure_keeps_a_classified_status() {
+    let EmbedError::Http {
+        status_code,
+        detail,
+    } = router_failure(guardrail())
+    else {
+        panic!("a classified router failure lost its status");
+    };
+    assert_eq!(status_code, 403_u16);
+    assert_eq!(detail, "blocked by policy");
+}
+
+#[rstest]
+#[case::plain(
+    GenericError::from(plain_error("embedding failed")),
+    "embedding failed"
+)]
+#[case::unknown(
+    GenericError::UnknownCallType(String::from("embedding")),
+    "no executor is registered for the call type embedding"
+)]
+fn encoder_failure_without_a_status_is_other(#[case] error: GenericError, #[case] text: &str) {
+    let EmbedError::Other(message) = router_failure(error) else {
+        panic!("a failure without a status became an HTTP error");
+    };
+    assert_eq!(message, text);
 }

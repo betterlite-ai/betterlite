@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::future::{Future, ready};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -31,9 +31,12 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use super::start;
+use super::{GatewayFilterRuntime, start};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_calls::tests::{installed, state_from};
 use crate::app::inference::router_completion::tests::install_router;
+use crate::app::mcp::llm_tools::McpLlmTools;
+use crate::app::mcp::state::McpState;
 use crate::state::ServerState;
 
 const CONTEXT_ERROR: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. Please reduce your prompt.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}"#;
@@ -201,6 +204,59 @@ async fn start_builds_the_waiting_index_through_the_router() {
     assert_eq!(batch.len(), 3);
     assert_eq!(batch[..2], ["Future weather", "Past weather"]);
     assert!(batch[2].ends_with("rain"), "{batch:?}");
+}
+
+// the cell sits in Shared and the router calls reach the logging that lists the slot, so the runtime and its encoders keep weak handles only
+#[tokio::test]
+async fn start_keeps_no_strong_handle_on_the_router_calls_or_the_area() {
+    let (state, _upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
+    ask_for_a_build(&state).await;
+    let calls = router_calls(&state).unwrap();
+    let area = McpState::shared(&state);
+    let before = [Arc::strong_count(&calls.single), Arc::strong_count(&area)];
+    start(&state).await;
+    let hook = state.shared.semantic_filter.current().unwrap();
+    let ready_index = hook.index.is_ready().await;
+    let after = [Arc::strong_count(&calls.single), Arc::strong_count(&area)];
+    tasks.shutdown().await;
+    assert!(ready_index);
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_runtime_whose_server_is_gone_answers_failures() {
+    let (state, upstream, mut tasks) = gateway(StatusCode::OK, installed).await;
+    let runtime = GatewayFilterRuntime {
+        router: Arc::downgrade(&state.shared.router),
+        single: Weak::new(),
+        upstream: Weak::new(),
+        area: Weak::new(),
+        tools: McpLlmTools::from_state(&state),
+    };
+    let settings = filter_config().resolve();
+    let built = runtime.build_index(&settings).await;
+    let reference =
+        json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"});
+    let expanded = runtime.expand_mcp_tools(&[reference], &admin()).await;
+    let served = runtime.served_mcp_names(names(&["alpha"])).await;
+    let routerless = GatewayFilterRuntime {
+        router: Weak::new(),
+        ..runtime
+    };
+    let refused = routerless.build_index(&settings).await;
+    let inputs = recorded(&upstream);
+    tasks.shutdown().await;
+    let gone = SemanticFilterError::Failed(String::from("the server state is gone"));
+    assert_eq!(built.err(), Some(gone.clone()));
+    assert_eq!(expanded.err(), Some(gone));
+    assert!(served.is_empty());
+    assert_eq!(
+        refused.err(),
+        Some(SemanticFilterError::Failed(String::from(
+            "llm_router is None"
+        )))
+    );
+    assert!(inputs.is_empty());
 }
 
 #[tokio::test]

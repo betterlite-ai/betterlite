@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -37,13 +37,14 @@ pub mod error;
 mod tests;
 
 const NO_ROUTER: &str = "llm_router is None";
+const GONE: &str = "the server state is gone";
 
-// The proxy's router and MCP manager behind the semantic filter. The cell that holds it lives in Shared, so it keeps handles and never the ServerState.
+// The proxy's router and MCP manager behind the semantic filter. The cell that holds it lives in Shared, whose logging the router calls reach, so every handle is weak.
 pub(crate) struct GatewayFilterRuntime {
-    router: Arc<RouterHandle>,
-    single: Arc<RouterSingleCalls>,
-    upstream: Arc<McpUpstream>,
-    area: Arc<McpState>,
+    router: Weak<RouterHandle>,
+    single: Weak<RouterSingleCalls>,
+    upstream: Weak<McpUpstream>,
+    area: Weak<McpState>,
     tools: McpLlmTools,
 }
 
@@ -51,50 +52,45 @@ impl GatewayFilterRuntime {
     fn build(state: &Arc<ServerState>) -> Result<Self, StartError> {
         let calls = router_calls(state)?;
         let area = McpState::shared(state);
-        let upstream = area.upstream.as_ref().map(Arc::clone).map_err(Arc::clone)?;
+        let upstream = area.upstream.as_ref().map_err(Arc::clone)?;
         Ok(Self {
-            router: Arc::clone(&state.shared.router),
-            single: calls.single,
-            upstream,
+            router: Arc::downgrade(&state.shared.router),
+            single: Arc::downgrade(&calls.single),
+            upstream: Arc::downgrade(upstream),
+            area: Arc::downgrade(&area),
             tools: McpLlmTools::from_state(state),
-            area,
         })
     }
 
-    // the registry as it is now, since a database reload can add or drop servers between requests
-    async fn gateway(&self) -> McpLlmTools {
+    // the registry as it is now, since a database reload can add or drop servers between requests; None once the server is gone
+    async fn gateway(&self) -> Option<(McpLlmTools, Arc<McpState>)> {
+        let area = self.area.upgrade()?;
         let mut gateway = self.tools.clone();
-        gateway.snapshot(&self.area).await;
-        gateway
-    }
-
-    // _gateway_served_names; a toolset lookup that fails logs at debug and serves nothing, as _toolset_exists does
-    async fn served(&self, gateway: &McpLlmTools, names: BTreeSet<String>) -> BTreeSet<String> {
-        let prefixes = &self.area.core.registry.prefixes;
-        let served = served_names(names, gateway, gateway, prefixes).await;
-        for diagnostic in &served.diagnostics {
-            tracing::debug!("{}", diagnostic.message);
-        }
-        served.names
+        gateway.snapshot(&area).await;
+        Some((gateway, area))
     }
 
     // initialize_from_config's SemanticMCPToolFilter: always enabled, over LiteLLMRouterEncoder's blocking and async router calls
-    fn filter(&self, settings: &SemanticToolFilterSettings) -> SemanticMCPToolFilter {
+    fn filter(
+        &self,
+        settings: &SemanticToolFilterSettings,
+        area: &McpState,
+    ) -> SemanticMCPToolFilter {
         SemanticMCPToolFilter::new(
             SemanticFilterSettings {
                 embedding_model: settings.embedding_model.clone(),
                 top_k: settings.top_k,
                 similarity_threshold: settings.similarity_threshold,
-                prefix_separator: self.area.core.settings.prefix_separator.clone(),
+                prefix_separator: area.core.settings.prefix_separator.clone(),
                 enabled: true,
             },
             FilterEncoders {
                 embedding: Arc::new(RouterEncoder {
-                    single: Arc::clone(&self.single),
+                    single: Weak::clone(&self.single),
                     call: EncoderCall::Embedding,
                 }),
                 aembedding: Arc::new(RouterEncoder {
-                    single: Arc::clone(&self.single),
+                    single: Weak::clone(&self.single),
                     call: EncoderCall::Aembedding,
                 }),
             },
@@ -102,12 +98,27 @@ impl GatewayFilterRuntime {
     }
 }
 
-// the hook passes only the caller, so no header, tag or trace id reaches the listing
-fn discovery_input(
+// _gateway_served_names; a toolset lookup that fails logs at debug and serves nothing, as _toolset_exists does
+async fn gateway_served_names(
+    gateway: &McpLlmTools,
+    area: &McpState,
+    names: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let prefixes = &area.core.registry.prefixes;
+    let served = served_names(names, gateway, gateway, prefixes).await;
+    for diagnostic in &served.diagnostics {
+        tracing::debug!("{}", diagnostic.message);
+    }
+    served.names
+}
+
+// _process_mcp_tools_to_openai_format for the caller alone: the hook passes no header, tag or trace id, and each tool is dumped without null fields
+async fn discovered(
+    gateway: McpLlmTools,
     caller: &UserAPIKeyAuth,
     gateway_tools: Vec<McpToolConfig>,
-) -> ResponsesMcpDiscoveryInput<UserAPIKeyAuth> {
-    ResponsesMcpDiscoveryInput {
+) -> Result<Vec<JsonValue>, SemanticFilterError> {
+    let input = ResponsesMcpDiscoveryInput {
         request: DiscoveryRequest {
             secret_fields: None,
             user_api_key_auth: Some(caller.clone()),
@@ -124,7 +135,24 @@ fn discovery_input(
         tools: Vec::new(),
         gateway_tools,
         permission_context: None,
-    }
+    };
+    let settings = gateway.settings.clone();
+    let discovery = ResponsesMcpDiscovery::new(
+        gateway.clone(),
+        gateway.clone(),
+        gateway,
+        settings,
+        ApiLimits::default(),
+    );
+    let found = Box::pin(discovery.discover_to_openai(&input))
+        .await
+        .map_err(|error| SemanticFilterError::Failed(error.to_string()))?;
+    found
+        .openai_tools
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<JsonValue>, serde_json::Error>>()
+        .map_err(|error| SemanticFilterError::Failed(error.to_string()))
 }
 
 #[async_trait]
@@ -134,12 +162,19 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
         settings: &SemanticToolFilterSettings,
     ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
         // a router the database sync installs after startup counts for the next build
-        if self.router.get().is_none() {
+        if self
+            .router
+            .upgrade()
+            .is_none_or(|router| router.get().is_none())
+        {
             tracing::warn!("Cannot initialize semantic filter: llm_router is None");
             return Err(SemanticFilterError::Failed(NO_ROUTER.to_owned()));
         }
-        let filter = self.filter(settings);
-        let listing: &Listing = &self.upstream.listing;
+        let (Some(area), Some(upstream)) = (self.area.upgrade(), self.upstream.upgrade()) else {
+            return Err(SemanticFilterError::Failed(GONE.to_owned()));
+        };
+        let filter = self.filter(settings, &area);
+        let listing: &Listing = &upstream.listing;
         filter
             .build_router_from_mcp_registry(listing)
             .await
@@ -158,36 +193,24 @@ impl SemanticFilterRuntime for GatewayFilterRuntime {
             .map(McpToolConfig::deserialize)
             .collect::<Result<Vec<McpToolConfig>, serde_json::Error>>()
             .map_err(|error| SemanticFilterError::Failed(error.to_string()))?;
-        let mut gateway = self.gateway().await;
+        let (mut gateway, area) = self
+            .gateway()
+            .await
+            .ok_or_else(|| SemanticFilterError::Failed(GONE.to_owned()))?;
         gateway.key = Some(Arc::new(user_api_key_dict.clone()));
-        let served = self.served(&gateway, proxy_path_names(&configs)).await;
+        let served = gateway_served_names(&gateway, &area, proxy_path_names(&configs)).await;
         let split = split_mcp_tools(&configs, &served);
         if split.gateway_tools.is_empty() {
             return Ok(Vec::new());
         }
-        let settings = gateway.settings.clone();
-        let discovery = ResponsesMcpDiscovery::new(
-            gateway.clone(),
-            gateway.clone(),
-            gateway,
-            settings,
-            ApiLimits::default(),
-        );
-        let input = discovery_input(user_api_key_dict, split.gateway_tools);
-        let found = Box::pin(discovery.discover_to_openai(&input))
-            .await
-            .map_err(|error| SemanticFilterError::Failed(error.to_string()))?;
-        found
-            .openai_tools
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<JsonValue>, serde_json::Error>>()
-            .map_err(|error| SemanticFilterError::Failed(error.to_string()))
+        discovered(gateway, user_api_key_dict, split.gateway_tools).await
     }
 
     async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
-        let gateway = self.gateway().await;
-        self.served(&gateway, names).await
+        match self.gateway().await {
+            Some((gateway, area)) => gateway_served_names(&gateway, &area, names).await,
+            None => BTreeSet::new(),
+        }
     }
 }
 
