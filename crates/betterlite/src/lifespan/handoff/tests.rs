@@ -1,8 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex};
+
+use betterlite_server::server::listener::{ListenerOptions, RequestLimit, TlsFiles};
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
@@ -14,6 +18,7 @@ use crate::lifespan::tests::run_with_serve;
 // records where the values it was handed live, named as start's steps record them
 struct CapturingServe {
     seen: Arc<Mutex<Vec<String>>>,
+    listener: ListenerOptions,
 }
 
 impl ProxyServe for CapturingServe {
@@ -24,6 +29,7 @@ impl ProxyServe for CapturingServe {
         address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let inputs = app.inputs(address);
+        assert_eq!(inputs.listener, self.listener);
         let startup = &inputs.startup;
         let handed = [
             format!("serves on {}:{}", inputs.host, inputs.port),
@@ -91,10 +97,10 @@ async fn handoff_outputs_share_the_caches() {
     let started = handoff.started();
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&outputs.auth_cache, &started.auth_cache.cache));
-    assert!(Arc::ptr_eq(&outputs.response_cache, &started.cache.slot));
-    assert!(Arc::ptr_eq(&outputs.cache_reinit, &started.cache.reinit));
+    assert!(Arc::ptr_eq(&outputs.cache.slot, &started.cache.slot));
+    assert!(Arc::ptr_eq(&outputs.cache.reinit, &started.cache.reinit));
     assert!(Arc::ptr_eq(
-        &outputs.cache_settings,
+        &outputs.cache.settings,
         &started.cache.settings
     ));
     assert!(Arc::ptr_eq(&outputs.cache_writes, &started.cache_writes));
@@ -111,6 +117,7 @@ async fn handoff_outputs_share_the_request_services() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&outputs.live_secrets.lookup, &started.secrets));
     assert!(Arc::ptr_eq(
         &outputs.legacy_providers,
         &started.legacy_providers
@@ -138,6 +145,7 @@ async fn handoff_live_secrets_share_the_lookup() {
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
     let router_secrets = started
         .config_sync
+        .shared
         .pass_through
         .credentials
         .read()
@@ -205,10 +213,23 @@ async fn handoff_outputs_without_a_database_or_redis() {
 #[tokio::test]
 async fn handoff_outputs_reach_the_server() {
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = ListenerOptions {
+        keep_alive_seconds: 31,
+        limit_concurrency: NonZeroUsize::new(8),
+        max_requests: Some(RequestLimit {
+            limit: 250,
+            jitter: 17,
+        }),
+        tls: Some(TlsFiles {
+            certfile: PathBuf::from("server.crt"),
+            keyfile: PathBuf::from("server.key"),
+        }),
+    };
     let serve = CapturingServe {
+        listener: listener.clone(),
         seen: Arc::clone(&seen),
     };
-    let pointers = run_with_serve(Arc::new(serve)).await;
+    let pointers = run_with_serve(Arc::new(serve), listener).await;
     let handed = seen.lock().unwrap().clone();
     assert_eq!(handed.len(), 5_usize);
     assert_eq!(handed[0], "serves on 127.0.0.1:4000");
@@ -285,6 +306,23 @@ async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_config_sync_shares_the_arcs() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.config_sync.shared;
+    let shared = &outputs.config_sync;
+    assert!(Arc::ptr_eq(&shared.pass_through, &group.pass_through));
+    assert!(Arc::ptr_eq(&shared.config_overlay, &group.config_overlay));
+    assert!(Arc::ptr_eq(
+        &shared.runtime_overrides,
+        &group.runtime_overrides
+    ));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_model_sync_catalog_reload_is_the_timer_source() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -293,6 +331,24 @@ async fn handoff_outputs_model_sync_catalog_reload_is_the_timer_source() {
     let timer = Arc::as_ptr(&started.model_sync.reload_sources.cost_map);
     assert!(ptr::addr_eq(routes, timer));
     assert!(outputs.model_sync.reload_config.is_none());
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_live_config_is_the_overlays_own_lock() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.config_sync;
+    let live = group.overlay.lock().await.live_config();
+    let shared = &outputs.config_sync;
+    assert!(Arc::ptr_eq(&shared.live_config, &live));
+    assert!(Arc::ptr_eq(&shared.cipher, &group.shared.cipher));
+    assert!(Arc::ptr_eq(
+        &shared.config_cache,
+        &group.shared.config_cache
+    ));
     drop(outputs);
     handoff.stop().await;
 }
@@ -311,4 +367,28 @@ async fn handoff_outputs_model_sync_reload_config_is_the_one_start_made() {
     assert!(Arc::ptr_eq(held, made));
     drop(outputs);
     handoff.stop().await;
+}
+
+// the server's retries share the reconnect the opened database carries, so a start without one hands over neither
+#[tokio::test]
+async fn handoff_outputs_carry_the_database_reconnect() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let opened = started.database.as_ref().unwrap();
+    let carried = outputs.db_reconnect.as_ref().unwrap();
+    assert!(Arc::ptr_eq(carried, opened.reconnect.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(outputs.db.as_ref().unwrap(), &opened.store));
+    drop(outputs);
+    handoff.stop().await;
+    let plain = start_handoff(PLAIN).await;
+    let without = plain.started().outputs();
+    assert!(without.db.is_none());
+    assert!(without.db_reconnect.is_none());
+    drop(without);
+    plain.stop().await;
 }

@@ -116,7 +116,7 @@ async fn a_copilot_claude_deployment_answers_on_the_copilot_host() {
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let body = answer_of(
         dispatch
-            .dispatch(copilot_request(&elsewhere, ""))
+            .dispatch(copilot_request(&elsewhere, ""), None)
             .await
             .unwrap(),
     );
@@ -145,7 +145,11 @@ async fn a_copilot_deployment_without_a_stored_key_answers_401_before_any_reques
     let endpoint = format!("http://{}", upstream.address);
     let state = state_for(&copilot_config(&tokens, CLOSED, &endpoint));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let failure = failure_of(dispatch.dispatch(copilot_request(&endpoint, "")).await);
+    let failure = failure_of(
+        dispatch
+            .dispatch(copilot_request(&endpoint, ""), None)
+            .await,
+    );
     assert_eq!(failure.status, Some(401_u16));
     assert_eq!(failure.error_type.as_deref(), Some("AuthenticationError"));
     assert!(!failure.message.contains("deployment-key"));
@@ -166,7 +170,7 @@ async fn a_copilot_claude_deployment_relays_the_upstream_stream() {
     let state = state_for(&copilot_config(&tokens, CLOSED, &endpoint));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let MessagesOutcome::Stream { mut source, .. } = dispatch
-        .dispatch(copilot_request(&endpoint, r#","stream":true"#))
+        .dispatch(copilot_request(&endpoint, r#","stream":true"#), None)
         .await
         .unwrap()
     else {

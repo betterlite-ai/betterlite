@@ -80,7 +80,7 @@ fn state_for(gemini: &Serving, openai: &Serving) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -94,7 +94,7 @@ fn state_for(gemini: &Serving, openai: &Serving) -> Arc<ServerState> {
 
 fn upstreams(gemini: Serving, openai: Serving) -> Upstreams {
     let state = state_for(&gemini, &openai);
-    let call = GoogleSdkCall::new(&state, &environment()).unwrap();
+    let call = GoogleSdkCall::new(&state, &environment(), Arc::clone(&state.executor)).unwrap();
     Upstreams {
         gemini,
         openai,
@@ -437,6 +437,8 @@ async fn agenerate_content_executor_answers_json_with_the_router_model_id() {
         .call(GenericRequest {
             call_type: "agenerate_content".to_owned(),
             args,
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -477,6 +479,8 @@ async fn logging_init_takes_the_call_id_model_trace_and_metadata(
     let init = executor.logging_init(&GenericRequest {
         call_type: "agenerate_content".to_owned(),
         args,
+        logging: None,
+        caller: None,
     });
     assert_eq!(init.litellm_call_id, "call-7");
     assert_eq!(init.model, "gemini/gemini-2.0-flash");
@@ -499,6 +503,8 @@ async fn stream_executor_answers_the_frames_as_a_generic_stream() {
         .call(GenericRequest {
             call_type: "agenerate_content_stream".to_owned(),
             args,
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();

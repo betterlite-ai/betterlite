@@ -1,0 +1,13 @@
+id: B10659
+milestone: R2 bug fixes
+title: "Gateway embeddings acquire Azure AI Entra tokens and resolve AWS regions and runtime endpoints like LiteLLM"
+status: done
+depends_on: [B10654, B10655]
+file: tasks/B10659-gateway-embedding-entra-and-aws.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 5008

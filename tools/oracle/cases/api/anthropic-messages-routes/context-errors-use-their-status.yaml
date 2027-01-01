@@ -32,7 +32,8 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own error message, and LiteLLM's router also adds its no-fallback line to it"}
   # transform_to_anthropic_error carries the caller's x-request-id into the body
   - request:
       method: POST
@@ -52,4 +53,5 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own error message, and LiteLLM's router also adds its no-fallback line to it"}

@@ -174,7 +174,8 @@ pub(crate) fn rerank_record(
     request: &RerankRequest,
 ) -> Result<(String, Option<PriceRecord>), RerankFailure> {
     let lookup = &settings.lookup;
-    let resolution = lookup.resolution();
+    let view = lookup.load();
+    let resolution = lookup.resolution(&view.snapshot);
     let resolved = resolve(
         &ResolutionRequest {
             model: &request.model,
@@ -185,7 +186,7 @@ pub(crate) fn rerank_record(
         &resolution,
     )?;
     let provider = resolved.provider.slug().to_owned();
-    let record = lookup.effective_model_info(&request.model, Some(&provider));
+    let record = view.effective_model_info(&request.model, Some(&provider));
     Ok((provider, record))
 }
 

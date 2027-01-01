@@ -1,0 +1,271 @@
+id: B10660
+title: "MCP REST tools share one owner store, keep typed errors and logging, and run hooks like LiteLLM"
+description: >-
+  B8626 (#4803) mounts GET /mcp-rest/tools/list and POST /mcp-rest/tools/call.
+  Its review found that a caller can list a tool and still fail to call it.
+  The remaining fixes span the REST adapters and shared ports and exceed B8626's budget.
+  The paths under app/mcp/rest come from B8626.
+
+
+  ToolListing owns a separate Mutex at tool_listing.rs:94. app/mcp/upstream/listing.rs:80
+  starts it empty. Use McpRegistry.owners from server_registries/mcp.rs:81 throughout.
+  Reload already removes stale entries there at registry_reload/cleanup.rs:53-56.
+  Make sure direct.rs sees the names added by an authenticated listing or first-call warm-up.
+
+
+  In execution.rs keep managed precheck and call failures typed through ops_execution/managed.rs:27
+  and branches.rs:179. Reuse the precheck and CallError HTTP conversions. In backend.rs and
+  virtual_tools.rs preserve the original ToolCallFailure through the gateway and search handlers.
+  GatewayError keeps only the upstream status at ops_gateway/error.rs:25. SearchPortError keeps
+  only text at search_handlers/ports.rs:24. Relay the challenge through the REST conversion in call.rs.
+  In list.rs use a RestDetail variant with error and details for mcp_allowed_clients rejections
+  on both routes.
+
+
+  For a local tool with a server, build OpenApiCallContext in execution.rs with
+  resolve_openapi_tool_auth and resolve_openapi_upstream_auth. Pass the server, caller,
+  shared and per-server credentials, OAuth headers and raw headers. Keep authorization checks.
+
+
+  Pass the REST log through ExecuteToolCall in mcp_rest_tool_execution/ports.rs:48-62.
+  Use it in direct.rs, execution.rs and the virtual adapters. Connect the request logger to
+  the guardrails. Write tool metadata and evaluation records to the state logs.rs delivers
+  to callbacks. Keep one final callback path per call.
+
+
+  Carry the request extensions and effective root through the mcp_rest_tools and
+  mcp_rest_tool_execution ports. Pass the request root and configured scalar root through
+  listing, warm-up, direct and virtual calls. Use them in the BYOK checks.
+
+
+  In catalog.rs give Native a request-bound CatalogLogging even when spend logging is off.
+  Share the list adapter's sanitized headers, hook and alert sender. In guard.rs pass the
+  original acting UserAPIKeyAuth to synthetic_data and the hook. Honor guardrails_only with
+  PreCallMode::GuardrailsOnly. Send alerts through the configured production service.
+  Return delivery errors to CatalogAlerts so it can forget the failed signature.
+
+
+  In search.rs defer validation to the fallible mcp_tool_search_settings method.
+  In startup.rs install the lister once and run discovery on the server's task tracker.
+  Return the lister without waiting for discovery. Convert the upstream auth carrier to
+  ToolListError::UpstreamAuth with its status, server and challenge. Preserve typed causes
+  for other listing failures through registry_reload/ports.rs:35.
+scope:
+  paths:
+    - "crates/betterlite-server-ops/src/pre_call_step/step.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/mcp.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/pre_call_hook.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/unified.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests/caller_view.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests/support.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/tests/providerless_records.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/tests.rs"
+    - crates/betterlite-mcp/src/registry_reload/cleanup.rs
+    - crates/betterlite-mcp/src/registry_reload/owners.rs
+    - crates/betterlite-mcp/src/registry_reload/ports.rs
+    - crates/betterlite-mcp/src/registry_reload/tests/mutation.rs
+    - crates/betterlite-mcp/src/registry_reload/tests/support.rs
+    - crates/betterlite-mcp/src/rest_access/error.rs
+    - crates/betterlite-mcp/src/rest_access/error/tests.rs
+    - crates/betterlite-server-mcp/src/mcp/gateway_server/handler.rs
+    - crates/betterlite-server-mcp/src/mcp/gateway_server/handler/results.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/branches.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/error.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/execute.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/logging.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/managed.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/tests/execution.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_execution/tests/logging.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_gateway/backend.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_gateway/error.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_gateway/tests/call.rs
+    - crates/betterlite-server-mcp/src/mcp/ops_listing/tests/fixtures/native_tools.rs
+    - crates/betterlite-server-mcp/src/mcp/search_handlers/error.rs
+    - crates/betterlite-server-mcp/src/mcp/search_handlers/ports.rs
+    - crates/betterlite-server-mcp/src/mcp/search_handlers/tests.rs
+    - crates/betterlite-server-mcp/src/mcp/semantic_filter/tests/support.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing/tests/pipeline.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing/tests/support.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/direct.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/failure.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/flow.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/ports.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/tests/cases.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/tests/support.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/virtual_tool.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/aggregate.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/catalog.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/facts.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/fetch.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/flow.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/ports.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/tests.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/tests/cases.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/backend.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/backend/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/call.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/catalog.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/direct.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/direct/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/execution.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/guard.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/guard/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/list.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/listing.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/listing/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/logs.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/logs/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/search.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/search/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/startup.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/subjects.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools/tests.rs
+    - crates/betterlite-server/src/app/mcp/upstream/listing.rs
+    - crates/betterlite-server/src/app/mcp/upstream/tests.rs
+    - tools/oracle/src/helpers/mcp/b4728.rs
+    - tools/oracle/src/helpers/mcp/b8199/answers.rs
+    - tools/oracle/src/helpers/mcp/b8199/replay.rs
+    - tools/oracle/src/helpers/server/b4686/fixtures/fakes.rs
+    - tools/oracle/src/helpers/server/b4686/fixtures/operations.rs
+    - tools/oracle/src/helpers/server/b4686/fixtures/records.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5555-L5568
+    why: Live listings register every known spelling of a tool in the owner map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2892-L2914
+    why: Reload removes stale owners from the map used to check whether a server exposes a tool.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5821-L5844
+    why: Server restrictions and key or team permissions apply before dispatch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5724-L5730
+    why: A key or team denial returns 403 with an error object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6299-L6309
+    why: A managed call that times out returns 504 with timeout details.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1346-L1357
+    why: Both call paths relay the upstream challenge and preserve local HTTP errors.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/client_allowlist.py#L61-L68
+    why: A rejected client gets an object with error and details.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L1125-L1137
+    why: The client gate raises 403 with that object as detail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L2081-L2110
+    why: Local OpenAPI dispatch sets the credential and the forwarded and resolved headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1988-L2007
+    why: Execution adds the session, model, tool and server cost to the request log.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5885-L5921
+    why: The pre-call hook records evaluations on the request logger even when a guardrail blocks the call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1289-L1306
+    why: Direct calls use the request logger for execution and the final callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L395-L424
+    why: Virtual calls pass the same logger through execution and the final callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_utils.py#L130-L135
+    why: A BYOK challenge uses the proxy base URL or the effective request root.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/per_request_root_path_middleware.py#L36-L53
+    why: The scalar server root applies when the middleware did not set a request root.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_search.py#L488-L497
+    why: Virtual search ranks the caller's tool listing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5496-L5507
+    why: Catalog logging enables description scans and both kinds of alert.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_catalog_guard.py#L189-L229
+    why: The scan passes the acting key and safe headers to guardrails only. It masks or hides unsafe descriptions.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5516-L5541
+    why: An alert delivery failure clears the matching signature so a later listing can retry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp.py#L125-L138
+    why: The configured top_k ranges from 1 to 100.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_search.py#L95-L99
+    why: The settings reader returns validation errors to the caller.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_search.py#L469-L473
+    why: Invalid settings become an error tool result in MCP search.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6671-L6714
+    why: Background discovery skips user OAuth servers and handles upstream challenges separately.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1780-L1803
+    why: A first call warms only the authorized target that lacks the requested tool.
+dod:
+  - text: >-
+      Startup, live listing, warm-up, reload and execution share one owner map.
+      An OAuth server skipped at startup accepts a managed call after an authenticated listing.
+      Reload removes its stale names.
+    proof: [rest-tools, upstream, registry, server-registry, mcp-operations]
+  - text: >-
+      Managed and virtual failures keep their status, detail and headers. Server and key denials
+      return 403. Timeouts return 504. Direct calls and virtual mcp_tool_call relay upstream 401
+      with WWW-Authenticate. Both routes return 403 with detail.error and detail.details for a
+      disallowed client. Startup keeps typed causes and treats an auth challenge as an expected skip.
+    proof: [rest-tools, rest-api, mcp-operations, registry]
+  - text: >-
+      A prefixed local OpenAPI handler receives the selected server's credential, forwarded
+      extra_headers and resolved OAuth headers. Test per-server precedence over shared auth.
+    proof: [rest-tools, mcp-operations]
+  - text: >-
+      Direct and virtual calls share the REST log with execution and its request logger.
+      Success and failure callbacks see the session, namespaced tool, server cost metadata
+      and guardrail evaluations, including a block.
+    proof: [rest-tools, rest-api, mcp-operations]
+  - text: >-
+      BYOK challenges preserve the effective request root for listings, direct calls and virtual calls.
+      With SERVER_ROOT_PATH=/gateway and no PROXY_BASE_URL, resource_metadata points to
+      /gateway/v1/mcp/oauth/protected-resource. Test a request override and proxy base URL precedence.
+    proof: [rest-tools, rest-api]
+  - text: >-
+      Listing and mcp_tool_search mask or hide descriptions using the acting key's full metadata
+      and sanitized headers even with spend logging off. Test key, team and project guardrails.
+      Ordinary pre-call callbacks never run during the scan.
+    proof: [rest-tools, mcp-operations]
+  - text: >-
+      Configured recipients receive alerts when a pinned catalog changes or a guardrail blocks a description.
+      A failed send leaves listing available and allows a retry. A successful send suppresses repeats.
+    proof: [rest-tools, mcp-operations]
+  - text: >-
+      With configured top_k set to 101, mcp_tool_search returns an HTTP 200 tool result with
+      isError true. Other virtual tools still run. A top_k of 100 remains valid.
+    proof: [rest-tools, mcp-operations]
+  - text: >-
+      A ready tool call completes while discovery of another server is still pending.
+      Execution waits only for necessary warm-up of the authorized target with the caller's credentials.
+      The server tracks discovery through shutdown.
+    proof: [rest-tools, registry, server-registry]
+checks:
+  optional: []
+  commands:
+    - id: rest-tools
+      why: the mounted REST adapters lose caller context or wait for unrelated discovery
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::/)'
+    - id: rest-api
+      why: the list or call route drops structured errors, request roots or logging state
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::(mcp_rest_tools|mcp_rest_tool_execution)::tests::/)'
+    - id: upstream
+      why: live listing writes to a private owner map
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::upstream::tests::/)'
+    - id: mcp-operations
+      why: shared execution, search or listing loses a typed failure, header or hook
+      run: >-
+        cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::(ops_execution|ops_gateway|ops_listing|search_handlers|semantic_filter|tool_call|tool_listing)::tests::/)'
+    - id: registry
+      why: reload keeps stale owners, startup loses an auth challenge or client detail becomes a string
+      run: cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^(registry_reload|rest_access::error)::tests::/)'
+    - id: server-registry
+      why: the server registry installs the wrong lister or owner store
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "MCP handler ownership across admin reload, server deletion, database rows that shadow configured servers, route restoration precedence and short-prefix candidate sets when a registration fails: B10693. This task keeps main's reload, retirement and prefix behavior."
+  - B8626 owns route mounting and the aggregate no-server expectation in rest/tools/tests.rs:74.
+  - B8626 owns filtering configured credential headers and removing credentials from post-call guardrail data.
+pitfalls:
+  - Keep B8626's sanitization when sharing the logger. A catalog scan must work without a spend log.
+  - Use a controlled pending listing to test startup. Release it before draining the tracker.
+  - Limit changes to other gateway consumers and oracle fixtures to adapting the shared contracts.
+review_level: security
+budget:
+  max_changed_lines: 1350
+  max_new_expects: 0

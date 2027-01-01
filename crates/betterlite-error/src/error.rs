@@ -4,6 +4,7 @@ use std::io::Error as IoError;
 use crate::envelope::WireField;
 
 pub mod details;
+pub mod exception_name;
 pub mod message;
 pub mod metadata;
 pub mod retry_policy;

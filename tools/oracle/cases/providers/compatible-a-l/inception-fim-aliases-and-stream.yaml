@@ -45,7 +45,7 @@ steps:
       method: POST
       path: /v1/completions
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8, "stream": true}
+      body: &stream_body {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8, "stream": true}
     upstream: &streamed
       - status: 200
         headers: {"content-type": "text/event-stream"}
@@ -59,6 +59,22 @@ steps:
       method: POST
       path: /engines/fim/completions
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8, "stream": true}
+      body: *stream_body
+    upstream: *streamed
+    compare: *stream_comparison
+  - name: fim-completions-streamed
+    request:
+      method: POST
+      path: /completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *stream_body
+    upstream: *streamed
+    compare: *stream_comparison
+  - name: fim-openai-deployments-fim-completions-streamed
+    request:
+      method: POST
+      path: /openai/deployments/fim/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *stream_body
     upstream: *streamed
     compare: *stream_comparison

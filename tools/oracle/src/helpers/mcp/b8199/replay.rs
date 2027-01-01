@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use async_trait::async_trait;
 use betterlite_core::api::mcp_client_resources::types::{
     GetPromptRequestParams, GetPromptResult, Prompt, PromptMessage, PromptRole, ReadResourceResult,
@@ -14,6 +12,7 @@ use betterlite_mcp::faults::list_outcomes::{
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
+use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::ops_execution::types::RequestData;
@@ -26,8 +25,8 @@ use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use url::Url;
-
 #[derive(Deserialize)]
 pub(crate) struct Input {
     pub(super) operation: String,
@@ -37,14 +36,12 @@ pub(crate) struct Input {
     pub(super) resource: String,
     pub(super) call: CallInput,
 }
-
 #[derive(Deserialize)]
 pub(super) struct Fixture {
     server: MCPServer,
     names: Vec<String>,
     fail: bool,
 }
-
 #[derive(Deserialize)]
 pub(super) struct ContextInput {
     pub(super) mcp_servers: Option<Vec<String>>,
@@ -54,14 +51,12 @@ pub(super) struct ContextInput {
     pub(super) protocol_version: Option<String>,
     pub(super) trace_id: Option<String>,
 }
-
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Compat {
     Legacy,
     Modern,
 }
-
 #[derive(Deserialize)]
 pub(super) struct CallInput {
     pub(super) name: String,
@@ -245,7 +240,11 @@ impl Replay<'_> {
                 status: 403,
                 detail: json!("denied"),
             }),
-            Outcome::UpstreamAuth => Err(GatewayError::UpstreamAuth { status: 401 }),
+            Outcome::UpstreamAuth => Err(GatewayError::UpstreamAuth(UpstreamAuthError {
+                status_code: 401,
+                www_authenticate: None,
+                server_name: String::new(),
+            })),
             Outcome::MissingEnv => Err(GatewayError::Other {
                 error_type: "MCPMissingUserEnvVarsError".to_owned(),
                 message: missing_env_message(),

@@ -1,0 +1,33 @@
+task: B8647
+deviations:
+  - what: The agents routes are registered at startup, not on the first request under a matching prefix.
+    why: betterlite has no lazy import cost. LiteLLM's OpenAPI document omits them until warmed; the answers to requests are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L91-L108
+  - what: The kill switch webhook's answer is read as UTF-8 whatever charset its Content-Type names; bytes that are not UTF-8 become U+FFFD.
+    why: httpx decodes with the declared charset and falls back to UTF-8. betterlite keeps only the UTF-8 decoder, so an answer declared in another charset reads differently; the answer is shown to the admin and nothing branches on it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L226-L239
+  - what: GET, PUT, PATCH and DELETE on /v1/agents/make_public answer 405, where LiteLLM reads make_public as an agent_id and runs the single-agent read, update or delete.
+    why: The router gives the literal make_public path priority over /v1/agents/{agent_id}. Agent ids are uuid4 or sha256 values, so no agent is named make_public.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1229-L1235
+  - what: Without store_model_in_db, make_public rewrites the YAML file from the file as written, so os.environ/ references stay references. LiteLLM saves the config get_config returns, after it resolved those references, so their values land in the file.
+    why: Writing resolved values would put API keys, the master key and database passwords into the config file in plain text, as LiteLLM's yaml.dump at https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588 does. The file keeps loading the same way, since each reference still resolves at startup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071
+  - what: Saving the YAML file refuses a result over MAX_CONFIG_BYTES (10 MiB) and leaves the file as it was. LiteLLM writes any size.
+    why: betterlite refuses to start from a config file over that limit, so writing it would report success and leave a proxy that cannot restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
+  - what: Without store_model_in_db, a make_public file save and a public_mcp_servers file save each read, edit and rewrite the config file under an exclusive lock on that file, so two saves at once keep both lists. A single-agent make_public appends to the list the file holds once the lock is held. A save that cannot get the lock within 10 seconds fails with a 500 and leaves the file as it was. LiteLLM reads the config, awaits, then writes it back, so a second save in between is lost.
+    why: Both requests answer success, so a lost list is silent data loss. The lock is only ever tried, never waited on in a blocking call, so a request dropped while it waits never writes the file later and never holds up shutdown. It also orders betterlite processes that share the file.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
+  - what: Without store_model_in_db, a single-agent make_public checks the agent against the list the config file holds under its lock, and the running list takes that file list after the append. An agent the file lists since startup answers 400 already public, where LiteLLM checks only the running litellm.public_agent_groups and answers 200.
+    why: The append has to read the list it writes back, or a save another process made in between is lost. For a database save, a row containing the key refreshes the running list from its effective value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1204
+  - what: With store_model_in_db enabled, single and bulk publications lock the settings section and read the row FOR UPDATE in one transaction. Single publications check duplicates and append to the locked list. The proxy installs the committed list and evicts the cached row even if the caller disconnects.
+    why: Two replicas can read the same list and both report success while one agent disappears. The section lock also orders inserts when the row is absent and coordinates with MCP saves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
+  - what: Agent publications wait in a queue as long as admission_control max_queued_requests (32 by default) plus the one running; a publication past that answers 500 at once. A request dropped while it waits for its turn or its reload never starts persistence. LiteLLM starts every request and never refuses one.
+    why: Each started publication outlives its caller, so without a bound a stalled reload or database collects tasks that each hold a whole request list, including ones nobody waits for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1306-L1315
+  - what: A database publication waits at most 5 seconds for a pooled connection, and its transaction runs with statement_timeout and lock_timeout at 5000 ms or the shorter configured value. The client gives the whole transaction from BEGIN through COMMIT 6 seconds and removes a connection that misses this deadline from the pool. Past any of these limits the save fails with a 500. If a write loses its COMMIT reply, the proxy evicts the cached litellm_settings row and leaves the live config snapshot unchanged. A bulk replacement stays visible because the proxy publishes it before saving. A single append keeps the refreshed list visible without adding the unconfirmed agent. LiteLLM waits for the lock, the statement and the connection without a deadline.
+    why: The publication runs on after the HTTP timeout, so an unbounded wait on a held lock or a stalled connection keeps a pooled connection and the writer's turn forever and stops the task tracker from draining at shutdown.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5612-L5627
+kept_bugs: []

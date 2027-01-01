@@ -42,7 +42,7 @@ impl MessagesDispatchService for MessagesDispatchAdapter {
         let outcome = self
             .ports
             .dispatch
-            .dispatch(data)
+            .dispatch(data, None)
             .await
             .map_err(|error| MessagesDispatchAdapterError::Gateway(Box::new(error)))?;
         let MessagesOutcome::Message { body, .. } = outcome else {

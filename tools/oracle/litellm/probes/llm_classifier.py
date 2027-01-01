@@ -1,5 +1,6 @@
 import asyncio
 import time
+from functools import partial
 from typing import ClassVar, Final, Literal
 from unittest.mock import patch
 
@@ -9,6 +10,8 @@ from litellm.router_strategy.complexity_router.complexity_router import (
     ComplexityRouter,
 )
 from litellm.router_strategy.complexity_router.config import ComplexityTier
+from litellm.router_utils.add_retry_fallback_headers import get_hidden_params_dict
+from litellm.types.llms.openai import ResponsesAPIResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from typing_extensions import override
 
@@ -56,6 +59,7 @@ class RouterFacts(Strict):
     max_tokens: int | None = None
     max_output_tokens: int | None = None
     reasoning_effort: str | None = None
+    trace_id: str | None = None
     keys: list[str]
 
 
@@ -74,7 +78,7 @@ class Output(Strict):
     calls: list[CallOut]
 
 
-class RouterArgs(BaseModel):
+class CallArgs(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     stream: bool
@@ -84,18 +88,14 @@ class RouterArgs(BaseModel):
     max_tokens: int | None = None
     max_output_tokens: int | None = None
     reasoning_effort: str | None = None
-
-
-class CallArgs(BaseModel):
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
-
     model: str
     messages: list[dict[str, JsonValue]] = Field(default_factory=list)
     input_items: list[JsonValue] = Field(default_factory=list, alias="input")
     metadata: dict[str, JsonValue]
     proxy_server_request: dict[str, JsonValue]
-    turn_off_message_logging: bool | None = None
+    turn_off_message_logging: bool | None
     litellm_session_id: str | None = None
+    litellm_trace_id: str | None = None
 
 
 class FakeMessage:
@@ -112,6 +112,20 @@ class FakeResponse:
     def __init__(self, content: str, cost: float | None) -> None:
         self.choices: list[FakeChoice] = [FakeChoice(content)]
         self._hidden_params: dict[str, JsonValue] = {} if cost is None else {"response_cost": cost}
+
+
+def scripted_response(leg: Leg, content: str, cost: str | None) -> FakeResponse | ResponsesAPIResponse:
+    price = None if cost is None else float(cost)
+    if leg == "acompletion":
+        return FakeResponse(content, price)
+    response = ResponsesAPIResponse(
+        id="resp-classifier",
+        created_at=1,
+        output=[{"type": "message", "content": [{"type": "output_text", "text": content}]}],
+    )
+    if price is not None:
+        get_hidden_params_dict(response)["response_cost"] = price
+    return response
 
 
 def text_field(values: dict[str, JsonValue], key: str) -> str | None:
@@ -157,8 +171,7 @@ def call_parts(args: CallArgs) -> list[str]:
     return input_part_kinds(args.input_items) if args.input_items else part_kinds(args.messages)
 
 
-def router_facts(leg: Leg, kwargs: dict[str, object]) -> RouterFacts:
-    args = RouterArgs.model_validate(kwargs)
+def router_facts(leg: Leg, args: CallArgs, keys: list[str]) -> RouterFacts:
     return RouterFacts(
         leg=leg,
         stream=args.stream,
@@ -168,7 +181,8 @@ def router_facts(leg: Leg, kwargs: dict[str, object]) -> RouterFacts:
         max_tokens=args.max_tokens,
         max_output_tokens=args.max_output_tokens,
         reasoning_effort=args.reasoning_effort,
-        keys=sorted(kwargs),
+        trace_id=args.litellm_trace_id,
+        keys=keys,
     )
 
 
@@ -190,9 +204,9 @@ class ScriptedProvider:
         self.calls: list[CallOut] = []
         self.release: asyncio.Event = asyncio.Event()
 
-    async def answer(self, leg: Leg, kwargs: dict[str, object]) -> FakeResponse:
+    async def answer(self, leg: Leg, **kwargs: object) -> FakeResponse | ResponsesAPIResponse:
         args = CallArgs.model_validate(kwargs)
-        self.calls.append(call_out(args, router_facts(leg, kwargs)))
+        self.calls.append(call_out(args, router_facts(leg, args, sorted(kwargs))))
         if not self.replies:
             raise ValueError("the scripted classifier has no reply left")
         reply = self.replies.pop(0)
@@ -202,14 +216,7 @@ class ScriptedProvider:
             raise TimeoutError("the classifier call timed out")
         if reply.tier is None:
             raise ValueError("the scripted classifier failed")
-        cost = None if reply.cost is None else float(reply.cost)
-        return FakeResponse(f'{{"tier": "{reply.tier}"}}', cost)
-
-    async def acompletion(self, **kwargs: object) -> FakeResponse:
-        return await self.answer("acompletion", kwargs)
-
-    async def aresponses(self, **kwargs: object) -> FakeResponse:
-        return await self.answer("aresponses", kwargs)
+        return scripted_response(leg, f'{{"tier": "{reply.tier}"}}', reply.cost)
 
 
 class ProbeRouter(ComplexityRouter):
@@ -264,8 +271,8 @@ class LlmClassifier(Operation):
             complexity_router_config=self.probe_config(),
         )
         with (
-            patch.object(litellm_router, "acompletion", provider.acompletion),
-            patch.object(litellm_router, "aresponses", provider.aresponses),
+            patch.object(litellm_router, "acompletion", partial(provider.answer, "acompletion")),
+            patch.object(litellm_router, "aresponses", partial(provider.answer, "aresponses")),
         ):
             outcomes = asyncio.run(self.drive(router, provider))
         return Output(outcomes=outcomes, calls=provider.calls)

@@ -7,7 +7,9 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_core::api::media_relay_logging::deepgram::DeepgramListenRequest;
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     ProviderPricePolicy, TokenPriceRequest, VertexRoute,
@@ -24,7 +26,9 @@ use betterlite_core::routes::CallType;
 use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
+use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::token_cost::GenericCostResult;
@@ -38,11 +42,12 @@ use betterlite_vertex::vertex_relay_metadata::types::{
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::CountingBilling;
+use super::{CountingBilling, RecordingDispatch};
 use crate::cost_estimate_route::testing::service_from;
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, CostResponse, PassthroughCompletionCost,
 };
+use crate::pass_through_logging::provider_dispatch::deepgram::DeepgramListenLogger as _;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::passthrough_runtime::cost::B068Costs;
@@ -113,7 +118,12 @@ struct RecordedTokens {
 struct RecordedPolicy(Arc<VertexRecords>);
 
 impl ProviderPricePolicy for RecordedPolicy {
-    fn vertex_route(&self, model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
+    fn vertex_route(
+        &self,
+        model: &str,
+        call_type: CallType,
+        _catalog: &ModelCatalog,
+    ) -> Result<VertexRoute, PolicyError> {
         self.0
             .routes
             .lock()
@@ -148,8 +158,7 @@ impl ProviderPricePolicy for RecordedPolicy {
 }
 
 // The OpenAI chat shape the payload builder prices: usage, model and provider come from the reply.
-#[test]
-fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
+fn chat_cost(costs: &B068Costs) -> Decimal {
     let body: Json = serde_json::from_str(
         r#"{"id":"chat-1","model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
     )
@@ -161,8 +170,12 @@ fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
         custom_pricing: Some(false),
         router_model_id: None,
     };
-    let cost =
-        ResponseCostService::completion_cost(&costs(), &request).expect("a chat reply prices");
+    ResponseCostService::completion_cost(costs, &request).expect("a chat reply prices")
+}
+
+#[test]
+fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
+    let cost = chat_cost(&costs());
     assert!(cost > Decimal::ZERO, "charged: {cost}");
 }
 
@@ -299,6 +312,112 @@ fn a_video_reply_with_a_duration_is_priced() {
         fallback_cost,
         Decimal::new(4, 1),
         "duration_usage(video) supplies the four seconds: {fallback_cost}"
+    );
+}
+
+fn stored(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("the stored row is JSON")
+}
+
+// Two seconds of nova-3 streaming at the bundled 0.00008 per second, priced by the Deepgram listen leaf.
+async fn listen_reply(costs: &B068Costs) -> Json {
+    let logging_obj = StreamLoggingObject {
+        slot: Mutex::new(None),
+        dispatch: Arc::new(RecordingDispatch::default()),
+    };
+    let frames: Vec<Json> =
+        serde_json::from_str(r#"[{"type": "Metadata", "duration": 2, "channels": 1}]"#)
+            .expect("the listen frames decode");
+    let kwargs = PassThroughLoggingKwargs {
+        entries: IndexMap::new(),
+    };
+    let cost_snapshot = costs.service.lookup.model_cost.load();
+    let resolution = costs.service.lookup.resolution(&cost_snapshot);
+    let request = DeepgramListenRequest {
+        upstream_url: "https://api.deepgram.com/v1/listen?model=nova-3",
+        messages: &frames,
+        kwargs: &kwargs,
+        catalog: resolution.catalog,
+    };
+    let outcome = costs
+        .listen_outcome(&logging_obj, &request)
+        .await
+        .expect("the listen leaf runs");
+    outcome.result.expect("a transcription result").into_json()
+}
+
+fn listen_cost(cost: &str) -> Json {
+    serde_json::from_str(&format!(
+        r#"{{"text": "", "_hidden_params": {{"audio_transcription_duration": 2, "response_cost": {cost}}}}}"#
+    ))
+    .expect("the expected reply decodes")
+}
+
+#[test]
+fn db_override_cost_discount_config_completion() {
+    let costs = costs();
+    let configured = chat_cost(&costs);
+    costs
+        .service
+        .overrides
+        .set("cost_discount_config", stored(r#"{"openai": 0.5}"#));
+    assert_eq!(
+        chat_cost(&costs),
+        configured.checked_mul(Decimal::new(5, 1)).unwrap(),
+        "the next completion charge takes the stored discount"
+    );
+}
+
+#[test]
+fn db_override_cost_margin_config_completion() {
+    let costs = costs();
+    let configured = chat_cost(&costs);
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored(r#"{"openai": 0.1}"#));
+    assert_eq!(
+        chat_cost(&costs),
+        configured.checked_mul(Decimal::new(11, 1)).unwrap(),
+        "the next completion charge adds the stored margin"
+    );
+}
+
+#[tokio::test]
+async fn db_override_cost_discount_config_media() {
+    let costs = costs();
+    assert_eq!(listen_reply(&costs).await, listen_cost("0.00016"));
+    costs
+        .service
+        .overrides
+        .set("cost_discount_config", stored(r#"{"deepgram": 0.25}"#));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.00012"),
+        "the next listen session takes the stored discount"
+    );
+}
+
+#[tokio::test]
+async fn db_override_cost_margin_config_media() {
+    let costs = costs();
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored(r#"{"global": 0.1}"#));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.000176"),
+        "the next listen session adds the stored global margin"
+    );
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored("{}"));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.00016"),
+        "a stored empty map replaces the margin, it is not merged"
     );
 }
 

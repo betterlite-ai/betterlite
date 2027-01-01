@@ -1,0 +1,62 @@
+name: containers-azure-default-version
+config: |
+  general_settings:
+    master_key: sk-default-version
+    disable_budget_reservation: true
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: alternate
+      model_info: {id: azure-alternate}
+      litellm_params:
+        model: azure/gpt-4o
+        api_base: "{{upstream}}/alternate"
+        api_key: sk-azure-alternate
+    - model_name: resource
+      model_info: {id: azure-resource}
+      litellm_params:
+        model: azure/gpt-4o
+        api_base: "{{upstream}}/resource"
+        api_key: sk-azure-resource
+env:
+  AZURE_API_BASE: "{{upstream}}/global-azure"
+  AZURE_API_KEY: sk-global-azure
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+  OPENAI_API_KEY: sk-global-openai
+upstream:
+  - &container
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      id: cntr_defa017
+      object: container
+      created_at: 1700000200
+      status: running
+      name: unversioned
+      last_active_at: 1700000210
+      expires_after: {anchor: last_active_at, minutes: 30}
+  - *container
+steps:
+  - request:
+      method: POST
+      path: /v1/containers
+      headers:
+        authorization: Bearer sk-default-version
+        content-type: application/json
+        custom-llm-provider: azure
+      body: {model: resource, name: unversioned}
+    captures:
+      - {name: managed, source: {body: {pointer: /id}}}
+    compare: &object
+      headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: "/containers/{{capture:managed:query}}"
+      headers: {authorization: Bearer sk-default-version}
+      body: null
+    compare: *object

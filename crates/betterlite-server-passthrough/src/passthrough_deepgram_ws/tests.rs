@@ -12,6 +12,7 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use tower::ServiceExt as _;
 
 use super::{DeepgramDeps, ModelAuth, ModelSocketAuth, deepgram_listen_route, deepgram_router};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::socket::{RouteSocket, SocketServePort, WebSocketRelayPort};
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
 use crate::passthrough_openai_routes::tests::testing::{
@@ -83,7 +84,7 @@ fn deps(
         sockets,
         auth: auth_port,
         relay: relay_port,
-        credentials: Arc::new(credentials(environment)),
+        credentials: Arc::new(SharedEndpointRouter::from(credentials(environment))),
         catalog,
     }
 }

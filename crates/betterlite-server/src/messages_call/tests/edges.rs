@@ -21,7 +21,7 @@ async fn the_override_is_not_merged_when_the_body_carries_an_api_key() {
             JsonValue::Object(object(&[("num_retries", JsonValue::from(2_i64))])),
         ),
     ]);
-    steps.call(data, false).await.unwrap();
+    steps.call(data, false, None).await.unwrap();
     let sent = dispatch.calls.lock().unwrap()[0].clone();
     assert!(sent.contains_key("router_settings_override"));
     assert!(!sent.contains_key("num_retries"));

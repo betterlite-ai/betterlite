@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -314,6 +315,12 @@ impl TestDatabase {
         PostgresStore {
             pool: Some(self.pool.clone()),
         }
+    }
+
+    // the team lookup reads prisma_client.db; one fixture database stands for both sides
+    #[must_use]
+    pub(crate) fn stores(&self) -> RoutedStores {
+        RoutedStores::writer_only(Arc::new(self.store()))
     }
 
     pub(crate) async fn client(&self) -> Client {

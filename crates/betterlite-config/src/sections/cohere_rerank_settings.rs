@@ -1,4 +1,4 @@
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -19,23 +19,7 @@ struct Params {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub cohere_api_key: Option<SecretString>,
-    pub co_api_key: Option<SecretString>,
     pub cohere_key: Option<SecretString>,
-}
-
-impl Settings {
-    #[must_use]
-    pub fn resolve_api_key(&self, explicit: Option<&SecretString>) -> Option<SecretString> {
-        if let Some(key) = explicit {
-            return Some(key.clone());
-        }
-        let environment = [&self.cohere_api_key, &self.co_api_key]
-            .into_iter()
-            .flatten()
-            .find(|key| !key.expose_secret().is_empty());
-        environment.or(self.cohere_key.as_ref()).cloned()
-    }
 }
 
 impl Section for Raw {
@@ -46,20 +30,11 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         Ok(Settings {
-            cohere_api_key: configured(lookup.lookup("COHERE_API_KEY")),
-            co_api_key: configured(lookup.lookup("CO_API_KEY")),
             cohere_key: resolve_secret(
                 self.litellm_settings.cohere_key,
                 "litellm_settings.cohere_key",
                 lookup,
             )?,
         })
-    }
-}
-
-fn configured(value: Option<String>) -> Option<SecretString> {
-    match value {
-        Some(text) if !text.is_empty() => Some(SecretString::from(text)),
-        Some(_) | None => None,
     }
 }

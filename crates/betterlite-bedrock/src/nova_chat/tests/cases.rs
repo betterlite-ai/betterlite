@@ -276,7 +276,7 @@ fn nova_chat_cases(#[case] scenario: Scenario) {
         Scenario::NovaInlineCachePoints => nova_inline_cache_points(),
         Scenario::NovaFilterAllowedFields => nova_filter_allowed_fields(),
         Scenario::NovaToolConfigInjection => nova_tool_config_injection(),
-        Scenario::DirectNovaEndpoint => direct_nova_endpoint(),
+        Scenario::DirectNovaEndpoint => runtime().block_on(direct_nova_endpoint()),
         Scenario::NovaConverseDelegation => nova_converse_delegation(),
         Scenario::DirectNovaDefaults => direct_nova_defaults(),
         Scenario::DirectNovaResponseModel => direct_nova_response_model(),
@@ -398,7 +398,7 @@ fn nova_tool_config_injection() {
 }
 
 // api_base or AMAZON_NOVA_API_BASE or the default; api_key or the global key or AMAZON_NOVA_API_KEY or litellm.api_key, each empty value falling through.
-fn direct_nova_endpoint() {
+async fn direct_nova_endpoint() {
     let secrets = secret_lookup();
     for case in &ENDPOINT_CASES {
         let environment: BTreeMap<String, String> = case
@@ -419,6 +419,7 @@ fn direct_nova_endpoint() {
             &environment,
             &secrets,
         )
+        .await
         .expect("the endpoint resolves");
         assert_eq!(endpoint.api_base, case.expected_base, "{case:?}");
         let key = endpoint

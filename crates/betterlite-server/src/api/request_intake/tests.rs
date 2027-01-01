@@ -3,6 +3,7 @@
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use axum::response::Response;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_intake::input::{
     RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
@@ -722,6 +723,35 @@ async fn turn_off_logging_and_agentic_drop() {
     );
     assert_eq!(text(&kept.data, "turn_off_message_logging"), Some("off"));
     agentic_drop_cases();
+}
+
+#[tokio::test]
+async fn db_override_turn_off_message_logging_intake() {
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
+    let kept = run_core(
+        &plain,
+        extra::logging_body(),
+        facts_with(&[], None, None),
+        "{}",
+    );
+    assert_eq!(text(&kept.data, "turn_off_message_logging"), Some("off"));
+    plain
+        .server
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("turn_off_message_logging", JsonValue::Bool(true));
+    let stripped = run_core(
+        &plain,
+        extra::logging_body(),
+        facts_with(&[], None, None),
+        "{}",
+    );
+    assert!(
+        !stripped.data.contains_key("turn_off_message_logging"),
+        "the next request reads the stored flag"
+    );
+    assert_eq!(extra::slot_key(&stripped), None);
 }
 
 fn agentic_drop_cases() {

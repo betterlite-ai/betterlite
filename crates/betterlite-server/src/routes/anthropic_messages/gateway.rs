@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
@@ -8,53 +8,48 @@ use crate::app::inference::sdk_hooks::messages::{pre_call, settle, status_class}
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::proxy_logging::state::ProxyLogging;
+use crate::server::ServerError;
 use crate::server::error::ChatCallsError;
-use crate::state::ServerState;
 use crate::state::sdk_callbacks::Slot as CallbackSlot;
+use crate::state::shared::Shared;
 use async_trait::async_trait;
-use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
-use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
     BehaviorSettings, CallSettings, MessagesForwardCall,
 };
-use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
-use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
-use betterlite_logging::logging_state::LoggingStateError;
-use betterlite_models::catalog::CatalogError;
-use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
 use betterlite_sdk::call_wrapper::error::class_name;
-use betterlite_sdk::router_generic::ports::MessagesCallAnswer;
+use betterlite_sdk::router_generic::ports::{MessagesCallAnswer, MessagesLog};
 use betterlite_tokenizer::count::error::CountError;
-use betterlite_vertex::credential_sources::sdk::{
-    CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
-};
-use chrono::Utc;
+use bridge::logging::Attempt;
 use thiserror::Error;
 
-mod bridge;
+pub(crate) mod bridge;
 mod cache;
 mod chat;
 mod chunk_source;
 mod context;
 mod entry_error;
 mod host;
+mod live_keys;
 mod optional_params;
+mod parts;
 mod policies;
 mod port;
 mod projection;
@@ -62,28 +57,25 @@ mod render;
 mod selector;
 mod service;
 mod standins;
+pub(crate) mod stream_logging;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
-    #[error("the bundled catalog could not be read")]
-    Asset(#[source] CatalogError),
-    #[error("the bundled catalog is not JSON")]
-    CatalogJson(#[source] serde_json::Error),
-    #[error("the model cost map is invalid")]
-    CostMap(#[source] ModelCostMapError),
     #[error("the candidate patterns are invalid")]
     Patterns(#[source] CatalogLookupError),
-    #[error("the redactor is invalid")]
-    Redactor(#[source] RedactionError),
     #[error("the token counter could not be built")]
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
-    Chat(#[source] ChatCallsError),
+    Chat(#[source] Arc<ChatCallsError>),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
+    #[error(transparent)]
+    Transport(#[from] TlsPolicyError),
+    #[error("the success logger could not be built: {0}")]
+    Success(#[source] Box<ServerError>),
     #[error("the Vertex deployment settings are invalid")]
     VertexDispatch(#[source] VertexEmbeddingDispatchError),
 }
@@ -98,77 +90,46 @@ pub(super) struct GatewayParts {
     pub(super) settings: CallSettings,
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
-    host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
+    host: Result<Arc<host::GatewayHosts>, Arc<GatewaySetupError>>,
     pub(super) selector: MessagesSelectorChain<GatewayMessagesConfig>,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
-    pub(super) cache: cache::GatewayCache,
-    pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
-}
-impl GatewayMessagesDispatch {
-    pub(crate) fn new(
-        state: &ServerState,
-        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
-        clock: host::Clock,
-    ) -> Self {
-        let google = GoogleAuth {
-            client: state.executor.client.clone(),
-            policy: HttpPolicy::default(),
-        };
-        let vertex_clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
-        Self::new_with_vertex_auth(state, interceptors, clock, google, vertex_clock)
-    }
-
-    fn new_with_vertex_auth(
-        state: &ServerState,
-        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
-        clock: host::Clock,
-        vertex_google: GoogleAuth,
-        vertex_credential_clock: Arc<dyn CredentialClock>,
-    ) -> Self {
-        let config = &state.config;
-        let executor = Arc::clone(&state.executor);
-        let host = host::build(state, clock, vertex_google, vertex_credential_clock)
-            .map(Arc::new)
-            .map_err(Arc::new);
-        Self {
-            parts: Arc::new(GatewayParts {
-                settings: call_settings(config),
-                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
-                executor: Arc::clone(&executor),
-                host,
-                selector: gateway_selector(),
-                chat: GatewayChatCompletion::new(config, executor, state),
-                polyfill: context::GatewayPolyfill::new(config, &state.executor),
-                cache: cache::GatewayCache::new(config, &state.shared.environment),
-                redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                    .map(Arc::new)
-                    .map_err(GatewaySetupError::Redactor),
-            }),
-            interceptors,
-            callbacks: state.sdk_callbacks.clone(),
-            logging: Arc::clone(&state.shared.proxy_logging),
-        }
-    }
+    pub(super) redactor: Arc<Redactor>,
+    // weak, so a dispatcher held anywhere under Shared never keeps Shared alive
+    pub(super) shared: Weak<Shared>,
 }
 
 // litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
-        let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
-            .map_err(|error| render::plain(error.to_string()))?;
-        let request = pre_call(&hooks, data).await?;
-        let hooked = converted(&request).map_err(|class| class_failure(&class))?;
-        let sent = service::dispatch_with(
-            &self.parts,
-            self.interceptors.as_ref(),
-            &hooks,
-            &policies::GatewayMcp,
-            hooked,
-        )
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let mut attempt = Attempt::start(&self.parts, logging.as_ref()).map(Attempt::of_wrapper);
+        let result = async {
+            let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
+                .map_err(|error| render::plain(error.to_string()))?;
+            let request = pre_call(&hooks, data).await?;
+            let hooked = converted(&request).map_err(|class| class_failure(&class))?;
+            let entry = service::EntryHooks {
+                interceptors: self.interceptors.as_ref(),
+                sdk: &hooks,
+                attempt: attempt.as_ref(),
+            };
+            let sent =
+                service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                    .await;
+            if sent.is_err()
+                && let Some(record) = &mut attempt
+            {
+                record.failed_at = Some((record.log.clock)());
+            }
+            settle(&hooks, &request, sent).await
+        }
         .await;
-        settle(&hooks, &request, sent).await
+        bridge::logging::finish(attempt, result).await
     }
 }
 fn call_settings(config: &Config) -> CallSettings {
@@ -186,88 +147,128 @@ fn call_settings(config: &Config) -> CallSettings {
 }
 
 // The router's anthropic_messages executor: B1134's native dispatch over the route's own seams, without the route's entry pipeline
+#[derive(Clone)]
 pub(crate) struct GatewayRouterMessages {
     parts: Arc<GatewayParts>,
-    host: Arc<host::GatewayHost>,
+    host: Arc<host::GatewayHosts>,
 }
 
-impl GatewayRouterMessages {
-    pub(crate) fn new(state: &ServerState) -> Result<Self, Arc<GatewaySetupError>> {
-        let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
-        let parts = GatewayMessagesDispatch::new(state, Arc::from(Vec::new()), clock).parts;
-        let host = parts.host.clone()?;
-        Ok(Self { parts, host })
+async fn dispatch_native(
+    gateway: &GatewayRouterMessages,
+    mut input: MessagesDispatchInput,
+    log: Option<&MessagesLog>,
+) -> Result<RouterDispatch, MessagesFailure> {
+    // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
+    input.settings = gateway.parts.settings;
+    let bound = input.request.as_ref();
+    let model = bound.map_or_else(String::new, |request| request.model.clone());
+    let context = FailureContext {
+        model: &model,
+        provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
+        redactor: gateway.redactor(),
+    };
+    let native = gateway.parts.native_request(
+        &*gateway.host,
+        log.map(|binding| Arc::clone(&binding.logging.state)),
+        log.map_or_else(Arc::default, |binding| Arc::clone(&binding.superseded)),
+    );
+    let attempt = Attempt::start(&gateway.parts, native.logging.as_ref());
+    let result = match native
+        .dispatch(&gateway.parts, &policies::GatewayMcp, &input)
+        .await
+    {
+        Ok(answer) => answer,
+        Err(error) => {
+            let failed = context.dispatch(&error);
+            if let Some(record) = attempt {
+                record.report(&render::failure(failed.clone())).await;
+            }
+            return Err(failed);
+        }
+    };
+    Ok(RouterDispatch {
+        result,
+        source: Arc::new(StreamFacts { model }),
+    })
+}
+
+async fn chat_with(
+    gateway: &GatewayRouterMessages,
+    call: MessagesForwardCall,
+    log: Option<&MessagesLog>,
+) -> Result<MessagesCallAnswer, MessagesFailure> {
+    let GatewayRouterMessages { parts, host } = gateway;
+    let state = log.map(|binding| &binding.logging.state);
+    let attempt = Attempt::start(parts, state);
+    let reply = bridge::chat_entry(parts, &host.current(), &call, state, attempt.as_ref()).await;
+    bridge::logging::finish(attempt, reply)
+        .await
+        .map(|answer| MessagesCallAnswer {
+            answer,
+            source: Arc::new(StreamFacts { model: call.model }),
+        })
+        .map_err(chat_failure)
+}
+
+struct LoggedMessages {
+    gateway: GatewayRouterMessages,
+    log: MessagesLog,
+}
+
+#[async_trait]
+impl MessagesDispatcher for LoggedMessages {
+    async fn dispatch(
+        &self,
+        input: MessagesDispatchInput,
+    ) -> Result<RouterDispatch, MessagesFailure> {
+        dispatch_native(&self.gateway, input, Some(&self.log)).await
+    }
+
+    async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
+        chat_with(&self.gateway, call, Some(&self.log)).await
+    }
+
+    fn redactor(&self) -> &Redactor {
+        self.gateway.redactor()
     }
 }
 
 #[async_trait]
 impl MessagesDispatcher for GatewayRouterMessages {
+    fn bind_logging(
+        &self,
+        log: MessagesLog,
+    ) -> Result<Arc<dyn MessagesDispatcher>, MessagesFailure> {
+        stream_logging::replay::clear_cache_hit(&log.logging.state);
+        Ok(Arc::new(LoggedMessages {
+            gateway: self.clone(),
+            log,
+        }))
+    }
+
     async fn dispatch(
         &self,
-        mut input: MessagesDispatchInput,
+        input: MessagesDispatchInput,
     ) -> Result<RouterDispatch, MessagesFailure> {
-        // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
-        input.settings = self.parts.settings;
-        let provider = &self.host.anthropic;
-        let bound = input.request.as_ref();
-        let model = bound.map_or_else(String::new, |request| request.model.clone());
-        let catalogs = CatalogSources {
-            patterns: &provider.patterns,
-            runtime: &provider.source,
-            packaged: &provider.source,
-        };
-        let cost = policies::GatewayMetadata {
-            cost: &provider.map,
-        };
-        let bridge = policies::GatewayBridge {
-            capabilities: policies::GatewayBridgeCapabilities { metadata: &cost },
-        };
-        let native = MessagesNativeCallSeams {
-            selector: &self.parts.selector,
-            provider,
-            bridge: &bridge,
-            cache: &self.parts.cache,
-            mcp: &policies::GatewayMcp,
-            catalogs: &catalogs,
-        };
-        let context = FailureContext {
-            model: &model,
-            provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
-            redactor: self.redactor(),
-        };
-        let native_port = port::GatewayNativePort {
-            host: Ok(Arc::clone(&self.host)),
-        };
-        let dispatched = MessagesPublicDispatch { native: &native }
-            .dispatch::<GatewayMessagesConfig, port::GatewayNativePort>(&input, &native_port)
-            .await
-            .map_err(|error| context.dispatch(&error))?;
-        Ok(RouterDispatch {
-            result: dispatched.outcome,
-            source: Arc::new(StreamFacts { model }),
-        })
+        dispatch_native(self, input, None).await
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let model = call.model.clone();
-        let answer = bridge::chat_entry(&self.parts, &self.host, call)
-            .await
-            .map_err(chat_failure)?;
-        Ok(MessagesCallAnswer {
-            answer,
-            source: Arc::new(StreamFacts { model }),
-        })
+        chat_with(self, call, None).await
     }
 
     fn redactor(&self) -> &Redactor {
-        &self.host.anthropic.redactor
+        &self.parts.redactor
     }
 }
 
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
+    // the polyfill's own error keeps LiteLLM's class name, so the router hands it back for the route's context branch
+    if let MessagesCallError::Context(context) = error {
+        return MessagesFailure::with_status(context.status, CONTEXT_CLASS, context.message);
+    }
     let status = error.status();
-    // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
     let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));
     let MessagesCallError::Call(failure) = error else {
         return MessagesFailure::with_status(status, fallback, error.to_string());

@@ -1,0 +1,46 @@
+# a Read call outside the allowed path pattern falls to default_action deny, so rewrite drops it with the pattern failure text and finish_reason becomes stop
+name: guardrails-tool-mcp-http-tool-permission-argument-pattern
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-permission
+      litellm_params:
+        guardrail: tool_permission
+        mode: post_call
+        default_on: true
+        default_action: deny
+        on_disallowed_action: rewrite
+        rules: [{id: read-workspace, tool_name: Read, decision: allow, allowed_param_patterns: {path: "/workspace/.*"}}]
+env: {ORACLE_CASE_GROUP: tool-permission-argument-pattern}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: chat
+    messages: [{role: user, content: Show the accounts file.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-tool-permission-argument-pattern}
+    body:
+      id: chatcmpl-tool-permission-argument-pattern
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: null
+            refusal: null
+            annotations: []
+            tool_calls: [{id: call_read, type: function, function: {name: Read, arguments: '{"path": "/etc/passwd"}'}}]
+          logprobs: null
+          finish_reason: tool_calls
+      usage: {prompt_tokens: 20, completion_tokens: 15, total_tokens: 35}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

@@ -1,5 +1,6 @@
 mod tests;
 
+use crate::request_context::allowlist::McpClientForbiddenBody;
 use std::fmt;
 
 use serde::Serialize;
@@ -17,6 +18,7 @@ pub enum RestAccessError {
 #[serde(untagged)]
 pub enum RestDetail {
     Text(String),
+    Client(McpClientForbiddenBody),
     Error { error: String },
     ErrorMessage { error: String, message: String },
 }
@@ -26,7 +28,7 @@ impl fmt::Display for RestDetail {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(text) => f.write_str(text),
-            Self::Error { .. } | Self::ErrorMessage { .. } => {
+            Self::Client(_) | Self::Error { .. } | Self::ErrorMessage { .. } => {
                 let encoded = serde_json::to_string(self).map_err(|_source| fmt::Error)?;
                 f.write_str(&encoded)
             }

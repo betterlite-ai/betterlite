@@ -2,15 +2,13 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError};
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_transcribe::operations::transcribe_operations;
 use betterlite_transcribe::records::TranscribeRefusal;
 use secrecy::ExposeSecret as _;
 
 use crate::passthrough_common_routes::helpers::{RouteResult, detail_response};
 
-use super::ports::SpeechBodyError;
+use super::ports::{SpeechBodyError, SpeechSecretError, SpeechSecrets};
 use super::{SpeechCaller, SpeechRouteDeps, secret_failure};
 
 mod policy;
@@ -52,7 +50,7 @@ pub async fn transcribe_route(
         );
         return detail_response(StatusCode::BAD_REQUEST, &detail);
     }
-    let region = match transcribe_region(&deps.credentials.secrets).await {
+    let region = match transcribe_region(deps.secrets.as_ref()).await {
         Ok(Some(name)) => name,
         Ok(None) => return detail_response(StatusCode::BAD_REQUEST, MISSING_REGION),
         Err(error) => return secret_failure(&error),
@@ -75,7 +73,9 @@ pub async fn transcribe_route(
 }
 
 // _resolve_aws_passthrough_region: LiteLLM reads all three names, then keeps the first non-empty one
-pub async fn transcribe_region(secrets: &LiveSecrets) -> Result<Option<String>, SecretLookupError> {
+pub async fn transcribe_region(
+    secrets: &dyn SpeechSecrets,
+) -> Result<Option<String>, SpeechSecretError> {
     let mut region = None;
     for name in REGION_NAMES {
         let value = secrets.secret_str(name).await?;

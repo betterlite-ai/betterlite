@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -98,6 +99,7 @@ impl MessagesRouting for StandaloneRouting {
         &self,
         mut data: JsonMap,
         specific_deployment: bool,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let model = data
             .get("model")
@@ -115,7 +117,7 @@ impl MessagesRouting for StandaloneRouting {
         write_deployment(&mut data, deployment);
         let dispatch = self.dispatch.as_ref();
         let cache = self.cache.as_ref();
-        let mut outcome = cached_dispatch(cache, dispatch, data, deployment).await?;
+        let mut outcome = cached_dispatch(cache, dispatch, data, deployment, logging).await?;
         let hidden = outcome.hidden_mut();
         hidden.insert(
             "model_id".to_owned(),

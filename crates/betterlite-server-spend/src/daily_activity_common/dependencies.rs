@@ -10,6 +10,7 @@ use betterlite_db::daily_activity_repository::rows::records::{
     DeletedVerificationTokenRow, VerificationTokenRow,
 };
 use betterlite_db::daily_activity_repository::rows::{DatabaseRow, RowError};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -29,26 +30,24 @@ pub struct DailyActivityDependencies {
     >,
 }
 
-// the repository factory stores its database by value, so the store it reads through is the one main resolved
+// the repository factory stores its database by value, so it holds prisma_client.db: the writer and the shared read target
 pub struct StoreActivityDatabase {
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
 }
 
 // get_daily_activity_prisma_client and get_daily_activity_repository: the handle is only checked for presence, the factory builds the repository over it
 pub fn daily_activity_dependencies(
-    database: Option<&Arc<PostgresStore>>,
-    store: PostgresStore,
+    database: Option<&RoutedStores>,
     history: Arc<SpendLogHistory>,
 ) -> Result<DailyActivityDependencies, ProxyCheckError> {
-    let client = prisma_client_or_throw(database, CommonProxyErrors::DbNotConnectedError.as_str())?;
-    let session_store = store.clone();
+    let stores = prisma_client_or_throw(database, CommonProxyErrors::DbNotConnectedError.as_str())?;
     Ok(DailyActivityDependencies {
-        database: Arc::clone(client),
+        database: Arc::clone(&stores.writer),
         repository: daily_activity_repository(
             StoreActivityDatabase {
-                store: Arc::new(session_store),
+                stores: stores.clone(),
             },
-            store,
+            PostgresStore::clone(&stores.writer),
             history,
         ),
     })
@@ -78,7 +77,7 @@ fn session_error(error: DbError) -> DbError<RowError> {
     }
 }
 
-// every read opens its own pooled session in place of Prisma's client binding; one macro keeps the five forwarders from becoming copies
+// every read opens its own pooled sessions in place of Prisma's client binding; one macro keeps the five forwarders from becoming copies
 macro_rules! session_operation {
     ($name:ident($($argument:ident: $type:ty),*) -> $result:ty) => {
         fn $name<'database>(
@@ -86,10 +85,10 @@ macro_rules! session_operation {
             $($argument: $type,)*
         ) -> DatabaseFuture<'database, $result> {
             Box::pin(async move {
-                let session = self.store.session().await.map_err(session_error)?;
+                let (writer, reader) = self.stores.sessions().await.map_err(session_error)?;
                 let database = PostgresDailyActivityDatabase {
-                    writer: &session,
-                    reader: None,
+                    writer: &writer,
+                    reader: reader.as_ref(),
                 };
                 database.$name($($argument),*).await
             })

@@ -10,7 +10,7 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::auth_model_patterns::grant::ModelGrantPattern;
-use betterlite_auth::auth_request_models::{MODEL_ROUTING_HEADER_NAME, RequestedModels};
+use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::database_reencryption::RECURSE_DEPTH_VARIABLE;
 use betterlite_config::types::Config;
@@ -25,8 +25,7 @@ use crate::auth::auth_identity::{
 use crate::routes;
 use crate::routes::tests::state_for;
 
-// a recognized route whose model resolver reads x-litellm-model, so the request carries its models in the header
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 
 fn config_with_master_key(master_key: &str) -> Config {
     ConfigLoader {
@@ -103,9 +102,8 @@ fn request_to(reached: &Arc<AtomicBool>, model: &str) -> Request<Body> {
         .method("POST")
         .uri(MODEL_ROUTE)
         .header(header::AUTHORIZATION, "Bearer secret-master-key")
-        // the model routing header is the requested model on this route
-        .header(MODEL_ROUTING_HEADER_NAME, model)
-        .body(Body::empty())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(r#"{{"model":"{model}"}}"#)))
         .expect("the request builds");
     request.extensions_mut().insert(Arc::clone(reached));
     request

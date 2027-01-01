@@ -1,0 +1,21 @@
+name: studio-unsupported-list
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: studio
+      litellm_params: {model: gemini/veo-3.1-generate-preview, api_key: studio-key, api_base: "{{upstream}}"}
+      model_info: {id: studio-1}
+  environment_variables: {GEMINI_API_BASE: "{{upstream}}/direct", GEMINI_API_KEY: direct-key}
+env: {}
+request:
+  method: GET
+  path: /videos
+  headers: {authorization: Bearer oracle-master, custom-llm-provider: gemini, x-litellm-call-id: unsupported}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-version]
+  upstream_headers: [x-goog-api-key, authorization]
+  ignore: [{pointer: /error/message, why: betterlite writes its own message}]

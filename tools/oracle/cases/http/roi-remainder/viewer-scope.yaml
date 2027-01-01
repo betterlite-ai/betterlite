@@ -1,0 +1,47 @@
+# A viewer can inspect a configured calculator but cannot change its identities or cancel sync.
+name: roi-remainder-viewer-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: roi-remainder-viewer-scope}
+upstream: []
+database:
+  seed:
+    users: [{user_id: roi-viewer}]
+    keys: [{token: sk-roi-viewer, user_id: roi-viewer, role: proxy_admin_viewer}]
+steps:
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {github_login: Alex, email: alex@example.com}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /roi-calculator/identity-map
+      headers: &viewer {authorization: Bearer sk-roi-viewer, content-type: application/json}
+      body: {github_login: alex, email: null}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite supplies its own wording}
+  - request:
+      method: GET
+      path: /roi-calculator/settings
+      headers: *viewer
+      body: null
+    compare: *plain
+  - request:
+      method: DELETE
+      path: /roi-calculator/sync
+      headers: *viewer
+      body: null
+    compare: *refused
+  - request:
+      method: GET
+      path: /roi-calculator/sync
+      headers: *viewer
+      body: null
+    compare: *plain

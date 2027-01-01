@@ -244,10 +244,13 @@ impl AvailableReads for LiveDeps {
 
     async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ReadError> {
         let stores = self.stores.as_ref().ok_or(ReadError::Unavailable)?;
-        let client = stores.writer.session().await.map_err(ReadError::Session)?;
-        let ids: Vec<String> = team_ids.to_vec();
+        let client = stores
+            .read_target()
+            .session()
+            .await
+            .map_err(ReadError::Session)?;
         let rows = client
-            .query(TEAMS_SQL, &[&ids])
+            .query(TEAMS_SQL, &[&team_ids])
             .await
             .map_err(ReadError::Query)?;
         let mut teams = Vec::with_capacity(rows.len());

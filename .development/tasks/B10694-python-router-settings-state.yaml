@@ -1,0 +1,310 @@
+id: B10694
+title: Match LiteLLM's Python Router runtime settings across updates and reset
+description: |-
+  B10677 (PR #4858) covers catalog selection. B10694 owns all Python Router
+  settings after construction. Match LiteLLM's update_settings, reset and
+  get_settings for all 18 runtime settings. The retry_policy setter refreshes
+  every attribute from a stale native snapshot, undoing direct assignments
+  even during reset.
+  Reuse the relevant parts of ../tmp/B10677-settings-diff-1315.patch if helpful.
+
+  In _router/__init__.py call _init_catalog after assigning the initial
+  attributes and before apply_default_settings can open a reader. Seed the
+  native settings snapshot once. In catalog.py read existing Python
+  attributes for get_settings, the installed groups for routing_groups
+  and the active latency selector for its arguments. Keep nested retry
+  policy defaults. Refresh model_list and model_names only on catalog edits.
+  Reset clears retry_policy and flushes the cache. Preserve other settings
+  through reset, unrelated updates and catalog edits.
+
+  Publish only successful writes to the shared router in keyword order.
+  Compare the normalized routing_strategy and incoming routing_strategy_args
+  with their current Python attributes using Python equality.
+  Direct argument assignment leaves the active selector alone. Initialize
+  a changed strategy at its keyword with the arguments from the whole call,
+  then assign it. Only after a successful pass reapply changed arguments,
+  then rebuild groups with the final aliases and supplied or saved group
+  list. A failed rebuild keeps earlier writes. Leave failed and unvisited
+  fields as they were.
+
+  Track fallbacks and context_window_fallbacks independently from the
+  constructor onward. With globals unset, get_settings reports None for
+  an omitted list or a clear with None. An explicit [] stays empty and
+  a later direct assignment takes precedence over the native snapshot.
+
+  Compare fresh betterlite and pinned LiteLLM routers with equivalent
+  inputs using B162's fixtures and jsonable_encoder. Decode latency JSON
+  when needed. Add cases to test_router_catalog_updates.py. Extend existing
+  tests in place or move them intact first. test_router_catalog.py is at
+  1000 lines and settings.py and endpoint_table.py are at 300 each.
+scope:
+  paths:
+    - "crates/betterlite-python/python/betterlite/_router/deployments.py"
+    - "crates/betterlite-python/tests/test_router_text_stream.py"
+    - "crates/betterlite-python/tests/test_router_ptu.py"
+    - "crates/betterlite-python/tests/test_router_endpoints.py"
+    - "crates/betterlite-python/tests/test_router_defaults.py"
+    - "crates/betterlite-python/tests/test_router_class.py"
+    - "crates/betterlite-python/tests/pyrightconfig.json"
+    - "crates/betterlite-python/python/betterlite/types/router.py"
+    - "crates/betterlite-python/pyrightconfig.json"
+    - crates/betterlite-python/python/betterlite/_router/__init__.py
+    - crates/betterlite-python/python/betterlite/_router/catalog.py
+    - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/tests/test_router_catalog.py
+    - crates/betterlite-python/tests/test_router_catalog_updates.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L13-L34
+    why: The allowlist names all 18 runtime settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1101-L1116
+    why: Omitted fallback lists inherit their respective globals and default_fallbacks can add a wildcard.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14752-L14759
+    why: Reset clears retry_policy and flushes the cache without reloading settings or deployments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L400-L434
+    why: LITELLM_ENVIRONMENT selects active deployments using model_info.supported_environments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9050-L9055
+    why: The public model list retains the deployment's serialized metadata.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9601-L9602
+    why: Replacing the model list also refreshes model_names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12190-L12213
+    why: get_settings includes only existing attributes and returns both fallback values verbatim.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12214-L12224
+    why: The active latency selector supplies its own arguments and the installed groups supply the group list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12231-L12256
+    why: The loop converts five integer fields, defers groups, applies optional checks and constructs retry policies.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2416-L2423
+    why: None leaves optional checks alone and an empty list removes toggleable checks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1325-L1332
+    why: Normalize a RoutingStrategy enum to its string value before comparing strategies.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12258-L12280
+    why: Strategy initialization sees the supplied arguments before assignment. Other values including both fallback lists pass through directly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lar1_routing.py#L24-L65
+    why: LAR-1 constructs the strategy before assigning it. A low threshold of 0.8 exceeds the default medium threshold of 0.5.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12281-L12291
+    why: Unknown settings are skipped. Argument reactivation precedes rebuilding groups from the final input.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1409-L1444
+    why: Changed arguments reconfigure the current selector. Invalid latency arguments leave the previous selector active.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_latency.py#L28-L31
+    why: Latency routing defaults to TTL 3600 and limits ttft_percentile to at most 1.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1492-L1499
+    why: A priority group colliding with a model or alias fails validation before group replacement.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11865-L11885
+    why: Alias rows follow mapping insertion order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12056-L12076
+    why: get_model_list emits aliases before ordinary deployment rows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11722-L11734
+    why: get_model_names walks that same list in order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L519-L532
+    why: Tag selection strips the router's current literal prefix before matching deployment tags.
+dod:
+  - text: >-
+      In test_settings_early_reader keep the checks that a second native
+      reader sees the configured timeout, cooldown and allowed_fails.
+      After update_settings(num_retries=7) verify the original policy,
+      fallbacks and numeric defaults survive in both public views.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings compare the initial settings and the result of
+      update_settings(num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2}).
+      Expect 3, 30 and a RetryPolicy. Replace the policy with a RetryPolicy
+      instance and clear it with None, checking both views after each call.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_numeric verify retry_after="2", cooldown_time=12.8
+      and allowed_fails="4" become 2, 12 and 4. Ignore unrelated=True.
+      Check max_retries is initially absent, then set it to 5 and retain
+      it through a catalog edit. Clear it with None and verify the attribute
+      and key now exist with value None.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_reset start with timeout=5 and a retry policy.
+      Assign router.timeout = 13.5 and router.routing_strategy_args = {"ttl": 42}.
+      After reset() and again after set_model_list([]), check the attributes
+      and get_settings() retain 13.5 and the arguments and report retry_policy
+      as None.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_models directly assign model_group_retry_policy
+      with RetryPolicy(DefaultRetries=1) for red. Update enable_tag_filtering
+      and enable_weighted_failover to True. After the update and reset,
+      compare both flags and the encoded policy including all null retry
+      fields with LiteLLM.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_pre_checks pass optional_pre_call_checks=["prompt_caching"],
+      then None, then []. Verify the native catalog receives each value in
+      order and get_settings() never includes the key. None leaves the check
+      enabled and [] removes it.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_metadata set LITELLM_ENVIRONMENT=development and
+      load a deployment with model_info.supported_environments=["development"].
+      Check its ID and metadata in router.model_list and the names in
+      router.model_names initially, after update_settings(timeout=5) and
+      after reset(). A subsequent set_model_list([]) must empty both.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_omitted_lists unset both global lists and
+      default_fallbacks. Router().get_settings() must contain None for
+      both lists through an unrelated update and reset. For each field
+      separately check betterlite preserves a constructor [] while the
+      omitted field stays None, following docs/compatibility.md.
+    proof: [router-catalog-settings]
+  - text: >-
+      Parameterize test_settings_direct_lists over fallbacks and
+      context_window_fallbacks. Clear one with None via update_settings,
+      then assign [] directly. After reset() and update_settings(timeout=5)
+      check the attribute and get_settings() report []. Repeat with a
+      directly assigned [{"red": ["blue"]}]. Keep the other field omitted.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_alias_order update model_group_alias with
+      {"zeta": "red", "alpha": "red"}. Compare get_model_names() and
+      get_model_list() in order. Both must put zeta before alpha and
+      both aliases before the underlying deployments.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_select_literal_prefix leave BLUE unset and call
+      update_settings(enable_tag_filtering=True, tag_routing_prefix="os.environ/BLUE:").
+      Check the literal prefix in both views and verify async selection of
+      pool with metadata.tags=["os.environ/BLUE:deep"] picks deep over cloud-smart.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_direct_prefix enable tag filtering and assign
+      router.tag_routing_prefix = "route:". With the ranked rows, verify
+      acompletion for pool with metadata.tags=["route:deep"] reaches deep
+      without a preceding catalog lookup. Use a mock provider. After reset()
+      and set_model_list with the ranked rows, get_settings() must retain
+      "route:" and async selection must still pick deep.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_args_baseline use update_settings to set TTL 10
+      before enabling latency-based-routing without arguments. Check the
+      selector starts at TTL 3600. Assign {"ttl": 42} directly, then call
+      update_settings(routing_strategy_args={"ttl": 10}). Both views must
+      now report 10 even though the native snapshot already held 10.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_enum_strategy enable latency routing at TTL 10,
+      assign {"ttl": 42} directly and update with RoutingStrategy.LATENCY_BASED
+      and {"ttl": 42}. The attribute must stay at 42 and the active selector
+      at 10.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_live_strategy set timeout=5, enable lar1, then assign
+      router.routing_strategy = "simple-shuffle" directly. Save the arguments.
+      Call update_settings(routing_strategy="lar1",
+      routing_strategy_args={"confidence_threshold_low": 0.8}, timeout=20).
+      After the threshold ValueError both attributes and get_settings() must
+      show simple-shuffle, the original arguments and timeout 5.
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      In test_settings_cooldown_error start with timeout=5 and no max_retries,
+      assign router.timeout = 13.5, then call update_settings(
+      routing_strategy="latency-based-routing", cooldown_time=None,
+      timeout=20, max_retries=2). Expect TypeError from LiteLLM and the
+      existing cooldown_time ValueError from betterlite. Verify the new
+      strategy, unchanged cooldown and timeout 13.5 on the router and in
+      get_settings(). Reading router.max_retries must raise AttributeError
+      and the key must be absent from get_settings().
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      Parameterize test_settings_clear_fallbacks over fallbacks and
+      context_window_fallbacks. Populate both with [{"red": ["blue"]}],
+      clear one via update_settings with None and check get_settings()[field]
+      is None. Update that field to [] and check it equals []. After each
+      call verify the other list is still populated.
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      In TestCatalog.test_settings_order set timeout=5, then assign
+      router.timeout = 13.5. Calling update_settings(routing_strategy="bogus",
+      timeout=20) must raise ValueError and leave 13.5. Reversing the order with
+      update_settings(timeout=5, routing_strategy="bogus") must raise and
+      leave 5 in both the attribute and get_settings().
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_init_order start with timeout 5. Requesting lar1 with
+      confidence_threshold_low=0.8 before timeout=20 must fail with arguments
+      and timeout unchanged. Switching to latency-based-routing before
+      timeout="bad" and routing_strategy_args={"ttl": 17} must keep the new
+      selector at TTL 17 while the arguments attribute and timeout stay put.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_restore_args start with latency TTL 10 active.
+      update_settings(routing_strategy_args={"ttl": 42}, routing_strategy="bogus")
+      must raise ValueError. The attribute retains 42 while get_settings()
+      still reports the selector's TTL of 10.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_reapply_args enable lar1, then call update_settings(
+      routing_strategy_args={"confidence_threshold_low": 0.8}, timeout=20).
+      After the threshold ValueError both views must retain the new arguments
+      and timeout 20 because argument reactivation follows the loop.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_bad_percentile activate latency routing with TTL 10.
+      Update routing_strategy_args to {"ttl": 42, "ttft_percentile": 1.5}.
+      The attribute takes the new arguments while get_settings() still
+      reports the previous selector's TTL 10 without raising.
+    proof: [router-catalog-settings]
+  - text: >-
+      Extend test_settings_priority_alias. With PRIORITY installed and pool
+      shadowed by a real deployment, switching to usage-based-routing raises
+      ValueError during group validation. Both routing_strategy and
+      get_settings() must retain usage-based-routing.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_replace_priority install PRIORITY. Calling
+      update_settings(model_group_alias={"pool": "red"},
+      routing_strategy="latency-based-routing", routing_groups=[]) must
+      succeed, retain the alias and report no groups.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_latency_args activate latency routing with TTL 10
+      and directly assign {"ttl": 42}. Check the attribute reports 42 and
+      get_settings() reports TTL 10. Updating with {"ttl": 42.0} must leave
+      the selector at 10 until an update to 60 changes both views to 60.
+    proof: [router-catalog-settings]
+  - text: >-
+      Extend test_router_catalog.py's test_settings_order. After rejecting
+      tag_routing_prefix=7, update_settings(timeout=5) must succeed and
+      preserve the previously assigned "route:" prefix.
+    proof: [router-catalog-settings]
+  - text: >-
+      In test_settings_invalid_alias reject model_group_alias={"bad": 7}.
+      update_settings(timeout=5) and set_model_list([]) must succeed with
+      timeout 5, the previous aliases and an empty catalog.
+    proof: [router-catalog-settings]
+checks:
+  optional: []
+  commands:
+    - id: router-catalog-settings
+      why: Compare live attributes, settings, deployments and selection after updates, failures and reset.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_catalog.py
+        crates/betterlite-python/tests/test_router_catalog_updates.py -k 'settings or test_select_literal_prefix'
+    - id: python-lint
+      why: The settings bridge and the tests against LiteLLM must pass ruff and strict basedpyright.
+      run: >-
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Retained metadata (model_info.supported_environments and the serialized metadata) on get_model_list rows built from aliases, wildcard patterns and model groups, on deployments that share an ID, and on the get_deployment to upsert_deployment round trip: B10706. This task keeps main's behavior there."
+  - B10677 owns catalog selection. Preserve its native handling of literal prefixes and ordered aliases.
+  - B9711 owns native runtime settings. Leave Rust, constructor defaults and exception translation unchanged.
+pitfalls:
+  - Sending a directly assigned timeout through update_settings truncates 13.5 to 13.
+  - Recursive exclude_unset drops the null fields inside a group retry policy.
+  - A before and after snapshot misses a successful write of 5 over a direct 13.5 when native timeout was already 5.
+  - Looking up max_retries with a default of None hides a spuriously created attribute.
+  - A fresh empty list after a clear looks like an explicit [] unless each field tracks its own placeholder.
+budget: {max_changed_lines: 600, max_new_expects: 0}
+review_level: standard

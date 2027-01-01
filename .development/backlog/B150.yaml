@@ -1,14 +1,14 @@
 id: B150
 milestone: M10 admin ui
 title: Admin UI pages for settings, SSO, caching, logging, alerting, budgets, tags, pass-through and theme working against betterlite
-status: todo
+status: done
 depends_on: [B1662, B1630, B860, B9942, B9770, B9771, B9772, B9773, B9774]
 file: tasks/B150-dashboard-settings-http.yaml
 covers:
   - "ui/litellm-dashboard/src/app/(dashboard)/ui-theme/**"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4665

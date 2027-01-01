@@ -39,7 +39,7 @@ pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
     pub(super) registry: JSONProviderRegistry,
     pub(super) catalog: CatalogCapabilities,
-    pub(super) calls: Result<Arc<ChatCalls>, ChatCallsError>,
+    pub(super) calls: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
 fn provider_request(data: &JsonMap) -> Result<(ChatRequest, bool), RequestError> {
@@ -77,7 +77,9 @@ impl ScheduledChat {
         deployment: &ChatDeployment,
         mocks: &MockSettings,
     ) -> Shape {
-        match chat_endpoint(deployment) {
+        let model_cost = &self.state.executor.model_cost;
+        let sets = model_cost.model_sets(&model_cost.load());
+        match chat_endpoint(deployment, &sets.openai_text_completion) {
             ChatEndpoint::Text { convert: false } => return Shape::Text,
             ChatEndpoint::Text { convert: true } => return Shape::Generated,
             ChatEndpoint::Chat => allow_catalog_user(request, &deployment.provider, &self.catalog),
@@ -124,6 +126,7 @@ impl ScheduledChat {
             request: Box::new(request),
             first_message_has_content: has_content,
             calls: Arc::<ChatCalls>::clone(calls),
+            logging: None,
         };
         chat::execute(&dispatch, operation, &context)
             .await

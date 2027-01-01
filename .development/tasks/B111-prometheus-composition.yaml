@@ -28,10 +28,17 @@ description: >-
   Boot tests. The HTTP oracle compares status, chosen headers and the error fields of each scenario step, not a /metrics body, so the counter values are proven by native tests in prometheus_hook/tests/boot.rs. Boot the real application the way crates/betterlite-server/src/server/tests.rs does, with a config that lists prometheus in litellm_settings.callbacks and a local mock provider, send real requests and read GET /metrics/ from the same app. Parse the exposition text and match samples by name, the labels named here and value. One chat completion with usage 5, 2 and 7: litellm_proxy_total_requests_metric_total with status_code 200 is 1, litellm_requests_metric_total is 1, litellm_input_tokens_metric_total 5, litellm_output_tokens_metric_total 2, litellm_total_tokens_metric_total 7, litellm_deployment_success_responses_total 1, litellm_deployment_total_requests_total 1, and litellm_request_total_latency_metric_count and litellm_llm_api_latency_metric_count 1. One stream: litellm_proxy_total_requests_metric_total is 1, not 2. A provider 429 with num_retries 0: litellm_llm_api_failed_requests_metric_total 1, litellm_deployment_failure_responses_total 1, litellm_proxy_failed_requests_metric_total and litellm_proxy_total_requests_metric_total with status_code 429 each 1, and no litellm_requests_metric_total sample. The wrong key: litellm_proxy_failed_requests_metric_total with status_code 401 is 1 and its hashed_api_key label is the text the label factory (B3873) writes for a missing value. Unit tests in tests/proxy_hook.rs cover the variant to class name and status mapping, that the reply is always Original, and that `configured()` yields the prometheus hook for litellm_settings.callbacks but not when prometheus is only in success_callback (LiteLLM then mounts no /metrics either, callback_utils.py L397-L405). tests/router_events.rs drives each observer with a recorded event against real B3875 collectors and checks litellm_deployment_state is 2 and litellm_deployment_cooled_down_total is 1 for the cooldown, and litellm_deployment_successful_fallbacks_total and litellm_deployment_failed_fallbacks_total for the two fallback outcomes.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/user_router.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/inputs.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/ports.rs"
     - crates/betterlite-server/src/app/callbacks/prometheus_hook.rs
     - crates/betterlite-server/src/app/callbacks/prometheus_hook/**
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+    - crates/betterlite-router-ports/src/completion_ports/tests/support.rs
+    - crates/betterlite-router-ports/src/call_ports/tests/support.rs
+    - crates/betterlite-python/src/router_call/assembly/ports/config.rs
     - tools/oracle/cases/http/prometheus-composition/**
     - tools/oracle/litellm/pyproject.toml
     - tools/oracle/litellm/uv.lock
@@ -96,6 +103,7 @@ oracle_cases:
   - tools/oracle/cases/http/prometheus-composition/upstream-429.yaml
   - tools/oracle/cases/http/prometheus-composition/wrong-key.yaml
   - tools/oracle/cases/http/prometheus-composition/scrape-after-chat.yaml
+  - tools/oracle/cases/http/prometheus-composition/scrape-after-429.yaml
 deviations:
   - what: The exception_class label of litellm_proxy_failed_requests_metric is the class of betterlite's ProxyHookError variant, so a provider error LiteLLM labels with its provider and class (Openai.RateLimitError) reads ProxyException, with the same status_code.
     why: The proxy failure hook gets ProxyHookError, and it keeps no provider or LiteLLM exception class; carrying them needs a change to the error type that no task owns yet.

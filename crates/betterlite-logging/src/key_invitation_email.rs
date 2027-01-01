@@ -4,8 +4,8 @@ pub mod templates;
 mod sending;
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::user_repository::RowDecodeError;
 
@@ -40,7 +40,7 @@ pub enum KeyInvitationEmailError {
 pub struct KeyInvitationEmailer<'deps, C> {
     pub alerting: Option<&'deps [AlertDestination]>,
     pub environment: &'deps (dyn EnvironmentLookup + Send + Sync),
-    pub database: Option<&'deps PostgresStore>,
+    pub database: Option<&'deps RoutedStores>,
     pub sender: &'deps dyn EmailSender,
     pub invitation_creator: &'deps C,
 }

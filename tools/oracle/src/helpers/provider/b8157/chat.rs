@@ -126,10 +126,7 @@ fn pre_resolved(case: &Case) -> Result<PreResolved, Box<HelperError>> {
         }),
         Provider::Lemonade => {
             let (api_base, api_key) = lemonade_resolved(case)?;
-            Ok(PreResolved {
-                api_base,
-                api_key: api_key.map(SecretString::from),
-            })
+            Ok(PreResolved { api_base, api_key })
         }
         // ollama_chat and petals take the passed values alone; nothing else is settled for them
         Provider::OllamaChat | Provider::Petals => Ok(PreResolved {
@@ -165,7 +162,9 @@ fn first_secret<const N: usize>(candidates: [Option<&SecretString>; N]) -> Optio
         .cloned()
 }
 
-fn lemonade_resolved(case: &Case) -> Result<(Option<String>, Option<String>), Box<HelperError>> {
+fn lemonade_resolved(
+    case: &Case,
+) -> Result<(Option<String>, Option<SecretString>), Box<HelperError>> {
     let env = environment(case);
     let credentials = GlobalCredentials {
         api_key: None,
@@ -174,7 +173,11 @@ fn lemonade_resolved(case: &Case) -> Result<(Option<String>, Option<String>), Bo
         inception_key: None,
         lemonade_key: case.globals.lemonade_key.as_deref().map(SecretString::from),
     };
-    let key = case.api_key.as_deref().filter(|value| !value.is_empty());
+    let key = case
+        .api_key
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(SecretString::from);
     Ok(resolve_special(
         substituted_base(case).as_deref(),
         key,

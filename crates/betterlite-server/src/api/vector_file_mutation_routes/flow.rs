@@ -18,8 +18,7 @@ use crate::api::vector_file_resolution::provider_permissions::provider_and_index
 use crate::api::vector_file_resolution::store_overlay::apply_store_overlay;
 use crate::api::vector_file_resolution::{Caller, RequestFacts, StoreDeps};
 use crate::api::vector_file_routes::failure::{
-    detail_response, endpoint_access_response, exception_response, internal_error,
-    resolution_response,
+    detail_response, endpoint_access_response, internal_error, resolution_response,
 };
 use crate::api::vector_file_routes::processing::{
     ProcessorSettings, VectorFileCall, VectorFileProcessing,
@@ -102,7 +101,14 @@ where
         Err(error) => return endpoint_access_response(&error),
     }
     let processing = state.files.processing.as_ref();
-    run_processor(processing, &state.files.settings, &request, &data, original).await
+    run_processor(
+        processing,
+        &state.files.settings,
+        &request,
+        &mut data,
+        original,
+    )
+    .await
 }
 
 // B004's processing, then the managed-id restore and the reply headers
@@ -110,7 +116,7 @@ async fn run_processor(
     processing: &dyn VectorFileProcessing,
     settings: &ProcessorSettings,
     request: &MutationRequest<'_>,
-    data: &JsonObject,
+    data: &mut JsonObject,
     original: Option<String>,
 ) -> Response {
     let call = VectorFileCall {
@@ -127,10 +133,9 @@ async fn run_processor(
             reply_response(reply, &HeaderMap::new())
         }
         Err(failure) => {
-            let exception = processing
-                .handle_exception(failure, data, request.caller.auth)
-                .await;
-            exception_response(&exception)
+            processing
+                .handle_exception(failure, data, request.caller.auth, settings)
+                .await
         }
     }
 }

@@ -1,0 +1,12 @@
+task: B8673
+deviations:
+  - what: GET /search_tools/ui/available_providers lists 18 providers, without agentcore and bing_grounding, where LiteLLM lists all 20.
+    why: The mounted catalog reads B048's registry, which has no search config for those two providers yet (B048's own deviation), and listing a provider that test_connection then refuses would mislead the UI.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9891-L9916
+  - what: A config search tool in GET /search_tools/list shows only the litellm_params keys SearchTool declares (search_provider, api_key, api_base, timeout, max_retries), where LiteLLM masks and shows every key the file gives.
+    why: B3275's ConfigSearchTools port answers the typed SearchTool record the database rows use, so the config list and the stored list share one shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/search_tool_management.py#L206-L227
+  - what: A config search tool whose timeout is not a number, whose max_retries is not an integer or whose search_tool_info is not an object fails the config read, so the list logs it at debug and shows no config tools.
+    why: The typed record cannot hold those values, and LiteLLM's own handling of a config read that fails is the same debug line and an empty config list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/search_tool_management.py#L197-L204
+kept_bugs: []

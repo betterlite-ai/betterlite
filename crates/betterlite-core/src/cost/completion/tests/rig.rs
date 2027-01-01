@@ -39,6 +39,7 @@ use crate::cost::completion::args::{
 };
 use crate::cost::completion::completion_cost;
 use crate::cost::completion::error::CompletionCostError;
+use crate::cost::completion::lookup::LoadedLookup;
 use crate::cost::context::ProviderInference;
 use crate::cost::image_dispatch::options::SizePattern;
 use crate::cost::image_dispatch::policy::{
@@ -429,6 +430,19 @@ impl Rig {
     {
         let context = self.context();
         completion_cost(&self.services(&context), args, &mut clock, target).await
+    }
+
+    // The same calculator over a loaded catalog, so a deployment entry keeps its schedule and per-second rate.
+    pub(crate) async fn charge_loaded(
+        &self,
+        loaded: &LoadedLookup<'_>,
+        args: &CompletionArgs<'_>,
+    ) -> Result<Decimal, CompletionCostError<Infallible>> {
+        let context = loaded.lookup.resolution(&loaded.snapshot);
+        let mut services = self.services(&context);
+        services.special.lookup = loaded;
+        services.catalog = loaded;
+        completion_cost(&services, args, &mut clock, None::<&mut Stored>).await
     }
 }
 

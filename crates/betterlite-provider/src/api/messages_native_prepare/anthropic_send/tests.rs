@@ -36,6 +36,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -43,7 +44,9 @@ use secrecy::SecretString;
 
 use super::failure::{FailureContext, MessagesFailure};
 use super::host::AnthropicMessagesHost;
+use super::live_target::LiveAnthropicTarget;
 use super::request::{RequestError, deadline, forwarded_headers};
+use super::send::{AnthropicTarget, MessagesTarget as _, TargetCall};
 
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
 const ANSWER: &str = r#"{"type":"message"}"#;
@@ -78,24 +81,19 @@ fn raw_class(status: u16) -> ErrorClass {
     dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor())
 }
 
-pub(super) fn host(base: &str) -> AnthropicMessagesHost {
+// The Copilot tests share this fixture and still pass their unused Anthropic base.
+pub(super) fn host(_base: &str) -> AnthropicMessagesHost {
     let environment = BTreeMap::new();
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
     AnthropicMessagesHost {
-        settings: AnthropicSettings {
-            api_key: None,
-            auth_token: None,
-            api_base: base.to_owned(),
-            use_bearer_for_custom_base: false,
-            anthropic_version: ANTHROPIC_VERSION.to_owned(),
-        },
         client: ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds"),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
         catalog: Arc::new(ModelCatalog::default()),
-        map: ModelCostMap::parse(b"{}").expect("the cost map parses"),
-        source: RawCatalog::new(),
-        patterns: CandidatePatterns::new().expect("the patterns build"),
+        map: Arc::new(ModelCostMap::parse(b"{}").expect("the cost map parses")),
+        source: Arc::new(RawCatalog::new()),
+        packaged: Arc::default(),
+        patterns: Arc::new(CandidatePatterns::new().expect("the patterns build")),
         provider_catalog: Catalog::new(),
         environment,
         known_model_names: BTreeSet::new(),
@@ -107,6 +105,27 @@ pub(super) fn host(base: &str) -> AnthropicMessagesHost {
         },
         budgets: Budgets::default(),
     }
+}
+
+async fn send(
+    base: &str,
+    request: NativeMessagesCall<()>,
+) -> Result<MessagesEntryResult, MessagesFailure> {
+    let settings = AnthropicSettings {
+        api_key: None,
+        auth_token: None,
+        api_base: base.to_owned(),
+        use_bearer_for_custom_base: false,
+        anthropic_version: ANTHROPIC_VERSION.to_owned(),
+    };
+    host(base)
+        .send_to(
+            request,
+            &AnthropicTarget {
+                settings: &settings,
+            },
+        )
+        .await
 }
 
 pub(super) fn call(stream: bool) -> NativeMessagesCall<()> {
@@ -178,8 +197,8 @@ fn broken(parts: &[&[u8]]) -> Vec<u8> {
 #[tokio::test]
 async fn send_posts_the_transformed_request_with_the_anthropic_headers() {
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Response(answer)) = host.send(call(false)).await else {
+    let endpoint = &base(serving.address);
+    let Ok(MessagesEntryResult::Response(answer)) = send(endpoint, call(false)).await else {
         panic!("a non-stream send answers with its body");
     };
     let request = serving.finish().expect("the fixture reads the request");
@@ -206,7 +225,7 @@ async fn send_posts_the_transformed_request_with_the_anthropic_headers() {
 #[tokio::test]
 async fn send_drops_the_named_optional_params() {
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let endpoint = &base(serving.address);
     let mut call = call(false);
     call.optional_request_params = serde_json::from_str(
         r#"{"max_tokens":16,"system":"be brief","tools":[{"name":"lookup","input_schema":{"type":"object"},"input_examples":[{"q":"x"}]}]}"#,
@@ -215,7 +234,7 @@ async fn send_drops_the_named_optional_params() {
     call.kwargs =
         serde_json::from_str(r#"{"additional_drop_params":["system","tools[*].input_examples"]}"#)
             .expect("the kwargs parse");
-    host.send(call).await.expect("the send succeeds");
+    send(endpoint, call).await.expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
     let Json::Object(posted) = body(&request) else {
         panic!("the request body is an object");
@@ -227,11 +246,11 @@ async fn send_drops_the_named_optional_params() {
 
 #[tokio::test]
 async fn send_refuses_a_drop_list_that_is_not_names() {
-    let host = host("http://127.0.0.1:9");
+    let endpoint = "http://127.0.0.1:9";
     let mut call = call(false);
     call.kwargs =
         serde_json::from_str(r#"{"additional_drop_params":"system"}"#).expect("the kwargs parse");
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = send(endpoint, call).await else {
         panic!("a string drop list is refused");
     };
     assert_eq!(failure.class, "Exception");
@@ -241,13 +260,13 @@ async fn send_refuses_a_drop_list_that_is_not_names() {
 #[tokio::test]
 async fn send_carries_the_caller_and_provider_scoped_headers() {
     let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let endpoint = &base(serving.address);
     let mut call = call(false);
     call.kwargs = serde_json::from_str(
         r#"{"headers":{"x-caller":"caller"},"extra_headers":{"x-extra":"extra"},"provider_specific_header":[{"custom_llm_provider":"openai","extra_headers":{"x-other":"other"}},{"custom_llm_provider":"anthropic","extra_headers":{"x-org":"1"}}]}"#,
     )
     .expect("the kwargs parse");
-    host.send(call).await.expect("the send succeeds");
+    send(endpoint, call).await.expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
     assert_eq!(header(&request, "x-caller").as_deref(), Some("caller"));
     assert_eq!(header(&request, "x-extra").as_deref(), Some("extra"));
@@ -258,12 +277,14 @@ async fn send_carries_the_caller_and_provider_scoped_headers() {
 #[tokio::test]
 async fn send_accepts_a_caller_supplied_api_key_header() {
     let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let endpoint = &base(serving.address);
     let mut call = call(false);
     call.api_key = None;
     call.kwargs = serde_json::from_str(r#"{"headers":{"x-api-key":"from-header"}}"#)
         .expect("the kwargs parse");
-    host.send(call).await.expect("the caller header stands in");
+    send(endpoint, call)
+        .await
+        .expect("the caller header stands in");
     let request = serving.finish().expect("the fixture reads the request");
     assert_eq!(
         header(&request, "x-api-key").as_deref(),
@@ -273,10 +294,10 @@ async fn send_accepts_a_caller_supplied_api_key_header() {
 
 #[tokio::test]
 async fn send_refuses_a_call_without_any_anthropic_credential() {
-    let host = host("http://127.0.0.1:9");
+    let endpoint = "http://127.0.0.1:9";
     let mut call = call(false);
     call.api_key = None;
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = send(endpoint, call).await else {
         panic!("a call without a credential is refused");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -297,8 +318,8 @@ async fn send_maps_a_4xx_reply_to_its_class() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Err(failure) = host.send(call(false)).await else {
+    let endpoint = &base(serving.address);
+    let Err(failure) = send(endpoint, call(false)).await else {
         panic!("a 401 is a failure");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -313,8 +334,8 @@ async fn send_maps_a_4xx_reply_to_its_class() {
 async fn send_maps_a_refused_connection_to_internal_server_error() {
     let refused = RefusedPort::bind().expect("a refused port");
     let address = refused.address;
-    let host = host(&format!("http://{address}"));
-    let Err(failure) = host.send(call(false)).await else {
+    let endpoint = &format!("http://{address}");
+    let Err(failure) = send(endpoint, call(false)).await else {
         panic!("a refused connection is a failure");
     };
     assert_eq!(failure.class, "InternalServerError");
@@ -329,10 +350,10 @@ async fn send_does_not_retry_an_invalid_thinking_400() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
+    let endpoint = &base(serving.address);
     let mut call = call(false);
     call.kwargs = serde_json::from_str(r#"{"timeout":1}"#).expect("the kwargs parse");
-    let Err(failure) = host.send(call).await else {
+    let Err(failure) = send(endpoint, call).await else {
         panic!("a 400 is a failure");
     };
     assert_eq!(failure.class, "BadRequestError");
@@ -347,8 +368,8 @@ async fn send_maps_a_4xx_stream_to_its_class_before_any_chunk() {
         Duration::ZERO,
     )
     .expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Err(failure) = host.send(call(true)).await else {
+    let endpoint = &base(serving.address);
+    let Err(failure) = send(endpoint, call(true)).await else {
         panic!("a 429 is a failure");
     };
     assert_eq!(failure.class, "RateLimitError");
@@ -361,8 +382,8 @@ async fn send_streams_the_upstream_bytes_in_order() {
     let first = b"event: message_start\ndata: {}\n\n";
     let second = b"event: message_stop\ndata: {}\n\n";
     let serving = serve(chunked(&[first, second]), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Stream(mut stream)) = host.send(call(true)).await else {
+    let endpoint = &base(serving.address);
+    let Ok(MessagesEntryResult::Stream(mut stream)) = send(endpoint, call(true)).await else {
         panic!("a 200 stream answers with its bytes");
     };
     let mut chunks = Vec::new();
@@ -379,8 +400,8 @@ async fn send_streams_the_upstream_bytes_in_order() {
 async fn send_raises_a_mid_stream_body_failure_as_internal_server_error() {
     let first = b"event: message_start\ndata: {}\n\n";
     let serving = serve(broken(&[first]), Duration::ZERO).expect("the fixture serves");
-    let host = host(&base(serving.address));
-    let Ok(MessagesEntryResult::Stream(mut stream)) = host.send(call(true)).await else {
+    let endpoint = &base(serving.address);
+    let Ok(MessagesEntryResult::Stream(mut stream)) = send(endpoint, call(true)).await else {
         panic!("a 200 stream answers with its bytes");
     };
     let mut chunks = Vec::new();
@@ -624,4 +645,86 @@ fn error_plain_failure_names_the_exception_class() {
     assert_eq!(failure.status, None);
     assert_eq!(failure.model, None);
     assert_eq!(failure.provider, None);
+}
+
+#[rstest]
+#[case::explicit(Some("call"), None, Some("https://call"), &[], "https://call/v1/messages")]
+#[case::empty_key(Some(""), None, Some("https://call"), &[], "https://call/v1/messages")]
+#[case::header(None, Some("X-Api-Key"), None, &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
+#[case::authorization(None, Some("Authorization"), Some(""), &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
+#[case::managed(None, None, None, &["ANTHROPIC_API_KEY", "ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
+#[case::explicit_key(Some("call"), None, None, &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
+#[tokio::test]
+async fn live_target_reads(
+    #[case] key: Option<&str>,
+    #[case] header: Option<&str>,
+    #[case] api_base: Option<&str>,
+    #[case] reads: &[&str],
+    #[case] expected_url: &str,
+) {
+    let reader = Arc::new(RecordingReader::default());
+    let oauth = "sk-ant-oat-managed";
+    *reader.answers.lock().unwrap() = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), oauth.to_owned()),
+        ("ANTHROPIC_API_BASE".to_owned(), "https://vault".to_owned()),
+    ]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let target = LiveAnthropicTarget {
+        secrets: &secrets,
+        use_bearer_for_custom_base: false,
+    };
+    let explicit = key.map(SecretString::from);
+    let input = TargetCall {
+        model: "claude-sonnet-4-5",
+        provider: "anthropic",
+        headers: header
+            .into_iter()
+            .map(|name| (name.to_owned(), "sent".to_owned()))
+            .collect(),
+        optional_params: &IndexMap::new(),
+        messages: &[],
+        api_key: explicit.as_ref(),
+        api_base,
+    };
+    let prepared = target.prepare(input, &context(&redactor())).await.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), reads);
+    assert_eq!(prepared.url, expected_url);
+    if let Some(name) = header {
+        assert_eq!(prepared.headers.get(name).unwrap(), "sent");
+    } else if let Some(value) = key {
+        assert_eq!(prepared.headers.get("x-api-key").unwrap(), value);
+    } else {
+        assert_eq!(
+            prepared.headers.get("authorization").unwrap(),
+            "Bearer sk-ant-oat-managed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_target_rejects_before_url() {
+    let reader = Arc::new(RecordingReader::default());
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let target = LiveAnthropicTarget {
+        secrets: &secrets,
+        use_bearer_for_custom_base: false,
+    };
+    let input = TargetCall {
+        model: "claude-sonnet-4-5",
+        provider: "anthropic",
+        headers: IndexMap::new(),
+        optional_params: &IndexMap::new(),
+        messages: &[],
+        api_key: None,
+        api_base: None,
+    };
+    let Err(failure) = target.prepare(input, &context(&redactor())).await else {
+        panic!("a credential is required");
+    };
+    assert_eq!(failure.status, Some(401));
+    assert_eq!(failure.class, "AuthenticationError");
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    );
 }

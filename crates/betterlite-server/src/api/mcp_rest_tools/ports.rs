@@ -18,6 +18,7 @@ use super::types::VirtualToolDefinition;
 
 // The named arguments of _list_server_tools; the manager fetch itself is owned behind this port.
 pub struct ServerToolsRequest<'request> {
+    pub root: Option<&'request str>,
     pub server: &'request MCPServer,
     pub server_auth_header: Option<ServerAuthHeader>,
     pub extra_headers: Option<BTreeMap<String, String>>,
@@ -100,7 +101,7 @@ pub trait ToolListPorts: Send + Sync {
         &self,
         headers: &RawHeaders,
         auth: &UserAPIKeyAuth,
-    ) -> Result<(), RestAccessError>;
+    ) -> impl Future<Output = Result<(), RestAccessError>> + Send;
 
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition>;
 }

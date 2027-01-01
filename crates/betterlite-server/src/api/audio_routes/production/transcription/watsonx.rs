@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -5,15 +6,21 @@ use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
-use betterlite_core::api::transcription_call::target::InjectedTranscription;
+use betterlite_core::api::transcription_call::target::{InjectedTranscription, TranscriptionInput};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::watsonx_audio::request::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
+use betterlite_openai::watsonx_auth::live_reads::{
+    AuthNames, CredentialReads, auth_names, credential_names,
+};
+use betterlite_openai::watsonx_auth::types::WatsonxParams;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::watsonx_transcription::error::WatsonxTranscriptionError;
 use betterlite_provider::watsonx_transcription::{WatsonxTranscription, WatsonxTranscriptionCall};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
 use super::ServerTranscription;
 use super::error::DispatchFailure;
@@ -51,7 +58,7 @@ pub(super) async fn watsonx(
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
     let (optional, litellm) = http::params(input)?;
-    let auth = watsonx_auth(server)?;
+    let auth = watsonx_auth(server, input, &optional).await?;
     let audio = ProviderAudioFile {
         filename: &input.file.filename,
         content: &input.file.file_content,
@@ -87,10 +94,31 @@ pub(super) async fn watsonx(
     Ok(http::reply_answer(reply))
 }
 
-fn watsonx_auth(
+// validate_environment's names and then _get_base_url's are read at the call; a transcription reads no project, region or space name
+async fn watsonx_auth(
     server: &ServerTranscription<'_>,
+    input: &TranscriptionInput<'_>,
+    optional: &Object,
 ) -> Result<WatsonxAuth<ProxiedClient>, DispatchFailure> {
-    let environment = WatsonxEnvironment::from_lookup(server.environment);
+    let params: WatsonxParams = optional.clone().into_iter().collect();
+    let secrets = &server.state.shared.live_secrets;
+    let mut answers = BTreeMap::new();
+    let call = AuthNames {
+        authorized: false,
+        params: &params,
+        api_key: input.api_key,
+    };
+    auth_names(call, secrets, &mut answers)
+        .await
+        .map_err(|source| lookup_failure(&source))?;
+    credential_names(
+        CredentialReads::base_only(input.api_base),
+        secrets,
+        &mut answers,
+    )
+    .await
+    .map_err(|source| lookup_failure(&source))?;
+    let environment = WatsonxEnvironment::from_lookup(&answers);
     WatsonxAuth::new(
         environment,
         server.state.shared.client.clone(),
@@ -100,6 +128,14 @@ fn watsonx_auth(
         status: None,
         message: error.to_string(),
     })
+}
+
+// the lookup error names the variable and never its value
+fn lookup_failure(error: &SecretLookupError) -> DispatchFailure {
+    DispatchFailure::Provider {
+        status: None,
+        message: error.to_string(),
+    }
 }
 
 fn watsonx_failure(error: WatsonxTranscriptionError) -> DispatchFailure {

@@ -5,6 +5,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::middleware;
 use betterlite_config::sections::auth_route_patterns::Settings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
@@ -23,6 +25,7 @@ fn protected() -> Router {
     let cache = Arc::new(SlotCache {
         get: || None::<LiveCache>,
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
     });
     cache_routes_router(CacheRoutesState { cache })
         .layer(middleware::from_fn_with_state(auth, stage))
@@ -61,8 +64,12 @@ async fn every_route_refuses_a_request_without_a_key(
     #[case] body: &str,
 ) {
     let (status, text) = send(protected(), method, uri, body, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(text, "Internal Server Error");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let actual: JsonValue = serde_json::from_str(&text).unwrap();
+    let expected: JsonValue = serde_json::from_str(
+        r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#,
+    ).unwrap();
+    assert_eq!(actual, expected);
 }
 
 #[rstest]

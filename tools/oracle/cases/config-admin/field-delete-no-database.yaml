@@ -1,0 +1,20 @@
+# POST /config/field/delete checks prisma_client first too, so with no database the admin gets the 400
+# db_not_connected_error before the field is looked up.
+name: config-admin-field-delete-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /config/field/delete
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {"field_name": "max_parallel_requests", "config_type": "general_settings"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

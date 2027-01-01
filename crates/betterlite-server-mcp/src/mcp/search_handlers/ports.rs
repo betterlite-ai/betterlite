@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::mcp::catalog_guard::types::MCPTool;
 use crate::mcp::hook_payloads::GuardrailContext;
+use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::tool_search::settings::{MCPToolSearchSettings, MCPToolSearchSettingsError};
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 
@@ -21,6 +22,8 @@ use super::types::{
 #[derive(Debug, Error)]
 #[error("{detail}")]
 pub struct SearchPortError {
+    #[source]
+    pub gateway: Option<Box<GatewayError>>,
     pub detail: String,
 }
 

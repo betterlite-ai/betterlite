@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -37,26 +37,28 @@ pub struct UsefulLinksResponse {
     pub updated_by: Option<String>,
 }
 
-// The in-memory litellm.public_model_groups and litellm.public_model_groups_links values the proxy reads
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Memory {
-    pub public_model_groups: Option<Vec<String>>,
-    pub useful_links: IndexMap<String, UsefulLinkValue>,
+// litellm.public_model_groups and litellm.public_model_groups_links, the one cell the proxy's readers and its database sync share
+pub trait PublicSettingsCell: Send + Sync {
+    fn set(&self, key: &'static str, value: JsonValue);
 }
 
 pub struct ModelPublicSettings {
     store: Arc<dyn SettingsStore>,
+    cell: Arc<dyn PublicSettingsCell>,
     store_model_in_db: bool,
-    pub(crate) memory: RwLock<Memory>,
 }
 
 impl ModelPublicSettings {
     #[must_use]
-    pub fn new(store: Arc<dyn SettingsStore>, initial: Memory, store_model_in_db: bool) -> Self {
+    pub fn new(
+        store: Arc<dyn SettingsStore>,
+        cell: Arc<dyn PublicSettingsCell>,
+        store_model_in_db: bool,
+    ) -> Self {
         Self {
             store,
+            cell,
             store_model_in_db,
-            memory: RwLock::new(initial),
         }
     }
 
@@ -70,11 +72,10 @@ impl ModelPublicSettings {
         if !self.store_model_in_db {
             return Err(UpdateError::StoreModelInDbDisabled);
         }
-        let value = JsonData::Array(groups.iter().cloned().map(JsonData::String).collect());
-        self.save_key(PUBLIC_MODEL_GROUPS, value).await?;
-        let mut guard = self.memory.write().unwrap_or_else(PoisonError::into_inner);
-        guard.public_model_groups = Some(groups.clone());
-        drop(guard);
+        let value = JsonValue::Array(groups.iter().cloned().map(JsonValue::String).collect());
+        self.save_key(PUBLIC_MODEL_GROUPS, json_data(&value))
+            .await?;
+        self.cell.set(PUBLIC_MODEL_GROUPS, value);
         Ok(PublicGroupsResponse {
             message: PUBLIC_GROUPS_MESSAGE,
             public_model_groups: groups,
@@ -89,11 +90,10 @@ impl ModelPublicSettings {
         links: IndexMap<String, UsefulLinkValue>,
     ) -> Result<UsefulLinksResponse, UpdateError> {
         authorize(caller)?;
-        self.save_key(PUBLIC_MODEL_GROUPS_LINKS, links_data(&links))
+        let value = links_value(&links);
+        self.save_key(PUBLIC_MODEL_GROUPS_LINKS, json_data(&value))
             .await?;
-        let mut guard = self.memory.write().unwrap_or_else(PoisonError::into_inner);
-        guard.useful_links.clone_from(&links);
-        drop(guard);
+        self.cell.set(PUBLIC_MODEL_GROUPS_LINKS, value);
         Ok(UsefulLinksResponse {
             message: USEFUL_LINKS_MESSAGE,
             useful_links: links,
@@ -132,22 +132,22 @@ fn authorize(caller: &Caller) -> Result<(), UpdateError> {
     })
 }
 
-fn links_data(links: &IndexMap<String, UsefulLinkValue>) -> JsonData {
-    JsonData::Object(
+fn links_value(links: &IndexMap<String, UsefulLinkValue>) -> JsonValue {
+    JsonValue::Object(
         links
             .iter()
-            .map(|(name, link)| (name.clone(), link_data(link)))
+            .map(|(name, link)| (name.clone(), link_value(link)))
             .collect(),
     )
 }
 
-fn link_data(link: &UsefulLinkValue) -> JsonData {
+fn link_value(link: &UsefulLinkValue) -> JsonValue {
     match link {
-        UsefulLinkValue::Url(url) => JsonData::String(url.clone()),
-        UsefulLinkValue::Entry(fields) => JsonData::Object(
+        UsefulLinkValue::Url(url) => JsonValue::String(url.clone()),
+        UsefulLinkValue::Entry(fields) => JsonValue::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), json_data(value)))
+                .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
         ),
     }

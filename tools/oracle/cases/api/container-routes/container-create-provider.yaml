@@ -1,0 +1,20 @@
+name: container-create-provider
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_other, object: container, name: other, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+steps:
+  - request: {method: POST, path: "/v1/containers?custom_llm_provider=azure", headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: openai}, body: {name: box, custom_llm_provider: azure_text}}
+    compare: &ok {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: POST, path: "/containers?custom_llm_provider=openai", headers: {authorization: Bearer sk-test, content-type: application/json}, body: {name: other, custom_llm_provider: azure}}
+    compare: *ok

@@ -261,7 +261,7 @@ fn access_or<T>(error: Option<&RestAccessError>, value: T) -> Result<T, RestAcce
 
 #[async_trait]
 impl ToolCallPorts for FakeDeps {
-    fn reject_client(
+    async fn reject_client(
         &self,
         headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,

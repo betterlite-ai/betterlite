@@ -55,9 +55,9 @@ pub(super) async fn lookup(
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
     let metadata = MetadataState::build(
         &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
+        &state.executor.model_cost.load(),
         state.shared.router.get().as_deref(),
-    )?;
+    );
     let missing = || not_in_map(model, custom_llm_provider);
     let mut typed = cached_record(state, &metadata, model, custom_llm_provider)
         .await
@@ -81,7 +81,10 @@ async fn cached_record(
     model: &str,
     custom_llm_provider: Option<&str>,
 ) -> Option<JsonObject> {
-    let resolution = metadata.resolution();
+    let mut resolution = metadata.resolution();
+    if let Some(costs) = &metadata.costs {
+        resolution.catalog = &costs.metadata_snapshot(model, custom_llm_provider).catalog;
+    }
     let request = MetadataRequest {
         model,
         custom_llm_provider,
@@ -92,13 +95,13 @@ async fn cached_record(
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
-    let credentials = SelfHostedCredentials::from_config(&state.config);
     let dynamic = SelfHostedMetadata {
         client: &state.shared.client,
-        credentials: &credentials,
+        credentials: &SelfHostedCredentials::from_config(&state.config),
         known: &metadata.cost_map.entries,
     };
     let tables = RecordTables {
+        openai: metadata.costs.as_ref().map(|costs| &costs.openai),
         cost_map: &metadata.cost_map,
         model_cost: &metadata.cost_map.entries,
         resolution: &resolution,

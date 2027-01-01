@@ -1,0 +1,6 @@
+task: B10719
+deviations:
+  - what: A chat call's nested additional_drop_params entry over 512 bytes, 32 segments, 32 array selectors or 4096 visited values fails the call with a 400 error naming the path, where LiteLLM's delete_nested_value swallows every error and sends the parameters unchanged. Proven by completion_request::tests::provider_params::caller_drop_path_over_the_limit_is_refused.
+    why: The drop list comes from the caller, so an unbounded path would let one request make the gateway walk the whole parameter tree; a path inside the limits that matches nothing is still a no-op, as in LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/dot_notation_indexing.py#L229-L231
+kept_bugs: []

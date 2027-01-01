@@ -13,7 +13,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::fetch::TiktokenFetcher;
@@ -303,6 +303,6 @@ fn selector_with(facility: Arc<dyn BlockingCounter>) -> Selector {
     ));
     let counter = Arc::new(CountingService::new(4, facility, EncodeLimits::default()));
     let fetcher = Arc::new(TiktokenFetcher::new(client, None, Arc::clone(&counter)));
-    let catalog = BundledCatalog::default().get();
-    Selector::new(fetcher, hub, catalog, counter, false)
+    let model_cost = Arc::new(CatalogStore::bundled());
+    Selector::new(fetcher, hub, model_cost, counter, false)
 }

@@ -7,8 +7,10 @@ use rust_decimal::Decimal;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::auth_user_lookup::DefaultUserParams;
+use crate::sections::settings::JsonValue;
 use crate::sections::team_limits::{
     AVAILABLE_TEAMS_PATH, DefaultTeamParams, Settings, TEAM_PARAMS_PATH, available_teams,
+    parse_team_params,
 };
 
 fn loaded_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
@@ -297,4 +299,69 @@ fn env_reference_errors() {
     let written_text =
         failed("litellm_settings:\n  default_team_params:\n    max_budget: not-a-number\n");
     assert!(matches!(written_text, ConfigError::InvalidScalar { .. }));
+}
+
+fn parse_stored(
+    raw: &str,
+    lookup: &BTreeMap<String, String>,
+) -> Result<DefaultTeamParams, ConfigError> {
+    parse_team_params(&stored_row(raw), lookup)
+}
+
+// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
+fn stored_row(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
+}
+
+// a stored litellm_settings row reads like the config file: amounts become decimals and os.environ/ references resolve
+#[rstest]
+#[case::budget(r#"{"max_budget": 9.5, "budget_duration": "30d", "models": ["gpt-4"]}"#)]
+#[case::references(r#"{"tpm_limit": 10, "rpm_limit": "os.environ/TEAM_RPM", "organization_id": "os.environ/TEAM_ORG"}"#)]
+#[case::empty_reference(r#"{"budget_duration": "os.environ/TEAM_EMPTY"}"#)]
+fn stored_team_params_match_the_file(#[case] raw: &str) {
+    let lookup = BTreeMap::from([
+        ("TEAM_RPM".to_owned(), "7".to_owned()),
+        ("TEAM_ORG".to_owned(), "org-env".to_owned()),
+        ("TEAM_EMPTY".to_owned(), String::new()),
+    ]);
+    let file = loaded_with(
+        &format!("litellm_settings:\n  default_team_params: {raw}\n"),
+        lookup.clone(),
+    );
+    let stored = parse_stored(raw, &lookup).unwrap();
+    assert_eq!(file.default_team_params, Some(stored));
+}
+
+#[test]
+fn stored_team_params_read_the_written_values() {
+    let stored = parse_stored(
+        r#"{"max_budget": 9.5, "rpm_limit": "os.environ/TEAM_RPM"}"#,
+        &BTreeMap::from([("TEAM_RPM".to_owned(), "7".to_owned())]),
+    )
+    .unwrap();
+    assert_eq!(stored.max_budget, Some(money("9.5")));
+    assert_eq!(stored.rpm_limit, Some(7));
+    assert_eq!(stored.tpm_limit, None);
+}
+
+// the file refuses a value that is not a mapping, so a stored one keeps the running defaults
+#[rstest]
+#[case::list("[1]")]
+#[case::text(r#""team""#)]
+fn stored_team_params_of_another_type_are_refused(#[case] raw: &str) {
+    let error = parse_stored(raw, &BTreeMap::new()).unwrap_err();
+    assert!(yaml_message(error).contains(TEAM_PARAMS_PATH));
+}
+
+#[test]
+fn stored_team_params_reference_needs_the_variable() {
+    let error = parse_stored(
+        r#"{"max_budget": "os.environ/TEAM_MISSING"}"#,
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { .. }),
+        "{error}"
+    );
 }

@@ -110,7 +110,8 @@ fn models_served_by_group_reads_the_fixture_group_and_its_alias() {
     let config = load_config();
     let router = router_from_config(&config, false);
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let served = models_served_by_group(&queries.lookup, "chat").unwrap();
     assert_eq!(served, BTreeSet::from(["gpt-4o".to_owned()]));
     let aliased = models_served_by_group(&queries.lookup, "chat-alias").unwrap();
@@ -124,7 +125,8 @@ fn models_served_by_group_answers_nothing_for_a_group_whose_deployment_was_skipp
     let config = load_config();
     let router = router_from_config(&config, false);
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     // set_model_list skips a deployment whose params fail to build, so this group has no row to resolve
     let served = models_served_by_group(&queries.lookup, "broken").unwrap();
     assert!(served.is_empty());

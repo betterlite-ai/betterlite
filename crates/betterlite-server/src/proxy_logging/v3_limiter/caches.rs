@@ -35,7 +35,15 @@ pub struct UsageCachePorts {
 #[async_trait::async_trait]
 impl CounterCache for UsageCachePorts {
     async fn get_cache(&self, key: &str, local_only: bool) -> Option<CacheCounterValue> {
-        counter_from_json(&self.cache.async_get_cache(key, local_only).await?)
+        let counter = counter_from_json(&self.cache.async_get_cache(key, local_only).await?)?;
+        // atomic checks need whole ints; batch readers and gauges keep the settled float form
+        if let CacheCounterValue::Float(amount) = counter
+            && amount.fract() == 0.0_f64
+            && let Some(whole) = amount.to_i64()
+        {
+            return Some(CacheCounterValue::Int(whole));
+        }
+        Some(counter)
     }
     async fn set_cache(&self, key: &str, value: CacheCounterValue, ttl: i64, local_only: bool) {
         if let Some(json) = counter_to_json(&value) {

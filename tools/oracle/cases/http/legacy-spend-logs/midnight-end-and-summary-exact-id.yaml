@@ -1,0 +1,68 @@
+name: b8663-midnight-end-and-summary-exact-id
+config: |
+  general_settings:
+    master_key: oracle-b8663-midnight
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: owner}]
+    keys: [{token: sk-export-midnight, user_id: owner, role: internal_user}]
+    dashboard:
+      logs:
+        - {request_id: before, call_type: acompletion, start_time: "2026-07-13 23:59:59", end_time: "2026-07-14 00:00:01", key_index: 0, user: owner, spend: 1.125, model: large}
+        - {request_id: target, call_type: acompletion, start_time: "2026-07-14 00:00:00", end_time: "2026-07-14 00:00:01", key_index: 0, user: owner, spend: 0.25, model: small}
+        - {request_id: alias, litellm_call_id: target, call_type: acompletion, start_time: "2026-07-15 00:00:00", end_time: "2026-07-15 00:00:02", key_index: 0, user: owner, spend: 0.5, model: large}
+        - {request_id: after, call_type: acompletion, start_time: "2026-07-15 00:00:01", end_time: "2026-07-15 00:00:03", key_index: 0, user: owner, spend: 2.125, model: large}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-14&end_date=2026-07-15&summarize=false
+      headers: &admin {authorization: Bearer oracle-b8663-midnight}
+      body: null
+    compare: &rows2
+      headers: [content-type, x-litellm-spend-logs-truncated]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /0/updated_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /1/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /1/updated_at, why: PostgreSQL timestamps each fixture insert independently}
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-14&end_date=2026-07-15
+      headers: *admin
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-14&end_date=2026-07-15&request_id=target&summarize=false
+      headers: *admin
+      body: null
+    compare: *rows2
+  # Only the primary id contributes to the default summary, leaving the last day padded.
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-14&end_date=2026-07-15&request_id=target
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-14&end_date=2026-07-15&request_id=alias&summarize=true
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-15&end_date=2026-07-15&summarize=false
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type, x-litellm-spend-logs-truncated]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /0/updated_at, why: PostgreSQL timestamps each fixture insert independently}

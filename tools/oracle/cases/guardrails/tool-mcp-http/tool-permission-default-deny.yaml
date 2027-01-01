@@ -1,0 +1,40 @@
+# Write matches no rule, so default_action deny rewrites it out while the allow-read rule keeps Read for the provider
+name: guardrails-tool-mcp-http-tool-permission-default-deny
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-permission
+      litellm_params:
+        guardrail: tool_permission
+        mode: pre_call
+        default_on: true
+        default_action: deny
+        on_disallowed_action: rewrite
+        rules: [{id: allow-read, tool_name: Read, decision: allow}]
+env: {ORACLE_CASE_GROUP: tool-permission-default-deny}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: chat
+    messages: [{role: user, content: Save the notes.}]
+    tools:
+      - {type: function, function: {name: Read, description: Read a file., parameters: {type: object, properties: {path: {type: string}}, required: [path]}}}
+      - {type: function, function: {name: Write, description: Write a file., parameters: {type: object, properties: {path: {type: string}, text: {type: string}}, required: [path, text]}}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-tool-permission-default-deny}
+    body:
+      id: chatcmpl-tool-permission-default-deny
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle
+      system_fingerprint: fp_oracle
+      choices: [{index: 0, message: {role: assistant, content: I can only read files., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}]
+      usage: {prompt_tokens: 30, completion_tokens: 6, total_tokens: 36}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

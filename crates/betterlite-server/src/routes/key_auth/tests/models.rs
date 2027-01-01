@@ -29,7 +29,7 @@ const JSON: &str = "application/json";
 const FORM: &str = "Application/x-www-form-urlencoded; charset=UTF-8";
 const MULTIPART: &str = "Multipart/Form-Data; boundary=test";
 
-fn virtual_key_token(models: &[&str], routes: &[&str]) -> UserAPIKeyAuth {
+pub(crate) fn virtual_key_token(models: &[&str], routes: &[&str]) -> UserAPIKeyAuth {
     let fields = BTreeMap::from([
         (
             "token".to_owned(),
@@ -64,7 +64,7 @@ pub(super) fn state_with_virtual_key(models: &[&str]) -> Arc<ServerState> {
     state
 }
 
-fn install_key(state: &mut Arc<ServerState>, token: UserAPIKeyAuth) {
+pub(crate) fn install_key(state: &mut Arc<ServerState>, token: UserAPIKeyAuth) {
     let resolver: Arc<dyn MasterKeyResolver> = Arc::new(VirtualKeyResolver { token });
     let slot = Arc::get_mut(state).expect("the state is unshared");
     slot.auth_key_validation.has_database = true;

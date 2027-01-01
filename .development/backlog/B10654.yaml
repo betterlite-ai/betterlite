@@ -1,0 +1,13 @@
+id: B10654
+milestone: R2 bug fixes
+title: "The gateway's /v1/embeddings path reaches the Azure AI, Bedrock, SageMaker and Hugging Face embedding adapters"
+status: done
+depends_on: [B8651]
+file: tasks/B10654-gateway-embedding-adapters.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4800

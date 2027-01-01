@@ -1,4 +1,5 @@
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
+use betterlite_logging::logging_pre_post::masking::mask_extra_fields;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call as log_pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
@@ -13,7 +14,7 @@ use crate::api::responses_hook_policy::callbacks::{
 use super::super::config::{CreateParams, Headers, Params};
 use super::super::convert::{ValueKind as _, round_trip};
 use super::super::error::{CreateError, ParamError};
-use super::CreateCall;
+use super::{CreateCall, Staged};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The five values the sync pre-hook may replace, owned so the rest of the handler borrows one shape
@@ -121,27 +122,29 @@ pub(super) fn optional_headers(optional_params: &Object) -> Result<Headers, Crea
 
 // The pre-call a production request runs: the original input, no api key, the final body, base URL and signed headers
 pub(super) fn pre_call(
-    input: &ResponsesInput,
-    url: &str,
+    staged: &Staged,
     headers: &Headers,
-    data: &Object,
+    extra_body: Option<&Object>,
     log: &mut LogContext<'_, '_>,
 ) -> Result<(), CreateError> {
     let mut logged_headers = IndexMap::new();
     for (name, value) in headers {
         logged_headers.insert(name.clone(), Json::Text(value.clone()));
     }
+    let mut recorded = logged_object(&staged.data);
+    mask_extra_fields(&mut recorded, extra_body.into_iter().flat_map(Object::keys))
+        .map_err(CreateError::Encode)?;
     // _pre_call's model_call_details["api_key"], which this handler always calls with ""
     log.state
         .model_call_details
         .insert(String::from("api_key"), Json::Text(String::new()));
     let record = PreCall {
-        input: logged_input(input),
+        input: logged_input(&staged.applied.input),
         model: None,
         additional_args: AdditionalArgs {
-            api_base: Some(url.to_owned()),
+            api_base: Some(staged.api_base.clone()),
             headers: Some(logged_headers),
-            complete_input_dict: Some(RawBody::Object(logged_object(data))),
+            complete_input_dict: Some(RawBody::Object(recorded)),
             request_str: None,
             openai_sdk: None,
             passthrough: IndexMap::new(),

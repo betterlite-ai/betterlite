@@ -67,14 +67,16 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) => {
             context_window_error(&exceeded, None)
         }
-        RoutingError::Catalog(
-            CatalogLookupError::Reserved { .. } | CatalogLookupError::UnindexedCandidate { .. },
-        )
+        RoutingError::Catalog(CatalogLookupError::Reserved { .. }) => bad_request(message, ""),
+        RoutingError::Eligibility(EligibilityError::Blocked { model }) => {
+            let paused = context(message, Some(&model), Some(""));
+            RouterError::from(ErrorClass::ServiceUnavailable(Box::new(paused)))
+        }
+        RoutingError::Catalog(CatalogLookupError::UnindexedCandidate { .. })
         | RoutingError::Eligibility(
             EligibilityError::Environment(_)
             | EligibilityError::WebSearch(_)
-            | EligibilityError::RateLimited(_)
-            | EligibilityError::Blocked { .. },
+            | EligibilityError::RateLimited(_),
         )
         | RoutingError::NotBuilt { .. }
         | RoutingError::Cancelled
@@ -124,6 +126,11 @@ pub(crate) fn selection_error(error: RoutingError, model: Option<&str>) -> Route
     }
     if let RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) = &error {
         return context_window_error(exceeded, model);
+    }
+    if let (RoutingError::Catalog(CatalogLookupError::Reserved { .. }), Some(name)) =
+        (&error, model)
+    {
+        return bad_request(error.to_string(), name);
     }
     routing_error(error)
 }

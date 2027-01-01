@@ -21,9 +21,12 @@ use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_logging::spend_event::decode::decode_spend_event;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::NaiveDateTime;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 use tokio::sync::watch;
@@ -38,6 +41,10 @@ use super::ports::{
 use super::response::CallbackResponse;
 use super::tracker::{CostTracker, track_success};
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::app::spend::policy::event_policy;
+use crate::app::spend::tests::secret_fixtures::PromptSource;
+use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
+use crate::routes::tests::{empty_config, state_for};
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::failure::enrich::{FailureIdentityLookup, IdentityLookupError, KeyFacts};
 use crate::spend::settlement::ports::{
@@ -334,7 +341,7 @@ fn harness_with(
         updates: Some(updates_port),
         alerts: alerts_port,
         identity: parts.identity,
-        deployments,
+        deployments: Arc::new(move || deployments.clone()),
         clock: Arc::new(SystemClock),
         tracebacks,
         tasks: TaskTracker::new(),
@@ -354,8 +361,10 @@ fn harness_with(
 fn settings() -> CallbackSettings {
     CallbackSettings {
         spend_updates: SpendUpdates::Allowed,
-        store_bodies: false,
-        cache_configured: false,
+        policy: Arc::new(SpendSanitizePolicy {
+            store_bodies: false,
+            max_string_length: 1024,
+        }),
         polling: PollSettings {
             initial_interval: Duration::from_secs(5),
             max_interval: Duration::from_secs(60),
@@ -674,7 +683,7 @@ async fn present_standard_object_without_cost_still_reports_for_a_nonstreaming_c
 async fn serialized_event_reaches_the_same_write_path() {
     let harness = harness(true);
     let success = call(cost(2.5), "acompletion", CallbackResponse::Absent);
-    let line = serialize_event(&harness.tracker, &success).unwrap();
+    let line = serialize_event(&harness.tracker, &success).await.unwrap();
     run_spend_event(&harness.tracker, &line).await;
     assert!(harness.recorder.names().iter().any(|name| name == "write"));
     harness.tasks.close();
@@ -689,7 +698,7 @@ async fn an_offloaded_tool_calling_event_keeps_its_invoked_names() {
         "realtime_tool_calls".to_owned(),
         Json::List(vec![realtime_call("speak")]),
     );
-    let line = serialize_event(&harness.tracker, &success).unwrap();
+    let line = serialize_event(&harness.tracker, &success).await.unwrap();
     run_spend_event(&harness.tracker, &line).await;
     let written = harness
         .names
@@ -846,4 +855,65 @@ fn json_helpers_read_only_the_declared_shapes() {
         super::json::json_text(&Json::Text("a".to_owned())).unwrap(),
         "\"a\""
     );
+}
+
+fn collector_prompt_call() -> SuccessCall {
+    let kwargs = serde_json::from_str(
+        r#"{
+        "litellm_params":{"preset_cache_key":"cached","proxy_server_request":{"body":"prompt"}},
+        "standard_logging_object":{"messages":["prompt"],"response":"answer"}
+    }"#,
+    )
+    .unwrap();
+    SuccessCall {
+        kwargs,
+        response: CallbackResponse::Absent,
+        start_time: moment(),
+        end_time: moment(),
+    }
+}
+
+#[rstest]
+#[case::environment(PromptSource::Environment)]
+#[case::database(PromptSource::Database)]
+#[case::managed(PromptSource::Managed)]
+#[case::missing_secret(PromptSource::MissingSecret)]
+#[case::yaml(PromptSource::Yaml)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collector_follows_prompt_and_cache_settings_between_events(#[case] source: PromptSource) {
+    let state = state_for(&empty_config());
+    let shared = &state.shared;
+    let mut options = settings();
+    let tasks = TaskTracker::new();
+    options.policy = event_policy(&state, &tasks);
+    let harness = harness_with(true, options, None, None);
+    source.change(shared, true).await;
+    let success = collector_prompt_call();
+    let first = serialize_event(&harness.tracker, &success).await.unwrap();
+    let visible = decode_spend_event(&first).unwrap();
+    assert_eq!(
+        visible.litellm_params.preset_cache_key.as_deref(),
+        Some("Cache OFF")
+    );
+    assert!(visible.litellm_params.proxy_server_request.is_some());
+    let logged = visible.standard_logging_object.unwrap();
+    assert!(logged.contains_key("messages"));
+    assert!(logged.contains_key("response"));
+    source.change(shared, false).await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    shared.cache_reinit.init_cache(&params).unwrap();
+    let second = serialize_event(&harness.tracker, &success).await.unwrap();
+    let hidden = decode_spend_event(&second).unwrap();
+    assert_eq!(
+        hidden.litellm_params.preset_cache_key.as_deref(),
+        Some("cached")
+    );
+    assert!(hidden.litellm_params.proxy_server_request.is_none());
+    let redacted = hidden.standard_logging_object.unwrap();
+    assert!(!redacted.contains_key("messages"));
+    assert!(!redacted.contains_key("response"));
+    tasks.close();
+    tasks.wait().await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
 }

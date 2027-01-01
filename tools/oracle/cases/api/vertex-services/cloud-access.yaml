@@ -1,0 +1,39 @@
+name: cloud-access
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: north
+      litellm_params: {model: vertex_ai/gemini-2.5-flash, vertex_project: north, gcs_bucket_name: allowed}
+      model_info: {id: north-deployment}
+env: {}
+database:
+  seed:
+    users: [{user_id: member}]
+    keys:
+      - {token: sk-member, user_id: member, role: internal_user}
+upstream: []
+steps:
+  - request:
+      method: DELETE
+      path: /openai/v1/files/gs://allowed/litellm-vertex-files/f?model=north
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare: &denied
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: DELETE
+      path: /files/gs://other/litellm-vertex-files/f?model=north
+      headers: {authorization: Bearer sk-test}
+      body: null
+    compare: *denied
+  - request:
+      method: GET
+      path: /v1/files/gs://allowed/litellm-vertex-files/f/content?model=north
+      headers: {authorization: Bearer sk-test}
+      body: null
+    compare: *denied

@@ -17,6 +17,7 @@ use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use tokio_util::task::TaskTracker;
 
@@ -66,7 +67,13 @@ pub(super) fn logging_at(
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
     );
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(variables);
-    let mut parts = ProxyLoggingParts::new(lookup, client, Arc::clone(&clock), TaskTracker::new());
+    let mut parts = ProxyLoggingParts::new(
+        lookup,
+        client,
+        Arc::clone(&clock),
+        TaskTracker::new(),
+        Arc::new(CatalogStore::bundled()),
+    );
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
     parts.runtime.alert_types = alert_types;
     let ordinary = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap());

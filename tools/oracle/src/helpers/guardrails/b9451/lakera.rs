@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::enums::Role;
 use betterlite_config::sections::guardrail_identity::item::{GuardrailItem, GuardrailValue};
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use betterlite_config::sections::legacy_guardrails::Settings as LegacySettings;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
-use betterlite_guardrails::lakera::{
-    LegacyLakeraModeration, LegacyLakeraModerationParams, ModerationCheck,
-};
+use betterlite_guardrails::lakera::{LegacyLakeraModeration, LegacyLakeraModerationParams};
 use betterlite_guardrails::third_party_hooks_a::lakera::{
     LakeraGate, LakeraHook, LakeraSelection, LegacyLakeraHooks,
 };

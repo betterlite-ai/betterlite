@@ -34,7 +34,9 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization]
-  - name: empty-upload
+  # With filename="" LiteLLM leaves an async UploadFile in the request and fails
+  # during the send. create_upload::provider_parts covers that empty file control.
+  - name: named-zero-byte-upload
     request:
       method: POST
       path: /v1/videos
@@ -43,7 +45,25 @@ steps:
       body:
         parts:
           - {name: prompt, text: new}
-          - {name: input_reference, filename: "", content_type: application/octet-stream, text: ""}
+          - {name: input_reference, filename: ref.png, content_type: image/png, text: ""}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: multipart-without-reference
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: new}
     upstream:
       - status: 200
         headers: {content-type: application/json}

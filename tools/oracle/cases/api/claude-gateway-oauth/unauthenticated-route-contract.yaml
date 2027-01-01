@@ -1,0 +1,33 @@
+kind: http_scenario
+name: claude-gateway-oauth-unauthenticated-route-contract
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: true
+env:
+  PROXY_BASE_URL: https://proxy.example/edge
+steps:
+  - name: unsupported
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=password&"
+    compare: {body: whole, headers: [content-type]}
+  - name: no-device-code
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=urn:ietf:params:oauth:grant-type:device_code&"
+    compare: {body: whole, headers: [content-type]}
+  - name: empty-code
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=&"
+    compare: {body: whole, headers: [content-type]}
+  - name: json-is-not-a-form
+    request: {method: POST, path: /claude_code_gateway/oauth/token, headers: {content-type: application/json}, body: {grant_type: refresh_token}}
+    compare: {body: whole, headers: [content-type]}

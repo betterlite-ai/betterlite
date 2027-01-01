@@ -130,7 +130,7 @@ async fn routed_routing_keeps_use_writer_reads_on_the_writer() {
     let case = replica_case("writer", "reader").await;
     seed_token(&case).await;
     let stores = routed_over(&case);
-    let routing = stores.routing(&[TOKEN_TABLE_ATTRIBUTE]);
+    let routing = stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
     assert!(routing.reader_url.is_none());
     let reader = JsonData::String("reader".to_owned());
     let writer = JsonData::String("writer".to_owned());
@@ -146,7 +146,7 @@ async fn routed_routing_keeps_use_writer_reads_on_the_writer() {
     let flags = &stores.availability;
     flags.writer_unavailable.store(true, Ordering::SeqCst);
     flags.reader_unavailable.store(true, Ordering::SeqCst);
-    let degraded = stores.routing(&[TOKEN_TABLE_ATTRIBUTE]);
+    let degraded = stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
     assert!(
         degraded
             .availability

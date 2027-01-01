@@ -1,0 +1,113 @@
+kind: http_scenario
+name: http-aggregator-media-edenai-transcription
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: eden-whisper
+      litellm_params: {model: edenai/openai/whisper-1}
+      model_info: {id: openai/whisper-1}
+env:
+  EDENAI_API_KEY: sk-edenai-test
+  EDENAI_API_BASE: "{{upstream}}/v3"
+setup: {}
+steps:
+  - name: json-transcript-with-usage-and-cost
+    request: &transcribe
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: eden-whisper}
+          - {name: language, text: en}
+          - {name: response_format, text: json}
+          - &audio {name: file, filename: sample.wav, content_type: audio/wav, fixture: hosted-platform-remainder/sample.wav}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: hello, usage: {type: duration, seconds: 2}, duration: 2, cost: 0.125}
+    compare: &complete
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: plain-transcript
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: eden-whisper}
+          - {name: language, text: en}
+          - {name: response_format, text: text}
+          - *audio
+    upstream:
+      - status: 200
+        headers: {content-type: text/plain}
+        body: "hello again\n"
+    compare: *complete
+  - name: embedded-error-without-code
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: slow down}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-timeout-message
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Request timed out}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-rate-limit-message
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Rate limit exceeded}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-a-timeout-occurred
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: A timeout occurred}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-mistral-streaming-error
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Mistral API raised a streaming error}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole

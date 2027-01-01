@@ -3,6 +3,7 @@ use thiserror::Error;
 use url::ParseError;
 
 use crate::aws_endpoints::error::AwsEndpointError;
+use crate::aws_endpoints::live_reads::AwsReadError;
 use crate::signing::error::SigningError;
 
 use crate::bedrock_settings::{BedrockError, HeaderError};
@@ -48,4 +49,7 @@ pub enum CountCallError {
     ErrorHeader(#[from] HeaderError),
     #[error("the CountTokens endpoint answered with an error status")]
     Upstream(Box<BedrockError>),
+    // a get_secret read the handler made; LiteLLM's `except Exception` answers it as the processing record
+    #[error(transparent)]
+    Secret(#[from] AwsReadError),
 }

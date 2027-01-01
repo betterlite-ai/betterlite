@@ -4,7 +4,7 @@ use super::error::GuardrailParamsError;
 use super::params::LitellmParams;
 use super::routes::{ApplyGuardrailRequest, PatchGuardrailRequest};
 
-pub(super) fn decode_fields<T>(bytes: &[u8]) -> Result<T, GuardrailParamsError>
+pub(crate) fn decode_fields<T>(bytes: &[u8]) -> Result<T, GuardrailParamsError>
 where
     T: DeserializeOwned,
 {

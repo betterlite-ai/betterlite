@@ -17,6 +17,13 @@ config: |-
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
+    - guardrail_name: video-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
   general_settings:
     master_key: sk-test
   router_settings:
@@ -29,6 +36,7 @@ steps:
       path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz/remix
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-remix-v1
         x-litellm-trace-id: oracle-trace-video-remix-v1
@@ -44,8 +52,7 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      ignore: []
       body: whole
   - name: bare-remix-prompt-rewritten
     request:
@@ -53,6 +60,7 @@ steps:
       path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz/remix
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-remix-bare
         x-litellm-trace-id: oracle-trace-video-remix-bare

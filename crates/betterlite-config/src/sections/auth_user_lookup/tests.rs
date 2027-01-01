@@ -10,18 +10,27 @@ use rstest::rstest;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use super::resolve_json::resolved;
-use super::{DEFAULT_USER_PARAMS_PATH, ROLE_PERMISSIONS_PATH, RawValue, RbacRole, Settings};
+use super::{
+    DEFAULT_USER_PARAMS_PATH, DefaultUserParams, ROLE_PERMISSIONS_PATH, RawValue, RbacRole,
+    Settings, parse_user_defaults,
+};
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::settings::JsonValue;
 
-fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
-    let lookup = environment
+fn environment_lookup(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
+    environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    Ok(ConfigLoader { lookup }
-        .load(source)?
-        .sections
-        .auth_user_lookup)
+        .collect()
+}
+
+fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+    Ok(ConfigLoader {
+        lookup: environment_lookup(environment),
+    }
+    .load(source)?
+    .sections
+    .auth_user_lookup)
 }
 
 fn scalar(value: &JsonData) -> Option<f64> {
@@ -393,4 +402,75 @@ fn user_defaults_diagnostic_is_redacted() {
     );
     assert!(logged.contains("REDACTED"), "{logged}");
     assert!(!logged.contains("sk-live-secret"), "{logged}");
+}
+
+fn parse_stored(
+    raw: &str,
+    environment: &[(&str, &str)],
+) -> Result<Option<DefaultUserParams>, ConfigError> {
+    parse_user_defaults(&stored_row(raw), &environment_lookup(environment))
+}
+
+// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
+fn stored_row(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
+}
+
+// a stored litellm_settings row reads like the config file: max_budget becomes a float and os.environ/ references resolve
+#[rstest]
+#[case::budget_text(r#"{"user_role": "internal_user", "max_budget": "7.25"}"#, &[])]
+#[case::budget_integer(r#"{"max_budget": 12, "teams": ["team-a"]}"#, &[])]
+#[case::reference(
+    r#"{"user_role": "os.environ/DEFAULT_ROLE", "available_teams": ["team-b"]}"#,
+    &[("DEFAULT_ROLE", "internal_user")]
+)]
+#[case::empty_mapping("{}", &[])]
+#[case::disabled("false", &[])]
+fn stored_user_defaults_match_the_file(#[case] raw: &str, #[case] environment: &[(&str, &str)]) {
+    let source = format!("litellm_settings:\n  default_internal_user_params: {raw}\n");
+    let file = load(&source, environment).unwrap();
+    assert_eq!(
+        parse_stored(raw, environment).unwrap(),
+        file.default_internal_user_params
+    );
+}
+
+#[test]
+fn stored_user_defaults_convert_the_budget() {
+    let stored = parse_stored(
+        r#"{"max_budget": "os.environ/DEFAULT_BUDGET", "user_alias": "stored"}"#,
+        &[("DEFAULT_BUDGET", "42.5")],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        scalar(stored.values.get("max_budget").unwrap()),
+        Some(42.5_f64)
+    );
+    assert_eq!(
+        stored.values.get("user_alias"),
+        Some(&JsonData::String("stored".to_owned()))
+    );
+}
+
+// the file refuses these values, so a stored one keeps the running defaults
+#[rstest]
+#[case::enabled("true")]
+#[case::list("[1, 2]")]
+#[case::budget_text(r#"{"max_budget": "abc"}"#)]
+fn stored_user_defaults_of_another_shape_are_refused(#[case] raw: &str) {
+    let error = parse_stored(raw, &[]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::InvalidScalar { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn stored_user_defaults_reference_needs_the_variable() {
+    let error = parse_stored(r#"{"user_role": "os.environ/MISSING_ROLE"}"#, &[]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { .. }),
+        "{error}"
+    );
 }

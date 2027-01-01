@@ -82,7 +82,7 @@ impl Section for Raw {
             default_team_params: self
                 .litellm_settings
                 .default_team_params
-                .map(|value| team_params(&value, lookup))
+                .map(|value| parse_team_params(&value, lookup))
                 .transpose()?,
             // only the literal boolean disables the proxy admin; 1 and "true" leave the default on
             disable_admin_auto_add: matches!(
@@ -93,7 +93,8 @@ impl Section for Raw {
     }
 }
 
-fn team_params<L>(value: &JsonValue, lookup: &L) -> Result<DefaultTeamParams, ConfigError>
+// the config file and a stored litellm_settings row hold the same mapping, so both go through this one conversion
+pub fn parse_team_params<L>(value: &JsonValue, lookup: &L) -> Result<DefaultTeamParams, ConfigError>
 where
     L: EnvironmentLookup,
 {

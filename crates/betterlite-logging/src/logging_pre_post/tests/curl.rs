@@ -13,7 +13,7 @@ const PREFIX: &str = "\n\nPOST Request Sent from LiteLLM:\ncurl -X POST \\\n";
     r#"{"Authorization":"Bearer sk-abcdef","x-trace":"t1"}"#,
     None,
     RawBody::Text("{'model': 'x'}".to_owned()),
-    &format!("{PREFIX}https://h/v1?key=*****1234 \\\n-H 'Authorization: Be****ef' -H 'x-trace: t1' \\\n-d '{{'model': 'x'}}'\n")
+    &format!("{PREFIX}https://h/v1?key=***** \\\n-H 'Authorization: Be****ef' -H 'x-trace: t1' \\\n-d '{{'model': 'x'}}'\n")
 )]
 #[case::no_headers_skips_the_header_line(
     "https://h/v1",

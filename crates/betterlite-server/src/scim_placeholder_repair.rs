@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_config::scim_role_settings::load_scim_role_settings;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::{LiteLLMUserTable, ScimPlaceholder};
 use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::table::columns::TokenColumn;
@@ -29,6 +30,7 @@ use self::error::RepairError;
 use self::membership::Members;
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 pub(crate) const SCIM_PLACEHOLDERS_PATH: &str = "/scim/v2/placeholders";
 pub(crate) const SCIM_PLACEHOLDER_MERGE_PATH: &str = "/scim/v2/placeholders/{user_id}/merge";
@@ -88,13 +90,9 @@ impl Repair {
     }
 
     async fn merge_account(&self, user_id: String) -> Result<PlaceholderMergeResult, RepairError> {
-        let store = self
-            .server
-            .shared
-            .db
-            .as_deref()
-            .ok_or(RepairError::NoDatabase)?;
-        let lookups = ScimLookups { store };
+        let stores = shared_stores(&self.server.shared).ok_or(RepairError::NoDatabase)?;
+        let store = stores.writer.as_ref();
+        let lookups = ScimLookups { stores: &stores };
         let placeholder = lookups.check_user_exists(&user_id).await?;
         let mut matches = users_named_by_member_value(store, &user_id, None).await?;
         matches.retain(|candidate| candidate != &user_id);
@@ -112,7 +110,7 @@ impl Repair {
                 .map_err(RepairError::Roster)?;
         }
         self.members.delete_placeholder(lookups, &user_id).await?;
-        self.refresh_role(store, slice::from_ref(target)).await?;
+        self.refresh_role(&stores, slice::from_ref(target)).await?;
         tracing::info!(%user_id, %target, ?team_ids, "SCIM: merged placeholder user");
         Ok(PlaceholderMergeResult {
             placeholder_user_id: user_id,
@@ -123,7 +121,7 @@ impl Repair {
 
     async fn refresh_role(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         users: &[String],
     ) -> Result<(), RepairError> {
         let config = &self.server.shared.proxy_config;
@@ -141,7 +139,7 @@ impl Repair {
         ]);
         let source = serde_json::to_string(&values)?;
         let settings = load_scim_role_settings(&source, &self.server.shared.environment)?;
-        recompute_scim_member_roles(store, users, &settings).await?;
+        recompute_scim_member_roles(stores, users, &settings).await?;
         Ok(())
     }
 }

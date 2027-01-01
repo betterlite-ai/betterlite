@@ -1,5 +1,5 @@
 use betterlite_config::sections::batch_provider_cancel::Settings;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::api::resource_sdk_settings::timeout::{
@@ -41,28 +41,7 @@ pub enum CancelTimeout {
 
 impl From<&Settings> for ResourceSdkSettings {
     fn from(settings: &Settings) -> Self {
-        Self {
-            api_base: settings.api_base.clone(),
-            api_version: settings.api_version.clone(),
-            api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            azure_key: settings.azure_key.clone(),
-            azure_ad_token: settings.azure_ad_token.clone(),
-            organization: settings.organization.clone(),
-            vertex_project: settings.vertex_project.clone(),
-            vertex_location: settings.vertex_location.clone(),
-            openai_base_url: settings.openai_base_url.clone(),
-            openai_api_base: settings.openai_api_base.clone(),
-            openai_api_key: settings.openai_api_key.clone(),
-            openai_organization: settings.openai_organization.clone(),
-            azure_api_base: settings.azure_api_base.clone(),
-            azure_api_version: settings.azure_api_version.clone(),
-            azure_openai_api_key: settings.azure_openai_api_key.clone(),
-            azure_api_key: settings.azure_api_key.clone(),
-            vertexai_project: settings.vertexai_project.clone(),
-            vertexai_location: settings.vertexai_location.clone(),
-            vertexai_credentials: settings.vertexai_credentials.clone(),
-        }
+        Self::from(settings.clone())
     }
 }
 
@@ -78,21 +57,6 @@ impl From<&CancelParams> for ResourceSdkRequestOptions {
             vertex_credentials: params.vertex_credentials.clone(),
         }
     }
-}
-
-// cancel_batch's only fallback the shared settings lack: the AD token get_azure_ad_token reads
-#[must_use]
-pub fn azure_ad_token<'settings>(
-    params: &'settings CancelParams,
-    settings: &'settings ResourceSdkSettings,
-) -> Option<&'settings SecretString> {
-    [
-        params.azure_ad_token.as_ref(),
-        settings.azure_ad_token.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|token| !token.expose_secret().is_empty())
 }
 
 pub fn resolve_timeout(call: &CancelBatchCall) -> Result<FineTuningTimeout, TimeoutError> {

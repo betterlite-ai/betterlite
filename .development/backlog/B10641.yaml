@@ -1,0 +1,13 @@
+id: B10641
+milestone: R2 bug fixes
+title: "Server API and route tests red on main since 12-25: batch, image edit, rerank, responses, auth patterns and routes"
+status: done
+depends_on: []
+file: tasks/B10641-server-api-route-red-tests.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4738

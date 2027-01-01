@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
@@ -10,18 +11,25 @@ use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use super::error::ChatCallsError;
+use super::listener::ListenerError;
 use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
+use crate::app::callbacks::hooks::HookError;
+use crate::app::callbacks::telemetry::TelemetryError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::management::memory_sso::generation::SsoLoadError;
+use crate::app::mcp::upstream::UpstreamBuildError;
+use crate::app::pass_through::routes::deps::DepsError;
 use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 #[derive(Debug, Error)]
 pub enum ServerError {
+    #[error(transparent)]
+    Telemetry(#[from] Arc<TelemetryError>),
     #[error(transparent)]
     ErrorLayer {
         #[from]
@@ -45,10 +53,14 @@ pub enum ServerError {
         source: io::Error,
     },
     #[error(transparent)]
+    Listener(#[from] ListenerError),
+    #[error(transparent)]
     ChatCalls {
         #[from]
-        source: ChatCallsError,
+        source: Arc<ChatCallsError>,
     },
+    #[error("MCP upstream initialization failed: {0}")]
+    McpUpstream(#[from] Arc<UpstreamBuildError>),
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
     #[error(transparent)]
@@ -66,6 +78,9 @@ pub enum ServerError {
     // the registry's error already names the callback, so startup reports it as it is
     #[error(transparent)]
     CallbackLoggers(#[from] RegistryError),
+    // a proxy hook name whose builder refused it, or the registry error naming it
+    #[error(transparent)]
+    Hooks(#[from] HookError),
     #[error(transparent)]
     LegacyGuardrails(#[from] StartupError),
     #[error(transparent)]
@@ -93,10 +108,19 @@ pub enum ServerError {
     // boxed: RouterCallsError holds a ConfigError inline, and every startup Result carries this enum
     #[error("the router's calls could not be built: {0}")]
     RouterCalls(#[source] Box<RouterCallsError>),
+    // LiteLLM reads MAX_TIME_TO_CLEAR_QUEUE with float() at import, so a bad value stops the proxy before it serves
+    #[error("the pass-through logging runtime could not be built: {0}")]
+    PassThroughRuntime(#[source] Box<DepsError>),
 }
 
 impl From<RouterCallsError> for ServerError {
     fn from(source: RouterCallsError) -> Self {
         Self::RouterCalls(Box::new(source))
+    }
+}
+
+impl From<DepsError> for ServerError {
+    fn from(source: DepsError) -> Self {
+        Self::PassThroughRuntime(Box::new(source))
     }
 }

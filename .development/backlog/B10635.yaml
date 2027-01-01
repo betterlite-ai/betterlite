@@ -1,13 +1,13 @@
 id: B10635
 milestone: M2 routing
 title: Deployments the database sync adds, updates or deletes register, release and finalize the live strategy routers
-status: todo
+status: done
 depends_on: [B10634, B10380]
 file: tasks/B10635-strategy-registration-follows-the-catalog.yaml
 covers: []
 parent: null
 split_from: B8676
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4914

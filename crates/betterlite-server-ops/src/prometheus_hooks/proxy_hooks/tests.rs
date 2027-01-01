@@ -10,15 +10,18 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::normalize::class::Class;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_logging::prometheus::failure::exception::LabelException;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prometheus::label_sanitization::sanitize_label_name;
 use rust_decimal::Decimal;
 
 use super::super::tests::support::{
     Fixture, PROXY_FAILED, PROXY_TOTAL, RecordingCatalog, fixture, fixture_with_ports,
-    labelled_settings, series_label, totals,
+    labelled_settings, labels_seen, series_label, totals,
 };
 use crate::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
+use crate::prometheus_hooks::settings::PrometheusHookSettings;
 
 fn auth_from(source: &str) -> UserAPIKeyAuth {
     let map: BTreeMap<String, JsonData> = serde_json::from_str(source).unwrap();
@@ -118,6 +121,7 @@ fn catalog_ports(catalog: RecordingCatalog) -> Fixture {
         PrometheusHookPorts {
             router_usage: None,
             requested_models: Some(port),
+            model_cost: Arc::new(CatalogStore::bundled()),
         },
     )
 }
@@ -457,6 +461,7 @@ async fn a_configured_header_tag_reaches_the_series() {
         PrometheusHookPorts {
             router_usage: None,
             requested_models: Some(catalog),
+            model_cost: Arc::new(CatalogStore::bundled()),
         },
     );
     let data: JsonMap = serde_json::from_str(
@@ -475,4 +480,33 @@ async fn a_configured_header_tag_reaches_the_series() {
         series_label(&fixture.registry, PROXY_FAILED, &label),
         "true"
     );
+}
+
+async fn bare_model_failure(fixture: &Fixture) {
+    let data: JsonMap = serde_json::from_str(r#"{"model": "swapped-bare-model"}"#).unwrap();
+    fixture
+        .hooks
+        .async_post_call_failure_hook(&data, &exception(Some("500")), &auth("sk-secret"))
+        .await;
+}
+
+// a bare model name takes its provider from the map the store holds when the failure is recorded
+#[tokio::test]
+async fn proxy_api_provider_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::bundled());
+    let ports = PrometheusHookPorts {
+        router_usage: None,
+        requested_models: None,
+        model_cost: Arc::clone(&store),
+    };
+    let fixture = fixture_with_ports(PrometheusHookSettings::default(), ports);
+    bare_model_failure(&fixture).await;
+    let before = labels_seen(&fixture.registry, PROXY_FAILED);
+    assert!(!before.contains(&"anthropic".to_owned()), "{before:?}");
+    let swapped = r#"{"swapped-bare-model": {"litellm_provider": "anthropic", "mode": "chat"}}"#;
+    let catalog = ModelCatalog::parse(swapped.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    bare_model_failure(&fixture).await;
+    let after = labels_seen(&fixture.registry, PROXY_FAILED);
+    assert!(after.contains(&"anthropic".to_owned()), "{after:?}");
 }

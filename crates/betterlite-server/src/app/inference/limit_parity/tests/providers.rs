@@ -1,18 +1,21 @@
 use std::convert::Infallible;
-use std::future::pending;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_stream::stream;
-use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use axum::{Json, Router};
+use betterlite_openai::chat::ChatRequest;
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
-use crate::app::inference::tests::booted_proxy::{ANSWER, CHAT};
+use super::WAIT;
+use crate::app::inference::tests::booted_proxy::{ANSWER, CHAT, read};
 
 const FIRST_CHUNK: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n";
 const STREAMED: &str = "data: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-limit-parity\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini-2024-07-18\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12}}\n\ndata: [DONE]\n\n";
@@ -24,38 +27,42 @@ const SUMMARY: &str = r#"{"id":"chatcmpl-limit-summary","object":"chat.completio
 pub(super) struct Hold {
     pub(super) arrived: Arc<Notify>,
     pub(super) release: Arc<Notify>,
-    pub(super) taken: Arc<AtomicBool>,
 }
 
-async fn held_answer(State(hold): State<Hold>) -> impl IntoResponse {
-    if !hold.taken.swap(true, Ordering::SeqCst) {
-        hold.arrived.notify_one();
-        hold.release.notified().await;
+impl Hold {
+    async fn pause(&self) {
+        self.arrived.notify_one();
+        timeout(WAIT, self.release.notified()).await.unwrap();
     }
-    ([(CONTENT_TYPE, "application/json")], ANSWER)
+
+    pub(super) async fn finish(&self, mut pending: JoinSet<Response>) {
+        self.release.notify_one();
+        let response = timeout(WAIT, pending.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let answer = timeout(WAIT, read(response)).await.unwrap();
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    }
 }
 
-pub(super) fn held_provider(hold: &Hold) -> Router {
-    Router::new()
-        .route(CHAT, post(held_answer))
-        .with_state(hold.clone())
-}
-
-// what a provider's first call answers; every later call gets ANSWER at once
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum First {
-    // one chunk of a stream that never ends, as a provider still generating does
-    EndlessStream,
-    // compact_20260112 calls the summary model before the parent's own call
-    Summary,
+    Held(Hold),
+    Stream(Hold),
 }
 
-fn first_answer(first: First) -> Response {
+async fn first_answer(first: First) -> Response {
     match first {
-        First::EndlessStream => {
+        First::Held(hold) => {
+            hold.pause().await;
+            ([(CONTENT_TYPE, "application/json")], ANSWER).into_response()
+        }
+        First::Stream(hold) => {
             let body = stream! {
                 yield Ok::<_, Infallible>(FIRST_CHUNK);
-                pending::<()>().await;
+                hold.pause().await;
             };
             (
                 [(CONTENT_TYPE, "text/event-stream")],
@@ -63,7 +70,6 @@ fn first_answer(first: First) -> Response {
             )
                 .into_response()
         }
-        First::Summary => ([(CONTENT_TYPE, "application/json")], SUMMARY).into_response(),
     }
 }
 
@@ -71,13 +77,27 @@ pub(super) fn first_then_answer(first: First) -> Router {
     let taken = Arc::new(AtomicBool::new(false));
     Router::new().route(
         CHAT,
-        post(move || {
-            let answer = if taken.swap(true, Ordering::SeqCst) {
+        post(move || async move {
+            if taken.swap(true, Ordering::SeqCst) {
                 ([(CONTENT_TYPE, "application/json")], ANSWER).into_response()
             } else {
-                first_answer(first)
+                first_answer(first).await
+            }
+        }),
+    )
+}
+
+pub(super) fn compaction_provider(output_caps: Arc<Mutex<Vec<Option<u32>>>>) -> Router {
+    Router::new().route(
+        CHAT,
+        post(move |Json(request): Json<ChatRequest>| async move {
+            let first = {
+                let mut caps = output_caps.lock().unwrap();
+                caps.push(request.max_tokens);
+                caps.len() == 1
             };
-            async move { answer }
+            let reply = if first { SUMMARY } else { ANSWER };
+            ([(CONTENT_TYPE, "application/json")], reply)
         }),
     )
 }

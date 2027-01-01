@@ -259,4 +259,4 @@ fn budget_failure(error: &ErrorClass) -> CentralChecksError {
     CentralChecksError::Proxy(Box::new(exception))
 }
 
-mod tests;
+pub(crate) mod tests;

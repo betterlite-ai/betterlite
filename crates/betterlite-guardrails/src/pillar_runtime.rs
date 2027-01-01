@@ -8,8 +8,8 @@ use std::sync::Arc;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::pillar_runtime::Settings;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::source::CatalogStore;
 
 use self::error::PillarRuntimeError;
 use crate::guardrail_base::GuardrailBase;
@@ -33,7 +33,8 @@ pub struct PillarGuard {
     base: GuardrailBase,
     settings: PillarSettings,
     client: reqwest::Client,
-    catalog: Arc<ModelCatalog>,
+    // the live cost map; each scan loads it once to name the request model's provider
+    model_cost: Arc<CatalogStore>,
 }
 
 // Only the selection event and the debug label differ between the two request hooks.
@@ -64,13 +65,13 @@ impl PillarGuard {
             base,
             settings: resolved,
             client,
-            catalog: Arc::default(),
+            model_cost: Arc::default(),
         })
     }
 
     #[must_use]
-    pub fn with_catalog(mut self, catalog: Arc<ModelCatalog>) -> Self {
-        self.catalog = catalog;
+    pub fn with_catalog(mut self, model_cost: Arc<CatalogStore>) -> Self {
+        self.model_cost = model_cost;
         self
     }
 
@@ -179,10 +180,11 @@ impl PillarGuard {
 
     async fn scan(&self, data: &mut Object, key: &KeyContext) -> Result<(), PillarError> {
         let headers = prepare_headers(&self.settings, key)?;
+        let snapshot = self.model_cost.load();
         let payload = prepare_payload(
             data,
             &CatalogResolver {
-                catalog: &self.catalog,
+                catalog: &snapshot.catalog,
                 known_model_names: &BTreeSet::new(),
                 custom_providers: &BTreeSet::new(),
                 environment: &BTreeMap::new(),

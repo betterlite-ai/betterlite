@@ -5,6 +5,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 
 pub mod body;
@@ -37,6 +38,7 @@ pub const DEFAULT_TRANSCRIPTION_MODEL: &str = "gpt-realtime-whisper";
 pub struct RealtimeHttpCalls<'deps, Dispatch: RealtimeHttpDispatch> {
     pub dispatch: &'deps Dispatch,
     pub settings: &'deps RealtimeHttpCallSettings,
+    pub secrets: &'deps LiveSecrets,
     pub resolution: ResolutionContext<'deps>,
 }
 
@@ -103,7 +105,7 @@ where
         logging: &mut LoggingState,
     ) -> Result<UpstreamResponse, RealtimeHttpCallsError<DispatchError>> {
         let model_name = body::model_or_default(call.common.model);
-        let (resolved, provider_credentials) = self.route(&model_name, &call.common)?;
+        let (resolved, provider_credentials) = self.route(&model_name, &call.common).await?;
         let session = body::calls_session(call.session, &resolved.model)?;
         let logged_session = session
             .as_ref()
@@ -139,7 +141,7 @@ where
         logging: &mut LoggingState,
     ) -> Result<UpstreamResponse, RealtimeHttpCallsError<DispatchError>> {
         let plan = session_plan(&operation)?;
-        let (resolved, provider_credentials) = self.route(&plan.model_name, plan.common)?;
+        let (resolved, provider_credentials) = self.route(&plan.model_name, plan.common).await?;
         log_pre_call(
             logging,
             plan.common,
@@ -165,8 +167,8 @@ where
         answer.map_err(RealtimeHttpCallsError::Dispatch)
     }
 
-    // get_llm_provider's routing and _get_realtime_http_provider_config's credentials for one model hint.
-    fn route(
+    // get_llm_provider's routing and _get_realtime_http_provider_config's credentials for one model hint, the provider names read per call.
+    async fn route(
         &self,
         model_name: &str,
         common: &CallCommon<'_>,
@@ -183,7 +185,7 @@ where
             &self.resolution,
         )?;
         let provider_credentials =
-            credentials(&resolved, self.settings, common.api_base, common.api_key);
+            credentials(&resolved, self.settings, common, self.secrets).await?;
         Ok((resolved, provider_credentials))
     }
 

@@ -1,0 +1,94 @@
+kind: http_scenario
+name: missing-key
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/v1"}
+      model_info: {id: cinema-1}
+env: {}
+steps:
+  - name: create
+    request: {method: POST, path: /videos, body: {model: cinema, prompt: test}}
+    upstream: []
+    compare: &auth
+      body: whole
+      headers: [content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: create-character
+    request:
+      method: POST
+      path: /videos/characters
+      body_kind: multipart
+      body: &character
+        parts:
+          - {name: name, text: Sky}
+          - {name: video, filename: sky.mp4, content_type: video/mp4, text: cloudy}
+          - {name: target_model_names, text: cinema}
+    upstream: []
+    compare: *auth
+  - name: v1-create-character
+    request: {method: POST, path: /v1/videos/characters, body_kind: multipart, body: *character}
+    upstream: []
+    compare: *auth
+  - name: list
+    request: {method: GET, path: /videos}
+    upstream: []
+    compare: *auth
+  - name: status
+    request: {method: GET, path: /videos/clip}
+    upstream: []
+    compare: *auth
+  - name: content
+    request: {method: GET, path: /videos/clip/content}
+    upstream: []
+    compare: *auth
+  - name: remix
+    request: {method: POST, path: /videos/clip/remix}
+    upstream: []
+    compare: *auth
+  - name: get-character
+    request: {method: GET, path: /videos/characters/char}
+    upstream: []
+    compare: *auth
+  - name: edit
+    request: {method: POST, path: /videos/edits}
+    upstream: []
+    compare: *auth
+  - name: extension
+    request: {method: POST, path: /videos/extensions}
+    upstream: []
+    compare: *auth
+  - name: v1-create
+    request: {method: POST, path: /v1/videos}
+    upstream: []
+    compare: *auth
+  - name: v1-list
+    request: {method: GET, path: /v1/videos}
+    upstream: []
+    compare: *auth
+  - name: v1-status
+    request: {method: GET, path: /v1/videos/clip}
+    upstream: []
+    compare: *auth
+  - name: v1-content
+    request: {method: GET, path: /v1/videos/clip/content}
+    upstream: []
+    compare: *auth
+  - name: v1-remix
+    request: {method: POST, path: /v1/videos/clip/remix}
+    upstream: []
+    compare: *auth
+  - name: v1-get-character
+    request: {method: GET, path: /v1/videos/characters/char}
+    upstream: []
+    compare: *auth
+  - name: v1-edit
+    request: {method: POST, path: /v1/videos/edits}
+    upstream: []
+    compare: *auth
+  - name: v1-extension
+    request: {method: POST, path: /v1/videos/extensions}
+    upstream: []
+    compare: *auth

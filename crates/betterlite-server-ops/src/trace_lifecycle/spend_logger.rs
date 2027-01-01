@@ -15,6 +15,7 @@ use betterlite_logging::clickhouse::clickhouse_logging::spend_logger::{
     CallbackEvent, ClickHouseSpendLogger,
 };
 use betterlite_logging::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::trace_types::SpendLogRecord;
 use tokio_util::task::TaskTracker;
 
@@ -55,12 +56,15 @@ pub trait SpendLoggerFactory<Storage: ClickHouseStorage>: Send + Sync {
 
     // B4001's projection marks rows from the Lens context injected here, so one shared context paints them all
     fn lens(&self) -> LensAnalysis;
+
+    fn privacy(&self) -> Arc<dyn PrivacySource>;
 }
 
 pub struct ClickHouseSpendLoggers {
     pub settings: ClickHouseSettings,
     pub tasks: TaskTracker,
     pub lens: LensAnalysis,
+    pub privacy: Arc<dyn PrivacySource>,
 }
 
 impl<Storage: ClickHouseStorage> SpendLoggerFactory<Storage> for ClickHouseSpendLoggers {
@@ -83,11 +87,16 @@ impl<Storage: ClickHouseStorage> SpendLoggerFactory<Storage> for ClickHouseSpend
     fn lens(&self) -> LensAnalysis {
         self.lens.clone()
     }
+
+    fn privacy(&self) -> Arc<dyn PrivacySource> {
+        Arc::clone(&self.privacy)
+    }
 }
 
 pub(crate) struct TraceSpendLogger<Storage: ClickHouseStorage> {
     pub(crate) spend: ClickHouseSpendLogger<SharedStorage<Storage>>,
     pub(crate) lens: LensAnalysis,
+    pub(crate) privacy: Arc<dyn PrivacySource>,
 }
 
 // B8740's event carries the typed payload, so it crosses into B4001's kwargs shape through the payload's own wire form
@@ -119,7 +128,7 @@ impl<Storage: ClickHouseStorage> TraceSpendLogger<Storage> {
         let kwargs = callback_kwargs(event)?;
         let callback = CallbackEvent {
             kwargs: &kwargs,
-            redact: false,
+            redact: self.privacy.current().turn_off_message_logging,
             lens: &self.lens,
         };
         match outcome {

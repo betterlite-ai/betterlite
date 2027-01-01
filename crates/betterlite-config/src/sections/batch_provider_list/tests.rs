@@ -18,12 +18,7 @@ enum Field {
     ApiBase,
     ApiKey,
     ApiVersion,
-    AzureAdToken,
-    AzureApiBase,
-    AzureApiKey,
-    AzureApiVersion,
     AzureKey,
-    AzureOpenaiApiKey,
     OpenaiApiBase,
     OpenaiApiKey,
     OpenaiBaseUrl,
@@ -47,12 +42,7 @@ fn value(settings: &Settings, field: Field) -> Option<String> {
         Field::ApiBase => settings.api_base.clone(),
         Field::ApiKey => exposed(settings.api_key.as_ref()),
         Field::ApiVersion => settings.api_version.clone(),
-        Field::AzureAdToken => exposed(settings.azure_ad_token.as_ref()),
-        Field::AzureApiBase => settings.azure_api_base.clone(),
-        Field::AzureApiKey => exposed(settings.azure_api_key.as_ref()),
-        Field::AzureApiVersion => settings.azure_api_version.clone(),
         Field::AzureKey => exposed(settings.azure_key.as_ref()),
-        Field::AzureOpenaiApiKey => exposed(settings.azure_openai_api_key.as_ref()),
         Field::OpenaiApiBase => settings.openai_api_base.clone(),
         Field::OpenaiApiKey => exposed(settings.openai_api_key.as_ref()),
         Field::OpenaiBaseUrl => settings.openai_base_url.clone(),
@@ -95,18 +85,8 @@ type Case = Result<(Field, Option<&'static str>), &'static str>;
 #[case::openai_organization_unset(EMPTY, &[], Ok((Field::OpenaiOrganization, None)))]
 #[case::api_version_from_yaml("litellm_settings:\n  api_version: 2024-01-01\n", &[], Ok((Field::ApiVersion, Some("2024-01-01"))))]
 #[case::api_version_unset(EMPTY, &[], Ok((Field::ApiVersion, None)))]
-#[case::azure_api_version_environment(EMPTY, &[("AZURE_API_VERSION", "2024-06-01")], Ok((Field::AzureApiVersion, Some("2024-06-01"))))]
-#[case::azure_api_version_unset(EMPTY, &[], Ok((Field::AzureApiVersion, None)))]
 #[case::azure_key_from_yaml("litellm_settings:\n  azure_key: yaml-azure\n", &[], Ok((Field::AzureKey, Some("yaml-azure"))))]
 #[case::azure_key_unset(EMPTY, &[], Ok((Field::AzureKey, None)))]
-#[case::azure_api_base_environment(EMPTY, &[("AZURE_API_BASE", "https://azure.example")], Ok((Field::AzureApiBase, Some("https://azure.example"))))]
-#[case::azure_api_base_unset(EMPTY, &[], Ok((Field::AzureApiBase, None)))]
-#[case::azure_openai_api_key_environment(EMPTY, &[("AZURE_OPENAI_API_KEY", "env-azure-openai")], Ok((Field::AzureOpenaiApiKey, Some("env-azure-openai"))))]
-#[case::azure_openai_api_key_unset(EMPTY, &[], Ok((Field::AzureOpenaiApiKey, None)))]
-#[case::azure_api_key_environment(EMPTY, &[("AZURE_API_KEY", "env-azure")], Ok((Field::AzureApiKey, Some("env-azure"))))]
-#[case::azure_api_key_unset(EMPTY, &[], Ok((Field::AzureApiKey, None)))]
-#[case::azure_ad_token_environment(EMPTY, &[("AZURE_AD_TOKEN", "env-token")], Ok((Field::AzureAdToken, Some("env-token"))))]
-#[case::azure_ad_token_unset(EMPTY, &[], Ok((Field::AzureAdToken, None)))]
 #[case::vertex_project_from_yaml("litellm_settings:\n  vertex_project: yaml-project\n", &[], Ok((Field::VertexProject, Some("yaml-project"))))]
 #[case::vertex_project_invalid_type("litellm_settings:\n  vertex_project:\n    - project\n", &[], Err("yaml"))]
 #[case::vertex_project_unset(EMPTY, &[], Ok((Field::VertexProject, None)))]

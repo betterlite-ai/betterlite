@@ -7,7 +7,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::password_policy::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_repository::table::TokenValue;
 use betterlite_db::key_user_writes::columns::{UserColumn, UserWrite};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -42,7 +42,7 @@ pub(crate) fn effects(
     });
     let breach: Arc<dyn BreachScreening> = Arc::<BreachChecker>::clone(&checker);
     let users = PostgresUserUpdates {
-        store: Some(Arc::new(store)),
+        stores: Some(RoutedStores::writer_only(Arc::new(store))),
         policy: Settings::default(),
         hashing: Arc::new(PasswordHasher::new(OsSalts, 1)),
         breach,
@@ -50,7 +50,6 @@ pub(crate) fn effects(
             otel_v2_enabled: false,
         },
         cipher: cipher(),
-        availability: Availability::default(),
         sessions: None,
         caller_auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap(),
         changed_by: None,

@@ -6,31 +6,6 @@ use crate::routing_value_store::{RouteKey, StoreError};
 
 use super::CooldownCache;
 
-// records one entry in the memory tier, keeping a running local expiry the way set_cache keeps it
-pub(super) fn record(
-    cache: &CooldownCache,
-    key: &RouteKey,
-    record: &CooldownRecord,
-    ttl: f64,
-    now: f64,
-) {
-    let tier = &cache.tier;
-    let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept_expiry = state
-        .entries
-        .get(key)
-        .map(|entry| entry.expires_at)
-        .filter(|expiry| *expiry > now);
-    let expires_at = kept_expiry.unwrap_or_else(|| ttl.mul_add(1.0_f64, now));
-    state.entries.insert(
-        key.clone(),
-        LocalEntry {
-            value: record.clone(),
-            expires_at,
-        },
-    );
-}
-
 // the memory tier's live entry per model and key, pruning the missing and expired ones as a read does
 pub(super) fn entries(
     cache: &CooldownCache,

@@ -6,11 +6,14 @@ use betterlite_core::cost::call_price::policy::{
     TokenPriceRequest, VectorStorePriceRequest,
 };
 use betterlite_core::routes::CallType;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::Usage;
 use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
+use chrono::DateTime;
+use jiff::tz::TimeZoneDatabase;
 
 use super::ProviderPricing;
 
@@ -27,6 +30,9 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
     let usage = CostUsage::from(&Usage::default());
     let extras = PromptExtras::default();
     let token = TokenPriceRequest {
+        catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "deepseek",
         model: "chat",
         usage: &usage,
@@ -35,6 +41,9 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
         vertex_location: None,
     };
     let character = CharacterPriceRequest {
+        catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "gemini",
         prompt_characters: Some(1),
@@ -118,7 +127,7 @@ fn an_uninstalled_vertex_route_and_lyria_formula_name_their_provider() {
     assert_eq!(
         unavailable(
             pricing
-                .vertex_route("gemini", CallType::Completion)
+                .vertex_route("gemini", CallType::Completion, &ModelCatalog::default())
                 .unwrap_err()
         ),
         "vertex_ai"

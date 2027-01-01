@@ -5,8 +5,9 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 pub type JsonObject = IndexMap<String, Json>;
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CompletionArgs {
     pub model: Option<String>,
@@ -57,6 +58,22 @@ pub struct CompletionArgs {
     pub enable_json_schema_validation: Option<bool>,
     #[serde(flatten)]
     pub kwargs: JsonObject,
+}
+// Tools, headers, model_list rows and kwargs can carry credentials at any depth, so Debug shows names and counts only.
+impl fmt::Debug for CompletionArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers = self
+            .extra_headers
+            .as_ref()
+            .map(|names| names.keys().collect::<Vec<_>>());
+        f.debug_struct("CompletionArgs")
+            .field("messages", &self.messages.len())
+            .field("tools", &self.tools.as_ref().map(Vec::len))
+            .field("extra_headers", &headers)
+            .field("model_list", &self.model_list.as_ref().map(Vec::len))
+            .field("kwargs", &self.kwargs.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct CompletionSettings {

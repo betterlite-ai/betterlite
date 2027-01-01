@@ -3,9 +3,14 @@ use std::collections::BTreeSet;
 use axum::http::StatusCode;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_user_env_vars::store::UserEnvVars;
-use betterlite_mcp::registry::resolution::ServerAccessCheck;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::registry::resolution::{DbLookup, LookupFuture, ServerAccessCheck};
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
+use betterlite_mcp::registry::table::ServerTables as _;
+use betterlite_mcp::server_record::MCPServer;
 use secrecy::SecretString;
 
 use crate::mcp::management_access::get_prisma_client_or_throw;
@@ -67,6 +72,28 @@ where
     Ok(merged)
 }
 
+// Both access ports read the live registry again, which can deadlock behind a queued reload.
+fn env_snapshot(servers: Vec<MCPServer>) -> ServerRegistry {
+    // Management reads the merged records in order, without client IP or public hub filtering.
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    ServerRegistry::new(settings, Vec::new(), servers)
+}
+
+async fn list_snapshot(registry: &SharedRegistry, mode: ManagementMode) -> ServerRegistry {
+    let servers = match mode {
+        ManagementMode::Restricted => Vec::new(),
+        ManagementMode::ViewAll => {
+            let live = registry.read().await;
+            live.get_registry().into_iter().cloned().collect()
+        }
+    };
+    env_snapshot(servers)
+}
+
 pub(crate) async fn list_statuses<Access, Sources>(
     state: &UserEnvRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -81,8 +108,8 @@ where
         return Ok(Vec::new());
     }
     let accessible = {
-        let registry = state.registry.read().await;
-        resolve_accessible_mcp_servers(&registry, state.sources.as_ref(), auth, state.mode)
+        let snapshot = list_snapshot(&state.registry, state.mode).await;
+        resolve_accessible_mcp_servers(&snapshot, state.sources.as_ref(), auth, state.mode)
             .await
             .map_err(UserEnvRouteError::Sources)?
     };
@@ -109,6 +136,30 @@ where
     Ok(statuses)
 }
 
+// Return an owned table because authorization reads the registry again.
+struct EnvLookup<'state> {
+    database: &'state dyn DbLookup,
+    registry: &'state SharedRegistry,
+}
+
+impl DbLookup for EnvLookup<'_> {
+    fn db_table<'lookup>(
+        &'lookup self,
+        server_id: &'lookup str,
+    ) -> LookupFuture<'lookup, Option<McpServerTable>> {
+        Box::pin(async move {
+            // A reload can remove the fallback server while the database lookup is pending.
+            if let Some(row) = self.database.db_table(server_id).await? {
+                return Ok(Some(row));
+            }
+            let live = self.registry.read().await;
+            Ok(live
+                .server_by_id(server_id, None)
+                .map(|server| live.server_table(server)))
+        })
+    }
+}
+
 pub(super) async fn authorize_target<Access, Sources>(
     state: &UserEnvRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -120,16 +171,18 @@ where
 {
     ensure_database(state)?;
     let user_id = caller_user_id(auth).map_err(UserEnvRouteError::Refusal)?;
-    let registry = state.registry.read().await;
+    let lookup = EnvLookup {
+        database: state.db_lookup.as_ref(),
+        registry: &state.registry,
+    };
     let resolved = authorize_and_fetch_mcp_server(
-        &registry,
-        state.db_lookup.as_ref(),
+        &env_snapshot(Vec::new()),
+        &lookup,
         state.access.as_ref(),
         auth,
         server_id,
     )
     .await;
-    drop(registry);
     match resolved {
         Ok(server) => Ok((user_id, server)),
         Err(ManagementAccessError::NotFound(detail)) => Err(UserEnvRouteError::Refusal(

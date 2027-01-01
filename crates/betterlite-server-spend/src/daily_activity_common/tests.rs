@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use betterlite_analytics::canonical_date::{InvalidDateRange, ScopeDenial, ScopeDenied};
@@ -9,20 +10,27 @@ use betterlite_analytics::daily_metrics::{KeyMetadata, SpendMetrics};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
+use betterlite_db::daily_activity_contracts::{DailyActivityScope, DailyActivityScopeInput};
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
+use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::tag_reads::error::TagReadError;
 use rstest::rstest;
 
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity::recovery::support::{Database, close, database, insert_daily_spend};
+use crate::daily_activity_entities::agent::AgentReportError;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_entities::{EntityScopeContext, EntityScopeError, resolve_entity_scope};
 use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::Entity;
 
-use super::dependencies::daily_activity_dependencies;
+use super::dependencies::{DailyActivityDependencies, daily_activity_dependencies};
 use super::scope::{date_range_error, resolved_scope};
 use super::{DailyActivityKeySearchResponse, DailyActivityScopeError, KeyActivityRow};
 
@@ -67,8 +75,9 @@ fn auth(user_id: &str) -> UserAPIKeyAuth {
 const fn context<'caller>(
     auth: &'caller UserAPIKeyAuth,
     lookup: &'caller UserLookup,
-) -> EntityScopeContext<'caller> {
+) -> EntityScopeContext<'caller, DisabledAgents> {
     EntityScopeContext {
+        agents: &DisabledAgents,
         auth,
         lookup,
         database: None,
@@ -240,10 +249,10 @@ async fn scope_non_denial_error_passes_through() {
     let error = resolved_scope(Entity::Agent, &context(&caller, &lookup), &query, false)
         .await
         .unwrap_err();
-    let DailyActivityScopeError::Resolver(EntityScopeError::NotBuilt { entity }) = error else {
-        panic!("an agent scope is not built");
+    let DailyActivityScopeError::Resolver(EntityScopeError::Agent(failure)) = error else {
+        panic!("expected a feature denial");
     };
-    assert_eq!(entity, "agent");
+    assert_eq!(failure.status_code().as_u16(), 403);
 }
 
 #[rstest]
@@ -277,7 +286,12 @@ fn scope_from_splits_denied(#[case] status: ScopeDenial, #[case] expected_status
     }),
     "bad tag"
 )]
-#[case::not_built(EntityScopeError::NotBuilt { entity: "agent" }, "agent analytics is not built yet")]
+#[case::agents(
+    EntityScopeError::Agent(AgentReportError::Feature(FeatureAccessError::Disabled(
+        FeatureName::Agents
+    ))),
+    "Access to agents is disabled for your role. Contact your proxy admin."
+)]
 fn scope_from_keeps_non_denial_errors(#[case] resolver: EntityScopeError, #[case] expected: &str) {
     let error = DailyActivityScopeError::from(resolver);
     let displayed = error.to_string();
@@ -290,11 +304,7 @@ fn scope_from_keeps_non_denial_errors(#[case] resolver: EntityScopeError, #[case
 
 #[test]
 fn lookup_missing_database_is_the_db_not_connected_error() {
-    let result = daily_activity_dependencies(
-        None,
-        PostgresStore { pool: None },
-        Arc::new(SpendLogHistory::default()),
-    );
+    let result = daily_activity_dependencies(None, Arc::new(SpendLogHistory::default()));
     let Err(error) = result else {
         panic!("a missing database handle is an error");
     };
@@ -317,20 +327,79 @@ fn lookup_missing_database_is_the_db_not_connected_error() {
 
 #[test]
 fn lookup_with_a_handle_returns_the_factory_repository() {
-    let handle = Arc::new(PostgresStore { pool: None });
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let history = Arc::new(SpendLogHistory::default());
-    let dependencies = daily_activity_dependencies(
-        Some(&handle),
-        PostgresStore { pool: None },
-        Arc::clone(&history),
-    )
-    .unwrap();
-    assert!(Arc::ptr_eq(&dependencies.database, &handle));
+    let dependencies = daily_activity_dependencies(Some(&stores), Arc::clone(&history)).unwrap();
+    assert!(Arc::ptr_eq(&dependencies.database, &stores.writer));
     assert!(Arc::ptr_eq(
         &dependencies.repository.proxy_reads.history,
         &history
     ));
     assert!(dependencies.repository.proxy_reads.store.pool.is_none());
+}
+
+// the distinct keys of the aggregated report, and the keys of the first row page in key order
+async fn activity_keys(
+    dependencies: &DailyActivityDependencies,
+    scope: &DailyActivityScope,
+) -> (i64, Vec<String>) {
+    let repository = &dependencies.repository;
+    let report = repository.aggregated(scope, false, 10).await.unwrap();
+    let page = repository.daily_rows(scope, 1, 10).await.unwrap();
+    let mut keys: Vec<String> = page.rows.into_iter().map(|row| row.api_key).collect();
+    keys.sort();
+    (report.distinct_api_keys, keys)
+}
+
+// a writer and a replica whose daily spend rows differ, so every answer names the side that holds it
+async fn replica_pair() -> (Database, Database) {
+    let writer = database().await;
+    let reader = database().await;
+    insert_daily_spend(&writer.store, "sk-writer", "user-1", "2026-09-01").await;
+    insert_daily_spend(&reader.store, "sk-replica-a", "user-1", "2026-09-01").await;
+    insert_daily_spend(&reader.store, "sk-replica-b", "user-1", "2026-09-02").await;
+    (writer, reader)
+}
+
+// LiteLLM's daily activity reads go through prisma_client.db, so the replica answers until a probe marks it down
+#[tokio::test]
+async fn store_activity_reads_the_replica() {
+    let (writer_database, reader_database) = replica_pair().await;
+    let stores = RoutedStores {
+        writer: Arc::new(writer_database.store.clone()),
+        reader: Arc::new(reader_database.store.clone()),
+        availability: Arc::new(Availability::default()),
+    };
+    let history = Arc::new(SpendLogHistory::default());
+    let dependencies = daily_activity_dependencies(Some(&stores), history).unwrap();
+    let scope = DailyActivityScope::try_from(DailyActivityScopeInput {
+        table: DailyActivityTable::User,
+        entity_id_field: String::from("user_id"),
+        start_date: String::from("2026-09-01"),
+        end_date: String::from("2026-09-02"),
+        entity_ids: None,
+        api_keys: None,
+        exclude_entity_ids: Vec::new(),
+        model: None,
+        timezone_offset_minutes: None,
+        include_current_utc_day: false,
+    })
+    .unwrap();
+    let replica_keys = vec![String::from("sk-replica-a"), String::from("sk-replica-b")];
+    assert_eq!(
+        activity_keys(&dependencies, &scope).await,
+        (2, replica_keys)
+    );
+    stores
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let writer_keys = vec![String::from("sk-writer")];
+    assert_eq!(activity_keys(&dependencies, &scope).await, (1, writer_keys));
+    drop(dependencies);
+    drop(stores);
+    close(writer_database).await;
+    close(reader_database).await;
 }
 
 #[test]

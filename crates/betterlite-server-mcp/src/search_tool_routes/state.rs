@@ -12,7 +12,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_openai::search::records::SearchResponse;
 use thiserror::Error;
 
-pub struct SearchToolState<Table, Reconnect, Refresh> {
+pub struct SearchToolState<Table, Reconnect, Refresh: ?Sized> {
     // None answers LiteLLM's "Prisma client not initialized" on the five table routes
     pub database: Option<SearchToolDatabase<Table, Reconnect>>,
     pub refresh: Arc<Refresh>,
@@ -22,8 +22,8 @@ pub struct SearchToolState<Table, Reconnect, Refresh> {
 
 pub struct SearchToolDatabase<Table, Reconnect> {
     pub table: Table,
-    // cloned per list read, since get_all_search_tools_from_db borrows it mutably
-    pub reconnect: Reconnect,
+    // cloned per list read, since get_all_search_tools_from_db borrows it mutably; None reports a fault without a retry
+    pub reconnect: Option<Reconnect>,
     pub registry: SearchToolRegistry,
 }
 

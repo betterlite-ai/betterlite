@@ -12,6 +12,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use betterlite_router::provider_budget_view::error::ProviderBudgetViewError;
@@ -149,8 +150,12 @@ pub(crate) fn configured_router(
     provider_budget_config: Option<IndexMap<String, ProviderBudgetConfig>>,
     budget_limiter: Option<Arc<dyn ProviderBudgetReads>>,
 ) -> Arc<dyn EstimateRouterPort> {
+    let mut catalog = DeploymentCatalog::default();
+    for deployment in deployments {
+        catalog.push(deployment);
+    }
     Arc::new(ConfiguredRouter {
-        deployments,
+        catalog: Arc::new(catalog),
         model_group_alias,
         provider_budget_config,
         budget_limiter,
@@ -166,7 +171,7 @@ pub(crate) fn state(router: Option<Arc<dyn EstimateRouterPort>>) -> Arc<Estimate
     Arc::new(EstimatesState {
         cost: Arc::new(service()),
         counter: Arc::new(CountingCounter { messages: 10 }),
-        router,
+        router: Arc::new(move || router.clone()),
         clock: Arc::new(FixedClock(instant())),
     })
 }

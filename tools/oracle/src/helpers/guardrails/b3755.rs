@@ -1,8 +1,7 @@
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use betterlite_guardrails::lakera::response::LakeraModerationResponse;
-use betterlite_guardrails::lakera::{
-    LegacyLakeraModeration, LegacyLakeraModerationParams, ModerationCheck,
-};
+use betterlite_guardrails::lakera::{LegacyLakeraModeration, LegacyLakeraModerationParams};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};

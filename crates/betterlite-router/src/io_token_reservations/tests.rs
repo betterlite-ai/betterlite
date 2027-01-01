@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod model_cost;
 mod support;
 
 use rstest::rstest;

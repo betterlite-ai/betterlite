@@ -4,6 +4,8 @@ mod database;
 mod direct;
 mod regressions;
 mod transport;
+mod user_config;
+mod vertex_search_credentials;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

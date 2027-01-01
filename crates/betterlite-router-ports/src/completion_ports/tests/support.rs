@@ -5,12 +5,17 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings as ConfigSettings;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::HookCall;
+use betterlite_router::automatic_router_pipeline::error::HookError;
+use betterlite_router::automatic_router_pipeline::seams::CompactionArm;
+use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::{SetCooldown, SetCooldownFuture};
@@ -22,10 +27,14 @@ use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_compaction::port::SummaryDispatch;
+use betterlite_router::router_core::pipeline::pre_routing::{CallContext, PreRoutingHook};
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::routing_timeouts::global::GlobalRequestTimeout;
+use betterlite_router::routing_timeouts::plan::{
+    RouterTimeoutSources, RouterTimeouts, resolve_router_timeouts,
+};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
@@ -47,7 +56,11 @@ use betterlite_tokenizer::count::request::Message;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use serde_json::Number;
 use tokio::runtime::Handle;
+use tokio::time::Instant;
 
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
@@ -65,7 +78,7 @@ use crate::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
 use crate::completion_ports::sync_bridge::ThreadBridge;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
-use crate::router_source::{NoRouter, RouterSource};
+use crate::router_source::{CallSource, NoRouter, RouterSource};
 
 pub(crate) const COOLDOWN: Seconds = Seconds(7.0_f64);
 
@@ -136,6 +149,46 @@ pub(crate) fn with_backup() -> Arc<ProxyRouter> {
         entry("backup", "dep-c", "openai/gpt-4.1"),
     ];
     Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// a group named like a provider model, next to the chat deployment whose litellm model it is
+pub(crate) fn named_like_a_model() -> Arc<ProxyRouter> {
+    let entries = vec![
+        entry("openai/gpt-4o", "dep-z", "openai/gpt-4.1-mini"),
+        entry("chat", "dep-a", "openai/gpt-4o"),
+    ];
+    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// a router whose pre-routing hook sends every call to the provider-named group with a pinned output ceiling
+pub(crate) struct PinsTier(pub(crate) Option<&'static str>);
+
+#[async_trait]
+impl PreRoutingHook for PinsTier {
+    async fn pre_route(
+        &self,
+        _call: HookCall<'_>,
+        _arm: Option<&dyn CompactionArm>,
+        context: CallContext<'_>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        assert_eq!(context.caller.and_then(team_id), self.0);
+        Ok(Some(PreRoutingResponse {
+            model: String::from("openai/gpt-4o"),
+            messages: None,
+            routing_decision: None,
+            session_affinity_ttl_seconds: None,
+            litellm_params: Some(JsonObject::from([(
+                String::from("max_tokens"),
+                Json::Number(Number::from(64_u8)),
+            )])),
+        }))
+    }
+}
+
+impl RouteServices for PinsTier {
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
+        Some(self)
+    }
 }
 
 pub(crate) struct Absent;
@@ -268,6 +321,7 @@ pub(crate) fn routing_config(
     cooldown: Arc<dyn SetCooldown>,
 ) -> RoutingConfig {
     RoutingConfig {
+        clock: Box::new(|| Clock.now().to_utc()),
         services: Arc::new(Services),
         limits: Arc::new(Unlimited),
         params: Arc::new(Unknown),
@@ -409,19 +463,25 @@ impl FallbackRuns for Walks {
     }
 }
 
-// the ten-minute router timeout every adapter case runs under
+// With no router override the global setting supplies the deadline for both kinds of walk.
 pub(crate) fn router_timeouts() -> RouterTimeouts {
-    RouterTimeouts {
-        timeout: TimeoutSeconds(600.0_f64),
-        stream_timeout: None,
-        request_timeout: None,
-        default_stream_timeout: None,
-    }
+    let global = GlobalRequestTimeout {
+        seconds: TimeoutSeconds(600.0_f64),
+        explicitly_set: true,
+    };
+    resolve_router_timeouts(&RouterTimeoutSources::default(), global)
 }
 
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
 pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
     cooled_walk(router, Arc::new(Services))
+}
+
+pub(crate) fn seeded_calls() -> CallSource {
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(|| StdRng::seed_from_u64(42)),
+    }
 }
 
 pub(crate) fn cooled_walk(
@@ -431,6 +491,7 @@ pub(crate) fn cooled_walk(
     FallbacksAdapter {
         source: Arc::new(router),
         config: Arc::new(FallbacksConfig {
+            calls: seeded_calls(),
             policies: RetryPolicies::default(),
             num_retries: 1,
             backoff: BackoffSettings {
@@ -444,6 +505,7 @@ pub(crate) fn cooled_walk(
             access: None,
             budget: None,
             services,
+            observers: Vec::new(),
         }),
     }
 }

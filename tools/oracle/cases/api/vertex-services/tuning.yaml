@@ -1,0 +1,32 @@
+kind: sdk_http
+name: vertex-services-tuning
+env: {VERTEXAI_LOCATION: europe-west4}
+call:
+  fine_tuning_create:
+    runs:
+      - provider: vertex_ai
+        is_async: true
+        model: gemini-1.5-pro
+        training_file: gs://docs/train.jsonl
+        validation_file: gs://docs/validate.jsonl
+        hyperparameters: {n_epochs: 2}
+        suffix: notes
+        params: {vertex_project: mock-project-id, vertex_location: us-central1}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      name: projects/mock-project-id/locations/us-central1/tuningJobs/7
+      tunedModelDisplayName: notes
+      baseModel: gemini-1.5-pro
+      supervisedTuningSpec:
+        trainingDatasetUri: gs://docs/train.jsonl
+        validationDatasetUri: gs://docs/validate.jsonl
+        hyperParameters: {epoch_count: 2}
+      state: JOB_STATE_PENDING
+      createTime: "2024-01-01T00:00:00.000000Z"
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

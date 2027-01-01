@@ -20,6 +20,7 @@ use betterlite_sdk::call_wrapper::error::class_name;
 use crate::api::responses_routes::answer::RequestLog;
 use crate::proxy_logging::failure_ports::dispatch::run_failure;
 use crate::proxy_logging::failure_ports::logging::ProxyFailureLogging;
+use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 
 // the iterator's logging_obj for a failure: the request's own state over B10353's failure runtime
 struct StreamFailureLog(ProxyFailureLogging);
@@ -56,8 +57,30 @@ fn report(delivery: &FailureDelivery) -> FailureReport {
     }
 }
 
+pub(super) async fn logged_failure(
+    log: &RequestLog,
+    state: &mut ResponsesStreamBaseState,
+    message: String,
+    redactor: &Redactor,
+) -> StreamFailure {
+    let held = log.attempts.state.lock().await.failure.take();
+    if let Some(failure) = held {
+        return failure;
+    }
+    log_failure(log, state, &message, redactor).await;
+    StreamFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
 // _handle_failure when the stream breaks or ends before its terminal event: the failure handlers run once on the request's state, async first
-pub(super) async fn log_failure(
+async fn log_failure(
     log: &RequestLog,
     state: &mut ResponsesStreamBaseState,
     message: &str,

@@ -254,6 +254,7 @@ fn hook_failed(
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => {}
     }
 }

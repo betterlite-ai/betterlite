@@ -1,14 +1,21 @@
-# Eden AI's native Responses config posts {api_base}/responses, keeps the usage it returns and bills the usage.cost it reports through x-litellm-response-cost
+# Compare the provider's charge with usage-based pricing on the same Responses route.
 kind: http_scenario
 name: http-aggregator-structured-edenai-responses-cost
 config: |
   general_settings: {master_key: oracle-master}
+  litellm_settings:
+    cache: true
+    cache_params: {type: local}
   model_list:
     - model_name: eden-nano
       litellm_params:
         model: edenai/openai/gpt-4.1-nano
         api_key: oracle-edenai-key
         api_base: "{{upstream}}/v3"
+    - model_name: tiered
+      litellm_params: {model: openai/gpt-5, api_key: oracle-openai-key, api_base: "{{upstream}}/v1"}
+    - model_name: with-search
+      litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-openai-key, api_base: "{{upstream}}/v1"}
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -16,7 +23,7 @@ steps:
     request:
       method: POST
       path: /v1/responses
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      headers: &client {authorization: Bearer oracle-master, content-type: application/json}
       body:
         model: eden-nano
         input: Give one word for fast.
@@ -39,13 +46,185 @@ steps:
           tools: []
           tool_choice: auto
           usage: {input_tokens: 9, output_tokens: 3, total_tokens: 12, cost: 0.000377}
+    capture:
+      - {name: answer, pointer: /body/output/0/content/0/text}
+      - {name: reported_cost, pointer: /body/usage/cost}
     compare:
+      body: whole
+      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: &wrapped_id
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  # Hold usage constant to distinguish the requested tier from what the provider actually served.
+  - name: requested-flex-without-served-tier
+    request: &requested_flex
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body: {model: tiered, input: Say yes., service_tier: flex}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_requested_flex
+          object: response
+          created_at: 1741476730
+          status: completed
+          model: gpt-5
+          output: &tier_output
+            - type: message
+              id: msg_tier
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Yes., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          # These counts give the same header text with Python's float sums and decimal pricing.
+          usage: &usage {input_tokens: 11, output_tokens: 2, total_tokens: 13}
+    capture:
+      - {name: requested_flex_cost, pointer: /headers/x-litellm-response-cost}
+    compare: &priced
       body: whole
       headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+      ignore: *wrapped_id
+  # Cache replay clears the request options. Without a served tier the same usage gets the base rate.
+  - name: replay-without-served-tier-drops-requested-flex
+    request: *requested_flex
+    upstream: []
+    capture:
+      - {name: replayed_base_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_total, pointer: /body/usage/total_tokens}
+    compare: &replay
+      body: whole
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: []
+      ignore: *wrapped_id
+  - name: provider-served-flex
+    request: &served_flex
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body: {model: tiered, input: Reply yes.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_served_flex
+          object: response
+          created_at: 1741476740
+          status: completed
+          model: gpt-5
+          service_tier: flex
+          output: *tier_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *usage
+    capture:
+      - {name: served_flex_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: replay-preserves-served-flex
+    request: *served_flex
+    upstream: []
+    capture:
+      - {name: replayed_flex_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_tier, pointer: /body/service_tier}
+    compare: *replay
+  - name: served-default-overrides-requested-flex
+    request:
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body: {model: tiered, input: Answer yes., service_tier: flex}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_served_default
+          object: response
+          created_at: 1741476750
+          status: completed
+          model: gpt-5
+          service_tier: default
+          output: *tier_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *usage
+    capture:
+      - {name: served_default_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: completed-web-search-adds-the-tool-fee
+    request:
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body:
+        model: with-search
+        input: Search for otters.
+        tools: &web_tools [{type: web_search_preview}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_web
+          object: response
+          created_at: 1741476760
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: web_search_call
+              id: ws_otters
+              status: completed
+              action: {type: search, query: otters}
+          parallel_tool_calls: true
+          tools: *web_tools
+          tool_choice: auto
+          usage: *usage
+    capture:
+      - {name: web_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: web_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: completed-file-search-uses-the-requested-tool
+    request: &file_request
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body:
+        model: with-search
+        input: Find otters in the files.
+        tools: &file_tools [{type: file_search, vector_store_ids: [vs_animals]}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_files
+          object: response
+          created_at: 1741476770
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - {type: file_search_call, id: fs_otters, status: completed, queries: [otters], results: []}
+          parallel_tool_calls: true
+          tools: *file_tools
+          tool_choice: auto
+          usage: *usage
+    capture:
+      - {name: file_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: file_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: replay-preserves-file-search-fee
+    request: *file_request
+    upstream: []
+    capture:
+      - {name: replayed_file_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_file_call, pointer: /body/output/0/type}
+    compare: *replay
   - name: provider-error
     request:
       method: POST

@@ -33,7 +33,7 @@ pub(super) struct Creation<'call> {
 
 impl Creation<'_> {
     async fn rows(&self, sql: &str, values: &[String]) -> Result<Vec<Row>, CollaboratorError> {
-        let client = self.backend.stores.writer.session().await?;
+        let client = self.backend.stores.read_target().session().await?;
         Ok(client
             .query(sql, &[&values])
             .await
@@ -123,10 +123,10 @@ impl Collaborators for Creation<'_> {
     }
 
     async fn billable_count(&self) -> Result<u64, Self::Error> {
-        let reader = self.backend.stores.read_target().session().await?;
+        // The count is writer-only, so a single-connection pool must never lend a second session.
         let writer = self.backend.stores.writer.session().await?;
         let repository = UserRepository {
-            db: Some(&reader),
+            db: None,
             writer_db: Some(&writer),
             use_writer: true,
         };

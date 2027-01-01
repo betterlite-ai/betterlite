@@ -46,6 +46,7 @@ async fn handoff_spend_tracebacks_share_one_sender() {
     drop(live);
     started
         .config_sync
+        .shared
         .config_overlay
         .reload_config()
         .await

@@ -13,7 +13,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use jiff::tz::TimeZoneDatabase;
@@ -32,7 +32,7 @@ const SPEND_CACHE_TTL_SECONDS: f64 = 60.0_f64;
 pub struct ProductionBudget {
     pub db: Option<Arc<PostgresStore>>,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
-    pub catalog: Arc<ModelCatalog>,
+    pub model_cost: Arc<CatalogStore>,
     pub tasks: TaskTracker,
     pub reservations_enabled: bool,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
@@ -43,8 +43,9 @@ pub struct Budget {
     pub services: Arc<BudgetServices>,
 }
 
+// each budget check reads the bedrock prices of the map this store holds when it runs
 pub struct CatalogBedrock {
-    pub catalog: Arc<ModelCatalog>,
+    pub model_cost: Arc<CatalogStore>,
 }
 
 impl BedrockCatalog for CatalogBedrock {
@@ -53,7 +54,9 @@ impl BedrockCatalog for CatalogBedrock {
     }
 
     fn prices_as_bedrock(&self, base_model: &str) -> bool {
-        self.catalog
+        self.model_cost
+            .load()
+            .catalog
             .metadata(base_model)
             .is_some_and(|metadata| metadata.provider.starts_with("bedrock"))
     }
@@ -64,7 +67,7 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
     let ProductionBudget {
         db,
         auth_cache,
-        catalog,
+        model_cost,
         tasks,
         reservations_enabled,
         spend_counter_cache,
@@ -75,7 +78,7 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
         durations: Box::new(OwnedDurations {
             zones: zones.clone(),
         }),
-        catalog: Box::new(CatalogBedrock { catalog }),
+        catalog: Box::new(CatalogBedrock { model_cost }),
         clock: Box::new(SystemClock {
             started: Instant::now(),
         }),

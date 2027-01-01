@@ -1,6 +1,8 @@
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_openai::fine_tuning::job::decode_fine_tune_job;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use crate::api::resource_sdk_settings::live_chains::AzureCredentials;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue, resolve_fine_tuning_timeout,
 };
@@ -15,6 +17,7 @@ use super::{
 
 pub struct FineTuningRead<Dispatch> {
     pub dispatch: Dispatch,
+    pub secrets: LiveSecrets,
     pub settings: ConfiguredSettings,
 }
 impl<Dispatch> FineTuningRead<Dispatch>
@@ -77,22 +80,19 @@ where
         let timeout = resolve_timeout(params, provider_name)?;
         let settings = ResourceSdkSettings::from(&self.settings);
         let options = ResourceSdkRequestOptions::from(params);
+        let azure = if provider_name == "azure" {
+            Some(settings.azure_credentials(&options, &self.secrets).await?)
+        } else {
+            None
+        };
         let values = ReadValues {
             is_async,
             operation,
             timeout: &timeout,
             max_retries: params.max_retries,
         };
-        let Some(target) = read_target(provider_name, values, &settings, &options) else {
-            return Err(match operation {
-                ReadOperation::List { .. } => FineTuningReadError::UnsupportedList {
-                    provider: provider_name.to_owned(),
-                },
-                ReadOperation::Retrieve { .. } => FineTuningReadError::UnsupportedRetrieve {
-                    provider: provider_name.to_owned(),
-                },
-            });
-        };
+        let target = read_target(provider_name, values, &settings, &options, azure.as_ref())
+            .ok_or_else(|| Self::unsupported(provider_name, operation))?;
         let is_azure = matches!(target, ReadTarget::Azure(_));
         let bytes = self
             .dispatch
@@ -109,6 +109,17 @@ where
             ))),
         }
     }
+
+    fn unsupported(
+        provider_name: &str,
+        operation: ReadOperation<'_>,
+    ) -> FineTuningReadError<Dispatch::Error> {
+        let provider = provider_name.to_owned();
+        match operation {
+            ReadOperation::List { .. } => FineTuningReadError::UnsupportedList { provider },
+            ReadOperation::Retrieve { .. } => FineTuningReadError::UnsupportedRetrieve { provider },
+        }
+    }
 }
 // both read calls build the same two provider chains, and only their unsupported message differs
 fn read_target<'call>(
@@ -116,6 +127,7 @@ fn read_target<'call>(
     values: ReadValues<'call>,
     settings: &'call ResourceSdkSettings,
     options: &'call ResourceSdkRequestOptions,
+    azure: Option<&'call AzureCredentials>,
 ) -> Option<ReadTarget<'call>> {
     match provider {
         "openai" => Some(ReadTarget::OpenAi(OpenAiReadCall {
@@ -125,13 +137,16 @@ fn read_target<'call>(
             api_version: settings.openai_api_version(options),
             organization: settings.openai_organization(options),
         })),
-        "azure" => Some(ReadTarget::Azure(AzureReadCall {
-            values,
-            api_base: settings.azure_base(options),
-            api_key: settings.azure_api_key(options),
-            api_version: settings.azure_version(options),
-            organization: settings.azure_organization(options),
-        })),
+        "azure" => {
+            let credentials = azure?;
+            Some(ReadTarget::Azure(AzureReadCall {
+                values,
+                api_base: credentials.api_base.as_deref(),
+                api_key: credentials.api_key.as_ref(),
+                api_version: credentials.api_version.as_deref(),
+                organization: settings.azure_organization(options),
+            }))
+        }
         _ => None,
     }
 }

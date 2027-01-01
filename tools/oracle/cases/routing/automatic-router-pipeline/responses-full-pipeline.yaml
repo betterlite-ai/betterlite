@@ -1,0 +1,31 @@
+# The classifier sees each Responses input in the task text.
+kind: helper
+name: automatic-router-pipeline-responses-full-pipeline
+call:
+  b021:
+    surface: responses
+    model_list:
+      - model_name: smart
+        model_info: {id: smart}
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: fast, MEDIUM: strong}
+            classifier_type: llm
+            classifier_llm_config: {model: judge, timeout_ms: 10000}
+            session_affinity: true
+      - model_name: fast
+        model_info: {id: fast}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+      - model_name: strong
+        model_info: {id: strong}
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+      - model_name: judge
+        model_info: {id: judge}
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle}
+    mode: sequential
+    turns:
+      - {"model": "smart", "request_kwargs": {"litellm_metadata": {"user_api_key_request_route": "/v1/responses"}, "input": "Explain rain."}, "input": "Explain rain.", "messages": null}
+      - {"model": "smart", "request_kwargs": {"litellm_metadata": {"user_api_key_request_route": "/v1/responses"}, "input": "Design a distributed consensus protocol."}, "input": "Design a distributed consensus protocol.", "messages": null}
+env: {}
+compare: {ignore: []}

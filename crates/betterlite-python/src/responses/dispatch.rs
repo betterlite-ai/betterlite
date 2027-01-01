@@ -35,6 +35,7 @@ use super::error::Failure;
 use super::gateway::SessionGateway;
 use super::search::SessionSearches;
 use super::session::SessionState;
+use crate::user_secret_manager::session_secrets;
 
 // The Python session configures no callback handlers, so the pre-call's records go nowhere.
 struct SilentSink;
@@ -73,7 +74,7 @@ pub(crate) async fn run(
     let subscription = &state.subscription;
     let copilot_native = subscription.copilot_responses_supported(&call.model).await;
     let configs = ResponsesConfigs {
-        environment: &state.environment,
+        secrets: &session_secrets(&state.environment),
         subscription,
         copilot_native,
         normalize: |data| {

@@ -1,0 +1,12 @@
+task: B8625
+deviations:
+  - what: Catalog and submission review requests that exceed the gateway's 30-second deadline return HTTP 408.
+    why: Authentication reads the request body even on GET. The deadline must start before authentication so an unfinished upload cannot hold an admission slot indefinitely.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L994-L1016
+  - what: Pinning excludes credential headers from guardrail metadata using both the live registry and the server selected for discovery.
+    why: A registry update can remove a header name after the request selects its server. The original request can still contain that credential, so consulting only the updated registry could expose it to hooks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L958-L978
+  - what: Pinning excludes the proxy admission credential from MCP overrides and removes the master key from raw discovery headers. A suppressed override still skips JWT signing and permits the server's stored credential. A separately supplied Authorization value remains available.
+    why: When Authorization serves both roles, forwarding it unchanged can disclose the master key to the MCP server. Treating the suppressed override as absent can send the key to an identity provider for introspection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1383-L1390
+kept_bugs: []

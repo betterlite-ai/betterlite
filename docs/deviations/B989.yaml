@@ -1,0 +1,26 @@
+task: B989
+deviations:
+  - what: Token requests exceeding the shared form decoder's one MiB body limit receive HTTP 400.
+    why: Both form encodings need a bounded read before parsing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L332
+  - what: >-
+      Gateway routes answer HTTP 404 for requests whose path has a trailing slash instead of redirecting them with HTTP 307 to the route without the slash.
+    why: >-
+      The gateway mounts exact Axum paths without FastAPI's redirect_slashes handling, so callers must use the route paths the discovery document declares.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L160
+  - what: >-
+      A URL-encoded token request with a mixed-case media type such as Application/X-WWW-Form-Urlencoded; charset=UTF-8 is decoded as a form, so grant_type=refresh_token receives HTTP 401 invalid_grant instead of LiteLLM's HTTP 400 unsupported_grant_type.
+    why: >-
+      The shared form reader compares the media type case-insensitively and parses the body, while Starlette's form parser does not recognize the mixed-case media type; B989 uses the shared reader unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L332
+  - what: >-
+      A token request with 1000 leading ampersands before grant_type=refresh_token receives HTTP 400 Too many fields from the shared form decoder, where LiteLLM ignores empty segments and answers HTTP 401 invalid_grant.
+    why: >-
+      The shared decoder counts ampersand-separated segments before dropping empty ones and caps them at 1000, while Starlette counts only non-empty form fields; B989 uses the shared reader unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L332
+  - what: >-
+      The device-code claim increments only the Redis authority store when present, otherwise the in-memory store, and answers HTTP 500 when that increment fails, where LiteLLM increments both DualCache stores and falls back to the in-memory count or None.
+    why: >-
+      B063's Stores owns the shared CLI flow cache and returns cache errors to the caller; successful and locally backed claims keep LiteLLM's increment-once, claim-if-1, mint-before-claim and delete-after-claim order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L565-L607
+kept_bugs: []

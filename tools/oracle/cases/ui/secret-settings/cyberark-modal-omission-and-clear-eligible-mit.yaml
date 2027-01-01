@@ -1,0 +1,125 @@
+name: cyberark-modal-omission-and-clear-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-conjur-form
+env:
+  CYBERARK_API_BASE: "{{upstream}}/conjur"
+  CYBERARK_ACCOUNT: boot-account
+  CYBERARK_USERNAME: boot-user
+  CYBERARK_API_KEY: boot-demo-0001
+database:
+  seed:
+    users: []
+upstream: []
+steps:
+  - request: &read
+      method: GET
+      path: /config_overrides/cyberark
+      headers: &admin {authorization: Bearer oracle-conjur-form, content-type: application/json}
+      body: null
+    captures:
+      - name: base
+        source: {body: {pointer: /values/cyberark_api_base}}
+      - name: refresh-hint
+        source: {body: {pointer: /field_schema/properties/refresh_interval/description}}
+    compare: &boot
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/cyberark_api_key
+          reference: "boot******0001"
+          rust: "boot******0001"
+          why: Deletion restores the original masked deployment key after multiple edits.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L811
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body:
+        cyberark_api_base: "{{capture:base:raw}}/team"
+        cyberark_account: operations
+        cyberark_username: operator
+        cyberark_api_key: api-demo-0003
+        client_cert: /tls/conjur.pem
+        client_key: /tls/conjur.key
+        ssl_verify: "false"
+        refresh_interval: "120"
+    compare: &exact
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+  - request: *read
+    captures:
+      - name: saved-base
+        source: {body: {pointer: /values/cyberark_api_base}}
+      - name: certificate
+        source: {body: {pointer: /values/client_cert}}
+    compare: &masked
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/cyberark_api_key
+          reference: "api-*****0003"
+          rust: "api-*****0003"
+          why: The modal must see the masked override even after the password input is omitted.
+          link: &mask https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L802
+        - &masked-key
+          pointer: /values/client_key
+          reference: "/tls*******.key"
+          rust: "/tls*******.key"
+          why: The private key path remains masked while the certificate path repopulates the form.
+          link: *mask
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body:
+        cyberark_api_base: "{{capture:saved-base:raw}}"
+        cyberark_account: operations
+        cyberark_username: ""
+        client_cert: "{{capture:certificate:raw}}"
+        ssl_verify: "true"
+        refresh_interval: "300"
+    compare: *exact
+  - request: *read
+    compare: *masked
+  # The certificate pair keeps the edit valid when the clear control removes the API key.
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body: {cyberark_api_key: ""}
+    compare: *exact
+  - request: *read
+    compare: &without-api-key
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference: [*masked-key]
+  # A second clear would leave no credentials. The failed edit must preserve the key pair.
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body: {client_key: ""}
+    captures:
+      - name: missing-auth
+        source: {body: {pointer: /detail}}
+    compare: *exact
+  - request: *read
+    compare: *without-api-key
+  - request:
+      method: DELETE
+      path: /config_overrides/cyberark
+      headers: *admin
+      body: null
+    compare: *exact
+  - request: *read
+    compare: *boot

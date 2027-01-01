@@ -1,0 +1,33 @@
+# A stored user_banner row that fails the model's own validation (enabled with a blank message) reads as the defaults,
+# so the dashboard shows no banner. The next admin save replaces it, and the read then shows the new banner.
+name: user-banner-corrupt-stored-banner-is-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}]
+    keys: [{token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}]
+    ui_settings:
+      user_banner: {enabled: true, message: "   ", severity: warning, revision: stale-revision}
+steps:
+  - request: &read {method: GET, path: /get/user_banner, headers: &admin {authorization: Bearer sk-banner-admin, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: *admin
+      body: {enabled: true, message: "Service restored.", severity: info}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /banner/revision, why: each gateway stamps its own random uuid hex on every save}]
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /revision, why: the stored revision is the random value the save stamped}]

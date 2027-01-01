@@ -27,8 +27,8 @@ impl ServerLookups for ServerRegistry {
             return true;
         }
         let published = self
-            .settings
-            .public_mcp_servers
+            .public
+            .current()
             .iter()
             .any(|public_id| public_id.as_str() == server.fields.server_id.as_str());
         if published {

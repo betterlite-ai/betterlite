@@ -11,6 +11,7 @@ use betterlite_auth::team_budget_admission::TeamAdmission;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -112,7 +113,7 @@ impl World {
         let db = Database::new().await;
         db.execute(SEED).await;
         let teams = WriterTeamRows {
-            writer: Arc::new(db.store.clone()),
+            stores: RoutedStores::writer_only(Arc::new(db.store.clone())),
         };
         Self {
             db,

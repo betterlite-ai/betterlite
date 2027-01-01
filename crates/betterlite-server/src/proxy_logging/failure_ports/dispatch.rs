@@ -47,7 +47,7 @@ fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
             id: format!("chatcmpl-{}", Uuid::new_v4()),
             created: runtime.clock.now().timestamp(),
         },
-        privacy: runtime.privacy,
+        privacy: runtime.privacy.current(),
     }
 }
 

@@ -1,0 +1,17 @@
+name: mcp-server-admin-delete-unknown-server-404
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-unknown-server-404}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/docs
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -24,6 +24,8 @@ betterlite-prometheus = { path = "../betterlite-prometheus" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 bytes = "1.12.1"
+cookie_store = { version = "0.22.1", default-features = false }
+dec_from_char = "=0.2.1"
 encoding_rs = "0.8.42"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "sink"] }
 hex.workspace = true
@@ -38,7 +40,7 @@ ipnet = "2.12.2"
 opentelemetry-http = { version = "0.33.1", default-features = false }
 percent-encoding.workspace = true
 regex.workspace = true
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "deflate", "form", "gzip", "http2", "json", "rustls", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "cookies", "deflate", "form", "gzip", "http2", "json", "rustls", "stream"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 rustls-native-certs.workspace = true
 secrecy.workspace = true
@@ -47,6 +49,7 @@ serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
+time = "0.3.55"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }

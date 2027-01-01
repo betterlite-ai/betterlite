@@ -24,10 +24,10 @@ pub(super) async fn store_agent<P>(
 where
     P: AgentChangePublisher,
 {
-    let permission = prepare(&store.store, agent.object_permission.as_ref(), None).await?;
-    let insert = history_should_insert(&store.store, plan.history.as_ref(), None).await?;
+    let permission = prepare(&store.stores, agent.object_permission.as_ref(), None).await?;
+    let insert = history_should_insert(&store.stores.writer, plan.history.as_ref(), None).await?;
     let target_id = agent_id.map_or_else(|| Uuid::new_v4().to_string(), String::from);
-    let mut client = store.store.session().await.map_err(open_failure)?;
+    let mut client = store.stores.writer.session().await.map_err(open_failure)?;
     let tx = client.transaction().await.map_err(write_error)?;
     let write = RowWrite {
         plan,

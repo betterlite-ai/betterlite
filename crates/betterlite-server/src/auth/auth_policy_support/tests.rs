@@ -25,7 +25,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 const JSON: Option<&str> = Some("application/json");
 const MODIFICATION_BODY: &str = r#"{"metadata":{"guardrails":[]}}"#;
 const CHAT_BODY: &str = r#"{"tools":[{"type":"function","function":{"name":"weather"}}]}"#;
@@ -58,17 +58,13 @@ fn key(fields: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).expect("the key fixture constructs")
 }
 
-fn stage(
-    rule: AuthPolicySupportRule,
-    route: &str,
-    body: &'static str,
-) -> AuthPolicySupportStageInput {
+fn stage(rule: AuthPolicySupportRule, body: &'static str) -> AuthPolicySupportStageInput {
     let state = state_for(&config_with_master_key());
     let master_key = SecretString::from("secret-master-key".to_owned());
     AuthPolicySupportStageInput {
         context: master_context(&master_key),
         rule: Arc::new(rule),
-        route: route.to_owned(),
+        route: MODEL_ROUTE.to_owned(),
         content_type: JSON.map(str::to_owned),
         body: Some(Bytes::from_static(body.as_bytes())),
         slot: Some(state.auth_policy_support.clone()),
@@ -87,11 +83,7 @@ fn stage_is_registered() {
     assert!(INSTALLED_STAGES.contains(&AuthBackend::AuthPolicySupport));
 
     let master_key = SecretString::from("secret-master-key".to_owned());
-    let allowed = stage(
-        AuthPolicySupportRule::default(),
-        MODEL_ROUTE,
-        MODIFICATION_BODY,
-    );
+    let allowed = stage(AuthPolicySupportRule::default(), MODIFICATION_BODY);
     let allowed_input = StageInput::AuthPolicySupport(Box::new(allowed));
     let Ok(forwarded) = dispatch(AuthBackend::AuthPolicySupport, &allowed_input, &master_key)
     else {
@@ -99,11 +91,8 @@ fn stage_is_registered() {
     };
     assert_eq!(forwarded.principal.subject, "master_key");
 
-    let refused_input = StageInput::AuthPolicySupport(Box::new(stage(
-        denying_rule(),
-        MODEL_ROUTE,
-        MODIFICATION_BODY,
-    )));
+    let refused_input =
+        StageInput::AuthPolicySupport(Box::new(stage(denying_rule(), MODIFICATION_BODY)));
     assert!(matches!(
         dispatch(AuthBackend::AuthPolicySupport, &refused_input, &master_key),
         Err(StageFailure::AuthPolicySupport(_))
@@ -126,11 +115,7 @@ fn tool_allowlist_reads_the_pinned_catalog() {
         )),
         team: None,
     };
-    let denied_input = StageInput::AuthPolicySupport(Box::new(stage(
-        restricted,
-        "/v1/chat/completions",
-        CHAT_BODY,
-    )));
+    let denied_input = StageInput::AuthPolicySupport(Box::new(stage(restricted, CHAT_BODY)));
     assert!(matches!(
         dispatch(AuthBackend::AuthPolicySupport, &denied_input, &master_key),
         Err(StageFailure::AuthPolicySupport(_))
@@ -142,8 +127,7 @@ fn tool_allowlist_reads_the_pinned_catalog() {
         )),
         team: None,
     };
-    let granted_input =
-        StageInput::AuthPolicySupport(Box::new(stage(granted, "/v1/chat/completions", CHAT_BODY)));
+    let granted_input = StageInput::AuthPolicySupport(Box::new(stage(granted, CHAT_BODY)));
     let Ok(granted_context) = dispatch(AuthBackend::AuthPolicySupport, &granted_input, &master_key)
     else {
         panic!("an allowlisted tool name passes the policy stage");

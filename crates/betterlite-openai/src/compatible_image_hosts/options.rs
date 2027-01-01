@@ -1,4 +1,4 @@
-use betterlite_config::sections::compatible_image_credentials::Host;
+use super::Host;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde_json::Number;

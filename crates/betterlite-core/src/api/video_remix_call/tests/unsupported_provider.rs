@@ -104,20 +104,23 @@ fn transport_unknown_provider_answers_400() {
 }
 
 #[test]
-fn edenai_selection_answers_400_with_its_message() {
+fn missing_edenai_remix_adapter_answers_400() {
     let mut bench = Bench::new(200, VIDEO_BODY);
     let mut call = remix_call();
     call.custom_llm_provider = Some("edenai".to_owned());
     let failure = bench
         .video_answer(Plan::seconds(Case::Remix(&call), REQUEST_TIMEOUT))
-        .expect_err("edenai is unbuilt");
-    assert!(matches!(failure.error, VideoCallError::Selection(_)));
+        .expect_err("the fixture installs OpenAI only");
+    assert!(matches!(
+        failure.error,
+        VideoCallError::ConfigMissing { .. }
+    ));
     assert_eq!(
         failure.error.to_string(),
         "no video config is installed for 'edenai'"
     );
     let ErrorClass::BadRequest(details) = &failure.class else {
-        panic!("a selection failure answers 400, got {:?}", failure.class);
+        panic!("a missing adapter answers 400, got {:?}", failure.class);
     };
     assert_eq!(failure.class.metadata().status_code, 400);
     assert_eq!(details.message, "no video config is installed for 'edenai'");

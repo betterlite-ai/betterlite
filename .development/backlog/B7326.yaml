@@ -1,7 +1,7 @@
 id: B7326
 milestone: M5 api families
 title: Container CRUD routes
-status: todo
+status: done
 depends_on: [B3362, B3371, B7430, B004, B10059, B1100, B1018, B732, B756, B003, B8801, B8635, B8631, B8802, B1103, B8393, B8395, B903, B860, B2314]
 file: tasks/B7326-container-crud-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/container_endpoints/__init__.py"
 parent: B094
 split_from: B094
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4728

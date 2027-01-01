@@ -1,0 +1,111 @@
+name: containers-owner-page-cap
+config: |
+  general_settings:
+    master_key: sk-owner-page-cap
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: workspace
+      model_info: {id: workspace-deployment}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/workspace/v1"
+        api_key: sk-workspace
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: owner-a}
+    keys:
+      - {token: sk-owner-a, user_id: owner-a, role: internal_user}
+request:
+  method: GET
+  path: /containers?model=workspace&limit=1
+  headers: {authorization: Bearer sk-owner-a}
+  body: null
+upstream:
+  - status: 200
+    headers: &json {content-type: application/json}
+    body:
+      object: list
+      data:
+        - id: cntr_f1
+          object: container
+          name: unowned-1
+          created_at: 1700000610
+          status: running
+          last_active_at: 1700000615
+          expires_after: &expiry {anchor: last_active_at, minutes: 30}
+      first_id: cntr_f1
+      last_id: cntr_f1
+      has_more: true
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data:
+        - id: cntr_f2
+          object: container
+          name: unowned-2
+          created_at: 1700000620
+          status: running
+          last_active_at: 1700000625
+          expires_after: *expiry
+      first_id: cntr_f2
+      last_id: cntr_f2
+      has_more: true
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data:
+        - id: cntr_f3
+          object: container
+          name: unowned-3
+          created_at: 1700000630
+          status: running
+          last_active_at: 1700000635
+          expires_after: *expiry
+      first_id: cntr_f3
+      last_id: cntr_f3
+      has_more: true
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data:
+        - id: cntr_f4
+          object: container
+          name: unowned-4
+          created_at: 1700000640
+          status: running
+          last_active_at: 1700000645
+          expires_after: *expiry
+      first_id: cntr_f4
+      last_id: cntr_f4
+      has_more: true
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data:
+        - id: cntr_f5
+          object: container
+          name: unowned-5
+          created_at: 1700000650
+          status: running
+          last_active_at: 1700000655
+          expires_after: *expiry
+      first_id: cntr_f5
+      last_id: cntr_f5
+      has_more: true
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms]
+  upstream_headers: [authorization, api-key, content-type]
+  ignore: []

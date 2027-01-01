@@ -3,8 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
+use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
-use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::lookup::{UserDefaultsSource, UserLookup};
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::auth_user_lookup::store::{DatabaseUserStore, UserStore};
 use betterlite_auth::end_user_identity::existence::EndUserObjectExistence;
@@ -14,18 +15,20 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::auth_cache::Settings as CacheSettings;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::end_user_registry::Settings as RegistrySettings;
 use betterlite_config::sections::request_headers::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::Timestamp;
-use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
+use betterlite_db::database_failures::gate::DbLookupStallTracker;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use tokio_util::task::TaskTracker;
 
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
+use crate::state::central_auth_checks::build::tracker;
+use crate::state::creation_defaults::CreationDefaults;
+use crate::state::health::lookup::{NoFallback, TrackedValidation};
 use crate::state::shared::{Shared, routed_stores};
 
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
@@ -46,7 +49,31 @@ pub(crate) struct ResolverSettings {
     pub(crate) registry: RegistrySettings,
     pub(crate) cache: CacheSettings,
     pub(crate) deadline_seconds: f64,
-    pub(crate) defaults: Option<DefaultUserParams>,
+    pub(crate) lookup_stalls: Arc<DbLookupStallTracker>,
+    // the user defaults a created user starts with, read per create since a stored litellm_settings row sets them
+    pub(crate) defaults: Arc<CreationDefaults>,
+}
+
+impl ResolverSettings {
+    pub(crate) fn reads(&self, tasks: &TaskTracker) -> ReadContext {
+        ReadContext {
+            default_deadline_seconds: self.deadline_seconds,
+            tracker: Arc::clone(&self.lookup_stalls),
+            tasks: tasks.clone(),
+        }
+    }
+
+    // the one read of these four settings; every user and team lookup builder starts from it
+    #[must_use]
+    pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
+        Self {
+            registry: config.sections.end_user_registry.clone(),
+            cache: config.sections.auth_cache,
+            deadline_seconds: config.sections.database_failures.deadline_seconds,
+            lookup_stalls: Arc::clone(&shared.lookup_stalls),
+            defaults: Arc::new(CreationDefaults::new(config, shared)),
+        }
+    }
 }
 
 enum Installed {
@@ -73,25 +100,18 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let registry = &config.sections.end_user_registry;
+        let database = auth_resource_grants::Slot::new(config, shared).database;
+        let validation = Validation {
+            installed: Mutex::new(Installed::Unbuilt),
+            settings: ResolverSettings::new(config, shared),
+        };
+        let registry = &validation.settings.registry;
         Self {
-            database: auth_resource_grants::Slot::new(config, shared).database,
+            database,
             validate_end_user_id_in_db: registry.validate_end_user_id_in_db,
             max_end_user_budget_id: registry.max_end_user_budget_id.clone(),
             request_headers: config.sections.request_headers.clone(),
-            validation: Validation {
-                installed: Mutex::new(Installed::Unbuilt),
-                settings: ResolverSettings {
-                    registry: registry.clone(),
-                    cache: config.sections.auth_cache,
-                    deadline_seconds: config.sections.database_failures.deadline_seconds,
-                    defaults: config
-                        .sections
-                        .auth_user_lookup
-                        .default_internal_user_params
-                        .clone(),
-                },
-            },
+            validation,
         }
     }
 
@@ -128,46 +148,59 @@ fn build_resolver(
     tasks: &TaskTracker,
 ) -> Option<Arc<EndUserIdResolver>> {
     let stores = routed_stores(state)?;
-    let cache = production_cache(&slot.validation.settings.cache)?;
-    let end_users = production_end_users(&stores, slot.validation.settings.deadline_seconds, tasks);
+    let settings = &slot.validation.settings;
+    let cache = production_cache(&settings.cache)?;
+    let end_users = end_user_rows(&stores, settings.reads(tasks));
     let existence = ProductionExistence {
         rows: Some(Arc::<DatabaseEndUsers>::clone(&end_users)),
         budgets: Some(end_users),
         cache: Arc::clone(&cache),
-        registry: Arc::new(EndUserRegistry::new(
-            slot.validation.settings.registry.clone(),
-        )),
+        registry: Arc::new(EndUserRegistry::new(settings.registry.clone())),
         store: stores.writer.as_ref().clone(),
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
     };
-    let users = user_lookup(Some(&stores), &cache, &slot.validation.settings, tasks)?;
+    let probe = TrackedValidation {
+        end_users: Arc::new(existence),
+        users: user_lookup(Some(&stores), &cache, settings, tasks)?,
+        reads: settings.reads(tasks),
+    };
     Some(Arc::new(EndUserIdResolver {
         validate_end_user_id_in_db: slot.validate_end_user_id_in_db,
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
         lookups: Some(DatabaseLookups {
-            end_users: Arc::new(existence),
-            users,
-            deadline_seconds: slot.validation.settings.deadline_seconds,
+            end_users: Arc::new(probe),
+            users: Arc::new(NoFallback),
+            // The tracked probe owns the validation deadline, including the fallback.
+            deadline_seconds: f64::INFINITY,
         }),
         cache,
     }))
 }
 
-pub(crate) fn production_end_users(
+#[must_use]
+pub fn production_end_users(
     stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> Arc<DatabaseEndUsers> {
+    end_user_rows(
+        stores,
+        ReadContext {
+            default_deadline_seconds: deadline_seconds,
+            tracker: Arc::new(tracker()),
+            tasks: tasks.clone(),
+        },
+    )
+}
+
+pub(crate) fn end_user_rows(stores: &RoutedStores, reads: ReadContext) -> Arc<DatabaseEndUsers> {
     Arc::new(DatabaseEndUsers {
         writer: Arc::clone(&stores.writer),
         reader: Arc::clone(&stores.reader),
         availability: Arc::clone(&stores.availability),
-        default_deadline_seconds: deadline_seconds,
-        tracker: Arc::new(DbLookupStallTracker {
-            clock: SystemClock,
-            last_hit: Mutex::new(None),
-        }),
-        tasks: tasks.clone(),
+        default_deadline_seconds: reads.default_deadline_seconds,
+        tracker: reads.tracker,
+        tasks: reads.tasks,
     })
 }
 
@@ -200,6 +233,7 @@ pub(crate) fn user_lookup(
 ) -> Option<Arc<UserLookup>> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()?;
     let lookup_cache = Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(cache);
+    let defaults: Arc<dyn UserDefaultsSource> = Arc::<CreationDefaults>::clone(&settings.defaults);
     Some(Arc::new(UserLookup {
         cache: lookup_cache,
         store: stores.map(|routed| -> Arc<dyn UserStore> {
@@ -208,10 +242,7 @@ pub(crate) fn user_lookup(
                 writer: routed.writer.as_ref().clone(),
                 availability: Arc::clone(&routed.availability),
                 default_deadline_seconds: settings.deadline_seconds,
-                tracker: Arc::new(DbLookupStallTracker {
-                    clock: SystemClock,
-                    last_hit: Mutex::new(None),
-                }),
+                tracker: Arc::clone(&settings.lookup_stalls),
                 tasks: tasks.clone(),
             })
         }),
@@ -220,7 +251,7 @@ pub(crate) fn user_lookup(
         budget_reset: Arc::new(UnwiredBudgetReset),
         enrollment: Arc::new(NoDefaultTeams),
         tasks: tasks.clone(),
-        defaults: settings.defaults.clone(),
+        defaults: Some(defaults),
         redactor: Arc::new(redactor),
     }))
 }

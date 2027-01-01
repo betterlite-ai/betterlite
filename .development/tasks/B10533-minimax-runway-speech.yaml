@@ -47,6 +47,25 @@ description: >-
   and runway-speech-polling.yaml (task create, poll and artifact steps).
 scope:
   paths:
+    - "crates/betterlite-config/src/proxy/bypass.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/proxy.rs"
+    - "crates/betterlite-config/src/sections/speech_call.rs"
+    - "crates/betterlite-server/src/api/audio_routes/calls.rs"
+    - "crates/betterlite-server/src/api/audio_routes/speech.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/vertex.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/support.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/provider_reads.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/errors.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs"
+    - "crates/betterlite-server/src/api/audio_routes/render.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/provider_error.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run/tls_front.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run/tls_front/tests.rs"
+    - "tools/oracle/src/http_scenarios/run/peer.rs"
+    - "crates/betterlite-core/src/api/speech_providers/live_reads.rs"
+    - "crates/betterlite-core/src/api/runway/speech/response.rs"
     - crates/betterlite-core/src/api/speech_providers.rs
     - crates/betterlite-core/src/api/speech_providers/config_source.rs
     - crates/betterlite-core/src/api/speech_providers/minimax_config.rs
@@ -58,6 +77,7 @@ scope:
     - crates/betterlite-core/src/api/speech_providers/tests/**
     - crates/betterlite-server/src/api/audio_routes/production/speech.rs
     - tools/oracle/cases/audio/speech-providers/**
+    - crates/betterlite-server/src/api/audio_routes/production.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8590-L8650
@@ -101,5 +121,5 @@ pitfalls:
   - "operations.rs sits near 50 lines; keep each arm in its own file so the dispatch stays one match."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0

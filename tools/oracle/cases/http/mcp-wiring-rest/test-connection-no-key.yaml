@@ -1,0 +1,12 @@
+name: mcp-wiring-rest-test-connection-no-key
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-wiring-rest-test-connection-no-key}
+upstream: []
+request:
+  method: POST
+  path: /mcp-rest/test/connection
+  headers: {content-type: application/json}
+  body: {transport: http, url: "http://127.0.0.1:1/mcp"}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own authentication message}]}

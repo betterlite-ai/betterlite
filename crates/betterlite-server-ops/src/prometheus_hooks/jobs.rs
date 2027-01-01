@@ -1,7 +1,5 @@
 use std::time::Instant;
 
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_logging::callback_logger::prometheus_jobs::{BudgetRefreshTarget, PrometheusJobs};
 use betterlite_logging::prometheus::budget_gauges::customer::BudgetGaugeClock;
 use betterlite_logging::prometheus_usage::capture_rate::set_spend_capture_rate;
@@ -43,16 +41,11 @@ impl PrometheusJobs for PrometheusHooks {
     }
 }
 
-// a store without a pool is LiteLLM's prisma_client None, so every entity logs its skip instead of a failed read
+// a writer store without a pool is LiteLLM's prisma_client None, so every entity logs its skip instead of a failed read
 async fn refresh_budgets(hooks: &PrometheusHooks, target: BudgetRefreshTarget<'_>) {
     let collectors = hooks.collectors.as_ref();
-    let availability = Availability::default();
     let pages = PostgresBudgetPageSource {
-        client: PrismaClient {
-            writer: target.store,
-            reader: target.store,
-            availability: &availability,
-        },
+        client: target.stores.client(),
     };
     let refresh = BudgetRefresh {
         gauges: &hooks.budget_lookups.gauges,
@@ -62,7 +55,8 @@ async fn refresh_budgets(hooks: &PrometheusHooks, target: BudgetRefreshTarget<'_
             teams: &collectors.litellm_teams_count_metric,
         },
         source: target
-            .store
+            .stores
+            .writer
             .pool
             .as_ref()
             .map(|_pool| -> &dyn BudgetPageSource { &pages }),

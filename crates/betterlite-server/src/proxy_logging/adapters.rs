@@ -49,6 +49,7 @@ use crate::proxy_logging::ports::{
     ChunkCall, DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
     SuccessFuture,
 };
+use crate::sse_error_frames::exception_detail_parts;
 use crate::stream_chunks::StreamItem;
 
 pub struct LimiterCallbacks {
@@ -96,6 +97,7 @@ pub(crate) fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyExce
         .headers
         .as_ref()
         .map_or_else(BTreeMap::new, lowercased_headers);
+    let (_message, fields) = exception_detail_parts(&limited.detail);
     ProxyException::new(ProxyExceptionInit {
         message: limited.message.clone(),
         error_type: String::from(RATE_LIMITED_ERROR_TYPE),
@@ -103,7 +105,7 @@ pub(crate) fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyExce
         code: ExceptionCode::Status(429_i64),
         headers,
         openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
+        provider_specific_fields: fields.unwrap_or_default(),
     })
 }
 

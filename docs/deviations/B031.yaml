@@ -27,14 +27,6 @@ deviations:
       vertex usage reports only the counters the provider sent.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
   - what: >-
-      A streamed vertex chat always asks its provider for usage, even over an explicit include_usage false;
-      LiteLLM's proxy keeps an explicit false under always_include_stream_usage: true and sends no usage
-      request at all under false.
-    why: >-
-      The chat route does not run the proxy's pre-call stream-usage rewrite, so the vertex dispatch applies
-      the policy's default branch itself and has no general_settings to read.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L503-L530
-  - what: >-
       A buffered Agent Engine answer larger than 16 MiB is refused with a body-too-large transport
       failure, where LiteLLM reads the whole response text into memory with no cap.
     why: >-

@@ -1,0 +1,20 @@
+task: B10323
+deviations:
+  - what: >-
+      With SSL_VERIFY=false and no ssl_verify setting in the file, betterlite pins HTTPS
+      downloads to the validated IP and preserves the original Host header. LiteLLM checks
+      only litellm.ssl_verify and keeps the hostname in this case.
+    why: >-
+      The HTTP client disables certificate verification when SSL_VERIFY=false. Another DNS
+      lookup could then redirect the connection to an address that the URL validator would
+      have blocked. Using the client's effective TLS policy prevents this DNS rebinding risk.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/url_utils.py#L347-L349
+  - what: >-
+      With client-side credentials enabled, betterlite rejects a caller-supplied advisor
+      api_base when the effective TLS policy disables verification, including through
+      SSL_VERIFY=false. LiteLLM checks only litellm.ssl_verify.
+    why: >-
+      Advisor calls use the original hostname after validation. Without certificate
+      verification, DNS rebinding could redirect the call to a blocked address.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/interceptors/advisor.py#L208-L248
+kept_bugs: []

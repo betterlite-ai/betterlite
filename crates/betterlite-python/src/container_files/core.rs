@@ -16,12 +16,14 @@ use betterlite_openai::containers::container_file_http::{
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
+use betterlite_sdk::router_container::stack::{
+    Configs, Decoder, NoCosts, NoPreCall, SessionClock, SessionIds, logging_state,
+};
 use secrecy::SecretString;
 use serde::Serialize;
 
 use super::convert::{CallWire, ConvertError, SessionWire, parse};
 use super::error::{SessionError, SessionFailure, binary};
-use super::stack;
 use super::transport::Source;
 use crate::completion::setup::outbound_client;
 
@@ -33,9 +35,8 @@ const RETRIEVE: &str = "retrieve_container_file";
 const DELETE: &str = "delete_container_file";
 const CONTENT: &str = "retrieve_container_file_content";
 
-type FileHandler = GenericContainerHandler<Source, stack::NoPreCall>;
-type EndpointCatalog<'deps> =
-    ContainerFileEndpoints<'deps, FileHandler, stack::Decoder, stack::Configs>;
+type FileHandler = GenericContainerHandler<Source, NoPreCall>;
+type EndpointCatalog<'deps> = ContainerFileEndpoints<'deps, FileHandler, Decoder, Configs>;
 
 // list, upload, retrieve and delete answer JSON; content answers bytes, or its mock's parsed JSON
 pub(crate) enum Answer {
@@ -51,7 +52,7 @@ pub(crate) struct SessionCore {
     client: ProxiedClient,
     request_timeout: Duration,
     redactor: Redactor,
-    decoder: stack::Decoder,
+    decoder: Decoder,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
 }
@@ -59,7 +60,7 @@ pub(crate) struct SessionCore {
 // one call's arguments and the stack pieces the catalog call reads them through
 struct Prepared {
     call: ContainerFileCall,
-    configs: stack::Configs,
+    configs: Configs,
     logging: Mutex<LoggingState>,
     handler: FileHandler,
 }
@@ -108,9 +109,9 @@ impl SessionCore {
             client,
             request_timeout,
             redactor,
-            decoder: stack::Decoder,
-            ids: Arc::new(stack::SessionIds),
-            clock: Arc::new(stack::SessionClock::new()),
+            decoder: Decoder,
+            ids: Arc::new(SessionIds),
+            clock: Arc::new(SessionClock::start()),
         })
     }
 
@@ -150,21 +151,21 @@ impl SessionCore {
             .arguments
             .endpoint_call(file)
             .map_err(SessionFailure::from)?;
-        let logging = stack::logging_state(
+        let logging = logging_state(
             &wire.operation,
             call.litellm_call_id.as_deref(),
             &self.redactor,
             self.ids.as_ref(),
             self.clock.as_ref(),
         )
-        .map_err(SessionFailure::from)?;
+        .map_err(|source| SessionFailure::from(SessionError::Logging { source }))?;
         // LiteLLM accepts a timeout and never sends it, so the client's own deadline applies
         let handler = GenericContainerHandler {
             clients: Source {
                 client: self.client.clone(),
                 deadline: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
             },
-            logging: stack::NoPreCall,
+            logging: NoPreCall,
         };
         let configs = self.configs(wire);
         Ok(Prepared {
@@ -175,18 +176,18 @@ impl SessionCore {
         })
     }
 
-    fn configs(&self, wire: &CallWire) -> stack::Configs {
+    fn configs(&self, wire: &CallWire) -> Configs {
         let globals = LiteLlmGlobals {
             api_base: wire.settings.api_base.clone(),
             api_key: wire.settings.api_key.clone(),
             openai_key: wire.settings.openai_key.clone(),
             organization: wire.settings.organization.clone(),
         };
-        stack::Configs::new(
+        Configs::new(
             self.settings.clone(),
             globals,
             self.env_api_key.clone(),
-            Arc::new(stack::NoCosts),
+            Arc::new(NoCosts),
         )
     }
 }

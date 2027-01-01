@@ -37,6 +37,17 @@ description: >-
   Booted case from B9695: ui/chat-app/mcp-credentials-list-and-revoke is a list, revoke, list transcript (GET /v1/mcp/user-credentials, DELETE /v1/mcp/server/<id>/oauth-user-credential, then the list again), as the /ui/chat MCPCredentialsTab sends it.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/startup/jobs.rs"
+    - "crates/betterlite/src/lifespan/startup/jobs/tests.rs"
+    - "crates/betterlite-server/src/server/shared_state.rs"
+    - "crates/betterlite-server/src/server/shared_state/tests.rs"
+    - "crates/betterlite-server-mcp/src/mcp_user_env_routes/flows.rs"
+    - "crates/betterlite-server-mcp/src/mcp_user_env_routes/tests.rs"
+    - "crates/betterlite-server-mcp/src/mcp_user_env_routes/tests/hygiene_cases.rs"
+    - "crates/betterlite-server-mcp/src/mcp_user_env_routes/tests/support.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - "crates/betterlite-server/src/app/mcp/server_admin.rs"
+    - "crates/betterlite-server/src/auth/route_match/agents.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/user_routes.rs
     - crates/betterlite-server/src/app/mcp/user_routes/**

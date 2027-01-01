@@ -1,10 +1,20 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
+use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::agent_policy::{
+    AgentKillSwitchAuth as PolicyAuth, AgentKillSwitchConfig as PolicyKillSwitch,
+    AgentKillSwitchMethod as PolicyMethod,
+};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi};
 use betterlite_core::agents::json::AgentJson;
-use betterlite_core::agents::{AgentKillSwitchConfig, AgentKillSwitchResult};
+use betterlite_core::agents::kill_switch::ApiKeyHeader;
+use betterlite_core::agents::{
+    AgentKillSwitchAuth, AgentKillSwitchConfig, AgentKillSwitchMethod, AgentKillSwitchResult,
+};
+use serde_json::value::RawValue;
 use thiserror::Error;
 
 use betterlite_server_base::audit_events::record::AuditLogRecord;
@@ -14,12 +24,24 @@ use betterlite_server_management::kill_switch_management::delivery::{
     DEFAULT_TIMEOUT, fire_kill_switch,
 };
 
-// an agent as the registry or the agents table returns it: the id, the name and the stored kill_switch JSON
-#[derive(Clone, Debug)]
+// an agent as the registry or the agents table returns it, the kill switch typed so its credentials stay SecretString
+#[derive(Clone)]
 pub struct KnownAgent {
     pub agent_id: String,
     pub agent_name: String,
-    pub kill_switch: Option<AgentJson>,
+    pub kill_switch: Option<AgentKillSwitchConfig>,
+}
+
+// headers and query_params can carry credentials too, so Debug names only whether a switch is configured
+impl fmt::Debug for KnownAgent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let configured = self.kill_switch.as_ref().map(|_switch| "[redacted]");
+        f.debug_struct("KnownAgent")
+            .field("agent_id", &self.agent_id)
+            .field("agent_name", &self.agent_name)
+            .field("kill_switch", &configured)
+            .finish()
+    }
 }
 
 // agents_table(prisma_client).find_unique: None for an agent that has no row, as a config.yaml agent has none
@@ -40,10 +62,37 @@ pub trait PublicGroupStore: Send + Sync {
     fn set_groups(&self, groups: Vec<String>);
 }
 
-// proxy_config.save_config with litellm_settings.public_agent_groups set to the route's new list
+// make_agent_public's duplicate check: the agent and every id the registry knows it by
+#[derive(Debug)]
+pub struct GroupAppend {
+    pub agent_id: String,
+    pub known_ids: BTreeSet<String>,
+}
+
+impl GroupAppend {
+    #[must_use]
+    pub fn append_to(self, current: &mut Vec<String>) -> bool {
+        if current.iter().any(|id| self.known_ids.contains(id)) {
+            return false;
+        }
+        current.push(self.agent_id);
+        true
+    }
+}
+
+// proxy_config.get_config then save_config: an append checks and extends the list it saves, so a concurrent one stays
 #[async_trait]
 pub trait PublicGroupConfigWriter: Send + Sync {
-    async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure>;
+    async fn append_public_group(
+        &self,
+        append: GroupAppend,
+        groups: Arc<dyn PublicGroupStore>,
+    ) -> Result<Option<Vec<String>>, PortFailure>;
+    async fn save_public_groups(
+        &self,
+        groups: Vec<String>,
+        running: Arc<dyn PublicGroupStore>,
+    ) -> Result<Vec<String>, PortFailure>;
 }
 
 // fire_kill_switch: the mount supplies the client and the route callers get whatever came back
@@ -69,10 +118,17 @@ pub struct PortFailure {
 impl AgentRegistryLookup for AgentRegistry {
     fn agent_by_id(&self, agent_id: &str) -> Option<KnownAgent> {
         let agent = self.get_agent_by_id(agent_id)?;
-        let kill_switch = agent
-            .kill_switch
-            .as_ref()
-            .and_then(|config| serde_json::to_value(config).ok());
+        let kill_switch = match agent.kill_switch.map(core_kill_switch).transpose() {
+            Ok(converted) => converted,
+            Err(_unreadable) => {
+                // the serde error can quote a configured value, so the log names only the agent
+                tracing::error!(
+                    agent_id,
+                    "the registry agent's kill switch could not be converted"
+                );
+                None
+            }
+        };
         Some(KnownAgent {
             agent_id: agent.agent_id,
             agent_name: agent.agent_name,
@@ -82,6 +138,63 @@ impl AgentRegistryLookup for AgentRegistry {
 
     fn ids_for_agent(&self, agent_id: &str) -> BTreeSet<String> {
         AgentRegistryApi::ids_for_agent(self, agent_id)
+    }
+}
+
+// the registry keeps betterlite_auth's copy of the switch; its maps and SecretString credentials move over as they are
+fn core_kill_switch(policy: PolicyKillSwitch) -> Result<AgentKillSwitchConfig, serde_json::Error> {
+    // destructured, so a field added to either copy fails the build here instead of being dropped
+    let PolicyKillSwitch {
+        url,
+        method,
+        headers,
+        query_params,
+        body,
+        auth,
+    } = policy;
+    let address = serde_json::to_value(&url)?;
+    Ok(AgentKillSwitchConfig {
+        url: serde_json::from_value(address)?,
+        method: core_method(&method),
+        headers,
+        query_params,
+        body: body.map(core_body).transpose()?,
+        auth: auth.map(core_auth).transpose()?,
+    })
+}
+
+fn core_body(
+    fields: BTreeMap<String, Box<RawValue>>,
+) -> Result<BTreeMap<String, AgentJson>, serde_json::Error> {
+    fields
+        .into_iter()
+        .map(|(key, raw)| serde_json::from_str(raw.get()).map(|value| (key, value)))
+        .collect()
+}
+
+fn core_auth(auth: PolicyAuth) -> Result<AgentKillSwitchAuth, serde_json::Error> {
+    Ok(match auth {
+        PolicyAuth::Bearer { token } => AgentKillSwitchAuth::Bearer { token },
+        PolicyAuth::ApiKey {
+            header_name,
+            api_key,
+        } => AgentKillSwitchAuth::ApiKey {
+            header_name: ApiKeyHeader(serde_json::from_value(serde_json::to_value(&header_name)?)?),
+            api_key,
+        },
+        PolicyAuth::Basic { username, password } => {
+            AgentKillSwitchAuth::Basic { username, password }
+        }
+    })
+}
+
+const fn core_method(method: &PolicyMethod) -> AgentKillSwitchMethod {
+    match method {
+        PolicyMethod::Post => AgentKillSwitchMethod::Post,
+        PolicyMethod::Put => AgentKillSwitchMethod::Put,
+        PolicyMethod::Patch => AgentKillSwitchMethod::Patch,
+        PolicyMethod::Delete => AgentKillSwitchMethod::Delete,
+        PolicyMethod::Get => AgentKillSwitchMethod::Get,
     }
 }
 

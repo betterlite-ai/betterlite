@@ -1,0 +1,35 @@
+name: batch-cancel-managed-requirement
+# with require_managed_files on, the managed-id check answers before the pre-call stage, the key's grant and any provider call: 400 for a raw id, 500 for a unified one
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    require_managed_files: true
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-cancel
+      model_info:
+        id: deploy_a
+env: {}
+database:
+  seed:
+    users: [{user_id: batch-cancel-owner}]
+    keys:
+      - {token: sk-batch-cancel-other, user_id: batch-cancel-owner, role: internal_user, models: [other]}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer sk-batch-cancel-other}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ/cancel
+      body: null
+      headers: {authorization: Bearer sk-batch-cancel-other}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -5,6 +5,7 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::context::tag_routing::TagInputs;
 use crate::deployment_catalog::types::{AliasStep, Authority};
 use crate::deployment_clients::clients::{CachedClients, ClientKind};
 use crate::responses_affinity::history::AffinityRequest;
@@ -42,6 +43,7 @@ pub struct PromptInputs<'request> {
 // The router settings one route applies, resolved by betterlite-config, with the request inputs its checks read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoutePolicy<'request> {
+    pub tags: Option<&'request TagInputs>,
     pub enable_pre_call_checks: bool,
     pub drop_params: bool,
     pub prompt: PromptInputs<'request>,
@@ -53,6 +55,7 @@ pub struct RoutePolicy<'request> {
 pub enum RouteKind {
     #[default]
     Selection,
+    Blocking,
     HealthProbe,
 }
 

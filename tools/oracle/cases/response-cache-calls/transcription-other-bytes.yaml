@@ -1,0 +1,59 @@
+kind: http_scenario
+name: response-cache-calls-transcription-other-bytes
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: whisper-cache-bytes
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: first-recording-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper-cache-bytes}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: first-recording}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: First recording.}
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+  - name: other-recording-under-the-same-name-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper-cache-bytes}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: other-recording}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: Other recording.}
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}

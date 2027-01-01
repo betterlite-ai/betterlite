@@ -10,8 +10,18 @@ use betterlite_auth::managed_admission::error::AdmissionError;
 use betterlite_auth::managed_admission::invoke::prepare_agent_invocation;
 use betterlite_auth::managed_admission::ports::{AdmissionStore, InvocationSources, ReadThrough};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync};
 
 mod tests;
+
+// Admission must share the registry's miss cache and resync budget with other lookups.
+pub struct SharedLookup<Resyncs: Resync>(pub Arc<RegistryReadThrough<Resyncs>>);
+
+impl<Resyncs: Resync> ReadThrough for SharedLookup<Resyncs> {
+    async fn attempt(&self, agent_id_or_name: &str) -> bool {
+        self.0.attempt(agent_id_or_name).await
+    }
+}
 
 // B8645's AgentServices hands over all four, so admission reads the process's one registry and resolver
 pub struct AgentAdmission<Store, Read, Grants, Targets, Humans> {

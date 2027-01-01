@@ -3,26 +3,38 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 
 use super::error::{LlmPassthroughError, ModelBlockedError};
 use crate::api::passthrough_call::PassthroughCallError;
+use crate::api::user_router_ports::UserConfigRefusal;
 use crate::dispatch::error::DispatchError;
 
 impl LlmPassthroughError {
     // The Dispatch path's route-shaped answer; the pipeline path maps this error itself
     #[must_use]
     pub fn rejected(&self) -> DispatchError {
-        let (status, message) = match self {
-            Self::Call(error) => (call_status(error), error.to_string()),
-            Self::Blocked(blocked) => (ModelBlockedError::STATUS.as_u16(), blocked.to_string()),
+        let (status, message, param) = match self {
+            Self::Call(error) => (call_status(error), error.to_string(), None),
+            Self::Blocked(blocked) => (
+                ModelBlockedError::STATUS.as_u16(),
+                blocked.to_string(),
+                None,
+            ),
             Self::NotFound(error) => (
                 ProxyModelNotFoundError::STATUS.as_u16(),
                 error.detail.error.clone(),
+                None,
             ),
-            Self::UserConfig => (400_u16, self.to_string()),
-            Self::RouterMissing => (500_u16, self.to_string()),
+            Self::UserConfig(refusal) => {
+                let param = match refusal {
+                    UserConfigRefusal::Invalid { param, .. } => param.clone(),
+                    UserConfigRefusal::Build(_) => None,
+                };
+                (refusal.status(), refusal.to_string(), param)
+            }
+            Self::RouterMissing => (500_u16, self.to_string(), None),
         };
         DispatchError::Rejected {
             status,
             error_type: String::from(openai_error_type_for(status)),
-            param: None,
+            param,
             code: status.to_string(),
             message,
         }

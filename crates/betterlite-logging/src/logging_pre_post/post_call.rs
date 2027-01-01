@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use super::args::AdditionalArgs;
 use super::env::{LogLevel, PrePostEnv};
+use super::error::PrePostError;
 use super::hooks::{Phase, run_input_callbacks};
 use crate::logging_state::LoggingState;
 use crate::python_json;
@@ -31,6 +32,21 @@ fn response_text(response: &Json) -> String {
     }
 }
 
+fn recorded_args(args: &AdditionalArgs, env: &PrePostEnv<'_>) -> Json {
+    match args.with_masked_body() {
+        Ok(masked) => masked.recorded(),
+        Err(error) => {
+            env.report_failure(
+                "Post-call logging failed",
+                &PrePostError::BodyMasking {
+                    message: error.to_string(),
+                },
+            );
+            Json::Object(IndexMap::new())
+        }
+    }
+}
+
 pub fn post_call(state: &mut LoggingState, call: &PostCall, env: &PrePostEnv<'_>) {
     let response = if let Json::Object(fields) = &call.original_response {
         Json::Text(python_json::dumps_object(fields))
@@ -41,10 +57,8 @@ pub fn post_call(state: &mut LoggingState, call: &PostCall, env: &PrePostEnv<'_>
     let details = &mut state.model_call_details;
     details.insert("input".to_owned(), call.input.clone());
     details.insert("original_response".to_owned(), response);
-    details.insert(
-        "additional_args".to_owned(),
-        call.additional_args.recorded(),
-    );
+    let args = recorded_args(&call.additional_args, env);
+    details.insert("additional_args".to_owned(), args);
     details.insert(
         "log_event_type".to_owned(),
         Json::Text("post_api_call".to_owned()),

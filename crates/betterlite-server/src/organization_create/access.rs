@@ -8,6 +8,7 @@ use betterlite_auth::auth_read::include::UserInclude;
 use betterlite_auth::auth_read::repository::{NativeKey, RepositoryTable};
 use betterlite_auth::auth_read::table::{AuthReadError, AuthTable as _, FindOne, Presence};
 use betterlite_auth::auth_user_lookup::rows::{UserRowError, UserRows};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::rows::KeyColumn;
@@ -104,11 +105,11 @@ pub async fn verify_org_access(
 
 // _table(UserRepository(prisma_client)).find_unique(where={"user_id": ...}): B723's plain row, no include
 pub async fn read_user_object(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     caller: &OrgCaller,
 ) -> Option<LiteLLMUserTable> {
     let user_id = caller.user_id.as_deref()?;
-    let Ok(session) = store.session().await else {
+    let Ok(session) = stores.read_target().session().await else {
         tracing::debug!("the caller user session could not be opened");
         return None;
     };

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -351,7 +352,9 @@ async fn update_entity_budget(
         availability: &availability,
     };
     let table = RepositoryBudgetTable { client: prisma };
-    let budget_store = PostgresBudgetStore::new(Arc::clone(&database.store));
+    let budget_store = PostgresBudgetStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let api_caller = caller(Some("admin-user"));
     let budget_context = BudgetContext {
         store: Some(&budget_store),

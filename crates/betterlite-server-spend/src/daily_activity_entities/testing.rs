@@ -1,3 +1,4 @@
+use std::future::ready;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -5,11 +6,15 @@ use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use tokio_util::task::TaskTracker;
+
+use super::agent::{AgentReportError, AgentScopes, AgentSelection};
 
 struct NoCachedUsers;
 
@@ -57,4 +62,18 @@ pub fn user_lookup() -> Result<UserLookup, RedactionError> {
         defaults: None,
         redactor,
     })
+}
+
+pub struct DisabledAgents;
+
+impl AgentScopes for DisabledAgents {
+    fn resolve_agents(
+        &self,
+        _: Option<Vec<String>>,
+        _: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<AgentSelection, AgentReportError>> + Send {
+        ready(Err(AgentReportError::Feature(
+            FeatureAccessError::Disabled(FeatureName::Agents),
+        )))
+    }
 }

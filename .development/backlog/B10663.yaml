@@ -1,0 +1,13 @@
+id: B10663
+milestone: R2 bug fixes
+title: "A ModelResponseStream mock_response streams like LiteLLM"
+status: done
+depends_on: [B8356]
+file: tasks/B10663-model-response-stream-mocks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4816

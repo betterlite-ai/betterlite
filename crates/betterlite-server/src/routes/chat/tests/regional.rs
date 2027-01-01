@@ -8,6 +8,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::reply::reply as http_reply;
+use betterlite_http_fixture::server::serve;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -20,6 +22,7 @@ use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::set_default;
 
+use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
 
@@ -342,28 +345,29 @@ async fn test_minimax_buffered() {
     );
 }
 
+// The proxy pre-call step asks MiniMax for usage before the transport sees the request.
 async fn test_minimax_stream() {
-    let environment = BTreeMap::new();
-    let answered = exchange(
-        Call {
-            model: "minimax/MiniMax-M2",
-            suffix: "/v1",
-            extra: ", api_key: route-key",
-            environment: &environment,
-            request: STREAM_CHAT,
-        },
-        stream_reply(MINIMAX_STREAM),
-    )
-    .await;
-    assert_stream_reply(&answered, &["\"content\":\"hi from minimax\""]);
-    assert_sent(
-        &answered,
-        "POST /v1/chat/completions",
-        &[
-            "\"stream\":true",
-            "\"stream_options\":{\"include_usage\":true}",
-        ],
-    );
+    let headers = [("content-type", "text/event-stream")];
+    let answer = http_reply("200 OK", &headers, MINIMAX_STREAM);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _hooks) = hooked_app("minimax/MiniMax-M2", upstream.address, "").await;
+    let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+    let request = posted("/v1/chat/completions", body);
+    let (parts, stream) = app.oneshot(request).await.unwrap().into_parts();
+    let bytes = to_bytes(stream, 1 << 20).await.unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let sent = upstream.finish().unwrap();
+    let answered = Exchange {
+        status: parts.status.as_u16(),
+        headers: parts.headers,
+        body: bytes.to_vec(),
+        sent: format!("{}{}", sent.head, sent.body),
+        base,
+    };
+    assert_stream_reply(&answered, &[r#""content":"hi from minimax""#]);
+    let options = r#""stream_options":{"include_usage":true}"#;
+    let fields = [r#""stream":true"#, options];
+    assert_sent(&answered, "POST /v1/chat/completions", &fields);
 }
 
 // LiteLLM's _complete_minimax reads MINIMAX_API_KEY, never the OpenAI chain the deployment resolver fills in

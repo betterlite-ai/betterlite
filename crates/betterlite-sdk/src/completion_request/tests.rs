@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod provider_params;
 mod support;
 
 use betterlite_models::call_helpers::headers::AdditionalHeaders;

@@ -1,10 +1,10 @@
-mod call;
-mod convert;
-mod error;
+pub(crate) mod call;
+pub(crate) mod convert;
+pub(crate) mod error;
 mod native;
-mod request;
-mod response;
-mod session;
+pub(crate) mod request;
+pub(crate) mod response;
+pub(crate) mod session;
 use self::error::NativeEmbeddingError;
 use self::native::NativeEmbeddingSession;
 use pyo3::prelude::*;

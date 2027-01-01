@@ -215,6 +215,8 @@ where
     let guardrail_context = ports.resolve_guardrail_context(&prepared.data);
     let tool_started = Utc::now().fixed_offset();
     let call = ExecuteToolCall {
+        log: prepared.log.logging(),
+        root: facts.root.as_deref(),
         name: prepared.tool_name,
         arguments: &prepared.arguments,
         allowed_servers: &prepared.allowed.servers,

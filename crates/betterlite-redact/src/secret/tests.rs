@@ -35,6 +35,34 @@ fn secret_redaction_redaction_tests_behavior(
     assert_eq!(output, expected);
 }
 
+#[rstest]
+#[case::redact_string_masks_a_bearer_token(
+    Operation::String,
+    "Bearer abcdefghij1234567890",
+    "REDACTED"
+)]
+#[case::redact_internal_details_drops_the_traceback(
+    Operation::InternalDetails,
+    "boom\nTraceback (most recent call last):\n  oops",
+    "boom"
+)]
+fn a_cloned_redactor_redacts_like_its_source(
+    #[case] operation: Operation,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let source = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let cloned = Redactor::clone(&source);
+    let outputs = match operation {
+        Operation::String => [source.redact_string(input), cloned.redact_string(input)],
+        Operation::InternalDetails => [
+            source.redact_internal_details(input),
+            cloned.redact_internal_details(input),
+        ],
+    };
+    assert_eq!(outputs, [expected, expected]);
+}
+
 #[test]
 fn minimum_custom_key_length_raises_or_lowers_the_shortest_accepted_sk_key() {
     let short_key = "sk-abcdefghijklmno";

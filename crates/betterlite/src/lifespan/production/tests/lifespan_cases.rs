@@ -24,9 +24,8 @@ use tokio::task::yield_now;
 use super::doubles::test_shutdown;
 use super::startup_cases::judge_detector;
 use super::support::{
-    OkTuning, config_with_general, detached_startup, empty_resources, environment_map, execute_sql,
-    job_inputs, load_config, provision, refused_port, refused_redis_environment, secret_lookup,
-    set_general_settings, setup_inputs,
+    config_with_general, detached_startup, environment_map, execute_sql, load_config, provision,
+    refused_port, refused_redis_environment, secret_lookup, set_general_settings, setup_inputs,
 };
 use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
 use crate::job_scheduler::{BoxFuture, SchedulerState};
@@ -438,7 +437,7 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
 }
 
 #[tokio::test]
-async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler() {
+async fn lifespan_registers_background_jobs_and_retains_the_scheduler() {
     let fixture = provision().await;
     let mut env = startup_database_environment(&fixture);
     let timeouts = environment_map(&[
@@ -447,9 +446,6 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
     ]);
     env.extend(timeouts.clone());
     let startup = Arc::new(detached_startup());
-    let mut resources = empty_resources();
-    resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
-    startup.install_resources(resources);
     let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
     let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     assert_eq!(started.stop.environment, timeouts);
@@ -458,8 +454,10 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
         .scheduler
         .as_ref()
         .expect("the runner retains the registered scheduler");
-    assert_eq!(scheduler.state(), SchedulerState::Running);
-    assert!(scheduler.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
+    let held = scheduler.lock().await;
+    assert_eq!(held.state(), SchedulerState::Running);
+    assert!(held.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
+    drop(held);
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();

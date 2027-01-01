@@ -6,7 +6,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::lemonade_model_metadata::ModelInfoReplyError;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -146,10 +145,9 @@ async fn resolve_through_helper(
     model: &str,
     provider: &str,
 ) -> Result<Box<RawValue>, ModelMetadataError> {
-    let tables = CatalogTables::new(Arc::new(
-        ModelCatalog::parse(b"{}", UnknownFields::Reject).unwrap(),
-    ));
-    let resolution = tables.context();
+    let tables = CatalogTables::new(Arc::default());
+    let snapshot = tables.model_cost.load();
+    let resolution = tables.context(&snapshot);
     let generalizations = CatalogGeneralizations::default();
     let environment = MetadataEnvironment {
         model_cost: &cost_map.entries,

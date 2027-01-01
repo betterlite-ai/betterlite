@@ -1,0 +1,95 @@
+name: ui-tool-search-settings-normalized-core-tools
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: oracle-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key, api_base: "{{upstream}}/v1"}
+env: {ORACLE_CASE_GROUP: ui-tool-search-settings-core-tools}
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+upstream: []
+steps:
+  - request: &read
+      method: GET
+      path: /get/mcp_tool_search_settings
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: &defaults {embedding_model: null, top_k: 5, similarity_threshold: 0, core_tools: []}
+          rust: *defaults
+          why: Native tool search starts in keyword mode with no core tools.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp.py#L125-L149
+        - pointer: /field_schema/properties/core_tools/type
+          reference: array
+          rust: array
+          why: The text editor represents an array on the wire.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1631-L1637
+  # parseCoreTools(" desk-weather, desk-calendar\ndesk-weather, ,\n desk-notes ") preserves first occurrence order.
+  - request:
+      method: PATCH
+      path: /update/mcp_tool_search_settings
+      headers: *admin
+      body: &ranked
+        embedding_model: oracle-embed
+        top_k: 100
+        similarity_threshold: 0.45
+        core_tools: [desk-weather, desk-calendar, desk-notes]
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: *ranked
+          rust: *ranked
+          why: The payload has a bounded integer and trimmed unique names in the user's order.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/Settings/AdminSettings/MCPToolSearchSettings/toolSearchForm.ts#L23-L49
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: *ranked
+          rust: *ranked
+          why: Reopening the editor must preserve all three names in order.
+          link: &get https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1631-L1637
+  - request:
+      method: PATCH
+      path: /update/mcp_tool_search_settings
+      headers: *admin
+      body: &keyword {embedding_model: null, top_k: 1, similarity_threshold: 0, core_tools: []}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: &stored {top_k: 1, similarity_threshold: 0, core_tools: []}
+          rust: *stored
+          why: The update drops a null embedding model but retains zero and the empty list.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1033-L1052
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: *keyword
+          rust: *keyword
+          why: The GET restores null for the cleared selector without reviving the old model or tools.
+          link: *get

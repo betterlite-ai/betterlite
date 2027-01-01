@@ -9,10 +9,12 @@ use crate::identity::explicit_prefix::{
 };
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 use crate::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
 use crate::provider_defaults_a::policies::ProviderPolicies;
 use crate::provider_defaults_b::error::ProviderDefaultsError as DefaultsBError;
 use crate::provider_defaults_b::globals::GlobalCredentials;
+use crate::source::{CatalogSnapshot, CatalogStore};
 
 mod defaults;
 mod endpoint;
@@ -104,30 +106,30 @@ pub struct ResolutionRequest<'context> {
 }
 
 // Every outside value the resolver reads is passed in here, so it never touches the process environment.
-pub struct ResolutionContext<'context> {
+pub struct ResolutionContext<'context, E: ?Sized = BTreeMap<String, String>> {
     pub catalog: &'context ModelCatalog,
     pub known_model_names: &'context BTreeSet<String>,
     pub custom_providers: &'context BTreeSet<String>,
-    pub environment: &'context BTreeMap<String, String>,
+    pub environment: &'context E,
     pub registry: JSONProviderRegistry,
     pub policies: ProviderPolicies,
     pub globals: GlobalCredentials,
 }
 
-// The bundled catalog and provider registry with no configured names, custom providers or environment, so these three stay empty
+// The cost map store and provider registry with no configured names, custom providers or environment, so these three stay empty
 pub struct CatalogTables {
-    catalog: Arc<ModelCatalog>,
-    registry: JSONProviderRegistry,
-    known_model_names: BTreeSet<String>,
-    custom_providers: BTreeSet<String>,
-    environment: BTreeMap<String, String>,
+    pub model_cost: Arc<CatalogStore>,
+    pub registry: JSONProviderRegistry,
+    pub known_model_names: BTreeSet<String>,
+    pub custom_providers: BTreeSet<String>,
+    pub environment: BTreeMap<String, String>,
 }
 
 impl CatalogTables {
     #[must_use]
-    pub fn new(catalog: Arc<ModelCatalog>) -> Self {
+    pub fn new(model_cost: Arc<CatalogStore>) -> Self {
         Self {
-            catalog,
+            model_cost,
             registry: JSONProviderRegistry::load(),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
@@ -135,10 +137,14 @@ impl CatalogTables {
         }
     }
 
+    // the caller loads the snapshot once and keeps it for the whole call, so one call never pairs two maps
     #[must_use]
-    pub fn context(&self) -> ResolutionContext<'_> {
+    pub fn context<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -150,10 +156,13 @@ impl CatalogTables {
 }
 
 // Ports get_llm_provider lines 158-551: B209 classifies the declaration and this composes the defaults.
-pub fn resolve(
+pub fn resolve<E>(
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<ResolvedModel, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let classification = classify_prefix(&PrefixClassificationInput {
         model: request.model,
         // An empty declaration names no provider, matching LiteLLM's falsy check on custom_llm_provider.
@@ -204,12 +213,15 @@ fn unchanged(
     }
 }
 
-fn unresolved(
+fn unresolved<E>(
     model: String,
     custom_llm_provider: Option<String>,
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<ResolvedModel, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<ResolvedModel, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((prefix, rest)) = model.split_once('/')
         && context.custom_providers.contains(prefix)
     {

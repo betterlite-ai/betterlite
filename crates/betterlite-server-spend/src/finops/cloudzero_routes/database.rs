@@ -3,13 +3,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::cloudzero_settings::{
     CLOUDZERO_SETTINGS_PARAM_NAME, CloudZeroSettings as StoredSettings, CloudZeroSettingsWrite,
     get_cloudzero_settings, set_cloudzero_settings,
 };
 use betterlite_db::finops::settings_row::SettingsRowError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
@@ -26,8 +25,7 @@ use crate::finops::cloudzero::schedule::{
 };
 
 pub(crate) struct DatabaseCloudZeroBackend<Sender, Time> {
-    pub(crate) store: Arc<PostgresStore>,
-    pub(crate) availability: Availability,
+    pub(crate) stores: RoutedStores,
     pub(crate) cipher: Arc<DbCipher>,
     pub(crate) environment: Arc<dyn EnvironmentLookup>,
     pub(crate) timezone_database: TimeZoneDatabase,
@@ -37,12 +35,8 @@ pub(crate) struct DatabaseCloudZeroBackend<Sender, Time> {
 
 impl<Sender, Time> DatabaseCloudZeroBackend<Sender, Time> {
     fn client(&self) -> Option<PrismaClient<'_>> {
-        self.store.pool.as_ref()?;
-        Some(PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        })
+        self.stores.writer.pool.as_ref()?;
+        Some(self.stores.client())
     }
 }
 
@@ -86,7 +80,7 @@ where
     }
 
     async fn dry_run(&self, limit: Option<i64>) -> Result<DryRunExport, CloudZeroRunError> {
-        if self.store.pool.is_none() {
+        if self.stores.writer.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
         let resolved = logger_settings(None, self.environment.as_ref())?;
@@ -101,7 +95,7 @@ where
         settings: Option<StoredSettings>,
         request: ExportRequest,
     ) -> Result<(), CloudZeroRunError> {
-        if self.store.pool.is_none() {
+        if self.stores.writer.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
         let resolved = logger_settings(settings.as_ref(), self.environment.as_ref())?;
@@ -127,7 +121,7 @@ where
         CloudZeroLogger {
             settings,
             pipeline: ExportPipeline {
-                store: self.store.as_ref().clone(),
+                store: self.stores.writer.as_ref().clone(),
                 timezone_database: self.timezone_database.clone(),
                 clock: self.clock.clone(),
                 transport: self.transport.clone(),

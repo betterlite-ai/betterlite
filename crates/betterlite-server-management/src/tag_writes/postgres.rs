@@ -1,13 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableBinding,
-};
+use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableBinding};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ProxyModelBinding;
 use betterlite_db::resource_repository::table::{
     KeyFilter, ResourceActions, ResourceBinding, RowWrite,
@@ -47,28 +43,12 @@ struct ModelParamsRow {
     litellm_params: JsonData,
 }
 
+// prisma_client.db over the startup pools
 pub struct PostgresTagStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    pub stores: RoutedStores,
 }
 
 impl PostgresTagStore {
-    #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
-    fn prisma(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        }
-    }
-
     // Both tables come through B725/B726; the binding names the table and its key.
     fn table<B>(
         &self,
@@ -78,7 +58,7 @@ impl PostgresTagStore {
         B: ResourceBinding + Send + Sync,
     {
         PrismaTableRepository::<B>::new(
-            Some(self.prisma()),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             binding,
         )

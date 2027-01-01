@@ -46,7 +46,7 @@ async fn routed(
     let dispatch = Arc::new(FakeDispatch::default());
     let port = Arc::new(routing);
     steps_for(route_type, &dispatch, &port)
-        .call(body(model), false)
+        .call(body(model), false, None)
         .await
         .unwrap();
     let direct = dispatch.calls.lock().unwrap().len();
@@ -61,6 +61,8 @@ async fn routed(
 }
 
 #[rstest]
+#[case::content_null("avector_store_file_content", Some(JsonValue::Null))]
+#[case::delete_empty("avector_store_file_delete", Some(text("")))]
 #[case::list_absent("avector_store_file_list", None)]
 #[case::list_null("avector_store_file_list", Some(JsonValue::Null))]
 #[case::list_empty("avector_store_file_list", Some(text("")))]
@@ -78,12 +80,16 @@ async fn a_read_without_a_model_goes_straight_to_the_sdk(
 }
 
 #[rstest]
+#[case::content_unknown("avector_store_file_content", text("mystery"))]
+#[case::delete_unknown("avector_store_file_delete", text("mystery"))]
+#[case::update_null("avector_store_file_update", JsonValue::Null)]
+#[case::update_unknown("avector_store_file_update", text("mystery"))]
 #[case::list_group("avector_store_file_list", text("vs-group"))]
 #[case::retrieve_group("avector_store_file_retrieve", text("vs-group"))]
 #[case::list_unknown("avector_store_file_list", text("mystery"))]
 #[case::retrieve_number("avector_store_file_retrieve", JsonValue::from(7_i64))]
 #[tokio::test]
-async fn a_read_with_a_model_goes_on_to_the_router_checks(
+async fn a_file_call_continues_to_the_router_checks(
     #[case] route_type: &'static str,
     #[case] model: JsonValue,
 ) {
@@ -100,7 +106,7 @@ async fn a_read_with_a_blocked_model_is_blocked_before_the_sdk() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(fake);
     let result = steps_for("avector_store_file_list", &dispatch, &routing)
-        .call(body(Some(text("vs-group"))), false)
+        .call(body(Some(text("vs-group"))), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::Blocked)));
     assert!(dispatch.calls.lock().unwrap().is_empty());
@@ -134,7 +140,7 @@ async fn a_create_without_a_model_key_is_missing_model() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("avector_store_file_create", &dispatch, &routing)
-        .call(body(None), false)
+        .call(body(None), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::MissingModel)));
 }
@@ -144,7 +150,7 @@ async fn anthropic_messages_without_a_model_key_are_still_missing_model() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("anthropic_messages", &dispatch, &routing)
-        .call(body(None), false)
+        .call(body(None), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::MissingModel)));
     assert!(dispatch.calls.lock().unwrap().is_empty());
@@ -160,7 +166,7 @@ async fn anthropic_messages_with_a_null_or_unknown_model_are_still_not_found(
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("anthropic_messages", &dispatch, &routing)
-        .call(body(Some(model)), false)
+        .call(body(Some(model)), false, None)
         .await;
     let Err(error) = result else {
         panic!("a model the router does not serve is refused");

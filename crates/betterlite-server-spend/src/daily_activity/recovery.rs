@@ -19,7 +19,7 @@ mod spend_owner;
 #[path = "recovery/tests/spend_window.rs"]
 mod spend_window;
 #[path = "recovery/tests/support.rs"]
-mod support;
+pub(crate) mod support;
 #[path = "recovery/tests/user_details.rs"]
 mod user_details;
 #[path = "recovery/tests/window_boundaries.rs"]

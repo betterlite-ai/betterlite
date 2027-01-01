@@ -256,6 +256,40 @@ fn offline_client_secret() {
     assert!(format!("{}", refused.error()).contains("the client secret source is offline"));
 }
 
+#[rstest]
+#[case::buffered(false, Trip::Reply, "post_api_call")]
+#[case::failure(false, Trip::Unknown("offline"), "post_api_call")]
+#[case::stream(true, Trip::Reply, "pre_api_call")]
+fn promoted_credentials_stay_masked(#[case] stream: bool, #[case] trip: Trip, #[case] event: &str) {
+    let providers = Json::List(vec![Json::Object(option("api_key", text("sentinel-0015")))]);
+    let mut params = option("stream", Json::Bool(stream));
+    params.insert(
+        "extra_body".to_owned(),
+        Json::Object(option("providers", providers.clone())),
+    );
+    let run = execute(&Setup {
+        style: Style::Async,
+        optional_params: params,
+        transform_body: None,
+        trip,
+        ..Setup::chat()
+    });
+    assert_eq!(run.posted_bodies[0].get("providers"), Some(&providers));
+    assert!(!run.posted_bodies[0].contains_key("extra_body"));
+    assert_eq!(run.detail(&["log_event_type"]), Some(&text(event)));
+    let masked = Json::List(vec![Json::Object(option("api_key", text("sent*****0015")))]);
+    assert_eq!(
+        run.detail(&["additional_args", "complete_input_dict", "providers"]),
+        Some(&masked)
+    );
+    assert!(!run.details_text().contains("sentinel"));
+    if stream {
+        let logged: IndexMap<String, Json> =
+            serde_json::from_str(&run.logger_calls[0].complete_input_dict).unwrap();
+        assert_eq!(logged.get("providers"), Some(&masked));
+    }
+}
+
 fn extra_body_promotion() {
     let run = execute(&Setup {
         optional_params: IndexMap::from([

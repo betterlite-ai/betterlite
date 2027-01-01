@@ -1,7 +1,20 @@
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+use super::bridge::logging::ChatLog;
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
+use crate::app::inference::chat_stream::snapshot::ChunkLog;
+use crate::sse_data_generator::types::{
+    CollectedStream, FailureKind, FailureParam, FailureType, StreamFailure as LoggedFailure,
+};
 use async_trait::async_trait;
+use betterlite_core::api::chat_response_stream::chunk::fold_hidden_params;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
+use betterlite_models::decisions::Json as Decision;
+use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::text_completion_transport::sdk::{ByteStream, SdkError};
 use betterlite_openai::text_completion_transport::stream::{
@@ -21,13 +34,15 @@ const REPEATED_CHUNK_LIMIT: usize = 100;
 
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
+    end: Option<StreamEnd>,
     ended: bool,
 }
 impl GatewayChunkSource {
     pub(super) fn new(
         fields: &Object,
         request: &ChatRequest,
-        body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+        body: BoxStream<'static, Result<Vec<u8>, StreamReadError>>,
+        logging: Option<&ChatLog>,
     ) -> Self {
         let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);
         let stream_options = request
@@ -59,8 +74,56 @@ impl GatewayChunkSource {
         );
         Self {
             chunks,
+            end: logging.and_then(|log| stream_end(log, fields, request)),
             ended: false,
         }
+    }
+}
+
+fn stream_end(log: &ChatLog, fields: &Object, request: &ChatRequest) -> Option<StreamEnd> {
+    let exit = log.exit.as_ref()?;
+    let messages = if let Some(Json::List(items)) = fields.get("messages") {
+        Some(items.iter().map(Decision::from).collect())
+    } else {
+        None
+    };
+    let logged = LoggedRequest {
+        state: Arc::clone(&log.state),
+        parking: None,
+        success: Arc::clone(&exit.handler),
+    };
+    let tracker = exit.tracker.clone();
+    Some(StreamEnd {
+        logging: Arc::new(ChatRequestLogging {
+            logged: Some(logged),
+            tracker: tracker.clone(),
+            now: SystemTime::now,
+        }),
+        log: ChunkLog {
+            stream: Arc::new(Mutex::new(CollectedStream {
+                chunks: Vec::new(),
+                messages,
+                model: request.model.clone(),
+            })),
+        },
+        request_data: Fields::new(),
+        tracker,
+        cache: None,
+        failure: log.failure.clone(),
+    })
+}
+
+fn record(log: &ChunkLog, chunk: &StreamChunk) {
+    let encoded = serde_json::to_value(chunk).and_then(serde_json::from_value::<Fields>);
+    match encoded {
+        Ok(fields) => {
+            log.stream
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .chunks
+                .push(fold_hidden_params(fields));
+        }
+        Err(error) => tracing::warn!(%error, "the chat chunk could not be logged"),
     }
 }
 
@@ -85,17 +148,55 @@ fn chunk_failure(error: PumpError) -> StreamFailure {
         },
     }
 }
+
+// the exception CustomStreamWrapper raised, as the failure handlers read it
+fn logged_failure(error: &StreamFailure) -> LoggedFailure {
+    let (message, status_code) = match error {
+        StreamFailure::Reported {
+            status_code,
+            message,
+        } => (message.clone(), Some(*status_code)),
+        StreamFailure::Unclassified { text } => (text.clone(), None),
+    };
+    LoggedFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Missing,
+        status_code,
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
 #[async_trait]
 impl AsyncChunkSource for GatewayChunkSource {
     async fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
         if self.ended {
             return Ok(None);
         }
-        let Some(item) = self.chunks.next().await else {
-            self.ended = true;
-            return Ok(None);
-        };
-        item.map(Some)
+        match self.chunks.next().await {
+            Some(Ok(chunk)) => {
+                if let Some(end) = &self.end {
+                    record(&end.log, &chunk);
+                }
+                Ok(Some(chunk))
+            }
+            Some(Err(error)) => {
+                self.ended = true;
+                if let Some(end) = &self.end {
+                    Box::pin(fail_stream(end, &logged_failure(&error))).await;
+                }
+                Err(error)
+            }
+            None => {
+                self.ended = true;
+                if let Some(end) = &self.end {
+                    finish_stream(end).await;
+                }
+                Ok(None)
+            }
+        }
     }
 }
 

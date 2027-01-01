@@ -43,8 +43,10 @@ caseless = "0.2.2"
 chrono = { version = "0.4.45", default-features = false, features = ["now", "serde"] }
 deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+h2 = "0.4.20"
 hex.workspace = true
 http = "1.5.0"
+hyper = { version = "1.13.1", features = ["client", "http1"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonschema = { version = "0.60.2", default-features = false }

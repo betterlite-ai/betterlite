@@ -4,12 +4,10 @@ use std::time::Duration;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings as MemberSettings;
 use betterlite_config::sections::team_create::Settings as LegacyDefaults;
 use betterlite_config::sections::team_fields::Settings as TeamFieldsSettings;
-use betterlite_config::sections::team_limits::Settings as TeamLimitSettings;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -23,8 +21,8 @@ use jiff::tz::TimeZoneDatabase;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::creation_defaults::CreationDefaults;
 use crate::state::shared::routed_stores;
 
 // Everything new_team reaches besides the request and its caller.
@@ -35,11 +33,12 @@ pub(crate) struct Engine {
     pub audit: Option<Arc<SinkTeamCreateAudit>>,
     pub cipher_settings: CipherSettings,
     pub notices: Arc<BugReportNotices>,
-    pub team_limits: TeamLimitSettings,
+    pub disable_admin_auto_add: bool,
     pub legacy: LegacyDefaults,
     pub budget_reset: BudgetResetSettings,
     pub member_settings: MemberSettings,
-    pub member_params: Option<DefaultUserParams>,
+    // new_team reads default_team_params and default_internal_user_params per call, which a stored row sets
+    pub defaults: Arc<CreationDefaults>,
     pub metadata_settings: TeamFieldsSettings,
     pub validators: TeamMetadataValidatorRegistry,
     pub catalog: Option<DeploymentCatalog>,
@@ -64,16 +63,11 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         audit,
         cipher_settings: state.config.general_settings.cipher.clone(),
         notices: Arc::clone(&state.proxy_diagnostics.notices),
-        team_limits: state.config.sections.team_limits.clone(),
+        disable_admin_auto_add: state.config.sections.team_limits.disable_admin_auto_add,
         legacy: state.config.sections.team_create.clone(),
         budget_reset: state.config.sections.budget_reset.clone(),
         member_settings: state.config.sections.member_row_write.clone(),
-        member_params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
+        defaults: Arc::clone(&state.creation_defaults),
         metadata_settings: state.config.sections.team_fields.clone(),
         validators: TeamMetadataValidatorRegistry::default(),
         catalog,
@@ -93,7 +87,7 @@ pub(crate) fn fresh_cipher(settings: &CipherSettings) -> DbCipher {
 }
 
 fn team_audit(state: &Arc<ServerState>) -> Arc<SinkTeamCreateAudit> {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     Arc::new(SinkTeamCreateAudit {
         sink: Arc::clone(&parts.sink),
         spawner: Arc::clone(&parts.spawner),

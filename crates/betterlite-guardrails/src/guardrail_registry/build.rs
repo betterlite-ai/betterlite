@@ -45,7 +45,8 @@ const LAKERA_V2_HOOKS: &[GuardrailEventHooks] = &[
     GuardrailEventHooks::PostCall,
 ];
 
-const PRESIDIO_HOOKS: &[GuardrailEventHooks] = &[
+// the legacy presidio callback builds its base over the same list
+pub const PRESIDIO_HOOKS: &[GuardrailEventHooks] = &[
     GuardrailEventHooks::PreCall,
     GuardrailEventHooks::DuringCall,
     GuardrailEventHooks::PostCall,

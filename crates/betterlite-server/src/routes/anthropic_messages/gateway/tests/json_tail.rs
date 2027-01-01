@@ -40,7 +40,7 @@ async fn a_json_messages_provider_forwards_to_its_messages_path() {
     let data = object(&format!(
         r#"{{"model":"cortecs/claude-sonnet-4","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("hello"));
     let request = upstream.finish().unwrap();
     assert!(request.line.starts_with("POST /v1/messages "));
@@ -61,7 +61,7 @@ async fn an_openai_like_deployment_passes_the_request_through_to_messages() {
     let data = object(&format!(
         r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream","model_info":{{"supported_endpoints":["/v1/messages"]}}}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("hello"));
     let request = upstream.finish().unwrap();
     assert!(request.line.starts_with("POST /v1/messages "));

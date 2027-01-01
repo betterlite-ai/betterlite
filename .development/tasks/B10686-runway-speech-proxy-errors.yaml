@@ -1,0 +1,81 @@
+id: B10686
+title: "Preserve Runway speech 429 errors while hiding provider messages"
+description: >-
+  Main's scheduled gate run 52439743957 at 7ebf5d72935 reported HTTP 500
+  instead of 429 in four Runway speech cases at audio_routes/tests/errors.rs:444
+  and provider_reads.rs:316. Both fixtures return a FAILED poll with the reason
+  "No deployments available". The poll has already checked the version header
+  when the status assertion fails.
+
+
+  B10533 (351d4bf09f6, PR 4778) added these tests and the provider_failure
+  path that loses the reason. The statusless Runway ValueError maps to
+  ApiConnection with status 500 and the reason in the class message.
+  provider_failure replaces that message with a safe status summary before
+  generic_failure calls ProxyException::new. Its message rule can no longer
+  select 429. This ordering was already present at a4050ea7e40. B10502
+  (61f0255e313) switched the SDK error to error.to_string() in
+  speech_call_plan/error.rs, but SpeechCallError::Sdk displays the same message.
+
+
+  In provider_failure, pass betterlite_error::error::class_message(&class)
+  and the mapped status to generic_failure. Let ProxyException::new compute
+  the code once. Immediately replace the resulting message with the existing
+  safe summary using the final response.code before the error reaches hooks,
+  logs or the HTTP response. Preserve the mapped type and param and the
+  credential protection documented in docs/deviations/B10533.yaml.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/audio_routes/production/provider_error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52439743957/job/162235330054
+    why: The lowercase-first HTTPX case and the failed TLS task returned 500.
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52439743957/job/162235330115
+    why: The canonical-first HTTPX case and the lower-first TLS task returned 500.
+  - url: https://github.com/betterlite-ai/betterlite/blob/351d4bf09f61895716918d906bc725ec02176243/crates/betterlite-server/src/api/audio_routes/production/provider_error.rs#L70-L94
+    why: B10533 passes the status summary into generic_failure before proxy classification.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/runwayml/text_to_speech/transformation.py#L275-L278
+    why: A failed task raises ValueError with the failure reason and code.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12645-L12652
+    why: The speech route passes the exception message and status to ProxyException.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4353-L4359
+    why: ProxyException overrides the code to 429 when the message contains the deployment failure phrase.
+dod:
+  - text: >-
+      Both HTTPX header orders retain the separate submission values and the
+      joined poll value. The failed task returns HTTP 429 under LiteLLM's
+      [proxy rule](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4353-L4359).
+    proof: [httpx-versions]
+  - text: >-
+      Both TLS cases retain the expected version order and return HTTP 429
+      with string code "429" and null type and param. The failure hook receives
+      the same code. Only the safe status summary reaches the hook and client.
+    proof: [tls-failures]
+checks:
+  optional: []
+  commands:
+    - id: httpx-versions
+      why: The proxy loses the deployment failure reason with either HTTPX header order.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^api::audio_routes::tests::errors::speech_httpx_runway_versions::case_1_lowercase_first$/) |
+        test(/^api::audio_routes::tests::errors::speech_httpx_runway_versions::case_2_canonical_first$/)'
+    - id: tls-failures
+      why: The TLS poll must produce the same 429 in the error envelope and the sanitized failure hook.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^api::audio_routes::tests::provider_reads::speech_tls_task_errors::case_3_failed$/) |
+        test(/^api::audio_routes::tests::provider_reads::speech_tls_task_errors::case_4_lower_first$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave the tests, Runway submission decoder, transport, header handling and B10502 credential lookup unchanged.
+pitfalls:
+  - Reuse the shared proxy rules without duplicating phrase checks or treating every failed poll as a rate limit.
+  - Provider text can contain credentials even after redaction, so keep it internal to classification.
+  - The failure depends on message handling alone and needs no sleeps, retries or timeout changes.
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 0

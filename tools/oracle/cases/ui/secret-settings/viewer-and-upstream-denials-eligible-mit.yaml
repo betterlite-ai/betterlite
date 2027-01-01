@@ -1,0 +1,207 @@
+name: viewer-and-upstream-denials-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-settings-denials
+env:
+  HCP_VAULT_ADDR: "{{upstream}}/vault"
+  CYBERARK_API_BASE: "{{upstream}}/conjur"
+  CYBERARK_ACCOUNT: boot-account
+  CYBERARK_USERNAME: boot-user
+  CYBERARK_API_KEY: boot-demo-0001
+database:
+  seed:
+    users:
+      - {user_id: settings-viewer}
+    keys:
+      - {user_id: settings-viewer, token: sk-settings-viewer, role: proxy_admin_viewer}
+# Only the admin probes should consume replies, in lookup-self, authenticate, whoami order.
+upstream:
+  - status: 403
+    headers: {content-type: application/json}
+    body: {errors: [denied]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {protected: abc}
+  - status: 403
+    headers: {content-type: application/json}
+    body: {}
+steps:
+  - request:
+      method: GET
+      path: /config_overrides/hashicorp_vault
+      headers: &vault-admin {authorization: Bearer oracle-settings-denials}
+      body: null
+    captures:
+      - name: vault
+        source: {body: {pointer: /values/vault_addr}}
+    compare: &exact
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /config_overrides/cyberark
+      headers: &admin {authorization: Bearer oracle-settings-denials, content-type: application/json}
+      body: null
+    captures:
+      - name: conjur
+        source: {body: {pointer: /values/cyberark_api_base}}
+    compare: *exact
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: *admin
+      body:
+        vault_addr: "{{capture:vault:raw}}"
+        vault_namespace: main
+        vault_login_namespace: login
+        vault_secret_namespace: data
+        vault_mount_name: kv
+        vault_path_prefix: ""
+        vault_token: vault-denial-marker
+        approle_role_id: ""
+        approle_mount_path: ""
+        client_cert: ""
+        vault_cert_role: ""
+    compare: *exact
+  - request: &view-vault
+      method: GET
+      path: /config_overrides/hashicorp_vault
+      headers: &vault-viewer {authorization: Bearer sk-settings-viewer}
+      body: null
+    captures:
+      - name: viewer-vault-address
+        source: {body: {pointer: /values/vault_addr}}
+    compare: &masked-vault
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/vault_token
+          reference: "vaul***********rker"
+          rust: "vaul***********rker"
+          why: The viewer sees only the masked token before and after the rejected operations.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L505
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: &viewer {authorization: Bearer sk-settings-viewer, content-type: application/json}
+      body:
+        vault_addr: "{{capture:viewer-vault-address:raw}}"
+        vault_namespace: main
+        vault_login_namespace: ""
+        vault_secret_namespace: data
+        vault_mount_name: kv
+        vault_path_prefix: ""
+        approle_role_id: ""
+        approle_mount_path: ""
+        client_cert: ""
+        vault_cert_role: ""
+    compare: &forbidden
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own authorization error message.
+  - request:
+      method: DELETE
+      path: /config_overrides/hashicorp_vault
+      headers: *vault-viewer
+      body: null
+    compare: *forbidden
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault/test_connection
+      headers: *vault-viewer
+      body: null
+    compare: *forbidden
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault/test_connection
+      headers: *vault-admin
+      body: null
+    captures:
+      - name: vault-failure
+        source: {body: {pointer: /detail}}
+        secret: true
+    compare: &upstream-denial
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: [x-vault-token, x-vault-namespace, authorization, x-api-key]
+      ignore:
+        - pointer: /detail
+          why: LiteLLM includes the upstream exception and local URL in the 502 detail while betterlite redacts them.
+  - request: *view-vault
+    compare: *masked-vault
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body:
+        cyberark_api_base: "{{capture:conjur:raw}}"
+        cyberark_account: operations
+        cyberark_username: operator
+        cyberark_api_key: conjur-denial-marker
+        client_cert: ""
+        ssl_verify: "true"
+        refresh_interval: "120"
+    compare: *exact
+  - request: &view-conjur
+      method: GET
+      path: /config_overrides/cyberark
+      headers: *viewer
+      body: null
+    captures:
+      - name: viewer-conjur-base
+        source: {body: {pointer: /values/cyberark_api_base}}
+    compare: &masked-conjur
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/cyberark_api_key
+          reference: "conj************rker"
+          rust: "conj************rker"
+          why: The viewer sees only the masked API key before and after the rejected operations.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L802
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *viewer
+      body:
+        cyberark_api_base: "{{capture:viewer-conjur-base:raw}}"
+        cyberark_account: operations
+        cyberark_username: ""
+        client_cert: ""
+        ssl_verify: "true"
+        refresh_interval: "120"
+    compare: *forbidden
+  - request:
+      method: DELETE
+      path: /config_overrides/cyberark
+      headers: *viewer
+      body: null
+    compare: *forbidden
+  - request:
+      method: POST
+      path: /config_overrides/cyberark/test_connection
+      headers: *viewer
+      body: null
+    compare: *forbidden
+  - request:
+      method: POST
+      path: /config_overrides/cyberark/test_connection
+      headers: *admin
+      body: null
+    captures:
+      - name: conjur-failure
+        source: {body: {pointer: /detail}}
+        secret: true
+    compare: *upstream-denial
+  - request: *view-conjur
+    compare: *masked-conjur

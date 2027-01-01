@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use super::content_type::set_scim_content_type;
 use super::directory::{
     Directory, Metadata, is_attribute_list, is_object, parse_directory_metadata,
@@ -21,6 +23,7 @@ use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -746,10 +749,10 @@ async fn database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-fn store(pool: &Pool) -> PostgresStore {
-    PostgresStore {
+fn store(pool: &Pool) -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    }
+    }))
 }
 
 async fn close(fixture: PostgresFixture, pool: Pool) {
@@ -765,8 +768,8 @@ fn assert_no_database(error: &ProjectionError) {
 
 #[tokio::test]
 async fn scim_projections_every_lookup_without_a_database_is_a_500() {
-    let missing = PostgresStore { pool: None };
-    let lookups = ScimLookups { store: &missing };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let lookups = ScimLookups { stores: &missing };
     let user = stored_user(r#"{"user_id":"u","teams":["t1"]}"#);
     let team = stored_team(r#"{"team_id":"t1","team_alias":"alpha"}"#);
     assert_no_database(&lookups.check_user_exists("u").await.err().unwrap());
@@ -793,7 +796,7 @@ async fn scim_projections_every_lookup_without_a_database_is_a_500() {
 async fn scim_projections_check_user_exists_returns_the_row_with_utc_times() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let user = lookups.check_user_exists("u1").await.unwrap();
     assert_eq!(user.user_id, "u1");
     assert_eq!(user.created_at, Some(aware("2026-01-02T03:04:05.123Z")));
@@ -808,7 +811,7 @@ async fn scim_projections_check_user_exists_returns_the_row_with_utc_times() {
 async fn scim_projections_check_user_exists_reports_a_missing_user() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let error = ScimLookups { store: &store }
+    let error = ScimLookups { stores: &store }
         .check_user_exists("nobody")
         .await
         .err()
@@ -823,7 +826,7 @@ async fn scim_projections_check_user_exists_reports_a_missing_user() {
 async fn scim_projections_check_team_exists_returns_the_row_with_utc_times() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let team = lookups.check_team_exists("t1").await.unwrap();
     assert_eq!(team.fields.base.team_id, "t1");
     assert_eq!(
@@ -838,7 +841,7 @@ async fn scim_projections_check_team_exists_returns_the_row_with_utc_times() {
 async fn scim_projections_check_team_exists_reports_a_missing_team() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let error = ScimLookups { store: &store }
+    let error = ScimLookups { stores: &store }
         .check_team_exists("nobody")
         .await
         .err()
@@ -853,7 +856,7 @@ async fn scim_projections_check_team_exists_reports_a_missing_team() {
 async fn scim_projections_check_team_exists_rejects_a_row_that_does_not_validate() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let error = ScimLookups { store: &store }
+    let error = ScimLookups { stores: &store }
         .check_team_exists("t_bad")
         .await
         .err()
@@ -867,7 +870,7 @@ async fn scim_projections_check_team_exists_rejects_a_row_that_does_not_validate
 async fn scim_projections_user_groups_come_from_their_teams_and_skip_deleted_ones() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let user = lookups.check_user_exists("u1").await.unwrap();
     let projection = lookups
         .project_stored_user(&ScimUserSource::from(&user))
@@ -900,7 +903,7 @@ async fn scim_projections_user_groups_come_from_their_teams_and_skip_deleted_one
 async fn scim_projections_user_without_teams_has_no_groups() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let user = lookups.check_user_exists("u2").await.unwrap();
     let projection = lookups
         .project_stored_user(&ScimUserSource::from(&user))
@@ -917,7 +920,7 @@ async fn scim_projections_user_without_teams_has_no_groups() {
 async fn scim_projections_user_groups_read_the_team_row_without_validating_it() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let user = lookups.check_user_exists("u3").await.unwrap();
     let projection = lookups
         .project_stored_user(&ScimUserSource::from(&user))
@@ -934,7 +937,7 @@ async fn scim_projections_user_groups_read_the_team_row_without_validating_it() 
 async fn scim_projections_group_keeps_a_member_whose_user_row_is_gone() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let team = lookups.check_team_exists("t1").await.unwrap();
     let group = lookups.project_stored_group(&team).unwrap();
     let group_json = as_json(&group);
@@ -957,7 +960,7 @@ async fn scim_projections_group_keeps_a_member_whose_user_row_is_gone() {
 async fn scim_projections_members_display_resolves_current_users_and_omits_missing_ones() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let lookups = ScimLookups { store: &store };
+    let lookups = ScimLookups { stores: &store };
     let ids = ["u1", "ghost", "u3", "u2"].map(str::to_owned);
     let members = lookups.get_team_members_display(&ids).await.unwrap();
     assert_eq!(
@@ -973,7 +976,7 @@ async fn scim_projections_members_display_resolves_current_users_and_omits_missi
 async fn scim_projections_members_display_of_no_ids_is_empty() {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let members = ScimLookups { store: &store }
+    let members = ScimLookups { stores: &store }
         .get_team_members_display(&[])
         .await
         .unwrap();

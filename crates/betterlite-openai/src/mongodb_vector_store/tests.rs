@@ -807,6 +807,16 @@ fn request_rejects_embedding() {
     );
 }
 
+#[test]
+fn search_rejects_a_similarity_score() {
+    let error = request(vector("-0.25")).unwrap_err();
+    assert!(matches!(error, MongoDbError::BadRequest { .. }));
+    assert_eq!(
+        message(&error),
+        "The embedding model must return a non-empty, finite query vector."
+    );
+}
+
 fn request_uses_first_record() {
     let mut response = embedding(vector("[0.25]"));
     let second = EmbeddingRecord {

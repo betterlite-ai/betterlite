@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 mod bedrock_hooks;
+mod bedrock_live;
 mod convert_helpers;
 mod lakera_hooks;
 mod lakera_secrets;

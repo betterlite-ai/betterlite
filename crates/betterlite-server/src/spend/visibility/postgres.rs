@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -14,14 +14,15 @@ use super::store::{PayloadRow, VisibilityStore};
 use crate::management_admins::adapters::PostgresTeamReads;
 use crate::management_admins::ports::TeamReads as _;
 
+// the owner, payload and team reads are prisma_client.db reads, so they answer from the replica while one is available
 pub struct PostgresVisibility {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
 impl VisibilityStore for PostgresVisibility {
     async fn owners(&self, lookup_id: &str) -> Result<Vec<OwnerPair>, VisibilityError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let rows = client.query(OWNERS_SQL, &[&lookup_id]).await?;
         let mut owners = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -37,7 +38,7 @@ impl VisibilityStore for PostgresVisibility {
         &self,
         query: &PayloadQuery<'_>,
     ) -> Result<Vec<PayloadRow>, VisibilityError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let rows = client.query(query.sql, &query.params()).await?;
         let mut payloads = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -49,8 +50,8 @@ impl VisibilityStore for PostgresVisibility {
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, VisibilityError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: &self.store,
-                writer_db: &self.store,
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
             use_writer: false,
         };
@@ -62,7 +63,7 @@ impl VisibilityStore for PostgresVisibility {
 
     async fn teams(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, VisibilityError> {
         let reads = PostgresTeamReads {
-            store: self.store.clone(),
+            store: self.stores.read_target().clone(),
         };
         let records = reads
             .teams_by_ids(team_ids)

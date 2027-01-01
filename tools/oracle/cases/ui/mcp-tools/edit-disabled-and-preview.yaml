@@ -1,7 +1,8 @@
 # The edit form lists a saved server's tools with include_disabled_tools=true and gets the whole catalog, while the
 # tools panel's plain request keeps only allowed_tools. The create form's preview POSTs the unsaved config to
 # /mcp-rest/test/tools/list with the raw gateway key in x-litellm-api-key and Bearer key in Authorization, and the
-# upstream gets only the form's own bearer token. Step bodies get no {{upstream}} text, so the first step captures the
+# upstream gets only the form's own bearer token. An oauth_delegate preview puts the browser's upstream OAuth token in
+# Authorization and keeps the gateway key in x-litellm-api-key alone, and the upstream gets that token. Step bodies get no {{upstream}} text, so the first step captures the
 # mock's address from a configured deployment's api_base and both servers point at /__mcp_fixture/ paths under it.
 # Each MCP session is the SDK's initialize, the initialized notification and tools/list, and no answer sends a session
 # id, so no GET stream or DELETE follows; $mcp_request_id echoes each peer's own JSON-RPC id.
@@ -64,6 +65,19 @@ upstream:
         tools:
           - name: draft_search
             description: Search the draft notes
+            inputSchema: {type: object, properties: {query: {type: string}}, required: [query]}
+  # the unsaved oauth_delegate preview server
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: delegated_search
+            description: Search the notes the signed-in user can read
             inputSchema: {type: object, properties: {query: {type: string}}, required: [query]}
 database:
   seed:
@@ -129,3 +143,17 @@ steps:
         static_headers: {}
         credentials: {auth_value: provider-draft-token}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: []}
+  # testMCPToolsListRequest with the browser's upstream OAuth token: x-litellm-api-key alone carries the gateway key, so
+  # Authorization is the provider token and reaches the upstream; the form sends no credentials for oauth_delegate
+  - request:
+      method: POST
+      path: /mcp-rest/test/tools/list
+      headers: {content-type: application/json, x-litellm-api-key: oracle-b9762-tools, authorization: Bearer upstream-delegated-token}
+      body:
+        server_id: ""
+        server_name: delegated_notes
+        url: "{{capture:mock:raw}}/__mcp_fixture/delegated"
+        transport: http
+        auth_type: oauth_delegate
+        static_headers: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, x-litellm-api-key], ignore: []}

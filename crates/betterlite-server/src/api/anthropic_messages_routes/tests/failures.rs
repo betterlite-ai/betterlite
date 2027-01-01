@@ -121,6 +121,10 @@ async fn blocked_response_preserves_paid_usage(
     let failures = harness.hooks.failures();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["model"], "blocked-context");
+    assert_eq!(
+        harness.hooks.failure_states(),
+        vec![Some(CALL_ID.to_owned())]
+    );
     assert!(
         answer.headers["content-type"]
             .to_str()

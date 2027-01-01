@@ -24,12 +24,12 @@ use betterlite_secret_managers::secret_read_dispatch::aws_http::AwsHttpTransport
 use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
-    AwsSecretsManagerClient, SyncSecretReader,
+    AwsSecretsManagerClient, ManagerSecretReader,
 };
-use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
 use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_secret_managers::vault::HashicorpSecretManager;
+use betterlite_server::app::admin::config::settings::managers::ManagerExchange;
 use tokio::time::Instant as TokioInstant;
 
 use self::custom::{ConfigFile, custom_client};
@@ -148,7 +148,7 @@ fn reader_client(
     litellm_ssl_verify: Option<&VerifySetting>,
 ) -> Result<SelectedClient, ConfigBootError> {
     let clock: Clock = Arc::new(TokioInstant::now);
-    let exchange = Arc::new(ReqwestExchange::default());
+    let exchange = Arc::new(ManagerExchange::default());
     match reader {
         ReaderManager::Vault => {
             let transport = VaultHttpTransport {
@@ -160,7 +160,7 @@ fn reader_client(
                     step_error("initializing the Vault secret manager", source)
                 })?,
             );
-            let client: Arc<dyn SyncSecretReader> =
+            let client: Arc<dyn ManagerSecretReader> =
                 Arc::<HashicorpSecretManager<VaultHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::Vault(client), Some(writer)))
@@ -170,7 +170,7 @@ fn reader_client(
             let manager = Arc::new(CyberArkSecretManager::new(env, transport, clock).map_err(
                 |source| step_error("initializing the CyberArk secret manager", source),
             )?);
-            let client: Arc<dyn SyncSecretReader> =
+            let client: Arc<dyn ManagerSecretReader> =
                 Arc::<CyberArkSecretManager<ConjurHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::CyberArk(client), Some(writer)))

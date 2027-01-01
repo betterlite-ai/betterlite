@@ -74,50 +74,46 @@ pub async fn call_classifier_model(
     reply.map_err(ClassifierCallError::from)
 }
 
-// the tier and capability calls carry the same send fields under the same names, so one body serves both traits
-macro_rules! router_completion {
-    ($completion:ident, $call:ident, $bound:ident, $format:expr, $limit:expr) => {
-        #[async_trait]
-        impl $completion for RouterClassifier {
-            async fn complete(
-                &self,
-                $bound: &$call,
-            ) -> Result<ClassifierReply, ClassifierCallError> {
-                // serde_json's Value sorts object keys in this workspace, and the text keeps the format's field order
-                let text = serde_json::to_string($format).map_err(ClassifierPortError::from)?;
-                let format: Json =
-                    serde_json::from_str(&text).map_err(ClassifierPortError::from)?;
-                let view = CallView {
-                    model: &$bound.model,
-                    messages: &$bound.messages,
-                    response_format: format,
-                    reasoning_effort: $bound.reasoning_effort.as_deref(),
-                    native: $bound.native.as_ref(),
-                    output_limit: $limit,
-                    timeout: $bound.timeout,
-                    metadata: &$bound.metadata,
-                    proxy_server_request: &$bound.proxy_server_request,
-                    turn_off_message_logging: $bound.turn_off_message_logging,
-                    session: &$bound.session,
-                };
-                call_classifier_model(self.router.as_ref(), &view).await
-            }
+// Both call types carry the same context, but their response formats and output limits differ.
+macro_rules! call_view {
+    ($call:ident, $format:expr, $limit:expr) => {{
+        // Going through serde_json::Value would sort the schema keys.
+        let encoded = serde_json::to_vec($format).map_err(ClassifierPortError::from)?;
+        CallView {
+            model: &$call.model,
+            messages: &$call.messages,
+            response_format: serde_json::from_slice(&encoded).map_err(ClassifierPortError::from)?,
+            reasoning_effort: $call.reasoning_effort.as_deref(),
+            native: $call.native.as_ref(),
+            output_limit: $limit,
+            timeout: $call.timeout,
+            metadata: &$call.metadata,
+            proxy_server_request: &$call.proxy_server_request,
+            turn_off_message_logging: $call.turn_off_message_logging,
+            session: &$call.session,
         }
-    };
+    }};
 }
 
-router_completion!(
-    ClassifierCompletion,
-    ClassifierCall,
-    call,
-    &call.response_format,
-    None
-);
-// the body the capability prompt builds for the mode, never the mode enum's own serialization
-router_completion!(
-    CapabilityCompletion,
-    CapabilityCall,
-    call,
-    &response_format(call.response_format),
-    Some(call.max_output_tokens)
-);
+#[async_trait]
+impl ClassifierCompletion for RouterClassifier {
+    async fn complete(
+        &self,
+        call: &ClassifierCall,
+    ) -> Result<ClassifierReply, ClassifierCallError> {
+        let view = call_view!(call, &call.response_format, None);
+        call_classifier_model(self.router.as_ref(), &view).await
+    }
+}
+
+#[async_trait]
+impl CapabilityCompletion for RouterClassifier {
+    async fn complete(
+        &self,
+        call: &CapabilityCall,
+    ) -> Result<ClassifierReply, ClassifierCallError> {
+        let format = response_format(call.response_format);
+        let view = call_view!(call, &format, Some(call.max_output_tokens));
+        call_classifier_model(self.router.as_ref(), &view).await
+    }
+}

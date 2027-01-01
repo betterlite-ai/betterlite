@@ -8,7 +8,7 @@ use betterlite_logging::logging_state::types::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use uuid::Uuid;
@@ -48,8 +48,11 @@ pub(super) fn snapshot_of(state: &LoggingState) -> CallLogSnapshot {
     }
 }
 
-pub(super) fn build_call_log(snapshot: CallLogSnapshot) -> Result<LoggingState, PassThroughError> {
-    let mut call_log = fresh_call_log(&snapshot)?;
+pub(super) fn build_call_log(
+    snapshot: CallLogSnapshot,
+    redactor: &Redactor,
+) -> Result<LoggingState, PassThroughError> {
+    let mut call_log = fresh_call_log(&snapshot, redactor)?;
     call_log.user = snapshot.user;
     call_log.optional_params = snapshot.optional_params;
     call_log.custom_llm_provider = snapshot.custom_llm_provider;
@@ -57,7 +60,10 @@ pub(super) fn build_call_log(snapshot: CallLogSnapshot) -> Result<LoggingState, 
     Ok(call_log)
 }
 
-fn fresh_call_log(snapshot: &CallLogSnapshot) -> Result<LoggingState, PassThroughError> {
+fn fresh_call_log(
+    snapshot: &CallLogSnapshot,
+    redactor: &Redactor,
+) -> Result<LoggingState, PassThroughError> {
     let init = LoggingInit {
         model: snapshot.model.clone(),
         call_type: snapshot.call_type.clone(),
@@ -82,14 +88,10 @@ fn fresh_call_log(snapshot: &CallLogSnapshot) -> Result<LoggingState, PassThroug
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let redactor =
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|source| PassThroughError::Logging {
-            source: LoggingFailure::Redactor { source },
-        })?;
     LoggingState::new(
         init,
         setup,
-        &redactor,
+        redactor,
         || Uuid::new_v4().to_string(),
         || Duration::ZERO,
     )

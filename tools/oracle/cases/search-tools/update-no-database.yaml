@@ -1,0 +1,23 @@
+# The update answers the Prisma 500 before it looks up the id, so an unknown id is not a 404 here.
+name: search-tools-update-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: PUT
+  path: /search_tools/tool-1
+  headers:
+    Authorization: Bearer oracle-master
+    Content-Type: application/json
+  body:
+    search_tool:
+      search_tool_name: web
+      litellm_params:
+        search_provider: perplexity
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

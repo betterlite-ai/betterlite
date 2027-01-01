@@ -56,7 +56,7 @@ impl LoggingWiring {
             shutdown_drain: DEFAULT_SHUTDOWN_DRAIN,
             timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
         };
-        let privacy = inputs.success.payload.privacy;
+        let privacy = Arc::clone(&inputs.success.payload.privacy);
         let payload_builder: Arc<dyn StandardPayloadBuilder> =
             Arc::new(PayloadBuilder::new(inputs.success.payload));
         let success_handler = Arc::new(OwnedSuccessHandler {

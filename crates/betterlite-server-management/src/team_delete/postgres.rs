@@ -5,11 +5,12 @@ use crate::key_archive::clock::ArchiveClock;
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
+use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable as TeamRow;
@@ -37,14 +38,14 @@ pub(crate) trait KeyTableDelete {
     async fn delete_keys_for_teams(&self, team_ids: &[String]) -> Result<(), TeamDeleteError>;
 }
 pub struct PostgresTeamDelete<'deps> {
-    pub store: &'deps PostgresStore,
+    pub stores: &'deps RoutedStores,
     pub cache: &'deps AuthInvalidation,
     pub clock: &'deps dyn ArchiveClock,
     pub timeout: Duration,
 }
 impl PostgresTeamDelete<'_> {
     async fn team_row(&self, sql: &str, team_id: &str) -> Result<Option<TeamRow>, TeamQueryError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         let row = session.query_opt(sql, &[&team_id]).await.map_err(backend)?;
         let Some(fetched) = row else {
             return Ok(None);
@@ -54,7 +55,7 @@ impl PostgresTeamDelete<'_> {
         decode_team_record(record.as_ref()).map_err(TeamQueryError::from)
     }
     async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<(), TeamDeleteError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         session.execute(sql, params).await.map_err(backend)?;
         Ok(())
     }
@@ -68,7 +69,7 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         self.team_row(AUDIT_TEAM_SQL, team_id).await
     }
     async fn archive_teams(&self, records: &[JsonValue]) -> Result<(), TeamDeleteError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         for record in records {
             let mut value = record.clone();
             let JsonValue::Object(fields) = &mut value else {
@@ -90,7 +91,7 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         &self,
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMVerificationToken>, TeamDeleteError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         let rows = session
             .query(KEYS_SQL, &[&team_ids])
             .await
@@ -109,7 +110,7 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         litellm_changed_by: Option<&str>,
         clock: &dyn ArchiveClock,
     ) -> Result<(), TeamDeleteError> {
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         // ast-grep-ignore: no-long-names
         persist_deleted_verification_tokens(&client, keys, caller, litellm_changed_by, clock)
             .await?;
@@ -128,14 +129,14 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         &self,
         emails: &[String],
     ) -> Result<Vec<LiteLLMUserTable>, TeamDeleteError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         user_table(Some(&session))
             .find_by_emails(emails)
             .await
             .map_err(TeamDeleteError::UserLookup)
     }
     async fn delete_teams_and_resweep(&self, team_ids: &[String]) -> Result<(), TeamDeleteError> {
-        let mut client = self.store.session().await?;
+        let mut client = self.stores.writer.session().await?;
         let transaction = client.transaction().await.map_err(backend)?;
         timeout(self.timeout, delete_teams_in(transaction, team_ids))
             .await
@@ -145,7 +146,7 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         Ok(())
     }
     async fn sync_access_groups(&self, team_id: &str) -> Result<(), TeamDeleteError> {
-        sync_team_access_groups(self.store, self.cache, team_id).await?;
+        sync_team_access_groups(&self.stores.writer, self.cache, team_id).await?;
         Ok(())
     }
 }

@@ -1,4 +1,5 @@
 use betterlite_a2a::client::A2AClient;
+use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::send::asend_message;
 use betterlite_a2a::send::call::SendCall;
 use betterlite_a2a::send::deps::BridgeDeps;
@@ -6,7 +7,7 @@ use pyo3::PyErr;
 
 use super::convert::{Call, response_text};
 use super::payload::entry_error;
-use super::ports::{NoCompletion, NoProviders, SystemSource};
+use super::ports::{NoCompletion, NoProviders};
 use super::setup::{Runtime, trace_ids};
 
 // B4814's non-streaming entry: a client handle goes through as given, and api_base creates one when it is absent.

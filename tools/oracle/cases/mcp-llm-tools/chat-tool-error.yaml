@@ -1,0 +1,80 @@
+name: mcp-llm-tools-chat-tool-error
+config: |-
+  model_list:
+    - model_name: mcp-model
+      litellm_params:
+        model: openai/gpt-mcp-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-llm-tools-chat-tool-error}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    model: mcp-model
+    messages: [{role: user, content: Echo orchid.}]
+    tools:
+      - type: mcp
+        server_label: alpha
+        server_url: "litellm_proxy/mcp/alpha"
+        require_approval: never
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat a word
+            inputSchema: {type: object, properties: {word: {type: string}}, required: [word]}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id":"chatcmpl-echo1","model":"gpt-mcp-upstream","created":1700000000,"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_echo","type":"function","function":{"name":"alpha-echo","arguments":"{\"word\":\"orchid\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        content: [{type: text, text: word unavailable}]
+        isError: true
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id":"chatcmpl-echo2","model":"gpt-mcp-upstream","created":1700000000,"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Orchid."},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/7/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/9/body/params/_meta, why: rmcp supplies a generated progress token on tools/call}

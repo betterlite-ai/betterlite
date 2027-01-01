@@ -103,6 +103,8 @@ description: >-
   then observes the changed lookup; use the harness's database fixture and captured returned ids/versions,
   never a fixed generated suffix. A final scenario calls B9010's converter and preview and verifies the registry
   list did not change. B8672 already owns standalone CRUD cases, so do not copy those cases here.
+  B117 owns the agent builder lifecycle proof in tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml,
+  where an active deployment survives reload and compiles its prompt.
 
   Compare statuses, all existing error type/param/code fields, SSE events, content-type, call-id presence and mock
   upstream records. Ignore only generated ids/times and human wording at /error/message or /detail with a reason;
@@ -137,6 +139,7 @@ scope:
     - crates/betterlite-config/fuzz/fuzz_targets/prompt_runtime.rs
     - crates/betterlite-config/fuzz/corpus/prompt_runtime/**
     - tools/oracle/cases/prompts/runtime/**
+    - tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/custom_prompt_management.py#L10-L45
@@ -172,6 +175,8 @@ dod:
     proof: [runtime-tests, wiring-regressions, new-http-cases, oracle]
   - text: Configured registry identity, environment, version, ignore flags and message order match LiteLLM, and CRUD changes become visible to later inference without a second registry or mount.
     proof: [runtime-tests, new-http-cases, oracle]
+  - text: In agent-builder-lifecycle.yaml the agent stays active after reload and a chat through it sends the compiled system prompt to the upstream model.
+    proof: [oracle]
   - text: The global_prompt_directory key is loaded with its None default and normal environment resolution, and the configured factory renders a real local prompt lazily.
     proof: [section-tests, directory-wiring, new-http-cases, oracle]
   - text: Config corpus inputs run through the production loader, while malformed section values name the setting and do not leak input data.
@@ -221,6 +226,7 @@ oracle_cases:
   - tools/oracle/cases/prompts/runtime/inference-aliases.yaml
   - tools/oracle/cases/prompts/runtime/crud-visible-to-inference.yaml
   - tools/oracle/cases/prompts/runtime/utilities-do-not-register.yaml
+  - tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml
 deviations: []
 out_of_scope:
   - "X42PromptManagement.get_chat_completion_prompt, its integration_name property and x42_prompt_management in proxy/custom_prompt_management.py L10-L45: no caller at the pin; dynamic user Python classes remain B165, not a new built-in X42 backend."

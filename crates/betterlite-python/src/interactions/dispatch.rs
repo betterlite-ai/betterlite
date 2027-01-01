@@ -110,6 +110,7 @@ impl Session {
         };
         let request = call.create(resources.timeout).map_err(invalid)?;
         let mut polls = self.polls.lock().await;
+        let snapshot = resources.shared.tables.model_cost.load();
         let deps = AsyncInteractionCreateDeps {
             clients: &mut resources.clients(),
             http: &mut Logging::default(),
@@ -117,7 +118,7 @@ impl Session {
             callbacks: &handles.callbacks,
             release: Local,
             redactor: &resources.redactor,
-            resolution: &resources.shared.tables.context(),
+            resolution: &resources.shared.tables.context(&snapshot),
             endpoint: &endpoint,
             now: &SystemTime::now,
             ids: &UuidV4,

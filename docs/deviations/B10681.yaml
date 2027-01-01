@@ -1,0 +1,6 @@
+task: B10681
+deviations:
+  - what: Ordinary callers must belong to the owning team to select a private embedding deployment by ID. LiteLLM's team filter returns a single deployment unchanged.
+    why: Knowing a deployment ID must not grant access to another team's deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L193-L194
+kept_bugs: []

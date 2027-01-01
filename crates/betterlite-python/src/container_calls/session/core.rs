@@ -19,6 +19,9 @@ use betterlite_openai::containers::costs::ContainerCosts;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
+use betterlite_sdk::router_container::stack::{
+    Configs, Decoder, NoPreCall, SessionClock, SessionIds, logging_state,
+};
 use secrecy::SecretString;
 use serde::Serialize;
 
@@ -39,10 +42,10 @@ const LIST: &str = "list_containers";
 const RETRIEVE: &str = "retrieve_container";
 const DELETE: &str = "delete_container";
 
-type CollectionHandler = GenericCollectionHandler<Source, stack::NoPreCall>;
-type CollectionPieces = (stack::Configs, Mutex<LoggingState>, CollectionHandler);
-type ResourceHandler = ContainerResourceHandler<Source, stack::NoPreCall>;
-type OperationPieces = (stack::Configs, Mutex<LoggingState>, ResourceHandler);
+type CollectionHandler = GenericCollectionHandler<Source, NoPreCall>;
+type CollectionPieces = (Configs, Mutex<LoggingState>, CollectionHandler);
+type ResourceHandler = ContainerResourceHandler<Source, NoPreCall>;
+type OperationPieces = (Configs, Mutex<LoggingState>, ResourceHandler);
 
 enum CollectionCall<'call> {
     Create(&'call ContainerCreateCall),
@@ -84,7 +87,7 @@ pub(crate) struct SessionCore {
     request_timeout_seconds: f64,
     request_timeout: Duration,
     redactor: Redactor,
-    decoder: stack::Decoder,
+    decoder: Decoder,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
 }
@@ -117,9 +120,9 @@ impl SessionCore {
             request_timeout_seconds: seconds,
             request_timeout,
             redactor,
-            decoder: stack::Decoder,
-            ids: Arc::new(stack::SessionIds),
-            clock: Arc::new(stack::SessionClock::new()),
+            decoder: Decoder,
+            ids: Arc::new(SessionIds),
+            clock: Arc::new(SessionClock::start()),
         })
     }
 
@@ -173,20 +176,14 @@ impl SessionCore {
         call: &CollectionCall<'_>,
     ) -> Result<CollectionPieces, SessionFailure> {
         let configs = self.configs(wire);
-        let logging = stack::logging_state(
-            call.call_type(),
-            call.call_id(),
-            &self.redactor,
-            self.ids.as_ref(),
-            self.clock.as_ref(),
-        )?;
+        let logging = self.logging(call.call_type(), call.call_id())?;
         let source = Source {
             client: self.client.clone(),
             deadline: self.deadline(call.timeout())?,
         };
         let handler = GenericCollectionHandler {
             source,
-            hook: stack::NoPreCall,
+            hook: NoPreCall,
         };
         Ok((configs, logging, handler))
     }
@@ -206,30 +203,35 @@ impl SessionCore {
         call_type: &str,
     ) -> Result<OperationPieces, SessionFailure> {
         let configs = self.configs(wire);
-        let logging = stack::logging_state(
-            call_type,
-            request.litellm_call_id,
-            &self.redactor,
-            self.ids.as_ref(),
-            self.clock.as_ref(),
-        )?;
+        let logging = self.logging(call_type, request.litellm_call_id)?;
         let source = Source {
             client: self.client.clone(),
             deadline: self.operation_deadline(request.timeout),
         };
         let handler = ContainerResourceHandler {
             clients: source,
-            logging: stack::NoPreCall,
+            logging: NoPreCall,
         };
         Ok((configs, logging, handler))
+    }
+
+    // one call's logging state over the session's redactor, ids and clock
+    fn logging(
+        &self,
+        call_type: &str,
+        call_id: Option<&str>,
+    ) -> Result<Mutex<LoggingState>, SessionError> {
+        let ids = self.ids.as_ref();
+        logging_state(call_type, call_id, &self.redactor, ids, self.clock.as_ref())
+            .map_err(|source| SessionError::Logging { source })
     }
 
     const fn operations<'deps>(
         &'deps self,
         handler: &'deps ResourceHandler,
-        configs: &'deps stack::Configs,
+        configs: &'deps Configs,
         logging: &'deps Mutex<LoggingState>,
-    ) -> ContainerOperations<'deps, ResourceHandler, stack::Decoder, stack::Configs> {
+    ) -> ContainerOperations<'deps, ResourceHandler, Decoder, Configs> {
         ContainerOperations {
             handler,
             decoder: &self.decoder,
@@ -240,14 +242,14 @@ impl SessionCore {
         }
     }
 
-    fn configs(&self, wire: &CallWire) -> stack::Configs {
+    fn configs(&self, wire: &CallWire) -> Configs {
         let globals = LiteLlmGlobals {
             api_base: wire.settings.api_base.clone(),
             api_key: wire.settings.api_key.clone(),
             openai_key: wire.settings.openai_key.clone(),
             organization: wire.settings.organization.clone(),
         };
-        stack::Configs::new(
+        Configs::new(
             self.settings.clone(),
             globals,
             self.env_api_key.clone(),

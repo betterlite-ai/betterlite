@@ -23,6 +23,7 @@ fn global_timeout(value: f64, explicitly_set: bool) -> GlobalRequestTimeout {
 fn router_settings(timeout: f64) -> RouterTimeouts {
     RouterTimeouts {
         timeout: seconds(timeout),
+        explicitly_set: true,
         stream_timeout: None,
         request_timeout: None,
         default_stream_timeout: None,

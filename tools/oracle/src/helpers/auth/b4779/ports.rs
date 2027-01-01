@@ -4,9 +4,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_auth::agent_access_groups::reads::AccessGroupReads;
 use betterlite_auth::agent_permission_handler::reads::AgentTableReads;
-use betterlite_auth::auth_model_patterns::access_groups::{
-    AccessGroupError, AccessGroupLookup, AccessGroupResources,
-};
 use betterlite_auth::auth_prefetch::permission::lookup::{
     ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
 };
@@ -87,25 +84,6 @@ impl AgentTableReads for CaseWorld {
                 .collect()),
         };
         ready(answer)
-    }
-}
-
-impl AccessGroupLookup for CaseWorld {
-    fn access_group(
-        &self,
-        access_group_id: &str,
-    ) -> Result<AccessGroupResources, AccessGroupError> {
-        let found = self.groups.get(access_group_id);
-        let Some(agent_ids) = found else {
-            return Err(AccessGroupError::Unavailable {
-                access_group_id: access_group_id.to_owned(),
-            });
-        };
-        Ok(AccessGroupResources {
-            model_names: Vec::new(),
-            mcp_server_ids: Vec::new(),
-            agent_ids: agent_ids.clone(),
-        })
     }
 }
 

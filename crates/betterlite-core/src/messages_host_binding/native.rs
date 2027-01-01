@@ -1,7 +1,4 @@
 use betterlite_anthropic::request::BillingHeader;
-use betterlite_config::sections::native_messages_hosts_settings::{
-    HostEnvironment, Settings as HostSettings,
-};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_prompts::arguments::json::Object;
 
@@ -43,21 +40,12 @@ impl NativeHost {
         }
     }
 
-    // each config reads its own block of native_messages_hosts_settings
-    pub(super) const fn environment(self, hosts: &HostSettings) -> &HostEnvironment {
-        match self {
-            Self::DeepSeek => &hosts.deepseek,
-            Self::Tencent => &hosts.tencent,
-            Self::MiniMax => &hosts.minimax,
-        }
-    }
-
     pub(super) fn complete_url(
         self,
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> String {
-        let host = self.environment(call.sources.hosts);
+        let host = call.sources.host;
         let sources = BaseSources {
             explicit: api_base,
             environment: host.api_base.as_deref(),
@@ -80,7 +68,7 @@ impl NativeHost {
         let request = EnvironmentRequest {
             headers: &mut outgoing,
             explicit_key: call.api_key,
-            environment_key: self.environment(call.sources.hosts).api_key.as_ref(),
+            environment_key: call.sources.host.api_key.as_ref(),
             global_key: call.sources.hosts.global_api_key.as_ref(),
             api_base: call.api_base,
             optional_params: call.optional_params,

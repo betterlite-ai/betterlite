@@ -15,7 +15,15 @@ use crate::state::ServerState;
 // the startup router's check over the routing runtime, with the model rate limits only when the config names them
 fn pre_call(checks: &[&str]) -> (ServerState, ModelRateLimitPreCall) {
     let state = state_with(&config_source(checks), &BTreeMap::new());
-    let services = Arc::new(startup_services(&state).unwrap());
+    let services = Arc::new(
+        startup_services(
+            &state,
+            &state.config,
+            state.token_limits.as_ref(),
+            &state.shared.cache,
+        )
+        .unwrap(),
+    );
     (state, ModelRateLimitPreCall { services })
 }
 

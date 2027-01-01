@@ -239,6 +239,7 @@ pub(super) fn cost_answer(call: &CostCall) -> Result<Value, Box<HelperError>> {
     }
     let billing = ImageBilling {
         image_count: call.image_count,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,

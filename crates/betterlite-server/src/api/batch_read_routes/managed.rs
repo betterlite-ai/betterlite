@@ -4,12 +4,12 @@ use betterlite_core::api::batch_managed_records::{
     BatchFileIds, BatchManagedRecords, ScheduledJob, ScheduledJobs,
 };
 use betterlite_db::auxiliary_repository::bindings::ManagedFileTable;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, PrismaTableRepository};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::auxiliary_repository::repository::PrismaTableRepository;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 const INPUT: &str = "input_file_id";
 const OUTPUT: &str = "output_file_id";
@@ -27,14 +27,13 @@ impl ScheduledJobs for NoJobs {
 // ensure_batch_response_managed_file_ids: a raw id a managed file row lists becomes that row's unified id
 pub(super) async fn ensure_file_ids(server: &ServerState, body: &mut JsonValue) {
     // with no database prisma_client is None, so both lookups return before reading
-    let Some(store) = server.shared.db.as_deref() else {
+    let Some(stores) = shared_stores(&server.shared) else {
         return;
     };
     let JsonValue::Object(fields) = body else {
         return;
     };
-    let availability = Availability::default();
-    let records = managed_records(server, store, &availability);
+    let records = managed_records(server, &stores);
     let text = |name: &str| {
         fields
             .get(name)
@@ -59,19 +58,13 @@ pub(super) async fn ensure_file_ids(server: &ServerState, body: &mut JsonValue) 
     }
 }
 
-// the managed file rows over the server's one store, which serves reads and writes alike
+// ManagedFileRepository(prisma_client) without use_writer, so the find_first and find_many reads go to the reader
 fn managed_records<'db>(
     server: &ServerState,
-    store: &'db PostgresStore,
-    availability: &'db Availability,
+    stores: &'db RoutedStores,
 ) -> BatchManagedRecords<ManagedFileRows<'db>, NoJobs> {
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability,
-    };
     let repository = PrismaTableRepository::new(
-        Some(client),
+        Some(stores.client()),
         redis_config_change_publisher(None),
         ManagedFileTable,
     );

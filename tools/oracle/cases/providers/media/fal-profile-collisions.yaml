@@ -1,0 +1,119 @@
+kind: http_scenario
+name: fal-profile-collisions
+config: |-
+  model_list:
+    - model_name: gpt-first
+      litellm_params:
+        model: fal_ai/openai/gpt-image-2-recraft
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-0}
+    - model_name: nano-first
+      litellm_params:
+        model: fal_ai/nano-banana-imagen4
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-1}
+    - model_name: ultra-first
+      litellm_params:
+        model: fal_ai/flux-pro/ultra/flux-dev
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-2}
+    - model_name: dev-first
+      litellm_params:
+        model: fal_ai/flux/dev-schnell
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-3}
+    - model_name: schnell-first
+      litellm_params:
+        model: fal_ai/schnell-ideogram
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-4}
+  general_settings:
+    master_key: sk-test
+  router_settings: {num_retries: 0}
+env: {FAL_AI_API_KEY: sk-provider, FAL_AI_API_BASE: "{{upstream}}"}
+steps:
+  - name: gpt-first
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: gpt-first, prompt: forest}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/output.png"}]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created, why: each proxy timestamps its own response}
+  - name: nano-first
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: nano-first, prompt: forest}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/output.png"}]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created, why: each proxy timestamps its own response}
+  - name: ultra-first
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: ultra-first, prompt: forest}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/output.png"}]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created, why: each proxy timestamps its own response}
+  - name: dev-first
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: dev-first, prompt: forest}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/output.png"}]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created, why: each proxy timestamps its own response}
+  - name: schnell-first
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: schnell-first, prompt: forest}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/output.png"}]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created, why: each proxy timestamps its own response}

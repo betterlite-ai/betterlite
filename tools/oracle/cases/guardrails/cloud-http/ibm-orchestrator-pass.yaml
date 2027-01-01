@@ -1,0 +1,59 @@
+# the orchestrator reports a detection at 0.9 under the 0.95 score_threshold, so the model answers
+name: guardrails-cloud-http-ibm-orchestrator-pass
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ibm-check
+      litellm_params:
+        guardrail: ibm_guardrails
+        mode: pre_call
+        auth_token: oracle-ibm-token
+        base_url: "{{upstream}}"
+        detector_id: hap
+        is_detector_server: false
+        optional_params: {score_threshold: 0.95}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-ibm-orchestrator-pass
+  body:
+    model: chat
+    guardrails: [ibm-check]
+    messages:
+      - {role: user, content: You are a bit silly.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      detections:
+        - {start: 0, end: 20, text: You are a bit silly., detection: has_HAP, detection_type: hap, score: 0.9}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-ibm-orchestrator-pass
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: I will take that as a joke., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, detector-id]
+  ignore: []

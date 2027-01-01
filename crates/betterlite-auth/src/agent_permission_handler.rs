@@ -6,7 +6,6 @@ use crate::agent_access_groups::access::AgentAccess;
 use crate::agent_access_groups::ceiling::AgentAccessGroups;
 use crate::agent_access_groups::reads::AccessGroupReads;
 use crate::agent_registry::AgentRegistry;
-use crate::auth_model_patterns::access_groups::AccessGroupLookup;
 use crate::auth_team_lookup::lookup::TeamLookup;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
@@ -32,7 +31,7 @@ mod unified_access_group;
 pub struct AgentGrants<Reads, Table, Unified> {
     pub(crate) registry: Arc<AgentRegistry>,
     pub(crate) ceilings: AgentAccessGroups<Reads>,
-    pub(crate) teams: TeamLookup,
+    pub(crate) teams: Arc<TeamLookup>,
     pub(crate) unified: Option<Unified>,
     pub(crate) agents: Table,
 }
@@ -42,7 +41,7 @@ impl<Reads, Table, Unified> AgentGrants<Reads, Table, Unified> {
     pub const fn new(
         registry: Arc<AgentRegistry>,
         ceilings: AgentAccessGroups<Reads>,
-        teams: TeamLookup,
+        teams: Arc<TeamLookup>,
         unified: Option<Unified>,
         agents: Table,
     ) -> Self {
@@ -99,7 +98,7 @@ impl<Reads, Table, Unified> AgentGrantsApi for AgentGrants<Reads, Table, Unified
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     async fn get_allowed_agents_for_key(
         &self,

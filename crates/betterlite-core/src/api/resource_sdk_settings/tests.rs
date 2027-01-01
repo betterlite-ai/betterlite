@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::ResourceSdkRequestOptions;
+use super::live_chains::fixtures::{environment_only, tiers};
 use super::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue, request_timeout,
     resolve_fine_tuning_timeout,
@@ -68,56 +69,89 @@ fn openai_org_precedence(#[case] cleared: Option<&str>) {
     assert_eq!(settings.openai_organization(&request), None);
 }
 
+const AZURE_KEY_ENV: &[(&str, &str)] = &[
+    ("AZURE_OPENAI_API_KEY", "env-oai"),
+    ("AZURE_API_KEY", "env-old"),
+];
+
 #[rstest]
-#[case::absent(None)]
-#[case::empty(Some(""))]
-#[test]
-fn azure_resource_precedence(#[case] cleared: Option<&str>) {
-    let (mut settings, mut request) = test_settings();
-    request.api_key = Some(SecretString::from("request"));
-    settings.api_key = Some(SecretString::from("global"));
-    settings.azure_key = Some(SecretString::from("azure"));
-    settings.azure_openai_api_key = Some(SecretString::from("env-oai"));
-    settings.azure_api_key = Some(SecretString::from("env-old"));
-    assert_eq!(exposed(settings.azure_api_key(&request)), Some("request"));
-    request.api_key = cleared.map(SecretString::from);
-    assert_eq!(exposed(settings.azure_api_key(&request)), Some("global"));
-    settings.api_key = cleared.map(SecretString::from);
-    assert_eq!(exposed(settings.azure_api_key(&request)), Some("azure"));
-    settings.azure_key = cleared.map(SecretString::from);
-    assert_eq!(exposed(settings.azure_api_key(&request)), Some("env-oai"));
-    settings.azure_openai_api_key = cleared.map(SecretString::from);
-    assert_eq!(exposed(settings.azure_api_key(&request)), Some("env-old"));
-    settings.azure_api_key = cleared.map(SecretString::from);
-    assert_eq!(exposed(settings.azure_api_key(&request)), None);
+#[case::request(
+    Some("request"),
+    Some("global"),
+    Some("azure"),
+    AZURE_KEY_ENV,
+    Some("request")
+)]
+#[case::global(None, Some("global"), Some("azure"), AZURE_KEY_ENV, Some("global"))]
+#[case::azure(None, None, Some("azure"), AZURE_KEY_ENV, Some("azure"))]
+#[case::preferred(None, None, None, AZURE_KEY_ENV, Some("env-oai"))]
+#[case::legacy(None, None, None, &[("AZURE_API_KEY", "env-old")], Some("env-old"))]
+#[case::absent(None, None, None, &[], None)]
+#[case::empty_request(Some(""), Some("global"), Some("azure"), AZURE_KEY_ENV, Some("global"))]
+#[case::empty_global(Some(""), Some(""), Some("azure"), AZURE_KEY_ENV, Some("azure"))]
+#[case::empty_azure(Some(""), Some(""), Some(""), AZURE_KEY_ENV, Some("env-oai"))]
+#[case::empty_preferred(None, None, None, &[("AZURE_OPENAI_API_KEY", ""), ("AZURE_API_KEY", "env-old")], Some("env-old"))]
+#[case::empty_legacy(None, None, None, &[("AZURE_API_KEY", "")], None)]
+#[tokio::test]
+async fn azure_resource_precedence(
+    #[case] call: Option<&str>,
+    #[case] global: Option<&str>,
+    #[case] azure: Option<&str>,
+    #[case] environment: &[(&str, &str)],
+    #[case] expected: Option<&str>,
+) {
+    let (settings, request) = tiers(call, None, global, azure, None);
+    let secrets = environment_only(environment);
+    let resolved = settings
+        .azure_credentials(&request, &secrets)
+        .await
+        .unwrap();
+    assert_eq!(exposed(resolved.api_key.as_ref()), expected);
 }
 
 #[rstest]
-#[case::absent(None)]
-#[case::empty(Some(""))]
-#[test]
-fn azure_base_and_version(#[case] cleared: Option<&str>) {
+#[case::absent(None, &[])]
+#[case::empty(Some(""), &[("AZURE_API_BASE", ""), ("AZURE_API_VERSION", "")])]
+#[tokio::test]
+async fn azure_base_and_version(
+    #[case] cleared: Option<&str>,
+    #[case] cleared_env: &[(&str, &str)],
+) {
     let (mut settings, mut request) = test_settings();
     request.api_base = Some("base".to_owned());
     request.api_version = Some("version".to_owned());
     settings.api_base = Some("api_base".to_owned());
     settings.api_version = Some("api_version".to_owned());
-    settings.azure_api_base = Some("azure_api_base".to_owned());
-    settings.azure_api_version = Some("azure_api_version".to_owned());
-    assert_eq!(settings.azure_base(&request), Some("base"));
-    assert_eq!(settings.azure_version(&request), Some("version"));
+    let secrets = environment_only(&[
+        ("AZURE_API_BASE", "env-base"),
+        ("AZURE_API_VERSION", "env-version"),
+    ]);
+    let explicit = settings
+        .azure_credentials(&request, &secrets)
+        .await
+        .unwrap();
+    assert_eq!(explicit.api_base.as_deref(), Some("base"));
+    assert_eq!(explicit.api_version.as_deref(), Some("version"));
     request.api_base = cleared.map(str::to_owned);
     request.api_version = cleared.map(str::to_owned);
-    assert_eq!(settings.azure_base(&request), Some("api_base"));
-    assert_eq!(settings.azure_version(&request), Some("api_version"));
+    let global = settings
+        .azure_credentials(&request, &secrets)
+        .await
+        .unwrap();
+    assert_eq!(global.api_base.as_deref(), Some("api_base"));
+    assert_eq!(global.api_version.as_deref(), Some("api_version"));
     settings.api_base = cleared.map(str::to_owned);
     settings.api_version = cleared.map(str::to_owned);
-    assert_eq!(settings.azure_base(&request), Some("azure_api_base"));
-    assert_eq!(settings.azure_version(&request), Some("azure_api_version"));
-    settings.azure_api_base = cleared.map(str::to_owned);
-    settings.azure_api_version = cleared.map(str::to_owned);
-    assert_eq!(settings.azure_base(&request), None);
-    assert_eq!(settings.azure_version(&request), None);
+    let live = settings
+        .azure_credentials(&request, &secrets)
+        .await
+        .unwrap();
+    assert_eq!(live.api_base.as_deref(), Some("env-base"));
+    assert_eq!(live.api_version.as_deref(), Some("env-version"));
+    let unset = environment_only(cleared_env);
+    let missing = settings.azure_credentials(&request, &unset).await.unwrap();
+    assert_eq!(missing.api_base, None);
+    assert_eq!(missing.api_version, None);
 }
 
 #[rstest]
@@ -173,7 +207,6 @@ fn vertex_credentials_precedence(#[case] cleared: Option<&str>) {
 fn request_only_settings(#[case] cleared: Option<&str>) {
     let (mut settings, mut request) = test_settings();
     settings.api_version = Some("global-version".to_owned());
-    settings.azure_api_version = Some("env-version".to_owned());
     settings.organization = Some("global-org".to_owned());
     settings.openai_organization = Some("env-org".to_owned());
     request.api_version = Some("version".to_owned());
@@ -284,7 +317,6 @@ fn test_settings() -> (super::ResourceSdkSettings, ResourceSdkRequestOptions) {
         api_key: None,
         openai_key: None,
         azure_key: None,
-        azure_ad_token: None,
         organization: None,
         vertex_project: None,
         vertex_location: None,
@@ -292,10 +324,6 @@ fn test_settings() -> (super::ResourceSdkSettings, ResourceSdkRequestOptions) {
         openai_api_base: None,
         openai_api_key: None,
         openai_organization: None,
-        azure_api_base: None,
-        azure_api_version: None,
-        azure_openai_api_key: None,
-        azure_api_key: None,
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,

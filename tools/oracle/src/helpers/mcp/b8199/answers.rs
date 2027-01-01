@@ -227,7 +227,8 @@ fn rejection(error: &GatewayError, operation: &str) -> HelperResult {
             "detail": detail.clone(),
         })),
         GatewayError::Mcp { .. }
-        | GatewayError::UpstreamAuth { .. }
+        | GatewayError::Execution(_)
+        | GatewayError::UpstreamAuth(_)
         | GatewayError::Guardrail(_)
         | GatewayError::Other { .. } => Err(error.to_string()).or_value_error(),
     }

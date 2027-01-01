@@ -62,30 +62,30 @@ pub async fn fetch_db_rows(
 }
 
 // _update_config_from_db's second half: each present row is prepared and applied to its store, and the environment writes come back
-pub async fn apply_db_rows(
+pub fn apply_db_rows(
     state: &mut OverlayState,
-    stored: [Option<JsonValue>; 4],
-    database: &OverlayDatabase,
+    config: &mut ProxyConfigState,
+    stored: Option<(&OverlayDatabase, [Option<JsonValue>; 4])>,
     env: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut written = BTreeMap::new();
-    let live = state.live_config();
-    let mut config = live.lock().await;
-    for (section, row) in STORE_SECTIONS.into_iter().zip(stored) {
+    let Some((database, rows)) = stored else {
+        return written;
+    };
+    for (section, row) in STORE_SECTIONS.into_iter().zip(rows) {
         let Some(value) = row.filter(|value| !value.is_null()) else {
             continue;
         };
         let prepared = prepare_row(section, &value, database, env, &mut written);
         if section == Section::LitellmSettings {
-            apply_litellm_values(&mut config, state.runtime.as_ref(), prepared);
+            apply_litellm_values(config, state.runtime.as_ref(), prepared);
             continue;
         }
-        if let Some(store) = store_mut(&mut config, section) {
+        if let Some(store) = store_mut(config, section) {
             store.apply_db_row(DbRow::from(section), prepared);
         }
     }
-    warn_shadowed_keys(&mut state.warned_shadowed, &config);
-    drop(config);
+    warn_shadowed_keys(&mut state.warned_shadowed, config);
     written
 }
 

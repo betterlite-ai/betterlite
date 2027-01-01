@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LoadedLookup};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
@@ -41,8 +41,9 @@ impl DeploymentPricing {
         model_id: &str,
         model_name: &str,
     ) -> Option<JsonObject> {
-        let resolution = lookup.resolution();
-        let source = PublicModelInfo { lookup };
+        let view = lookup.load();
+        let resolution = lookup.resolution(&view.snapshot);
+        let source = PublicModelInfo { lookup: &view };
         let snapshot = CatalogSnapshot {
             catalog: &self.catalog,
         };
@@ -97,7 +98,8 @@ impl SavingsPricingContext for Context<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<ModelIdentity> {
-        let resolution = self.lookup.resolution();
+        let cost_snapshot = self.lookup.model_cost.load();
+        let resolution = self.lookup.resolution(&cost_snapshot);
         let request = ResolutionRequest {
             model,
             custom_llm_provider,
@@ -128,7 +130,7 @@ impl SavingsPricingContext for Context<'_> {
 
 // What B845 calls litellm.get_model_info for a model name: the public entry's scalar prices.
 struct PublicModelInfo<'state> {
-    lookup: &'state CatalogLookup,
+    lookup: &'state LoadedLookup<'state>,
 }
 
 impl ModelMetadataSource for PublicModelInfo<'_> {

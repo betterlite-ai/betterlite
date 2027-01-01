@@ -16,7 +16,6 @@ use crate::settings_services::{
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_server_base::caller_identity::audit_identity;
 use betterlite_server_management::proxy_request_contracts::user::NewUserTeams;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 pub async fn get_defaults(
     overlay: &dyn ConfigOverlayPort,
@@ -54,17 +53,10 @@ pub async fn patch_defaults(
         runtime: state.runtime.as_ref(),
         audit: state.audit.as_ref(),
     };
-    // Each save diffs its reloaded baseline; keep config-file ownership without holding a lock across I/O.
-    let current = &state.config;
-    let mut snapshot = ProxyConfigState {
-        general_settings: current.general_settings.clone(),
-        router_settings: current.router_settings.clone(),
-        litellm_settings: current.litellm_settings.clone(),
-        environment_variables: current.environment_variables.clone(),
-        config_file_path: current.config_file_path.clone(),
-        store_model_in_db: current.store_model_in_db,
-        snapshot: current.snapshot.clone(),
-    };
+    let mut snapshot = state.config.settings_snapshot().await;
+    if !snapshot.store_model_in_db {
+        return Err(SignupError::from(SettingsUpdateError::StorageDisabled));
+    }
     Ok(update_litellm_setting(ports, &mut snapshot, &update).await?)
 }
 

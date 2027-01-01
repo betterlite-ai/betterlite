@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{delete, get, post};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secrets::secret_codec::CipherSettings;
 
 use self::store::DatabaseVantageSettings;
@@ -53,16 +52,15 @@ pub struct VantageRoutesState {
 }
 
 impl VantageRoutesState {
-    // The composition root's form: the shared database, its replica flags and the resolved cipher.
+    // The composition root's form: the routed database with its shared replica flags, and the resolved cipher.
     #[must_use]
     pub fn database(
-        database: Option<Arc<PostgresStore>>,
-        availability: Availability,
+        database: Option<RoutedStores>,
         cipher: CipherSettings,
         loggers: Arc<VantageLoggers>,
     ) -> Self {
-        let store = database.map(|store| -> Arc<dyn VantageSettingsStore> {
-            Arc::new(DatabaseVantageSettings::new(store, availability, cipher))
+        let store = database.map(|stores| -> Arc<dyn VantageSettingsStore> {
+            Arc::new(DatabaseVantageSettings::new(stores, cipher))
         });
         Self { store, loggers }
     }

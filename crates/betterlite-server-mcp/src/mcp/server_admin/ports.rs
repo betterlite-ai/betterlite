@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::{self, Debug, Formatter};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -15,6 +16,19 @@ use crate::proxy_config_state::error::ConfigStateError;
 
 // The whole stored proxy configuration, the value ProxyConfig.get_config hands back
 pub type StoredConfig = BTreeMap<String, JsonValue>;
+
+#[derive(Clone)]
+pub struct ValidatedUpdate {
+    pub payload: Box<UpdateMCPServerRequest>,
+    pub fields_set: FieldsSet,
+    pub oversized: Option<String>,
+}
+
+impl Debug for ValidatedUpdate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("ValidatedUpdate { .. }")
+    }
+}
 
 // B4711's reads and B4712's writes; the implementation encodes each payload as an McpServerRequest
 #[async_trait]

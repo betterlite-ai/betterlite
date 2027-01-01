@@ -1,0 +1,44 @@
+kind: http_scenario
+name: http-aggregator-media-edenai-speech
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: eden-speech
+      litellm_params: {model: edenai/openai/tts-1}
+      model_info: {id: openai/tts-1}
+env:
+  EDENAI_API_KEY: sk-edenai-test
+  EDENAI_API_BASE: "{{upstream}}/v3"
+setup: {}
+steps:
+  - name: seller-model-and-binary-audio
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: eden-speech, input: hello, voice: alloy, response_format: mp3, speed: 2}
+    upstream: &audio
+      - status: 200
+        headers: {content-type: audio/mpeg, x-edenai-cost: "0.125"}
+        body: "ID3-eden-audio\n"
+    compare: &audio_compare
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: caller-authorization
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: eden-speech
+        input: hello
+        voice: alloy
+        response_format: mp3
+        speed: 2
+        extra_headers: {Authorization: Bearer caller-speech-test}
+    upstream: *audio
+    compare: *audio_compare

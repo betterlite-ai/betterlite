@@ -1,0 +1,9 @@
+kind: helper
+name: edenai-media-video-error-status
+call:
+  b5838:
+    steps:
+      - error: 404
+      - error: 503
+env: {}
+compare: {ignore: []}

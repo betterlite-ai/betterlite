@@ -122,6 +122,7 @@ scope:
     - tools/oracle/src/helpers/provider/bedrock_agent_dispatch/deployment.rs
     - crates/betterlite/src/setup_wizard/runtime/probe.rs
     - tools/oracle/cases/secret-managers/anthropic-chat/**
+    - crates/betterlite-core/src/messages_host_binding.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2899-L2914

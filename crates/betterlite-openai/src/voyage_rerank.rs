@@ -102,20 +102,15 @@ pub trait RerankLogging {
     fn post_call(&mut self, original_response: &[u8]);
 }
 
-// an explicit key never falls back to the environment, and VOYAGE_AI_TOKEN is not one of rerank's two aliases
-pub fn api_key<F>(explicit: Option<&str>, lookup: F) -> Result<String, VoyageRerankError>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let resolved = explicit.map_or_else(
-        || {
-            lookup("VOYAGE_API_KEY")
-                .filter(|value| !value.is_empty())
-                .or_else(|| lookup("VOYAGE_AI_API_KEY"))
-        },
-        |key| Some(key.to_owned()),
-    );
-    resolved.ok_or(VoyageRerankError::MissingApiKey)
+// an explicit key never falls back to the VOYAGE_API_KEY or VOYAGE_AI_API_KEY answer the caller read
+pub fn api_key(
+    explicit: Option<&str>,
+    environment_key: Option<&str>,
+) -> Result<String, VoyageRerankError> {
+    explicit
+        .or(environment_key)
+        .map(str::to_owned)
+        .ok_or(VoyageRerankError::MissingApiKey)
 }
 
 #[must_use]

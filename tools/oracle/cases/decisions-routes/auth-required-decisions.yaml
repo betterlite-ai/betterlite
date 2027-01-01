@@ -8,7 +8,7 @@ upstream: []
 request:
   method: POST
   path: /v1/decisions
-  headers: {content-type: application/json}
+  headers: {connection: close, content-type: application/json}
   body: {"model": "decider", "input": "hello", "questions": [{"type": "predicate", "name": "refund", "instructions": "Is this a refund request?"}]}
 compare:
   headers: [content-type]

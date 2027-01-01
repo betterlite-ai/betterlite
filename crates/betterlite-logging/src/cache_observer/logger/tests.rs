@@ -687,7 +687,7 @@ async fn prompt_cache_success_delivery_carries_only_paired_exchange(
         clock: Arc::new(TestClock),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
         cost: None,
     };
     let mut state = dispatch_state();

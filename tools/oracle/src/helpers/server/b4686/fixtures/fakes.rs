@@ -59,6 +59,7 @@ impl<'input> Fakes<'input> {
     fn checked<T>(&self, caller: &CallerScope, items: Vec<T>) -> Result<Vec<T>, SearchPortError> {
         if caller != &self.caller {
             return Err(SearchPortError {
+                gateway: None,
                 detail: "the handler resolved its data for another caller".to_owned(),
             });
         }

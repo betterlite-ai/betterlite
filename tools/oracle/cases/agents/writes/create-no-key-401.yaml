@@ -1,0 +1,31 @@
+# The create route sits behind user_api_key_auth.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L584-L594
+name: agents-create-no-key-401
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/agents
+  headers: {content-type: application/json}
+  body:
+    agent_name: research
+    agent_card_params:
+      protocolVersion: "1.0"
+      name: research
+      description: Finds papers
+      url: http://127.0.0.1:9/research
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: false}
+      skills: []
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: errors-match-litellm keeps the status, type, param and code and lets betterlite word the message

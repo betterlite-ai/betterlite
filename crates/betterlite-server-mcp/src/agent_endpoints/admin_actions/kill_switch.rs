@@ -8,7 +8,6 @@ use super::AgentAdminState;
 use super::caller::AdminCaller;
 use super::error::{missing_agent, unexpected_failure};
 use super::ports::KnownAgent;
-use crate::agent_credentials::kill_switch::parse_agent_kill_switch;
 use crate::agent_endpoints::identity_admin::error::{Detail, IdentityAdminError};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_management::kill_switch_management::audit::{
@@ -81,7 +80,7 @@ async fn resolve(
 
 // LiteLLM fires under the row's own id or the registry agent's stable id, so a legacy-id lookup reports the stable id
 fn resolution(agent: KnownAgent) -> Resolution {
-    let Some(config) = parse_agent_kill_switch(agent.kill_switch.as_ref()) else {
+    let Some(config) = agent.kill_switch else {
         return Resolution::NoSwitch;
     };
     Resolution::Switch {

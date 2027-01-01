@@ -96,7 +96,7 @@ async fn live_base_reads_the_key_from_the_environment_and_never_the_reader() {
 
 #[tokio::test]
 async fn live_base_refuses_a_boolean_base() {
-    let (_reader, secrets) = lakera_secrets(&[], &[(BASE_NAME, "true")]);
+    let (_reader, secrets) = lakera_secrets(&[], &[(BASE_NAME, "True")]);
     let Err(error) = legacy(LegacyLakeraModerationParams::default(), &secrets).await else {
         panic!("a boolean base is not a text");
     };

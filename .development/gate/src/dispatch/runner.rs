@@ -115,7 +115,7 @@ fn reply(mode: OutputMode, output: &Path, stdout: &Path) -> Result<Reply, GateEr
                 source,
             })?;
             Ok(Reply {
-                answer: Some(answer),
+                answer: Some(answer).filter(|text| !text.trim().is_empty()),
                 session: checkpoint::session(output)?,
             })
         }

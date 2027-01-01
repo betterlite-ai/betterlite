@@ -1,0 +1,12 @@
+task: B10352
+deviations:
+  - what: A bridged /v1/messages full reply with post-call guardrails logs the Anthropic body converted back to a chat response.
+    why: The bridge returns before the post-call hook runs. B10347 logs the approved body, so the content matches but the response shape can differ from the inner chat reply LiteLLM parks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
+  - what: The compaction log uses the summary call ID as its response ID and reports the first message content and token counts.
+    why: ExecutorCompletion retains only the first message content and the two usage counts. The bridge adds their total for the limiter. Provider-specific fields and the upstream ID are unavailable after that call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L1078-L1081
+  - what: An OpenAI compaction summary for a catalog model such as gpt-4o-mini omits user from the provider request even when the summary log records the end-user ID in model_parameters and litellm_metadata.
+    why: B2432 passes the end-user ID to the summary completion. B004 owns the OpenAI executor and documents this omission in docs/deviations/B004.yaml. The server builds ChatExecutor with an empty parameter catalog, so the OpenAI adapter filters user before sending the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L181-L193
+kept_bugs: []

@@ -7,6 +7,7 @@ pub mod snapshot;
 use indexmap::IndexMap;
 use std::fmt;
 
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
 use betterlite_redact::error::RedactionError;
 
@@ -39,6 +40,17 @@ pub enum CallbackMetadataError {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrivacyContext {
     pub message_logging_disabled: bool,
+}
+
+// litellm.turn_off_message_logging as one event reads it; the process-long holders ask again per event, since a stored row changes it
+pub trait PrivacySource: Send + Sync {
+    fn current(&self) -> Settings;
+}
+
+impl PrivacySource for Settings {
+    fn current(&self) -> Settings {
+        *self
+    }
 }
 
 #[path = "logging_privacy/tests.rs"]

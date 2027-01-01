@@ -91,7 +91,17 @@ impl GuardrailCallback for LiveCallback {
         self.base.settings.event_hook.is_some()
     }
     fn moderation_check(&self) -> Option<&str> {
-        None
+        match self.live.as_ref() {
+            LiveGuardrail::Vendor(hook) => hook.moderation_check(),
+            LiveGuardrail::ToolPermission(_)
+            | LiveGuardrail::ToolPolicy(_)
+            | LiveGuardrail::Presidio(_)
+            | LiveGuardrail::SemanticGuard(_)
+            | LiveGuardrail::Compression
+            | LiveGuardrail::VigilGuard(_)
+            | LiveGuardrail::Xecguard(_)
+            | LiveGuardrail::Typesafe(_) => None,
+        }
     }
     fn should_run_guardrail(
         &self,

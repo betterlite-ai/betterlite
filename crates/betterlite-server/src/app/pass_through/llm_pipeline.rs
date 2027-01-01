@@ -22,6 +22,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::executors::passthrough_ports;
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
+use crate::app::inference::user_router::UserRouterSource;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
@@ -93,5 +94,8 @@ fn pipeline(
         }),
         direct: Arc::new(direct),
         hooks: Arc::clone(hooks),
+        users: Arc::new(UserRouterSource {
+            state: Arc::clone(state),
+        }),
     })
 }

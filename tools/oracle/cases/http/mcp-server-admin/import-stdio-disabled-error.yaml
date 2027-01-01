@@ -1,0 +1,19 @@
+name: mcp-server-admin-import-stdio-disabled-error
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-stdio-disabled-error, LITELLM_ENABLE_MCP_STDIO: "false"}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        mcp_servers:
+          Local: {command: npx, args: [example]}
+    captures:
+      - {name: error, source: {body: {pointer: /errors/0/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

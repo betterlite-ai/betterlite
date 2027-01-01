@@ -69,23 +69,18 @@ fn decoder(provider: Option<&str>, model_id: Option<&str>) -> FakeDecoder {
 #[case::delete(ContainerRouteType::Delete, "adelete_container")]
 fn types_name_round_trips(#[case] route: ContainerRouteType, #[case] name: &str) {
     assert_eq!(route.name(), name);
-    let named = ContainerRouteType::ALL
-        .into_iter()
-        .find(|listed| listed.name() == name);
-    assert_eq!(named, Some(route));
+    assert_eq!(ContainerRouteType::from_name(name), Some(route));
+    assert!(ContainerRouteType::ALL.contains(&route));
 }
 
 #[rstest]
 #[case::sync_name("create_container")]
 #[case::empty("")]
+#[case::padded(" alist_containers ")]
 #[case::other_route("avideo_list")]
 #[case::upper_case("ACREATE_CONTAINER")]
 fn types_unknown_name_is_none(#[case] name: &str) {
-    assert!(
-        ContainerRouteType::ALL
-            .iter()
-            .all(|route| route.name() != name)
-    );
+    assert_eq!(ContainerRouteType::from_name(name), None);
 }
 
 #[test]
@@ -127,9 +122,35 @@ fn route_choice(
 ) {
     let input = ContainerRouteInput {
         has_api_key_or_base,
+        has_user_config: false,
         user_model,
     };
     assert_eq!(plan_container_route(&input, has_router), expected);
+}
+
+// route_request runs user_config after the credential shortcut and before every router branch
+#[rstest]
+fn user_config_comes_after_the_credentials_and_before_the_router(
+    #[values(true, false)] has_api_key_or_base: bool,
+    #[values(None, Some("gpt-4o"))] user_model: Option<&str>,
+    #[values(true, false)] has_router: bool,
+) {
+    let carrying = ContainerRouteInput {
+        has_api_key_or_base,
+        has_user_config: true,
+        user_model,
+    };
+    let chosen = plan_container_route(&carrying, has_router);
+    if !has_api_key_or_base {
+        assert_eq!(chosen, ContainerRoute::UserConfig);
+        return;
+    }
+    let shortcut = if has_router {
+        ContainerRoute::Router
+    } else {
+        ContainerRoute::Direct
+    };
+    assert_eq!(chosen, shortcut);
 }
 
 #[rstest]

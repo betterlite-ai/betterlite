@@ -1,3 +1,4 @@
+pub mod attempt_logging;
 pub mod attempt_metadata;
 pub mod chat_stream;
 pub mod completion_target;
@@ -6,6 +7,7 @@ pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
+pub mod fine_tuning;
 pub mod gateway_compaction;
 pub mod google;
 pub mod google_agents;
@@ -13,9 +15,11 @@ pub mod google_count_tokens;
 pub mod google_generation;
 pub mod google_interactions;
 pub mod google_sdk_call;
+pub mod handler_hooks;
 pub mod json_tail;
 pub mod limit_parity;
 pub mod native_compaction;
+pub mod own_call_logging;
 pub mod pre_call;
 pub mod pre_call_hooks;
 pub mod priority_parity;
@@ -35,6 +39,7 @@ pub mod shared_stream_ports;
 pub mod skill_calls;
 pub mod stream_generator;
 pub mod success_logging;
+pub mod suggest_model;
 mod tests;
 pub mod user_router;
 pub mod utility;
@@ -45,6 +50,7 @@ use std::sync::Arc;
 
 use axum::{Extension, Router};
 
+use crate::api::container_file_routes::{self, ContainerFileRoutes};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
 use crate::app::inference::router_calls::RouterCalls;
@@ -64,16 +70,19 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     };
     let with_search = router.merge(vector_search_routes::routes(state, options));
     let with_evals = evals::mount(with_search, state);
-    let with_decisions = with_evals.merge(search_routes::decisions::decisions_router(state, calls));
+    let with_decisions = with_evals.merge(search_routes::routes(state, calls));
     let with_google = google::mount(with_decisions, state, calls);
-    rag::mount(with_google, state)
+    let with_rag = rag::mount(with_google, state);
+    let with_containers = with_rag.merge(ContainerFileRoutes::routes(state));
+    fine_tuning::mount::mount(with_containers, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let utilities = utility::mount(state)
         .with_state(Arc::clone(state))
         .layer(Extension(Arc::clone(state)));
-    router.merge(with_request_timeout(utilities))
+    let public = router.merge(with_request_timeout(utilities));
+    container_file_routes::reject_methods(public)
 }
 
 #[cfg_attr(test, mutants::skip)]

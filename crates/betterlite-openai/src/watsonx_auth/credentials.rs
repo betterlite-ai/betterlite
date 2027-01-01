@@ -3,11 +3,21 @@ use serde_json::Value;
 
 use super::environment::{WatsonxEnvironment, first_set};
 use super::error::WatsonxError;
+use super::live_reads::CredentialReads;
 use super::types::{WatsonxApiParams, WatsonxCredentials, WatsonxParams};
 
 const KEY_NOT_SET: &str = "Error: Watsonx API key not set. Set WATSONX_API_KEY in environment variables or pass in as parameter - 'api_key='.";
 const BASE_NOT_SET: &str = "Error: Watsonx API base not set. Set WATSONX_API_BASE in environment variables or pass in as parameter - 'api_base='.";
 const IDS_NOT_SET: &str = "Error: Watsonx project_id and space_id not set. Set WX_PROJECT_ID or WX_SPACE_ID in environment variables or pass in as parameter.";
+
+// a param value LiteLLM's `or` stops at: present, not None and not an empty text
+pub(crate) const fn param_set(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => true,
+    }
+}
 
 fn take_text(
     params: &mut WatsonxParams,
@@ -148,23 +158,24 @@ fn environment_api_key(environment: &WatsonxEnvironment) -> ApiKey {
 fn credential_key(
     params: &mut WatsonxParams,
     api_key: Option<&SecretString>,
+    unset: bool,
     environment: &WatsonxEnvironment,
 ) -> ApiKey {
     if let Some(candidate) = api_key.filter(|candidate| !candidate.expose_secret().is_empty()) {
         return ApiKey::Text(candidate.clone());
     }
-    let popped = params
-        .remove("apikey")
-        .filter(|value| !value.as_str().is_some_and(str::is_empty));
-    match api_key_from_value(popped) {
-        ApiKey::Unset => environment_api_key(environment),
-        found @ (ApiKey::Text(_) | ApiKey::NotText) => found,
+    let popped = params.remove("apikey");
+    if unset {
+        environment_api_key(environment)
+    } else {
+        api_key_from_value(popped)
     }
 }
 
 fn credential_base(
     params: &mut WatsonxParams,
     api_base: Option<&str>,
+    unset: bool,
     environment: &WatsonxEnvironment,
 ) -> Option<Value> {
     if let Some(candidate) = api_base.filter(|candidate| !candidate.is_empty()) {
@@ -172,15 +183,14 @@ fn credential_base(
     }
     let base_url = params.remove("base_url");
     let legacy = params.remove("api_base").or(base_url);
-    params
-        .remove("url")
-        .or(legacy)
-        .filter(|value| !(value.is_null() || value.as_str().is_some_and(str::is_empty)))
-        .or_else(|| {
-            environment
-                .api_base()
-                .map(|url| Value::String(url.to_owned()))
-        })
+    let popped = params.remove("url").or(legacy);
+    if unset {
+        environment
+            .api_base()
+            .map(|url| Value::String(url.to_owned()))
+    } else {
+        popped
+    }
 }
 
 struct CredentialOverrides {
@@ -220,8 +230,9 @@ pub fn get_watsonx_credentials(
     api_base: Option<&str>,
     environment: &WatsonxEnvironment,
 ) -> Result<WatsonxCredentials, WatsonxError> {
-    let key_value = credential_key(params, api_key, environment);
-    let base_value = credential_base(params, api_base, environment);
+    let reads = CredentialReads::from_call(params, api_key, api_base);
+    let key_value = credential_key(params, api_key, reads.key, environment);
+    let base_value = credential_base(params, api_base, reads.base, environment);
     let (final_key, final_base, final_token) = match credential_overrides(params)? {
         Some(found) => (
             found.api_key.unwrap_or(key_value),

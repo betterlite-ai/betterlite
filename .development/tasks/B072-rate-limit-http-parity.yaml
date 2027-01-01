@@ -96,6 +96,8 @@ description: >-
   and native tests explicitly drain tracked work before asserting a settled next-request quota.
 scope:
   paths:
+    - "tools/oracle/src/runner/config.rs"
+    - "tools/oracle/src/runner/config/tests.rs"
     - crates/betterlite-server/src/app/inference/limit_parity.rs
     - crates/betterlite-server/src/app/inference/limit_parity/**
     - tools/oracle/cases/http/proxy-rate-limits/**

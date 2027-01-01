@@ -9,6 +9,7 @@ use crate::background_jobs::{
     ADD_DEPLOYMENT_JOB_ID, PERIODIC_RELOAD_JOB_ID, RELOAD_MCP_SERVERS_JOB_ID,
     RELOAD_SEARCH_TOOLS_JOB_ID,
 };
+use crate::deployment_sync::ports::ConfigParams;
 use crate::job_scheduler::{BoxFuture, JobFn};
 
 use super::{env_parsed, interval_spec, json_text, setting_flag};
@@ -85,12 +86,16 @@ async fn resolve_store_model_in_db(
     if enabled {
         return Ok(true);
     }
-    match inputs.config_params.read("general_settings").await {
+    Ok(storage_override(inputs.config_params.as_ref()).await)
+}
+
+pub(crate) async fn storage_override(params: &dyn ConfigParams) -> bool {
+    match params.read("general_settings").await {
         Ok(Some(JsonValue::Object(row))) => {
             let stored = row.get("store_model_in_db");
             if db_flag(stored) {
                 tracing::info!("store_model_in_db=True loaded from DB, overriding config/env");
-                return Ok(true);
+                return true;
             }
         }
         Ok(
@@ -105,7 +110,7 @@ async fn resolve_store_model_in_db(
         ) => {}
         Err(error) => tracing::debug!("Failed to check DB for store_model_in_db: {error}"),
     }
-    Ok(false)
+    false
 }
 
 fn db_flag(value: Option<&JsonValue>) -> bool {

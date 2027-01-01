@@ -17,3 +17,112 @@ diff --git a/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usag
 +        disabled: false,
        })),
    ];
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx
+@@ -558,2 +558,6 @@
+     expect(screen.getByText("Tag Spend Overview")).toBeInTheDocument();
++    expect(screen.getByRole("link", { name: "here" })).toHaveAttribute(
++      "href",
++      "https://docs.litellm.ai/docs/proxy/cost_tracking",
++    );
+     expect(screen.getByText("Total Spend")).toBeInTheDocument();
+@@ -841,5 +845,7 @@
+     expect(screen.getByText("Top Public Model Names")).toBeInTheDocument();
++    fireEvent.click(showingText("Provider Model Name"));
++    expect(screen.getByText("Top Provider Models")).toBeInTheDocument();
+   });
+
+-  it("defaults Model Activity to public model names and toggles to litellm models", async () => {
++  it("defaults Model Activity to public model names and toggles to provider models", async () => {
+     const { container } = render(<EntityUsage {...defaultProps} />);
+@@ -857,3 +863,3 @@
+     act(() => {
+-      fireEvent.click(showingText("Litellm Model Name"));
++      fireEvent.click(showingText("Provider Model Name"));
+     });
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.test.tsx b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.test.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.test.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.test.tsx
+@@ -1164,6 +1164,6 @@
+       expect(screen.getAllByText("Public Model Name").length).toBeGreaterThan(0);
+-      expect(screen.getAllByText("Litellm Model Name").length).toBeGreaterThan(0);
++      expect(screen.getAllByText("Provider Model Name").length).toBeGreaterThan(0);
+     });
+
+-    it("should switch to Litellm Model Name view on toggle click", async () => {
++    it("should switch to Provider Model Name view on toggle click", async () => {
+       renderWithProviders(<UsagePage {...defaultProps} />);
+@@ -1174,11 +1174,11 @@
+
+-      // Click the "Litellm Model Name" toggle
+-      const litellmToggle = screen.getAllByText("Litellm Model Name")[0];
++      // Click the "Provider Model Name" toggle
++      const providerToggle = screen.getAllByText("Provider Model Name")[0];
+       act(() => {
+-        fireEvent.click(litellmToggle);
++        fireEvent.click(providerToggle);
+       });
+
+-      // Title should change to "Top Litellm Models"
++      // Title should change to "Top Provider Models"
+       await waitFor(() => {
+-        expect(screen.getByText("Top Litellm Models")).toBeInTheDocument();
++        expect(screen.getByText("Top Provider Models")).toBeInTheDocument();
+       });
+@@ -1194,5 +1194,5 @@
+       // Switch to individual first
+-      const litellmToggle = screen.getAllByText("Litellm Model Name")[0];
++      const providerToggle = screen.getAllByText("Provider Model Name")[0];
+       act(() => {
+-        fireEvent.click(litellmToggle);
++        fireEvent.click(providerToggle);
+       });
+@@ -1200,3 +1200,3 @@
+       await waitFor(() => {
+-        expect(screen.getByText("Top Litellm Models")).toBeInTheDocument();
++        expect(screen.getByText("Top Provider Models")).toBeInTheDocument();
+       });
+@@ -1225,3 +1225,3 @@
+
+-    it("should switch the Model Activity tab to the litellm models breakdown on toggle click", async () => {
++    it("should switch the Model Activity tab to the provider models breakdown on toggle click", async () => {
+       renderWithProviders(<UsagePage {...defaultProps} />);
+@@ -1233,3 +1233,3 @@
+       act(() => {
+-        fireEvent.click(screen.getAllByText("Litellm Model Name")[0]);
++        fireEvent.click(screen.getAllByText("Provider Model Name")[0]);
+       });
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.tsx b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.tsx
+@@ -410,5 +410,5 @@
+   const summaryTiles = [...buildSummaryTiles(spendData.metadata, showFlatCost), ...breakdownTiles];
+
+-  const modelViewTitle = modelViewType === "groups" ? "Top Public Model Names" : "Top Litellm Models";
++  const modelViewTitle = modelViewType === "groups" ? "Top Public Model Names" : "Top Provider Models";
+
+   const costPanel = loading ? (
+@@ -514,5 +514,5 @@
+                 <span>Get Started by Tracking cost per {capitalizedEntityLabel} </span>
+                 <a
+-                  href="https://docs.litellm.ai/docs/proxy/enterprise#spend-tracking"
++                  href="https://docs.litellm.ai/docs/proxy/cost_tracking"
+                   className="text-info hover:text-info/80 ml-1"
+                 >
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/ModelViewToggle.tsx b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/ModelViewToggle.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/ModelViewToggle.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/ModelViewToggle.tsx
+@@ -4,3 +4,3 @@
+   { value: "groups", label: "Public Model Name" },
+-  { value: "individual", label: "Litellm Model Name" },
++  { value: "individual", label: "Provider Model Name" },
+ ];
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.tsx b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/UsagePageView.tsx
+@@ -786,3 +786,3 @@
+                           <h3 className="text-lg font-medium text-foreground">
+-                            {modelViewType === "groups" ? "Top Public Model Names" : "Top Litellm Models"}
++                            {modelViewType === "groups" ? "Top Public Model Names" : "Top Provider Models"}
+                           </h3>

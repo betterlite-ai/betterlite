@@ -83,6 +83,7 @@ scope:
   paths:
     - tools/oracle/cases/health/probe/**
     - tools/oracle/cases/health/routes/**
+    - tools/oracle/src/process.rs
     - crates/betterlite-server/src/app/health.rs
     - crates/betterlite-server/src/app/health/**
     - crates/betterlite-server/src/state/health.rs

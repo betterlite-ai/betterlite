@@ -104,12 +104,13 @@ fn router(
     router_with_secrets(deployments, secrets(env))
 }
 
-fn set_vertex_default(
+async fn set_vertex_default(
     resolver: &mut PassthroughEndpointRouter,
     config: Option<JsonObject>,
     env: &[(&str, &str)],
 ) -> Result<(), CredentialError> {
-    let record = vertex_config_from(config, &environment(env), &SecretLookup::environment_only())?;
+    let record =
+        vertex_config_from(config, &environment(env), &SecretLookup::environment_only()).await?;
     resolver.set_default_vertex_config(record);
     Ok(())
 }
@@ -120,6 +121,7 @@ mod credential_resolution;
 mod deployment_matching;
 mod live_secrets;
 mod provider_resolver;
+mod shared_router;
 mod vertex_credentials;
 mod vertex_credentials_by_project_location;
 mod vertex_default_config;

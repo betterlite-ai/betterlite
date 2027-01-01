@@ -1,0 +1,13 @@
+id: B10698
+milestone: R2 bug fixes
+title: Preserve provider membership during proxy router cost map replay and live metadata reads
+status: done
+depends_on: [B10428]
+file: tasks/B10698-router-provider-membership.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4915

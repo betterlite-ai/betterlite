@@ -1,3 +1,4 @@
+use betterlite_logging::python_json;
 use betterlite_models::decisions::Json;
 
 use super::config::ChatConfig;
@@ -6,8 +7,23 @@ use super::send;
 use super::send::streams::{StreamFacts, open_stream};
 use super::transport::ChatTransport;
 use super::{CallFacts, CallStyle, ChatDeps, ChatResult};
-use crate::anthropic_http_stream::call::StreamBuild;
+use crate::anthropic_http_stream::call::{StreamBuild, StreamLogger, StreamPostCall};
 use crate::usage::ReasoningTokenCounter;
+
+// The transport shares its serialized request with its logger, so substitute the masked copy here.
+struct RecordedStream<'log> {
+    logger: &'log dyn StreamLogger,
+    body: String,
+}
+
+impl StreamLogger for RecordedStream<'_> {
+    fn post_call(&self, call: StreamPostCall<'_>) {
+        self.logger.post_call(StreamPostCall {
+            complete_input_dict: &self.body,
+            ..call
+        });
+    }
+}
 
 // The buffered send and the stream open every provider's completion runs once its own prepare returned
 pub async fn finish<'call, Config, Client, Counter>(
@@ -43,12 +59,10 @@ where
         max_event_bytes: deps.max_event_bytes,
         max_error_body_bytes: deps.max_error_body_bytes,
     };
-    open_stream(
-        deps.clients,
-        deps.stream_logger,
-        build,
-        stream_facts,
-        facts.style == CallStyle::Async,
-    )
-    .await
+    let logger = RecordedStream {
+        logger: deps.stream_logger,
+        body: python_json::dumps_object(&prepared.recorded_body),
+    };
+    let asynchronous = facts.style == CallStyle::Async;
+    open_stream(deps.clients, &logger, build, stream_facts, asynchronous).await
 }

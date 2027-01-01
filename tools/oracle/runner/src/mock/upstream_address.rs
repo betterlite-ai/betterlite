@@ -7,6 +7,11 @@ mod tests;
 const UPSTREAM_MARKER: &str = "{{upstream}}";
 
 pub(crate) fn fill(answer: &mut UpstreamAnswer, base_url: &str) {
+    for (name, value) in &mut answer.headers {
+        if name.eq_ignore_ascii_case("x-goog-upload-url") {
+            *value = value.replace(UPSTREAM_MARKER, base_url);
+        }
+    }
     if let Some(body) = answer.body.as_mut()
         && body.get("body_kind").is_none()
     {

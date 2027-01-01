@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use betterlite_db::database_replica::client::{Attribute, DatabaseClient as _};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -56,9 +59,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn filters_store(pool: &Pool) -> PostgresKeyListFiltersStore {
     PostgresKeyListFiltersStore {
-        store: PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        },
+        })),
     }
 }
 
@@ -137,7 +140,7 @@ async fn postgres_reads_key_row() {
 #[tokio::test]
 async fn postgres_without_pool_reports_read_failures() {
     let store = PostgresKeyListFiltersStore {
-        store: PostgresStore { pool: None },
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let user = store.user_row("u1").await;
     assert!(matches!(

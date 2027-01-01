@@ -11,6 +11,7 @@ mod branches;
 mod credentials;
 mod defaults;
 mod errors;
+mod live_secrets;
 mod logging;
 mod support;
 mod vertex;

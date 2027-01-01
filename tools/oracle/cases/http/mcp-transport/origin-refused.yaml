@@ -1,0 +1,32 @@
+name: mcp-transport-origin-refused
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    test_srv:
+      server_id: test_srv
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {PROXY_BASE_URL: "https://gateway.example", LITELLM_CORS_ORIGINS: "https://test-allowed.example"}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer sk-mcp-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    origin: "https://test-other.example"
+  body:
+    jsonrpc: "2.0"
+    id: 1
+    method: tools/list
+    params: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

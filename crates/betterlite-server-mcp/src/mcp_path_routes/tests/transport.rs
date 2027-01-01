@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::http::{Request, StatusCode, header};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -16,6 +16,7 @@ use betterlite_mcp::toolset_scope::ToolsetScopeError;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use secrecy::SecretString;
 
+use crate::mcp::auth_challenge::preemptive::PreemptiveInput;
 use crate::mcp::auth_challenge::probe::ProbeAnswer;
 use crate::mcp::auth_challenge::{ChallengePorts, RequestScope};
 use crate::mcp::gateway_server::OperationsPort;
@@ -94,9 +95,7 @@ impl ChallengePorts for InitializePorts {
     fn preflight_token_exchange(
         &self,
         _server: &MCPServer,
-        _oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        _auth: Option<&UserAPIKeyAuth>,
-        _raw_headers: Option<&HeaderMap>,
+        _input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         ready(Ok(()))
     }
@@ -187,6 +186,7 @@ impl TransportPorts for InitializePorts {
             base_url: String::from("https://proxy.test"),
             route_path: parts.uri.path().to_owned(),
             root_path: String::new(),
+            effective_root_path: String::new(),
         }
     }
 

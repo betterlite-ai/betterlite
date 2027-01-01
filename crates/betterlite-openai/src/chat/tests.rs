@@ -445,3 +445,18 @@ fn the_request_keeps_every_key_the_deployment_also_sets() {
     let expected = serde_json::from_str::<Value>(EVERY_PARAM_REQUEST).unwrap();
     assert_eq!(written, expected);
 }
+
+// a choice the decode found reasoning for takes it, and a choice without one keeps what the provider sent
+#[test]
+fn reasoned_reply_sets_reasoning_per_choice() {
+    let reply: ChatResponse = serde_json::from_str(
+        r#"{"id":"r","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"stop"},{"index":1,"message":{"role":"assistant","content":"b","reasoning_content":"kept"},"finish_reason":"stop"},{"index":2,"message":{"role":"assistant","content":"c"},"finish_reason":"stop"}]}"#,
+    )
+    .unwrap();
+    let reasoned = reply.with_reasoning(vec![Some(String::from("thought")), None, None]);
+    let written = serde_json::to_value(&reasoned).unwrap();
+    let choices = &written["choices"];
+    assert_eq!(choices[0]["message"]["reasoning_content"], "thought");
+    assert_eq!(choices[1]["message"]["reasoning_content"], "kept");
+    assert!(choices[2]["message"].get("reasoning_content").is_none());
+}

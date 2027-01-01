@@ -5,9 +5,11 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 
 use super::support::{FakeDelivery, Fixture, WEBHOOK_URL, hanging_request, update_from};
 use crate::alerting::runtime::AlertRuntime;
+use crate::routes::tests::snapshot_over;
 
 fn hanging_runtime(fixture: &Fixture, threshold_seconds: f64) -> AlertRuntime<FakeDelivery> {
     fixture.with_options(FakeDelivery::answering(200), |options| {
@@ -102,4 +104,45 @@ async fn a_completed_request_is_dropped_without_an_alert() {
     fixture.clock.advance(20.0);
     runtime.snapshot().hanging_check.send_hanging_alerts().await;
     assert_eq!(pending_alerts(&runtime), 0);
+}
+
+fn deployed_request(request_id: &str, model: &str) -> IndexMap<String, Json> {
+    let mut request = hanging_request(request_id);
+    request.insert("model".to_owned(), Json::Text(model.to_owned()));
+    request.insert("deployment".to_owned(), Json::Object(IndexMap::new()));
+    request
+}
+
+async fn alerted_text(runtime: &AlertRuntime<FakeDelivery>, fixture: &Fixture, id: &str) -> String {
+    let request = deployed_request(id, "swapped-in-model");
+    let check = runtime.snapshot().hanging_check;
+    check
+        .add_hanging_request(Some(&request))
+        .await
+        .expect("the request enters the hanging cache");
+    fixture.clock.advance(20.0);
+    check.send_hanging_alerts().await;
+    let pending = runtime.snapshot().delivery.queue.pending();
+    pending
+        .last()
+        .expect("the hanging alert")
+        .payload
+        .text
+        .clone()
+}
+
+#[tokio::test]
+async fn hanging_api_base_follows_a_swapped_cost_map() {
+    let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
+    let runtime = hanging_runtime(&fixture, 10.0);
+    let before = alerted_text(&runtime, &fixture, "request-5").await;
+    assert!(before.contains("API Base: ``"), "{before}");
+    fixture.model_cost.store(snapshot_over(
+        r#"{"swapped-in-model": {"litellm_provider": "openai", "mode": "chat"}}"#,
+    ));
+    let after = alerted_text(&runtime, &fixture, "request-6").await;
+    assert!(
+        after.contains("API Base: `https://api.openai.com`"),
+        "{after}"
+    );
 }

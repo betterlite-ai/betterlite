@@ -208,6 +208,7 @@ pub(crate) async fn exchange(
     let calls = RealtimeHttpCalls {
         dispatch: &dispatcher,
         settings: &session.http_settings,
+        secrets: &session.secrets,
         resolution: session.resolution(),
     };
     match prepared.sdk_call() {

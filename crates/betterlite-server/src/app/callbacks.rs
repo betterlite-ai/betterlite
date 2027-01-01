@@ -1,5 +1,6 @@
 pub mod alerting;
 pub mod audit_startup;
+pub mod auth_failure;
 pub mod azure_content_safety;
 pub mod catalog;
 pub mod hooks;
@@ -42,10 +43,10 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     // this module has an alerting of its own, so the server's alerting is named from the crate root
     super::super::alerting::bindings::install(state)?;
     // init_callbacks must find the alert loggers installed, so it runs after the bindings
-    let configured = hooks::configured(&state.config, &mut |name, args| {
-        hooks::hook_for(name, args, state)
-    })?;
+    let configured = hooks::booted(state).await?;
     init_callbacks(&state.shared.proxy_logging, configured)?;
     install_hooks(state).await?;
+    prometheus_hook::router_events::attach(state);
+    auth_failure::install(state);
     state.sdk_callbacks.install(&state.config, &state.shared)
 }

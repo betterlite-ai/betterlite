@@ -2,6 +2,7 @@ use super::convert::SessionWire;
 use super::embedder::WheelEmbedder;
 use super::error::BuildFailure;
 use crate::completion::setup::runtime_config;
+use crate::user_secret_manager::session_lookup;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::credentials::CredentialValues;
 use betterlite_config::loader::startup::process_environment;
@@ -26,7 +27,6 @@ use betterlite_rag::rag_store_ports::openai::{OpenAiFilePort, OpenAiStorePort, O
 use betterlite_rag::rag_store_ports::vertex_http::VertexRagHttp;
 use betterlite_rag::rag_store_ports::vertex_token::VertexTokenSource;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock as VertexClock, TokenSource,
@@ -47,15 +47,15 @@ const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
 type Pending<'borrow, Value> =
     Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
 // the pooled HTTP stack, the credential chain and the section settings one session resolves from its environment
-type HttpStack = (ClientPool, TlsPolicy, Arc<ProxyPolicy>, Arc<ProxiedClient>);
-type Environment = (
+pub(crate) type HttpStack = (ClientPool, TlsPolicy, Arc<ProxyPolicy>, Arc<ProxiedClient>);
+pub(crate) type Environment = (
     HttpStack,
     AwsCredentialChain,
     VertexSettings,
     user_url_policy::Settings,
 );
 #[cfg_attr(test, mutants::skip)]
-fn resolve_environment(
+pub(crate) fn resolve_environment(
     environment: &BTreeMap<String, String>,
 ) -> Result<Environment, BuildFailure> {
     let tls = TlsPolicy::resolve(&runtime_config(), environment, None)?;
@@ -65,7 +65,7 @@ fn resolve_environment(
     let chain = AwsCredentialChain::from_environment(
         environment.clone(),
         &client,
-        Arc::new(SecretLookup::environment_only()),
+        Arc::new(session_lookup()),
     )?;
     let vertex = vertex_credential_sources::Raw::default()
         .convert(environment)
@@ -122,7 +122,7 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     })
 }
 #[cfg_attr(test, mutants::skip)]
-fn vertex_cache(
+pub(crate) fn vertex_cache(
     client: &Arc<ProxiedClient>,
     chain: &AwsCredentialChain,
     settings: &VertexSettings,

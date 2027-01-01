@@ -31,6 +31,7 @@ use serde_with::rust::double_option;
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::kinds::SdkResult;
 use super::result::{Failure, Nullable};
 
@@ -142,6 +143,7 @@ async fn send(
         ProxiedClient::outbound(&policy).map_err(|error| SdkHttpError::Client(Box::new(error)))?;
     let service = AssistantRecords {
         settings: config.sections.resource_sdk_settings.clone(),
+        secrets: case_secrets(env),
         azure: config.sections.azure_endpoints.clone(),
         environment: env,
         sources: &sources,

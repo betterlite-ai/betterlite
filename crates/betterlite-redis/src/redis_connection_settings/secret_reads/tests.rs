@@ -6,6 +6,10 @@ use std::sync::{Arc, PoisonError};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex as AsyncMutex;
@@ -129,10 +133,37 @@ async fn secret_reads_ask_the_manager_only_for_hosted_keys() {
 
 #[tokio::test]
 async fn secret_reads_drop_a_name_the_consulted_reader_lacks() {
-    let secrets = live_with_reader(reader(&[]), None, shared(&[("REDIS_HOST", "127.0.0.1")]));
+    // AWS can return a successful miss, while a Vault miss raises and falls back to the environment.
+    let manager = reader(&[("REDIS_USERNAME", "managed-user")]);
+    let lookup = SecretLookup::environment_only();
+    *lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::AwsSecretManager(Arc::<RecordingReader>::clone(&manager)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::AwsSecretManager),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    let secrets = LiveSecrets {
+        lookup: Arc::new(lookup),
+        environment: shared(&[("REDIS_HOST", "127.0.0.1")]),
+    };
     let (copy, resolved) = resolve(&secrets, &RedisOverrides::default()).await;
+    assert!(reads(&manager).contains("REDIS_HOST"));
+    assert_eq!(copy["REDIS_USERNAME"], "managed-user");
     assert!(!copy.contains_key("REDIS_HOST"));
     assert!(matches!(resolved, Err(RedisSettingsError::MissingTarget)));
+}
+
+#[tokio::test]
+async fn secret_reads_keep_the_environment_host_on_a_vault_error() {
+    let manager = reader(&[]);
+    let environment = shared(&[("REDIS_HOST", "127.0.0.1")]);
+    let secrets = live_with_reader(Arc::clone(&manager), None, environment);
+    let (copy, resolved) = resolve(&secrets, &RedisOverrides::default()).await;
+    assert!(reads(&manager).contains("REDIS_HOST"));
+    assert_eq!(copy["REDIS_HOST"], "127.0.0.1");
+    assert_eq!(resolved.unwrap().host.as_deref(), Some("127.0.0.1"));
 }
 
 #[tokio::test]

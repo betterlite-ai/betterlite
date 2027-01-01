@@ -1,6 +1,13 @@
 task: B131
 deviations:
   - what: >-
+      With --timeout-keep-alive set, a config reference to os.environ/KEEPALIVE_TIMEOUT sees the flag value if the
+      variable contains nonblank text that cannot be parsed as an i64. LiteLLM leaves the original text visible.
+    why: >-
+      The shared config loader validates worker settings before applying CLI overrides. Replacing only a value
+      that would fail validation lets the flag take precedence while preserving valid and blank environment values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/gateway/launch.py#L34-L39
+  - what: >-
       With LITELLM_PGBOUNCER_ENABLED on and a writer URL present, the gateway starts no PgBouncer, keeps DATABASE_URL
       as it is instead of switching it to the 127.0.0.1 pooler URL, and never sets
       LITELLM_PGBOUNCER_POOLED_DATABASE_URL; a missing or broken LITELLM_PGBOUNCER_BINARY therefore does not stop

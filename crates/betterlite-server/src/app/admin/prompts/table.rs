@@ -4,11 +4,10 @@ use std::sync::Arc;
 
 use betterlite_db::auxiliary_repository::bindings::PromptTable;
 use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableAccess, TableBinding as _, TableError,
+    PrismaTableRepository, TableAccess, TableBinding as _, TableError,
 };
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::{DbError, backend};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{
     PromptRow, PromptRowData, PromptRowJson,
 };
@@ -25,8 +24,7 @@ use tokio_postgres::types::{Json, ToSql};
 
 #[derive(Clone)]
 pub(super) struct PromptStore {
-    pub(super) db: Arc<PostgresStore>,
-    pub(super) availability: Arc<Availability>,
+    pub(super) stores: RoutedStores,
     pub(super) publish: PublishChange<TableError>,
 }
 
@@ -36,13 +34,11 @@ struct Actions<'db> {
 
 impl PromptStore {
     fn table(&self) -> Result<ConfigSyncTableActions<Actions<'_>>, DbError> {
-        let client = PrismaClient {
-            reader: &self.db,
-            writer: &self.db,
-            availability: &self.availability,
-        };
-        let repository =
-            PrismaTableRepository::new(Some(client), Arc::clone(&self.publish), PromptTable);
+        let repository = PrismaTableRepository::new(
+            Some(self.stores.client()),
+            Arc::clone(&self.publish),
+            PromptTable,
+        );
         repository.table(|access| Actions { access })
     }
 }

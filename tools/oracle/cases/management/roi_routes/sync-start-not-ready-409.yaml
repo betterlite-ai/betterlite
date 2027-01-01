@@ -1,0 +1,25 @@
+# A manual start with fresh settings has no GitHub token, repositories or router model, so it answers 409.
+kind: http_scenario
+name: roi-routes-sync-start-not-ready-409
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-admin
+  keys:
+    - token: sk-roi-admin
+      user_id: roi-admin
+      role: proxy_admin
+steps:
+  - name: start before setup
+    request:
+      method: POST
+      path: /roi-calculator/sync
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

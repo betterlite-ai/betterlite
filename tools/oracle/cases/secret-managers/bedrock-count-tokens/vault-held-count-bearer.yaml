@@ -1,0 +1,51 @@
+# The Bedrock row names no api_key and only Vault holds AWS_BEARER_TOKEN_BEDROCK, so /utils/token_counter with call_endpoint=true counts through Bedrock's CountTokens handler, which reads the bearer through the manager per count and signs with it.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-count-bearer
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-count-bearer
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - AWS_BEARER_TOKEN_BEDROCK
+    model_list:
+      - model_name: count-vault-model
+        litellm_params:
+          model: bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  AWS_REGION_NAME: us-east-1
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-count-token
+  - status: 200
+    headers: {content-type: application/json}
+    body: {inputTokens: 12}
+request:
+  method: POST
+  path: /utils/token_counter?call_endpoint=true
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-count-bearer
+  body:
+    model: count-vault-model
+    messages:
+      - {role: user, content: Hello}
+compare:
+  headers: [content-type]
+  upstream_headers: [authorization]
+  ignore: []

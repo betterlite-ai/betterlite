@@ -9,7 +9,7 @@ use betterlite_openai::response_input::ResponsesTool;
 
 use crate::api::request_principal_metadata::PrincipalFacts;
 use crate::api::response_id_traversal::response_id::transcode;
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
 use crate::api::responses_create::interception::DispatchArgs;
 use crate::api::responses_file_search_loop::records::SearchAuthorization;
 use crate::api::responses_mcp_discovery::records::{
@@ -48,6 +48,7 @@ pub(super) fn request_tools(
     for tool in found {
         converted.push(transcode(tool).map_err(|error| InterceptionError {
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         })?);
     }
     Ok(Some(converted))
@@ -156,6 +157,7 @@ pub(super) fn execution(
     let principal = match execution_auth(kwargs)? {
         Some(found) => transcode(&found).map_err(|error| InterceptionError {
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         })?,
         None => PrincipalFacts::default(),
     };
@@ -205,28 +207,25 @@ pub(super) fn context(
     let request = discovery_request(kwargs, auth, model)?;
     McpRequestContext::resolve(&request, tools, settings).map_err(|error| InterceptionError {
         message: error.to_string(),
+        source: Some(Box::new(InterceptionCause::from(error))),
     })
 }
 
 // {**kwargs, "metadata": metadata, "model": model} as the tool round's guardrail lookup reads it (L351-L353)
 pub(super) fn guardrail_context(
-    kwargs: &ParameterMap,
+    args: &DispatchArgs<'_>,
     tools: &[McpToolConfig],
-    metadata: Option<&Json>,
-    model: &str,
     settings: &DiscoverySettings,
 ) -> Result<BTreeMap<String, Json>, InterceptionError> {
-    let mut request = discovery_request(kwargs, None, model)?;
-    request.metadata = named_metadata(metadata);
-    let resolved = McpRequestContext::resolve(&request, tools, settings).map_err(|error| {
-        InterceptionError {
-            message: error.to_string(),
-        }
-    })?;
+    let mut request = discovery_request(args.kwargs, None, args.model)?;
+    request.metadata = named_metadata(args.metadata);
+    let resolved = McpRequestContext::resolve(&request, tools, settings)
+        .map_err(InterceptionError::caused_by)?;
     Ok(guardrail_fields(&resolved.guardrail_context))
 }
 
-pub(super) fn tag_texts(tags: &[Json]) -> Vec<String> {
+#[must_use]
+pub fn tag_texts(tags: &[Json]) -> Vec<String> {
     tags.iter()
         .filter_map(|tag| match tag {
             Json::Text(text) => Some(text.clone()),

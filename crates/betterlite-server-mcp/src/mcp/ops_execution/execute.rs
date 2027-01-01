@@ -17,7 +17,9 @@ use crate::mcp::ops_execution::helpers::{byok_challenge, header_input, resolve_f
 use crate::mcp::ops_execution::local::LocalTools;
 use crate::mcp::ops_execution::logging::ToolCallLog;
 use crate::mcp::ops_execution::managed::ManagedTools;
-use crate::mcp::ops_execution::route::{Routed, Routing, needs_warm_up, standard_logging_call};
+use crate::mcp::ops_execution::route::{
+    Routed, Routing, needs_warm_up, resolve, standard_logging_call,
+};
 use crate::mcp::ops_execution::types::{
     Call, StandardLoggingMcpToolCall, mcp_server_cost_info, mcp_session_id_from_headers,
 };
@@ -53,8 +55,20 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     pub async fn execute_mcp_tool(&self, call: Call<'_>) -> ToolResult<Access> {
+        // Warm the authorized prefix before checking for collisions with a discovered bare name.
+        let mut target = resolve(&self.routing, call.name, call.allowed_servers, None)
+            .map_err(ExecutionError::from_http)?;
+        target.requested_server = call.requested_server_id.and_then(|id| {
+            call.allowed_servers
+                .iter()
+                .find(|server| server.fields.server_id == id)
+                .cloned()
+        });
+        target.first_call_target = target
+            .first_call_target
+            .or_else(|| target.requested_server.clone());
+        self.preflight(&call, &target).await?;
         let routed = resolve_for_call(&self.routing, &call).map_err(ExecutionError::from_http)?;
-        self.preflight(&call, &routed).await?;
         let mut metadata = standard_logging_call(
             &self.routing,
             &routed.original_tool_name,

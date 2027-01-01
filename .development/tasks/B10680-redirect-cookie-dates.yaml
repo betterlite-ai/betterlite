@@ -1,0 +1,147 @@
+id: B10680
+title: "Parse redirect cookie Expires dates as CPython's CookieJar does"
+description: |-
+  LiteLLM's OpenAI client follows redirects with HTTPX 0.28.1. HTTPX
+  hands Set-Cookie to CPython's CookieJar. B10669's expiry in
+  proxy/outbound.rs splits at the last colon and asks RawCookie to
+  parse a synthetic GMT date. It misses dates without a clock or seconds,
+  rejects zone annotations and reads 10-Sep-70 as 1970 even in 2026.
+  That can keep a deleted routing cookie or drop a live one.
+
+  Replace that shortcut with a literal port of CPython 3.13.16's
+  http2time rules. Keep RawCookie for the cookie pair. Neither its date
+  parser nor httpdate implements this grammar and moving year window.
+  Reuse the crate's existing regex and time support. Pass now.year() from
+  parse_redirect_cookie into expiry so every field uses the jar's clock.
+
+  Strip quotes once, then try the strict GMT form with its literal
+  four-digit year. For the loose form strip leading whitespace and the
+  optional weekday, then match the entire ASCII grammar. Accept numeric
+  months or case-insensitive three-letter names. Date separators can be
+  whitespace, a dash or a slash. Whitespace or a colon starts the clock.
+  Default missing clock fields to zero. For a loose year below 1000,
+  add the current century, then shift once by 100 toward the current
+  year only when the difference exceeds 50. Keep ties in that century.
+
+  Require a resolved year from 1970 through 9999 before subtracting the
+  offset. Accept days 1 through 31, hours 0 through 24, minutes 0 through
+  59 and seconds 0 through 61. Count from the first of the month so these
+  fields roll over as in calendar.timegm. Default to UTC and accept GMT,
+  UTC, UT and Z in any case. Numeric zones allow an optional sign and two,
+  three or four digits (HH, HMM or HHMM). Ignore a trailing parenthesized
+  ASCII word.
+
+  Expand expiry_zone_offsets in outbound/tests.rs into one rstest named
+  redirect_cookie_dates. Keep its existing coverage and give each row
+  below a named case. Inject the year shown and assert the exact Unix
+  seconds or None through parse_redirect_cookie. None means a session
+  cookie when there is no other expiry. The last column documents
+  iso2time for comparison. Only http2time supplies the Set-Cookie result.
+
+  Year | Expires                                  | http2time  | iso2time
+  -----|------------------------------------------|------------|---------
+  2026 | Thu, 01 Jan 1970 00:00:00 GMT            | 0          | None
+  2026 | Thu, 01 Jan 1970                         | 0          | None
+  2026 | Thu, 01 Jan 1970 00:00 +0000             | 0          | None
+  2026 | Thu, 01 Jan 1970 00:00:00 +0000 (UTC)    | 0          | None
+  2026 | 10-Sep-70 20:00:00 +0000                 | 3177604800 | None
+  2019 | 10-Sep-70 20:00:00 +0000                 | 21844800   | None
+  2026 | 1 Jan 76                                 | 3345062400 | None
+  2026 | 1 Jan 77                                 | 220924800  | None
+  2050 | 1 Jan 00                                 | 946684800  | None
+  2051 | 1 Jan 00                                 | 4102444800 | None
+  2026 | Thu, 01 Jan 0070 00:00:00 GMT            | None       | None
+  2026 | 01 Jan 0070 00:00:00 GMT                 | 3155760000 | None
+  2026 | Tuesday, 08-Feb-94 14:15:29 GMT          | 760716929  | None
+  2026 | Wednesday 9/fEb/1994:22:23:32            | 760832612  | None
+  2026 | 2/1/1970 3:04                            | 97440      | None
+  2026 | 1 Jan 1970 1:02:03 (EST)                 | 3723       | None
+  2026 | 1 Jan 1970 00:00 +0530 (IST)             | -19800     | None
+  2026 | 1 Jan 1970 00:00 -0330                   | 12600      | None
+  2026 | 1 Jan 1970 00:00 +530                    | -19800     | None
+  2026 | 1 Jan 1970 00:00 0130                    | -5400      | None
+  2026 | 1 Jan 1970 00:00 -01                     | 3600       | None
+  2026 | 1 Jan 1970 00:00 -0030                   | 1800       | None
+  2026 | 1 Jan 1970 00:00 ut                      | 0          | None
+  2026 | 1 Jan 1970 00:00 UTC                     | 0          | None
+  2026 | 1 Jan 1970 00:00Z                        | 0          | None
+  2026 | 31 Feb 1970                              | 5270400    | None
+  2026 | 1 Jan 1970 24:00:61                      | 86461      | None
+  2026 | 31 Dec 1969 23:59:59 -0100               | None       | None
+  2026 | 1 Jan 10000                              | None       | None
+  2026 | 32 Jan 1970                              | None       | None
+  2026 | 1 Jan 1970 00:00:62                      | None       | None
+  2026 | 1 Jan 1970 00:00 PST                     | None       | None
+  2026 | 1 Jan 1970 00:00 +1                      | None       | None
+  2026 | 1 Jan 1970 00:00 -12345                  | None       | None
+  2026 | 1 Jan 1970 00:00 03aa                    | None       | None
+  2026 | 1 Jan 1970 00:00 +01:00                  | None       | None
+  2026 | 1 Jan 1970 00:00 +01 (two words)         | None       | None
+  2026 | Thu Jan  1 00:00:00 1970                 | None       | None
+  2026 | 1970-01-01                               | None       | 0
+  2026 | 19700102T030405Z                         | None       | 97445
+  2026 | 1970/01/02 03:04:05 +05:30               | None       | 77645
+scope:
+  paths:
+    - crates/betterlite-http/src/proxy/outbound.rs
+    - crates/betterlite-http/src/proxy/outbound/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
+    why: LiteLLM enables redirects on its asynchronous OpenAI client.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L1084-L1115
+    why: HTTPX delegates cookie extraction and replay to CookieJar.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L522-L525
+    why: parse_ns_headers strips quotes and calls http2time for Expires.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L81-L88
+    why: _timegm rejects years before 1970 and checks field ranges.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/calendar.py#L689-L696
+    why: timegm counts elapsed days and seconds from the first of the month.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L134-L205
+    why: _str2time resolves abbreviated years, fills missing fields and subtracts the zone offset.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L207-L287
+    why: http2time distinguishes strict GMT dates from the loose HTTP grammar.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L289-L334
+    why: iso2time shares _str2time but has a separate year-first grammar.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1905-L1955
+    why: LWPCookieJar calls iso2time when loading Set-Cookie3 records from disk.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1438-L1466
+    why: The first valid Expires wins unless Max-Age overrides it.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1553-L1566
+    why: An expired cookie clears its key before the port policy runs.
+dod:
+  - text: >-
+      In redirect_cookie_dates assert every Set-Cookie result in the table
+      against [http2time](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L207-L287).
+      The same 10-Sep-70 input must resolve to 2070 in 2026 and 1970 in
+      2019 without reading the wall clock. Cover both 50-year ties and
+      both 51-year shifts in [_str2time](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L181-L190).
+    proof: [outbound-tests]
+  - text: >-
+      Reuse first_valid_expiry to check an existing route=ok on port 8000.
+      An update with Path=/ and Port=9000 must clear it for each epoch
+      date from the review (no clock, missing seconds, +0000 with (UTC)).
+      Keep the checks for invalid dates, repeated Expires and Max-Age
+      precedence. Follow [CookieJar's deletion order](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1553-L1566).
+    proof: [outbound-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::outbound::tests::/)'
+  commands:
+    - id: outbound-tests
+      why: A misread expiry changes which routing cookies reach the next redirect.
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::outbound::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10669 owns cookie selection, header decoding and multipart boundaries. Leave those and the dependencies unchanged.
+  - Saved cookie files and Set-Cookie3 are outside HTTPX's redirect path.
+pitfalls:
+  - A valid 1970 date with a positive offset can yield negative Unix seconds.
+  - A colon in a numeric zone is legal in iso2time but fails the loose HTTP grammar.
+  - B10669 leaves outbound.rs at 280 lines and outbound/tests.rs at 995. Factor repeated setup and case data within those files to stay under the limits.
+review_level: standard
+budget:
+  max_changed_lines: 300
+  max_new_expects: 0

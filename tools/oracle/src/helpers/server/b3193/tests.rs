@@ -19,7 +19,7 @@ use rstest::rstest;
 #[case::list_search_by_group("public/model-hub/v1-list-search-by-group")]
 #[case::list_pagination("public/model-hub/v1-list-pagination-and-tiebreaker")]
 #[case::list_health_enriched("public/model-hub/v1-list-health-enriched-success")]
-#[case::list_health_failure("public/model-hub/v1-list-health-lookup-failure-empty-health")]
+#[case::list_health_failure("public/model-hub/v1-list-health-lookup-failure-empty")]
 #[case::list_no_router("public/model-hub/v1-list-no-router-400")]
 #[case::list_bad_operator("public/model-hub/v1-list-bad-filter-operator-400")]
 #[case::list_bad_sort("public/model-hub/v1-list-unsupported-sort-field-400")]

@@ -1,0 +1,18 @@
+task: B3372
+deviations:
+  - what: Registration reads B3360's embedded container endpoint catalog.
+    why: The compiled gateway has no LiteLLM source tree. The embedded catalog preserves the pinned entries and their order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L456-L464
+  - what: Each handler reads the caller supplied by the gateway's authentication middleware once.
+    why: FastAPI caches the dependency shared by the route and handler. The middleware provides the same single authentication decision.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L481-L505
+  - what: The production file processor moves a supplied list limit and any following order to the SDK query overlay.
+    why: The SDK's limit field accepts only integers. The overlay preserves the proxy's exact strings and catalog order on the wire, including leading zeroes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L387-L392
+  - what: Uploads with api_base, base_url, extra_headers or mock_response fields are rejected with a 400 naming the reserved field.
+    why: The container creation and file routes share a destination check so clients cannot redirect a configured credential or substitute a fabricated provider response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L323-L337
+  - what: The shared form reader limits the whole upload to 1 MiB. Malformed forms, mixed upload lists and attempts to append to a scalar return a 400 detail response.
+    why: The gateway bounds buffered input and reports invalid fields to the client. LiteLLM can raise an unhandled exception during form conversion.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L297-L304
+kept_bugs: []

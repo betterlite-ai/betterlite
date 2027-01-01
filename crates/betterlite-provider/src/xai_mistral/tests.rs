@@ -1,8 +1,14 @@
 #![cfg(test)]
+mod account;
 mod bindings;
 mod contract;
+mod failure_logging;
+mod live_target;
+mod reasoning;
+mod text_headers;
 
 use super::*;
+use crate::compatible_providers::tests::live_credentials::catalog;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -14,7 +20,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
@@ -33,12 +39,6 @@ fn listed(model: &str) -> Deployment {
             .collect(),
     )
     .unwrap()
-}
-fn catalog() -> CatalogCapabilities {
-    CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    }
 }
 #[rstest]
 #[case::mistral("mistral")]
@@ -145,6 +145,37 @@ fn embedding_uses_openai_transport() {
 }
 
 #[rstest]
+#[case::free_text(
+    br#"{"model":"alias","input":"a","encoding_format":"int8"}"#,
+    Some("int8")
+)]
+#[case::none_literal(
+    br#"{"model":"alias","input":"a","encoding_format":"none"}"#,
+    Some("none")
+)]
+#[case::dropped(
+    br#"{"model":"alias","input":"a","encoding_format":"int8","additional_drop_params":["encoding_format"]}"#,
+    None
+)]
+fn embedding_sends_a_free_text_format_unless_dropped(
+    #[case] body: &'static [u8],
+    #[case] sent: Option<&str>,
+) {
+    let operation = embedding("alias", body);
+    let prepared = XaiMistral
+        .prepare(&operation, &listed("mistral/vector"), &catalog())
+        .unwrap();
+    let PreparedRequest::Embedding(plan) = prepared else {
+        panic!("expected embedding")
+    };
+    let wire: Object = serde_json::from_slice(&plan.http.body).unwrap();
+    match sent {
+        Some(text) => assert_eq!(wire.get("encoding_format").unwrap(), text),
+        None => assert!(!wire.contains_key("encoding_format")),
+    }
+}
+
+#[rstest]
 #[case::dimensions(r#"{"model":"alias","input":"a","dimensions":2}"#, "dimensions")]
 #[case::user(r#"{"model":"alias","input":"a","user":"u"}"#, "user")]
 fn embedding_refuses_names_mistral_does_not_take(#[case] wire: &'static str, #[case] name: &str) {
@@ -232,7 +263,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
         fallback.endpoint.as_str(),
         format!("{base}/chat/completions")
     );
-    assert_eq!(fallback.api_key.unwrap().expose_secret(), "secret");
+    assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
     let explicit = target::resolve(&custom, slug).unwrap();
@@ -577,6 +608,7 @@ async fn transcription_honours_a_request_level_drop_flag(
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::xai_login::listener::PREFERRED_PORT;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
@@ -593,7 +625,8 @@ fn shared_environment(
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
     let secrets = environment_secrets(BTreeMap::new());
-    let runtime = live_runtime(&config, &client, catalog, secrets);
+    let store = CatalogStore::from(Arc::new(CatalogSnapshot::from(catalog)));
+    let runtime = live_runtime(&config, &client, Arc::new(store), secrets);
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");
@@ -614,7 +647,7 @@ fn oauth_setup(address: SocketAddr, token_dir: &Path) -> (Arc<ProxiedClient>, De
     ]);
     let (config, client, catalog) = shared_environment(env.clone());
     let runtime = SelfHostedRuntime::new(&config, env, &client, &catalog).unwrap();
-    let subscription = SubscriptionRuntime::new(&config, &client);
+    let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
     deployment.self_hosted = Some(Arc::new(runtime));
@@ -723,53 +756,6 @@ fn rejects_an_invalid_dispatched_name() {
     assert!(!plan.chat.http.headers.contains_key("authorization"));
 }
 
-#[rstest]
-#[case::text(b"quota", "quota")]
-#[case::binary(&[0xff], "the provider answered with status 429")]
-fn xai_failure_records_supplied_headers_and_original_input(
-    #[case] body: &[u8],
-    #[case] expected: &str,
-) {
-    let deployment = listed("xai/grok");
-    let chat = ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(br#"{"model":"alias","messages":[{"role":"user","content":"original"}],"headers":{"x-id":"supplied"}}"#).unwrap(),
-    };
-    let messages = convert(&chat.request.messages).unwrap();
-    let op = OperationRequest::Chat(Box::new(chat));
-    let prepared = XaiMistral.prepare(&op, &deployment, &catalog()).unwrap();
-    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
-        panic!("missing xai")
-    };
-    let raw = UpstreamResponse {
-        status: 429,
-        headers: HeaderMap::new(),
-        body: body.to_vec(),
-    };
-    let Err(OperationError::Provider { response }) =
-        XaiMistral.decode(&prepared, Upstream::Buffered(raw))
-    else {
-        panic!("lost upstream error")
-    };
-    assert_eq!(response.body, body);
-    let debug = format!("{:?}", plan.failure.as_ref().unwrap());
-    assert!(debug.contains("grok"));
-    assert_eq!(plan.chat.http.headers.get("x-id").unwrap(), "supplied");
-    assert!(!debug.contains("original"));
-    assert!(!debug.contains("supplied"));
-    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
-    assert_eq!(details.get("input"), Some(&messages));
-    assert_eq!(
-        details.get("original_response"),
-        Some(&convert(expected).unwrap())
-    );
-    let args: Object = convert(details.get("additional_args").unwrap()).unwrap();
-    let headers = args.get("headers").unwrap().as_object().unwrap();
-    assert_eq!(headers.len(), 1);
-    assert_eq!(headers.get("x-id").unwrap(), "supplied");
-}
-
 #[test]
 fn xai_model_discovery() {
     let op = OperationRequest::XaiMistral(XaiMistralRequest::Models);
@@ -848,6 +834,7 @@ async fn streams_the_search_bridge() {
     assert_eq!(fields.get("stream").unwrap(), true);
 }
 
+use crate::regional_host_dispatch::gateway::tests::{live_mistral, swapped_chat};
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 #[tokio::test]
@@ -954,36 +941,6 @@ fn missing_credential_does_not_enable_oauth(#[case] slug: &str) {
 }
 
 #[test]
-fn invalid_response_records_original_exception() {
-    let deployment = listed("xai/up");
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#)
-            .unwrap(),
-    }));
-    let prepared = XaiMistral
-        .prepare(&operation, &deployment, &catalog())
-        .unwrap();
-    let raw = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: b"invalid".to_vec(),
-    };
-    let Err(error) = XaiMistral.decode(&prepared, Upstream::Buffered(raw)) else {
-        panic!("expected a decode failure")
-    };
-    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = &prepared else {
-        panic!("wrong deployment")
-    };
-    let details = plan.failure.as_ref().unwrap().recorded.get().unwrap();
-    assert_eq!(
-        details.get("original_response"),
-        Some(&convert(error.to_string()).unwrap())
-    );
-}
-
-#[test]
 fn xai_preserves_refusals_and_service_tiers() {
     let reply: ChatResponse = serde_json::from_str(
         r#"{"id":"id","model":"up","object":"chat.completion","created":42,"choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"declined"},"finish_reason":"stop"}]}"#,
@@ -998,4 +955,34 @@ fn xai_preserves_refusals_and_service_tiers() {
     result.service_tier = Some("priority".to_owned());
     let tiered: Object = convert(client_completion(result, false).unwrap()).unwrap();
     assert_eq!(tiered["service_tier"], "priority");
+}
+
+const ALIAS: &str = r#","aliases":["mistral/mistral-live"]"#;
+const ALIAS_AND_BARE: &str = r#","aliases":["mistral/mistral-live"]},"mistral-live":{"litellm_provider":"mistral","mode":"chat","supports_reasoning":true"#;
+
+fn swapped_body(store: &CatalogStore, deployment: &Deployment, source: &str) -> Object {
+    let chat = swapped_chat(store, deployment, source);
+    let prepared = XaiMistral.prepare(&chat, deployment, &catalog()).unwrap();
+    let PreparedRequest::XaiMistral(XaiMistralPrepared::Http(plan)) = prepared else {
+        panic!("wrong provider")
+    };
+    serde_json::from_slice(&plan.chat.http.body).unwrap()
+}
+
+// supports_reasoning and the effort selector read one swapped map with its aliases expanded; a qualified entry without the flag falls back to the bare one
+#[rstest]
+#[case::own_key(r#""mistral/mistral-live":{"supports_reasoning":true,"#, "")]
+#[case::alias(r#""mistral/mistral-canonical":{"supports_reasoning":true,"#, ALIAS)]
+#[case::bare_fallback(r#""mistral/mistral-canonical":{"#, ALIAS_AND_BARE)]
+fn mistral_effort_follows_a_swapped_cost_map(#[case] head: &str, #[case] tail: &str) {
+    let (store, deployment) = live_mistral();
+    let source = |level: &str| {
+        format!(
+            r#"{{{head}"litellm_provider":"mistral","mode":"chat","reasoning_effort_levels":["{level}"]{tail}}}}}"#
+        )
+    };
+    let high = swapped_body(&store, &deployment, &source("high"));
+    assert_eq!(high["reasoning_effort"], "high");
+    let low = swapped_body(&store, &deployment, &source("low"));
+    assert_eq!(low["reasoning_effort"], "low");
 }

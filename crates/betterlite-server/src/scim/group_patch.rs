@@ -8,6 +8,7 @@ use crate::error_body::unauthenticated;
 use crate::routes::{team_member_delete, team_member_writes, user_management};
 use crate::scim_user_patch::validation::decode;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse as _, Response};
@@ -46,7 +47,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         users: Arc::new(user_management::Engine {
             teams,
             audit,
-            stores: state.shared.db.clone().map(RoutedStores::writer_only),
+            stores: shared_stores(&state.shared),
             server: Arc::clone(state),
         }),
         delete: team_member_delete::engine::build(state),
@@ -90,7 +91,7 @@ async fn apply(
     request: &Patch,
 ) -> Result<Group, PatchError> {
     let store = stores.writer.as_ref();
-    let lookups = ScimLookups { store };
+    let lookups = ScimLookups { stores };
     let existing = lookups.check_team_exists(id).await?;
     let snapshot = team_member_user_ids(&existing).into_iter().collect();
     let base = existing.fields.base;
@@ -117,7 +118,7 @@ async fn apply(
         current.symmetric_difference(&target).cloned().collect()
     };
     let config = &services.users.server.config.sections;
-    recompute_scim_member_roles(store, &affected, &config.scim_role_settings.roles).await?;
+    recompute_scim_member_roles(stores, &affected, &config.scim_role_settings.roles).await?;
     let latest = teams.find_unique(id).await.map_err(ProjectionError::from)?;
     let mut team = decode_team_record(latest.or(updated).as_ref())?.ok_or_else(|| {
         ProjectionError::GroupNotFound {

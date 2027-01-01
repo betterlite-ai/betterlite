@@ -67,10 +67,12 @@ fn invalid_limit(input: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-// These two routes hold the endpoint's own data plus proxy fields, never the body, so only the query and x-litellm-model header name a model
-pub(super) fn model_hints(query: &Query, headers: &HeaderMap) -> ModelHints {
+pub(super) fn model_hints(query: &Query, headers: &HeaderMap, data: &JsonMap) -> ModelHints {
     ModelHints {
-        body: None,
+        body: data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
         query: query.model.clone(),
         header: headers
             .get("x-litellm-model")

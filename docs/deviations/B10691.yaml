@@ -1,0 +1,21 @@
+task: B10691
+deviations:
+  - what: Vertex file metadata passes the deployment account, API key, project and bucket to storage privately, outside the request data.
+    why: Failure hooks can see request data. Metadata resolves the selected deployment and its named credential together, so a catalog update cannot redirect the request to another account.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L638-L640
+  - what: Listing batches by target_model_names checks the caller's key against the target group name with authorize_model_for_key before any row is listed, and a denied key gets that 401 or 403.
+    why: LiteLLM lists every row of the named group for any key, so a key without access to the group would read its batch jobs; the model branch of the same route already grants the name first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L944-L956
+  - what: A non-Vertex deployment the live router selects lists batches and reads file metadata only through the startup transport row it came from (same registered group, id, provider and declared API base, version and key). With no such row, listing or metadata by model answers 400 and target listing skips the row, where LiteLLM uses the live row's litellm_params.
+    why: The OpenAI batch and file transports are built from the startup rows; a row added later with a twin id, or whose id now names another provider, must not reach the startup row's account.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6528-L6540
+  - what: Batch listings skip paused deployments before resolving credentials and still list eligible siblings.
+    why: An administrator's pause must prevent batch requests to that account even through aliases and routing groups.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14512-L14515
+  - what: Batch listings check the caller's team on every deployment, including aliases, routing groups and exact model IDs.
+    why: Team isolation prevents a caller with access to a shared model name from reading another team's jobs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6528-L6540
+kept_bugs:
+  - what: Listing batches by target_model_names keeps each Vertex row's own litellm_params and lets its litellm_credential_name fill only the keys the row left unset, while listing by model lets the named credential override the row's inline values.
+    why: Router.alist_batches hands the row's litellm_params straight to litellm.alist_batches, whose load_credentials_from_list skips every key already present; a target group whose rows set a location or account inline gets those values from LiteLLM today.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L699-L719

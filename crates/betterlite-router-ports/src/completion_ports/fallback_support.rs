@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
@@ -12,11 +13,17 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, SyncAnswer};
+use betterlite_router::routing_timeouts::error::TimeoutError;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, RouterError, RouterStream, SyncAnswer,
+};
 
 use super::error_classes::{context, routing_error, timeout_error};
 use super::fallback_helpers::{Answer, AttemptKind};
 use super::retry_after::retry_after_seconds;
+
+const MODEL_ID: &str = "model_id";
 
 pub(super) struct NameTables {
     catalog: Arc<ModelCatalog>,
@@ -61,6 +68,12 @@ pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
     }
 }
 
+pub(super) fn routing_timeout(source: TimeoutError) -> RouterError {
+    let mut error = timeout_error(source.to_string(), source.status_code(), None, "");
+    error.routing_timeout = Some(Box::new(source));
+    error
+}
+
 pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
         FallbackError::Provider(failure) => {
@@ -69,9 +82,7 @@ pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
             router
         }
         FallbackError::Routing(routing) => routing_error(*routing),
-        FallbackError::Timeout(timeout) => {
-            timeout_error(timeout.to_string(), timeout.status_code(), None, "")
-        }
+        FallbackError::Timeout(timeout) => routing_timeout(timeout),
         FallbackError::Backoff { seconds, source } => RouterError::from(format!(
             "the retry backoff of {seconds} seconds failed: {source}"
         )),
@@ -100,8 +111,37 @@ pub(super) fn answer_from_response(
         });
     }
     let mut held = stash.lock().unwrap_or_else(PoisonError::into_inner);
-    held.take()
-        .ok_or_else(|| RouterError::from("the fallback walk returned no answer"))
+    let answer = held
+        .take()
+        .ok_or_else(|| RouterError::from("the fallback walk returned no answer"))?;
+    if let Response::Attributed(hidden) = response
+        && let Answer::Async(AsyncAnswer::Stream(inner)) = answer
+    {
+        let routed = Routed(inner, hidden);
+        return Ok(Answer::Async(AsyncAnswer::Stream(Box::new(routed))));
+    }
+    Ok(answer)
+}
+
+struct Routed(Box<dyn RouterStream>, RequestMap);
+
+#[async_trait]
+impl RouterStream for Routed {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        self.0.next_chunk().await
+    }
+
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
+
+    fn hidden_params(&self) -> RequestMap {
+        let mut hidden = self.0.hidden_params();
+        if hidden.get(MODEL_ID) == self.1.get(MODEL_ID) {
+            hidden.extend(self.1.clone());
+        }
+        hidden
+    }
 }
 
 pub(super) fn into_async(answer: Answer) -> Result<AsyncAnswer, RouterError> {

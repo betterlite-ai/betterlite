@@ -121,13 +121,8 @@ fn the_transport_map_marks_only_the_key_sensitive() {
     assert!(!revision.is_sensitive());
 }
 
-// B087 installs the Gemini file arm and B1067 File Search; until then each names itself as not built.
 #[test]
-fn deferred_file_operations_answer_not_built() {
-    assert_eq!(
-        UnbuiltOperation::Files.error().to_string(),
-        "the files operation is not built yet for the gemini provider"
-    );
+fn deferred_file_search_answers_not_built() {
     assert_eq!(
         UnbuiltOperation::FileSearch.error().to_string(),
         "the file search operation is not built yet for the gemini provider"

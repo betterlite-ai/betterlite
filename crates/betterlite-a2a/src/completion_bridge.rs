@@ -38,6 +38,19 @@ where
     }
 }
 
+// The bridge's synthesized events need identifiers and timestamps, and LiteLLM takes them from the process
+pub struct SystemSource;
+
+impl EventSource for SystemSource {
+    fn next_uuid(&mut self) -> Uuid {
+        Uuid::new_v4()
+    }
+
+    fn now(&mut self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct A2AStreamingContext {
     pub request_id: String,

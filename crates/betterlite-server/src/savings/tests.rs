@@ -16,6 +16,7 @@ use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::savings_pricing::caching::{RequestPricingInput, request_savings_pricing};
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
@@ -252,8 +253,12 @@ async fn the_cost_resource_carries_the_savings_context() {
     }
     .load("model_list:\n  - {model_name: g, litellm_params: {model: openai/gpt-4o, api_key: k}}\n")
     .expect("the config loads");
-    let mut bundled = BundledCatalog::default();
-    let shared = shared(bundled.get(), transport(), BTreeMap::new()).unwrap();
+    let shared = shared(
+        Arc::new(CatalogStore::bundled()),
+        transport(),
+        BTreeMap::new(),
+    )
+    .unwrap();
     let slot = Slot::new(&config, &shared);
     let context = slot
         .savings()

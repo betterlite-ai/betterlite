@@ -14,7 +14,8 @@ use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport};
 use betterlite_redact::secret::Redactor;
-use secrecy::ExposeSecret as _;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
 use crate::api::speech_chat_bridge::SpeechCompletions;
@@ -36,9 +37,19 @@ pub(crate) const SPEECH_BODY_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
 // the kwargs get_litellm_params copies into its dict, the slots speech and its providers read
 const OPTIONAL_KWARGS: &str = "azure_ad_token tenant_id client_id client_secret azure_username azure_password azure_scope timeout client_side_timeout ssl_verify vertex_credentials vertex_project vertex_location vertex_ai_project vertex_ai_location vertex_ai_credentials aws_region_name aws_access_key_id aws_secret_access_key aws_session_token aws_session_name aws_profile_name aws_role_name aws_web_identity_token aws_sts_endpoint aws_external_id aws_session_tags aws_bedrock_runtime_endpoint aws_bedrock_project_id provider_affinity_header litellm_call_id proxy_server_request model_info azure_ad_token_provider";
 
+// Both the SDK and the gateway's streaming client need the same per-call credentials.
+pub struct OpenAiSpeech {
+    pub api_base: String,
+    // The supplied SDK client can carry its own key even if all fallback tiers were empty.
+    pub api_key: Option<SecretString>,
+    pub organization: Option<String>,
+    pub project: Option<String>,
+}
+
 // speech() over the services it composes; every provider family arrives through one of the seams
 pub struct SpeechDispatch<'service, Transport, Completions, Configs, Operations> {
     pub settings: &'service Settings,
+    pub secrets: &'service LiveSecrets,
     pub resolution: &'service ResolutionContext<'service>,
     pub transport: &'service Transport,
     pub completions: &'service Completions,

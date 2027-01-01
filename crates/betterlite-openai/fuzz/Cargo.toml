@@ -12,7 +12,6 @@ workspace = true
 cargo-fuzz = true
 
 [dependencies]
-betterlite-config = { path = "../../betterlite-config" }
 betterlite-http = { path = "../../betterlite-http" }
 betterlite-openai = { path = ".." }
 betterlite-prompts = { path = "../../betterlite-prompts" }
@@ -744,6 +743,13 @@ bench = false
 [[bin]]
 name = "edenai_cost_reply"
 path = "fuzz_targets/edenai_cost_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edenai_media_reply"
+path = "fuzz_targets/edenai_media_reply.rs"
 test = false
 doc = false
 bench = false

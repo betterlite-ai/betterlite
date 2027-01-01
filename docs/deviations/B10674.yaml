@@ -1,0 +1,12 @@
+task: B10674
+deviations:
+  - what: GigaChat reuses an image file ID only within one deployment, effective API base and credential identity. LiteLLM caches by image URL alone.
+    why: A file ID belongs to the account and endpoint that received the upload. Reusing it after rotation can send another account's attachment to chat.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L105-L110
+  - what: Chat and every image upload in an attempt share one bearer. LiteLLM requests a token again on each upload cache miss.
+    why: A live secret can rotate during an attempt and send the image to another account.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L125
+  - what: Each runtime retains up to 32 uploaders and evicts the oldest on insertion. Standalone uploads without a resolved bearer skip file ID caching.
+    why: Request-derived deployment IDs can grow without limit. Standalone uploads authenticate after downloading and cannot safely use a cached ID before the account is known.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L25-L27
+kept_bugs: []

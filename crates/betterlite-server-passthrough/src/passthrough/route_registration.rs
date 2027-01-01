@@ -67,8 +67,12 @@ pub struct PassThroughRoutes {
 
 pub type SharedPassThroughRoutes = Arc<Mutex<PassThroughRoutes>>;
 
-#[rustfmt::skip]
-type SecretContext<'context> = (&'context SecretLookup, &'context BTreeMap<String, String>, Option<&'context str>);
+type PreparedRoute<'route> = (
+    &'route PassThroughEndpoint,
+    &'route str,
+    Option<JsonObject>,
+    bool,
+);
 
 #[rustfmt::skip]
 impl Default for PassThroughRoutes {
@@ -150,14 +154,25 @@ pub fn add_subpath_route(routes: &SharedPassThroughRoutes, spec: &RouteSpec<'_>,
 
 #[rustfmt::skip]
 // ast-grep-ignore: no-long-names
-pub fn initialize_pass_through_endpoints(
+pub async fn initialize_pass_through_endpoints(
     routes: &SharedPassThroughRoutes, endpoints: &[PassThroughEndpoint], config_file_path: Option<&str>,
     secrets: &SecretLookup, environment: &BTreeMap<String, String>,
 ) -> Result<(), RouteRegistrationError> {
-    let context: SecretContext<'_> = (secrets, environment, config_file_path);
+    let mut batch = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
+        let registration: Result<_, RouteRegistrationError> = async {
+            let path = endpoint.path.as_deref().ok_or(RouteRegistrationError::PathRequired)?;
+            let headers = set_env_variables_in_header(secrets, environment, endpoint.headers.as_ref()).await?;
+            Ok((endpoint, path, headers, auth_enforced(endpoint.auth.as_ref())?))
+        }.await;
+        let failed = registration.is_err();
+        batch.push(registration);
+        if failed { break; }
+    }
     let mut state = routes.lock().unwrap_or_else(PoisonError::into_inner);
     let mut visited = BTreeSet::new();
-    for endpoint in endpoints { register_endpoint(&mut state, endpoint, context, &mut visited)?; }
+    // A bad entry leaves earlier registrations installed and skips stale removal.
+    for entry in batch { register_endpoint(&mut state, entry?, config_file_path, &mut visited); }
     state.remove_stale_entries(&visited);
     drop(state);
     Ok(())
@@ -165,17 +180,14 @@ pub fn initialize_pass_through_endpoints(
 
 #[rustfmt::skip]
 fn register_endpoint(
-    state: &mut PassThroughRoutes, endpoint: &PassThroughEndpoint, context: SecretContext<'_>, visited: &mut BTreeSet<String>,
-) -> Result<(), RouteRegistrationError> {
-    let (secrets, environment, config_path) = context;
-    let Some(path) = endpoint.path.as_deref() else { return Err(RouteRegistrationError::PathRequired); };
+    state: &mut PassThroughRoutes, entry: PreparedRoute<'_>, config_path: Option<&str>, visited: &mut BTreeSet<String>,
+) {
+    let (endpoint, path, headers, auth) = entry;
     let endpoint_id = endpoint.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-    let headers = set_env_variables_in_header(secrets, environment, endpoint.headers.as_ref())?;
-    let auth = auth_enforced(endpoint.auth.as_ref())?;
     if auth {
         add_openai_route(&mut state.openai_routes, path);
     }
-    let Some(target) = endpoint.target.as_deref() else { return Ok(()); };
+    let Some(target) = endpoint.target.as_deref() else { return; };
     let params = PassthroughParams { target: target.to_owned(), custom_headers: headers, forward_headers: endpoint.forward_headers,
         merge_query_params: endpoint.merge_query_params, default_query_params: endpoint.default_query_params.clone(),
         cost_per_request: endpoint.cost_per_request, guardrails: endpoint.guardrails.clone(), timeout: endpoint.timeout, config_file_path: None };
@@ -186,7 +198,6 @@ fn register_endpoint(
     if matches!(endpoint.include_subpath, Some(Json::Bool(true))) {
         register_subpath(state, &spec, config_path, visited);
     }
-    Ok(())
 }
 
 #[rustfmt::skip]
@@ -201,21 +212,21 @@ fn register_subpath(
 }
 
 #[rustfmt::skip]
-pub fn set_env_variables_in_header(
+pub async fn set_env_variables_in_header(
     secrets: &SecretLookup, environment: &BTreeMap<String, String>, custom_headers: Option<&JsonObject>,
 ) -> Result<Option<JsonObject>, RouteRegistrationError> {
     let Some(custom) = custom_headers else { return Ok(None); };
     let mut headers = JsonObject::new();
     for (key, value) in custom {
         if key == LANGFUSE_PUBLIC_KEY || key == LANGFUSE_SECRET_KEY {
-            let public = langfuse_key(secrets, environment, LANGFUSE_PUBLIC_KEY, custom)?;
-            let secret = langfuse_key(secrets, environment, LANGFUSE_SECRET_KEY, custom)?;
+            let public = langfuse_key(secrets, environment, LANGFUSE_PUBLIC_KEY, custom).await?;
+            let secret = langfuse_key(secrets, environment, LANGFUSE_SECRET_KEY, custom).await?;
             let token = STANDARD.encode(format!("{public}:{secret}"));
             headers.insert(AUTHORIZATION.to_owned(), Json::Text(format!("Basic {token}")));
             continue;
         }
         let resolved = if let Json::Text(text) = value {
-            resolved_secret(secrets, environment, text)?.map_or_else(|| value.clone(), Json::Text)
+            resolved_secret(secrets, environment, text).await?.map_or_else(|| value.clone(), Json::Text)
         } else {
             value.clone()
         };
@@ -225,16 +236,16 @@ pub fn set_env_variables_in_header(
 }
 
 #[rustfmt::skip]
-fn resolved_secret(
+async fn resolved_secret(
     secrets: &SecretLookup, environment: &BTreeMap<String, String>, text: &str,
 ) -> Result<Option<String>, RouteRegistrationError> {
     let Some(reference) = text.find(OS_ENVIRON_PREFIX).and_then(|offset| text.get(offset..)) else { return Ok(None); };
-    let Some(secret) = secrets.get_secret_str(environment, reference, None)? else { return Ok(None); };
+    let Some(secret) = secrets.get_secret_str(environment, reference, None).await? else { return Ok(None); };
     Ok(Some(text.replace(reference, secret.expose_secret())))
 }
 
 #[rustfmt::skip]
-fn langfuse_key(
+async fn langfuse_key(
     secrets: &SecretLookup, environment: &BTreeMap<String, String>, name: &'static str, headers: &JsonObject,
 ) -> Result<String, RouteRegistrationError> {
     let Some(value) = headers.get(name) else { return Err(RouteRegistrationError::MissingLangfuseKey(name)); };
@@ -242,7 +253,7 @@ fn langfuse_key(
     if !text.starts_with(OS_ENVIRON_PREFIX) {
         return Ok(text.clone());
     }
-    let Some(secret) = secrets.get_secret_str(environment, text, None)? else { return Err(RouteRegistrationError::HeaderUnresolved(name)); };
+    let Some(secret) = secrets.get_secret_str(environment, text, None).await? else { return Err(RouteRegistrationError::HeaderUnresolved(name)); };
     Ok(secret.expose_secret().to_owned())
 }
 

@@ -16,6 +16,7 @@ use crate::mcp::catalog_guard::types::MCPTool;
 use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_auth::{HeaderInput, PreparedHeaders};
+use crate::mcp::ops_execution::logging::ToolCallLog;
 use crate::mcp::ops_execution::types::RequestData;
 use crate::mcp::ops_execution::virtual_dispatch::VirtualCall;
 use crate::mcp::ops_gateway::context::OperationContext;
@@ -101,6 +102,22 @@ pub trait GatewayBackend: Send + Sync {
         log_to_spendlogs: bool,
     ) -> Result<AggregateToolListing<MCPTool>, GatewayError>;
 
+    async fn list_at_root(
+        &self,
+        call: ListingCall<'_>,
+        _root: &str,
+    ) -> Result<AggregateToolListing<MCPTool>, GatewayError> {
+        self.list_tools(call, false).await
+    }
+
+    async fn execute_with_log(
+        &self,
+        call: ExecuteCall<'_>,
+        _root: &str,
+        _log: Option<&dyn ToolCallLog>,
+    ) -> Result<ToolCallResult, GatewayError> {
+        self.execute_tool(call, None).await
+    }
     // _list_mcp_prompts, _list_mcp_resources and _list_mcp_resource_templates: failures are already empty
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems;
 

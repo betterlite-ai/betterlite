@@ -5,7 +5,7 @@ use super::super::{
 use super::support::{Fake, send};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::{
-    database_replica::availability::Availability, postgres_store::session::PostgresStore,
+    database_replica::stores::RoutedStores, postgres_store::session::PostgresStore,
 };
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -41,8 +41,7 @@ async fn save_precedes_audit_and_failure_submits_nothing(#[case] reject_audit: b
     .unwrap();
     let store = Arc::new(PostgresStore { pool: Some(pool) });
     let adapter = Arc::new(DatabaseBannerStore {
-        store: Arc::clone(&store),
-        availability: Arc::new(Availability::default()),
+        stores: RoutedStores::writer_only(Arc::clone(&store)),
         publish: redis_config_change_publisher(None),
     });
     assert_eq!(adapter.read().await.unwrap(), None);

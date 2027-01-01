@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
@@ -13,6 +12,7 @@ use betterlite_openai::deepinfra::rerank::{self as deepinfra_rerank, RerankLimit
 use betterlite_openai::host_rerank::{self, HostProvider};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::voyage_rerank;
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::api::rerank_contracts::Params;
@@ -20,12 +20,13 @@ use crate::embedding_rerank_providers::error::FamilyError;
 use crate::embedding_rerank_providers::request::{http_headers, url};
 use crate::embedding_rerank_providers::{Call, Decode, EmbeddingRerankPrepared};
 
-mod config;
+pub(crate) mod config;
+pub mod environment_key;
 mod tests;
 mod voyage;
 
 // a rerank answer is small next to an embedding batch, and these are the limits the host leaves use
-const LIMITS: WireDecodeLimits = WireDecodeLimits {
+pub(crate) const LIMITS: WireDecodeLimits = WireDecodeLimits {
     max_json_bytes: 0x0080_0000,
     max_event_bytes: 0x0080_0000,
     max_items: 200_000,
@@ -36,7 +37,8 @@ pub struct FamilyRerankConfig<'settings> {
     pub config: RerankConfig,
     pub cohere: &'settings cohere_rerank_settings::Settings,
     pub host: &'settings jina_infinity_rerank::Settings,
-    pub environment: &'settings (dyn EnvironmentLookup + Send + Sync),
+    // validate_environment's own key chain, read at the call while the passed key is None
+    pub environment_key: Option<SecretString>,
 }
 
 // The DeepInfra response keeps its own logging hook, and the rerank records this family keeps carry no call details to write.

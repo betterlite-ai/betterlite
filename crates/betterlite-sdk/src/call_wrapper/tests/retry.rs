@@ -297,7 +297,7 @@ async fn async_failure_stamps_the_request_count_and_timeout() {
         .expect_err("no retry is left");
     assert_eq!(error.to_string(), "boom");
     assert_eq!(error.num_retries, Some(0));
-    assert_eq!(error.timeout, Some(count(30)));
+    assert_eq!(error.timeout, Some(Box::new(count(30))));
     assert_eq!(stub.retry_count(), 0);
 }
 

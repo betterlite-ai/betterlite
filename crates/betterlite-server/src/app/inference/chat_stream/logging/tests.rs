@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tokio::task::try_id;
 use tokio_util::task::TaskTracker;
 
 use super::{ChatRequestLogging, LoggedRequest};
@@ -22,7 +23,7 @@ use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::ports::RequestLogging as _;
+use crate::stream_cleanup::ports::{CleanupError, RequestLogging as _};
 
 struct FreeCost;
 
@@ -59,7 +60,10 @@ fn parked_logging(
     let logging = ChatRequestLogging {
         logged: Some(LoggedRequest {
             state: shared,
-            parking: Some(Arc::clone(&parking)),
+            parking: Some((
+                Arc::clone(&server.chat_calls().unwrap().counter),
+                Some(Arc::clone(&parking)),
+            )),
             success: Arc::clone(&Slot::wiring(server).unwrap().success),
         }),
         tracker: TaskTracker::new(),
@@ -439,4 +443,50 @@ async fn assembly_reads_the_passed_clock() {
         .await;
     let text = serde_json::to_string(&assembled.unwrap().unwrap()).unwrap();
     assert!(text.contains(r#""expires_at":1000003600"#), "{text}");
+}
+
+#[tokio::test]
+async fn assembly_preserves_task_failure() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (mut logging, _parking) = parked_logging(&server, None, false);
+    logging.now = || panic!("assembly clock failed");
+    let chunks = [serde_json::from_str(AUDIO_CHUNK).unwrap()];
+    let error = logging
+        .assemble_partial(&JsonObject::new(), &chunks, None)
+        .await
+        .unwrap_err();
+    let retry = logging
+        .assemble_partial(&JsonObject::new(), &chunks, None)
+        .await
+        .unwrap_err();
+    let saved = error.clone();
+    assert_eq!(error, saved);
+    assert_ne!(error, retry);
+    assert_ne!(
+        error,
+        CleanupError::Port("assembly clock failed".to_owned())
+    );
+    assert!(matches!(error, CleanupError::Join(source) if source.is_panic()));
+    assert!(matches!(retry, CleanupError::Join(source) if source.is_panic()));
+}
+
+#[tokio::test]
+async fn partial_assembly_counts_with_the_served_model() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (mut logging, _parking) = parked_logging(&server, None, false);
+    logging.now = assembly_clock;
+    let frame = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"\u4f60\u597d"}}]}"#;
+    let chunk = serde_json::from_str(frame).unwrap();
+    let partial = logging
+        .assemble_partial(&JsonObject::new(), &[chunk], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = serde_json::to_value(partial).unwrap();
+    assert_eq!(reply.pointer("/usage/completion_tokens").unwrap(), 1_i64);
+}
+
+fn assembly_clock() -> SystemTime {
+    assert!(try_id().is_some(), "assembly ran on the calling thread");
+    SystemTime::now()
 }

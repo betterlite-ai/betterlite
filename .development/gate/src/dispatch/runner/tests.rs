@@ -1,9 +1,10 @@
 #![cfg(test)]
 
+use std::fs;
 use std::path::Path;
 
-use crate::dispatch::runner::{Invocation, Reply, claude_reply, env_pairs, expand};
-use crate::spec::agents::{PLACEHOLDERS, Rung};
+use crate::dispatch::runner::{Invocation, Reply, claude_reply, env_pairs, expand, reply};
+use crate::spec::agents::{OutputMode, PLACEHOLDERS, Rung};
 
 #[test]
 fn every_placeholder_gets_its_own_value() {
@@ -110,4 +111,17 @@ fn an_env_line_without_a_value_names_its_line_and_not_its_text() {
         .to_string();
     assert!(error.contains("line 2 of /e"), "{error}");
     assert!(!error.contains("secret-text"), "{error}");
+}
+
+#[test]
+fn an_empty_answer_file_is_no_answer() {
+    // codex at its usage limit leaves an empty last message, and only no answer lets the limit marker count
+    let folder = tempfile::tempdir().unwrap();
+    let output = folder.path().join("attempt-1-reviewer.json");
+    fs::write(&output, "\n").unwrap();
+    let stdout = output.with_extension("stdout");
+    assert_eq!(
+        reply(OutputMode::File, &output, &stdout).unwrap().answer,
+        None
+    );
 }

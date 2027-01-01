@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use betterlite_core::agents::AgentConfig;
 use betterlite_core::agents::PatchAgentRequest;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::rows::RowCodec as _;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -156,7 +157,7 @@ pub(crate) fn store_with(
     publisher: RecordingPublisher,
 ) -> AgentStore<RecordingPublisher> {
     AgentStore {
-        store: database.store(),
+        stores: RoutedStores::writer_only(Arc::new(database.store())),
         masker: SensitiveDataMasker::default(),
         max_json_depth: 100,
         publisher,

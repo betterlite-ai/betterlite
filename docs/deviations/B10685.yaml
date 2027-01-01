@@ -1,0 +1,9 @@
+task: B10685
+deviations:
+  - what: Both clients reject spaces, braces and changed TLS identities. Shared clients also reject ambiguous numeric hosts such as 127.1. and raw names reqwest cannot represent.
+    why: A shared DNS override could misroute unrelated requests. Rejecting ambiguous names also prevents direct fallback and credential leaks.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L312-L320
+  - what: A well-formed proxy with an unsupported scheme such as ftp fails at dispatch before connecting.
+    why: Existing workload identity clients report unsupported transports as exchange errors.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L210-L216
+kept_bugs: []

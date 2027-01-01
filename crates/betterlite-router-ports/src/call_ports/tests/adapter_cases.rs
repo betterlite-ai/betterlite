@@ -46,6 +46,10 @@ fn rich_request() -> RequestMap {
         (String::from("tool_choice"), json("\"none\"")),
         (String::from("_alias_marker_forwarded_params"), json("{}")),
         (String::from(RETRY_SKIPPED_KEY), json("true")),
+        (
+            String::from("_excluded_deployment_ids"),
+            json(r#"["dep-b"]"#),
+        ),
     ])
 }
 
@@ -219,6 +223,7 @@ fn deployments_metadata_merges() {
     GenericDeployments::update(&adapter, &deployment, &mut request, "acompletion").unwrap();
     assert!(!request.contains_key("_alias_marker_forwarded_params"));
     assert!(!request.contains_key(RETRY_SKIPPED_KEY));
+    assert!(!request.contains_key("_excluded_deployment_ids"));
     assert_eq!(
         request.get("model_info"),
         Some(&Json::Object(deployment.model_info.clone()))

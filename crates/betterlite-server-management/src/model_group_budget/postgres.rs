@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
-use std::sync::Arc;
 
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::budget::{BudgetBinding, BudgetRepository};
 use betterlite_db::resource_repository::table::{ResourceActions, RowWrite};
 use betterlite_redis::config_sync::table_actions::{ConfigSyncTableActions, TableActions as _};
@@ -17,28 +15,14 @@ use crate::model_group_budget::errors::BudgetRouteError;
 
 // BudgetRepository(prisma_client).table: the LiteLLM_BudgetTable actions handle_budget_for_entity writes through.
 pub struct PostgresSharedBudgets {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    pub stores: RoutedStores,
 }
 
 impl PostgresSharedBudgets {
-    #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
     fn table(
         &self,
     ) -> Result<ConfigSyncTableActions<ResourceActions<'_, BudgetBinding>>, BudgetRouteError> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
-        let repository = BudgetRepository::new(Some(client));
+        let repository = BudgetRepository::new(Some(self.stores.client()));
         let table = repository.table().map_err(TableError::Database)?;
         Ok(table)
     }

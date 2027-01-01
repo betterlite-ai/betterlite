@@ -6,8 +6,10 @@ use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::deployment_credentials::error::CredentialError;
 use crate::deployment_credentials::params::CredentialParams;
 use crate::deployment_credentials::selection::{
-    credential_deployment, deployment_by_id, is_deployment_blocked,
+    SelectedDeployment, credential_deployment, deployment_by_id, is_deployment_blocked,
 };
+use crate::deployment_identity::spec::DeploymentSpec;
+use crate::deployment_pricing::deployment::Deployment;
 
 // The provider LiteLLM restores: an explicit custom_llm_provider wins even when empty, else the text before the first slash, else openai.
 fn provider(params: &JsonObject, model: &str) -> String {
@@ -55,7 +57,25 @@ pub fn credentials_with_provider(
     let Some(selected) = credential_deployment(catalog, model_id, team_id)? else {
         return Ok(None);
     };
-    let model = selected.model;
+    selected_credentials(&selected, credential_list).map(Some)
+}
+
+// Deployment(**row) for a row the caller already holds, so no id or name lookup can answer with a twin; the caller decides about blocked rows.
+pub fn held_deployment(row: &DeploymentSpec) -> Result<SelectedDeployment, CredentialError> {
+    let read = Deployment::read(&row.litellm_params, &row.model_info)?;
+    let model = read.target.model.to_owned();
+    Ok(SelectedDeployment {
+        deployment: row.clone(),
+        model,
+    })
+}
+
+// The projection, the named overlay, then the restored model and provider, all from the one selected row.
+pub fn selected_credentials(
+    selected: &SelectedDeployment,
+    credential_list: &CredentialSnapshot,
+) -> Result<CredentialParams, CredentialError> {
+    let model = selected.model.clone();
     let params = &selected.deployment.litellm_params;
     let resolved = provider(params, &model);
     let mut credentials = CredentialParams::project(params)?;
@@ -74,5 +94,5 @@ pub fn credentials_with_provider(
     credentials
         .fields
         .insert("custom_llm_provider".to_owned(), Json::Text(resolved));
-    Ok(Some(credentials))
+    Ok(credentials)
 }

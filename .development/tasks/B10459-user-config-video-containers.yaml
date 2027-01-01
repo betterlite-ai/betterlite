@@ -78,6 +78,7 @@ description: >-
   (LiteLLM may encode it with the deployment id) and the upstream path, method and authorization.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/video_content_remix/provider_headers/tests.rs"
     - crates/betterlite-core/src/api/video_router_calls.rs
     - crates/betterlite-core/src/api/video_router_calls/**
     - crates/betterlite-core/src/api/container_router_calls.rs

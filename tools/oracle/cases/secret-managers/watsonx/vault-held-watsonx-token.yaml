@@ -1,0 +1,58 @@
+# WATSONX_TOKEN lives only in Vault, so the rerank's validate_environment reads it through the manager at the call and watsonx.ai sees it as the bearer token, with no IAM call.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-watsonx-token
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - WATSONX_TOKEN
+    model_list:
+      - model_name: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+        litellm_params:
+          model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  WATSONX_APIKEY: oracle-watsonx-key
+  WATSONX_URL: "{{upstream}}"
+  WATSONX_PROJECT_ID: oracle-project
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-watsonx-token
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: rerank-fixture
+      results:
+        - {index: 0, score: 0.75}
+        - {index: 1, score: 0.25}
+      input_token_count: 3
+request:
+  method: POST
+  path: /v1/rerank
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+    query: q
+    documents: [a, b]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

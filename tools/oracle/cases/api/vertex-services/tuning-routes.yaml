@@ -1,0 +1,42 @@
+kind: helper
+name: vertex-tuning-routes
+call:
+  b088:
+    calls:
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: &job '{"model":"gemini-1.5-pro","training_file":"gs://docs/train.jsonl","custom_llm_provider":"vertex_ai","hyperparameters":{"n_epochs":2}}'
+        config: &vertex
+          - custom_llm_provider: vertex_ai
+            api_base: https://vertex.mock
+        call_id: vertex-create
+      - method: POST
+        path: /fine_tuning/jobs
+        body: *job
+        config: *vertex
+        call_id: bare-create
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=vertex_ai&after=7&limit=2
+        config: *vertex
+        sdk: page
+        call_id: vertex-page
+      - method: GET
+        path: /fine_tuning/jobs
+        query: custom_llm_provider=vertex_ai
+        config: *vertex
+        sdk: page
+        call_id: bare-page
+      - method: GET
+        path: /v1/fine_tuning/jobs/7
+        query: custom_llm_provider=vertex_ai
+        config: *vertex
+        call_id: vertex-get
+      - method: GET
+        path: /fine_tuning/jobs/7
+        body: '{"custom_llm_provider":"vertex_ai"}'
+        config: *vertex
+        call_id: bare-get
+env: {}
+compare:
+  ignore: []

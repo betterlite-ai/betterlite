@@ -3,11 +3,11 @@ use std::str::from_utf8;
 
 use http::HeaderMap;
 use indexmap::IndexMap;
-use indexmap::map::Entry;
+use indexmap::map::{Entry, IntoIter};
 
 // litellm_response_headers on a mapped exception: the provider's headers in arrival order, a repeated name joined as httpx joins it
 #[derive(Clone, PartialEq, Eq)]
-pub struct ResponseHeaders(IndexMap<String, String>);
+pub struct ResponseHeaders(pub IndexMap<String, String>);
 
 impl ResponseHeaders {
     // httpx.Headers.get: the name matches without regard to case
@@ -54,6 +54,15 @@ impl FromIterator<(String, String)> for ResponseHeaders {
             }
         }
         Self(kept)
+    }
+}
+
+impl IntoIterator for ResponseHeaders {
+    type Item = (String, String);
+    type IntoIter = IntoIter<String, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 

@@ -87,6 +87,7 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -290,6 +291,7 @@ struct RerankOptions {
     instruction: Option<String>,
     cohere: cohere_rerank_settings::Settings,
     host: jina_infinity_rerank::Settings,
+    environment_key: Option<SecretString>,
 }
 
 impl Default for RerankOptions {
@@ -305,6 +307,7 @@ impl Default for RerankOptions {
             instruction: None,
             cohere: cohere_rerank_settings::Settings::default(),
             host: jina_infinity_rerank::Settings::default(),
+            environment_key: None,
         }
     }
 }
@@ -342,19 +345,19 @@ impl RerankFixture {
     }
 
     fn family(&self) -> Result<FamilyRerankConfig<'_>, FamilyError> {
-        let config = rerank_config(
-            self.setup.provider,
-            self.setup.api_base.as_deref(),
-            &self.present_version_params(),
-        )
-        .ok_or_else(|| FamilyError::Unsupported {
-            provider: self.setup.provider.to_string(),
-        })?;
+        let present = self.present_version_params();
+        let api_base = self.setup.api_base.as_deref();
+        let Some(config) = rerank_config(self.setup.provider, api_base, &present) else {
+            return Err(FamilyError::Unsupported {
+                provider: self.setup.provider.to_string(),
+            });
+        };
+        let environment_key = self.options.environment_key.clone();
         Ok(FamilyRerankConfig {
             config,
             cohere: &self.options.cohere,
             host: &self.options.host,
-            environment: &self.setup.environment,
+            environment_key,
         })
     }
 
@@ -442,4 +445,19 @@ fn rerank_result(result: OperationResult) -> EmbeddingRerankResult {
         panic!("a rerank answer");
     };
     answer
+}
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::Decode;
+    let mut chat = ChatFixture::new("command-r");
+    fixture::attach_chat(&mut chat.request);
+    let plan = chat.prepared();
+    fixture::wire(&plan.0.headers, &plan.0.body);
+    let Decode::CohereChat(retained) = plan.0.decode else {
+        panic!("expected retained chat")
+    };
+    fixture::private(&retained.request);
 }

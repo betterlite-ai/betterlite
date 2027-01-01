@@ -19,6 +19,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_config::sections::auth_cache::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -587,15 +588,13 @@ struct Environment {
 
 struct Db {
     fixture: PostgresFixture,
-    store: PostgresStore,
+    pool: Pool,
+    stores: RoutedStores,
 }
 
 impl Db {
     async fn execute(&self, sql: &str) {
-        self.store
-            .pool
-            .as_ref()
-            .unwrap()
+        self.pool
             .get()
             .await
             .unwrap()
@@ -605,19 +604,17 @@ impl Db {
     }
 
     async fn scalar_i64(&self, sql: &str) -> i64 {
-        let client = self.store.pool.as_ref().unwrap().get().await.unwrap();
+        let client = self.pool.get().await.unwrap();
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
     async fn scalar_text(&self, sql: &str) -> String {
-        let client = self.store.pool.as_ref().unwrap().get().await.unwrap();
+        let client = self.pool.get().await.unwrap();
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
     async fn close(self) {
-        if let Some(pool) = self.store.pool.as_ref() {
-            pool.close();
-        }
+        self.pool.close();
         self.fixture.close_async().await.unwrap();
     }
 }
@@ -638,7 +635,10 @@ async fn database(seed: &str) -> Db {
     }
     Db {
         fixture,
-        store: PostgresStore { pool: Some(pool) },
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+        pool,
     }
 }
 
@@ -699,7 +699,7 @@ async fn run_pg(db: &Db, spec: &Spec) -> Outcome {
     let invalidation = invalidation();
     let clock = FixedClock;
     let tables = PostgresTeamDelete {
-        store: &db.store,
+        stores: &db.stores,
         cache: &invalidation,
         clock: &clock,
         timeout: MEMBER_TX_TIMEOUT,
@@ -913,7 +913,7 @@ async fn postgres_key_delete_retries_transient_failure() {
 }
 
 fn spawn_delete_task(
-    store: PostgresStore,
+    stores: RoutedStores,
     invalidation: AuthInvalidation,
     started: Arc<Notify>,
 ) -> JoinSet<Result<(), TeamDeleteError>> {
@@ -922,7 +922,7 @@ fn spawn_delete_task(
         started.notify_one();
         let clock = FixedClock;
         let tables = PostgresTeamDelete {
-            store: &store,
+            stores: &stores,
             cache: &invalidation,
             clock: &clock,
             timeout: MEMBER_TX_TIMEOUT,
@@ -940,7 +940,7 @@ async fn postgres_member_add_delete_race() {
         r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, members_with_roles) VALUES ('team-a', 'Alias A', '[]'::jsonb);INSERT INTO "LiteLLM_UserTable" (user_id, teams) VALUES ('u1', ARRAY['team-a','team-keep']::text[]);INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id) VALUES ('u1', 'team-a');"#,
     )
     .await;
-    let blocker = db.store.pool.as_ref().unwrap().get().await.unwrap();
+    let blocker = db.pool.get().await.unwrap();
     blocker.batch_execute("BEGIN").await.unwrap();
     blocker
         .query(TEAM_ADVISORY_LOCK_SQL, &[&"team-a"])
@@ -953,7 +953,7 @@ async fn postgres_member_add_delete_race() {
         .await
         .unwrap();
     let started = Arc::new(Notify::new());
-    let mut tasks = spawn_delete_task(db.store.clone(), invalidation(), Arc::clone(&started));
+    let mut tasks = spawn_delete_task(db.stores.clone(), invalidation(), Arc::clone(&started));
     started.notified().await;
     sleep(Duration::from_millis(200)).await;
     assert_eq!(tasks.len(), 1);

@@ -1,14 +1,16 @@
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
 use betterlite_core::cost::call_price::{CallPriceEnv, call_price};
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::LoadedLookup;
 use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::cost::completion::{completion_cost, reading};
 use betterlite_core::cost::prepare::BillingTokenCounter;
+use betterlite_core::cost::recording::VertexRegionNormalizer;
 use betterlite_core::cost::usage::{
     BillingResponse, BillingUsage, BillingUsageError, ResponseKind, get_usage_object,
 };
@@ -24,6 +26,7 @@ use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
 use betterlite_provider::pricing::image::ProviderImagePricing;
 use betterlite_tokenizer::count::error::CountError;
+use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
@@ -44,8 +47,24 @@ pub(crate) struct Engine {
     pub(crate) settings: Settings,
 }
 
+// The region ports borrow the engine's catalog and the session's Mantle settings for one call.
+pub(crate) struct RegionPorts<'call> {
+    pub(crate) view: LoadedLookup<'call>,
+    pub(crate) mantle: MantleRegions<'call>,
+}
+
+impl VertexRegionNormalizer for RegionPorts<'_> {
+    fn region(&self, model: &str, configured: Option<&str>) -> String {
+        CatalogRegions {
+            catalog: &self.view.snapshot.catalog,
+        }
+        .region(model, configured)
+    }
+}
+
 // What one call borrows besides the engine: the image policy, the grounding formulas and the resolution.
 struct Bound<'bound> {
+    view: &'bound LoadedLookup<'bound>,
     image: SyncImage<'bound, ProviderImagePricing<'bound>>,
     tools: GroundingPricing<'bound, ProviderFormulas>,
     resolution: ResolutionContext<'bound>,
@@ -69,9 +88,10 @@ impl Engine {
         let input = request.input(pricing.as_ref(), rerank.as_ref());
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)?;
-        let resolution = self.settings.lookup.resolution();
+        let view = self.settings.lookup.load();
+        let resolution = self.settings.lookup.resolution(&view.snapshot);
         let env = CallPriceEnv {
-            lookup: &self.settings.lookup,
+            lookup: &view,
             policy: &PRICING,
             resolution: &resolution,
             database: &self.settings.database,
@@ -92,7 +112,8 @@ impl Engine {
         Clock: FnMut() -> SystemTime + Send,
         Target: CostBreakdownTarget + Send,
     {
-        let bound = self.bound(args.billing.model, clock)?;
+        let view = self.settings.lookup.load();
+        let bound = self.bound(args.billing.model, clock, &view)?;
         let counter = NoCounting;
         let calculator = self.calculator(&bound, &counter);
         Ok(completion_cost(&calculator, args, clock, target).await?)
@@ -104,14 +125,14 @@ impl Engine {
         counter: &'call dyn BillingTokenCounter,
     ) -> CostCalculator<
         'call,
-        CatalogLookup,
+        LoadedLookup<'call>,
         SyncImage<'call, ProviderImagePricing<'call>>,
-        CatalogLookup,
+        LoadedLookup<'call>,
     > {
         CostCalculator {
             special: SpecialBorrows {
-                lookup: &self.settings.lookup,
-                resolver: &self.settings.lookup,
+                lookup: bound.view,
+                resolver: bound.view,
                 image_policy: &bound.image,
                 special_policy: &PRICING,
                 size_pattern: &self.settings.pattern,
@@ -121,13 +142,13 @@ impl Engine {
                 discount: &self.settings.discount,
                 margin: &self.settings.margin,
             },
-            catalog: &self.settings.lookup,
-            inference: &self.settings.lookup,
+            catalog: bound.view,
+            inference: bound.view,
             counter,
             price_policy: &PRICING,
             resolution: &bound.resolution,
             tools: ToolBorrows {
-                source: &self.settings.lookup,
+                source: bound.view,
                 policy: &bound.tools,
                 prices: &ToolPrices::PINNED,
             },
@@ -138,18 +159,20 @@ impl Engine {
         &'call self,
         model_key: Option<&'call str>,
         clock: &mut Clock,
+        view: &'call LoadedLookup<'call>,
     ) -> Result<Bound<'call>, EngineError>
     where
         Clock: FnMut() -> SystemTime,
     {
         Ok(Bound {
+            view,
             image: SyncImage {
                 build: |lookup, database, moment| ProviderImagePricing {
                     lookup,
                     database,
                     moment,
                 },
-                lookup: &self.settings.lookup,
+                lookup: view,
                 database: &self.settings.database,
                 moment: reading(clock)?,
             },
@@ -157,7 +180,7 @@ impl Engine {
                 formulas: ProviderFormulas,
                 model_key,
             },
-            resolution: self.settings.lookup.resolution(),
+            resolution: self.settings.lookup.resolution(&view.snapshot),
         })
     }
 }

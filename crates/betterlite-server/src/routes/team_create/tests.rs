@@ -45,23 +45,22 @@ use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{auth_state, empty_config, state_for};
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::budget::{TeamBudgetSelection, TeamBudgetWrites, budget_write_error};
 use super::{actor_name, new_team, respond, routes};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 
 #[test]
 fn create_route_audits_through_the_shared_pipeline() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     let engine = super::engine::build(&state);
     let audit = engine
         .audit
         .as_ref()
         .expect("a writer store makes the route audit");
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
     assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
 }
@@ -91,7 +90,7 @@ async fn text_of(response: Response) -> String {
 
 #[tokio::test]
 async fn create_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))

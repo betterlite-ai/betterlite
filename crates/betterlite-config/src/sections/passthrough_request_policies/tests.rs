@@ -88,3 +88,64 @@ fn the_default_settings_use_six_hundred_seconds() {
         600.0_f64.to_bits()
     );
 }
+
+const AGENT_RUNTIME_KEY: &str = "general_settings:\n  disable_bedrock_agent_runtime_passthrough: ";
+
+#[rstest]
+#[case::explicit_null("~", false)]
+#[case::flag_on("true", true)]
+#[case::flag_off("false", false)]
+#[case::text_true("\"true\"", true)]
+#[case::padded_upper_text("\"  TRUE \"", true)]
+#[case::text_false("\"false\"", false)]
+#[case::text_yes("\"yes\"", false)]
+#[case::text_one("\"1\"", false)]
+#[case::text_maybe("\"maybe\"", false)]
+#[case::text_no("\"no\"", false)]
+#[case::empty_text("\"\"", false)]
+fn reads_the_agent_runtime_flag(#[case] value: &str, #[case] expected: bool) {
+    let source = format!("{AGENT_RUNTIME_KEY}{value}\n");
+    assert_eq!(
+        load(&source, &[]).unwrap().bedrock_agent_runtime_disabled,
+        expected
+    );
+}
+
+#[test]
+fn an_absent_agent_runtime_flag_leaves_the_route_open() {
+    assert!(
+        !load("general_settings: {}\n", &[])
+            .unwrap()
+            .bedrock_agent_runtime_disabled
+    );
+}
+
+#[rstest]
+#[case::environment_true("true", true)]
+#[case::environment_yes("yes", true)]
+#[case::environment_false("false", false)]
+#[case::empty_environment("", false)]
+fn resolves_the_agent_runtime_flag_from_the_environment(
+    #[case] variable: &str,
+    #[case] expected: bool,
+) {
+    let source = format!("{AGENT_RUNTIME_KEY}os.environ/AGENT_RUNTIME_OFF\n");
+    let settings = load(&source, &[("AGENT_RUNTIME_OFF", variable)]).unwrap();
+    assert_eq!(settings.bedrock_agent_runtime_disabled, expected);
+}
+
+#[rstest]
+#[case::number("1", "")]
+#[case::list("[true]", "")]
+#[case::object("{name: true}", "")]
+#[case::unset_environment("os.environ/AGENT_RUNTIME_UNSET", "")]
+#[case::unreadable_environment("os.environ/AGENT_RUNTIME_OFF", "maybe")]
+fn refuses_an_agent_runtime_flag_it_cannot_read(#[case] value: &str, #[case] variable: &str) {
+    let source = format!("{AGENT_RUNTIME_KEY}{value}\n");
+    drop(load(&source, &[("AGENT_RUNTIME_OFF", variable)]).unwrap_err());
+}
+
+#[test]
+fn the_default_settings_leave_the_agent_runtime_open() {
+    assert!(!Settings::default().bedrock_agent_runtime_disabled);
+}

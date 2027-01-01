@@ -1,21 +1,21 @@
 kind: http_scenario
 name: watsonx-rerank-aliases
 config: |-
+  environment_variables:
+    CLOUD_API_BASE: &cloud_base "{{upstream}}"
   model_list:
     - model_name: cloud-rerank
       litellm_params:
         model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
-        api_base: "{{upstream}}"
+        api_base: *cloud_base
         api_key: sk-watsonx-fixture
-        project_id: project-fixture
-  environment_variables:
-    CLOUD_API_BASE: "{{upstream}}"
   general_settings:
     master_key: sk-cloud-test
   router_settings:
     num_retries: 0
 env:
   WATSONX_TOKEN: watsonx-fixture-token
+  WATSONX_PROJECT_ID: project-fixture
 setup: {}
 steps:
   - name: v2-rerank-alias

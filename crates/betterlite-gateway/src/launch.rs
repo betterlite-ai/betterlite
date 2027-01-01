@@ -2,14 +2,17 @@ use std::collections::BTreeMap;
 use std::num::ParseIntError;
 use std::process::ExitCode;
 
+use betterlite::proxy_cli::deps::ComponentArgs;
 use betterlite_db::database_tls::pool_policy::{self, PoolSettingsError};
-use betterlite_db::database_tokens::settings::database_url_is_pooled;
+use betterlite_db::database_tokens::settings::{POOLED_MARKER_ENV_VAR, database_url_is_pooled};
 use betterlite_db::database_urls::error::DatabaseUrlError;
 use betterlite_db::database_urls::password::build_writer_url;
 use betterlite_db::database_urls::scheme::validate_component_schemes;
 use betterlite_db::database_urls::settings::{AuthMode, SettingsError, from_env};
 use clap::Args;
 use thiserror::Error;
+
+use crate::cli::Cli;
 
 mod tests;
 
@@ -24,9 +27,20 @@ const DEFAULT_KEEP_ALIVE_SECONDS: i64 = 5;
 // no clap env or default here: KEEPALIVE_TIMEOUT, WEB_CONCURRENCY and the UVICORN_ names follow launch.py's and uvicorn's own rules in resolve
 #[derive(Debug, Args)]
 pub struct LaunchFlags {
-    #[arg(long, value_name = "WORKERS", allow_negative_numbers = true)]
+    // The image supplies --workers before the operator's arguments, and Click keeps the last value.
+    #[arg(
+        long,
+        value_name = "WORKERS",
+        allow_negative_numbers = true,
+        overrides_with = "workers"
+    )]
     pub workers: Option<i64>,
-    #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        allow_negative_numbers = true,
+        overrides_with = "timeout_keep_alive"
+    )]
     pub timeout_keep_alive: Option<i64>,
 }
 
@@ -95,8 +109,11 @@ pub fn check_pooler(environment: &BTreeMap<String, String>) -> Result<(), Launch
         return Ok(());
     }
     let token_auth = settings.iam_token_db_auth || settings.azure_postgresql_auth;
-    // under token auth LiteLLM mints the writer URL itself, unless the marker says DATABASE_URL is already the pooled one
-    if token_auth && !database_url_is_pooled(environment) {
+    // The marker is read from os.environ, while the database settings lookup folds names.
+    if token_auth
+        && (!environment.contains_key(POOLED_MARKER_ENV_VAR)
+            || !database_url_is_pooled(environment))
+    {
         return Ok(());
     }
     // launch.py tests os.environ for the exact name, so an empty DATABASE_URL counts and a lowercase database_url does not
@@ -190,5 +207,35 @@ fn parse_integer(value: &str, integer: LaunchInteger) -> Result<i64, LaunchError
             value: value.to_owned(),
             source,
         },
+    })
+}
+
+pub fn component_args<'cli>(
+    cli: &'cli Cli,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<ComponentArgs<'cli>, LaunchError> {
+    check_pooler(environment)?;
+    let settings = resolve(&cli.launch, environment)?;
+    if settings.workers > 1_i64 {
+        tracing::warn!(
+            workers = settings.workers,
+            "betterlite-gateway serves every request from one process, so the workers setting has no effect"
+        );
+    }
+    // Keep os.environ references intact unless the worker settings parser would reject the overridden value.
+    if let (Some(seconds), Some(value)) = (
+        cli.launch.timeout_keep_alive,
+        environment.get_mut(KEEPALIVE_TIMEOUT),
+    ) {
+        let text = value.trim();
+        if !text.is_empty() && text.parse::<i64>().is_err() {
+            *value = seconds.to_string();
+        }
+    }
+    Ok(ComponentArgs {
+        config: &cli.config,
+        host: &cli.host,
+        port: cli.port,
+        keepalive_timeout: Some(settings.keep_alive_seconds),
     })
 }

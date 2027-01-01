@@ -1,0 +1,155 @@
+kind: http_scenario
+name: upload-upload-form-and-configuration-edges
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-test, max_batch_file_size_mb: "1"}
+  files_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-provider
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: flag-on
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "on"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: flag-yes
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "yes"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: flag-1
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "1"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: flag-false
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "false"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: flag-off
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "off"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: flag-0
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "0"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: flag-invalid
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "passthrough", text: "invalid"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: batch-limit
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "batch"}
+          - {name: "file", filename: input.jsonl, content_type: text/plain, text: "{\"custom_id\":\"r1\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"model_a\",\"messages\":[]}}"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: input.jsonl, purpose: batch}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

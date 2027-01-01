@@ -1,7 +1,7 @@
 id: B5838
 milestone: M3 providers
 title: Eden AI provider
-status: todo
+status: done
 depends_on: [B6100, B046, B047, B515, B1001, B1122, B525, B672, B514, B1135, B1035, B511, B997, B2202, B184, B8311, B5360, B082, B083, B3332]
 file: tasks/B5838-edenai-media-endpoints.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "litellm/llms/edenai/image_generation/**"
 parent: B041
 split_from: B041
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4917

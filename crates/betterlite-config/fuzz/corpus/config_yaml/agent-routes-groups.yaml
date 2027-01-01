@@ -1,0 +1,5 @@
+model_list: []
+litellm_settings:
+  public_agent_groups:
+    - research
+    - support

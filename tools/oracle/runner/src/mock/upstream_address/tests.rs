@@ -86,6 +86,19 @@ fn fill_keeps_unmarked_answers(#[case] body: &str, #[case] events: &[&str]) {
 }
 
 #[test]
+fn mock_serves_resumable_upload_session() {
+    let mut answer = upstream_answer(Some(value("{}")), None);
+    answer.headers.insert(
+        "X-Goog-Upload-URL".to_owned(),
+        "{{upstream}}/session?id=7".to_owned(),
+    );
+    let script = MockScript::try_from(&[answer][..]).unwrap();
+    let mock = MockProvider::start(script).unwrap();
+    let wire = String::from_utf8(raw_reply(&mock)).unwrap();
+    assert!(wire.contains(&format!("{}/session?id=7\r\n", mock.base_url)));
+}
+
+#[test]
 fn fill_never_touches_bytes_answers() {
     let mut bytes_answer = upstream_answer(Some(value(MARKED_BINARY_ANSWER)), None);
     let before = bytes_answer.body.clone();

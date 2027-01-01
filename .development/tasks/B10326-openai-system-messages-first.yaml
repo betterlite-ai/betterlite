@@ -41,6 +41,7 @@ description: >-
   over a config true stops it.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_completion/identity.rs"
     - crates/betterlite-provider/src/prepared/deployment.rs
     - crates/betterlite-provider/src/prepared/body.rs
     - crates/betterlite-provider/src/prepared/tests.rs

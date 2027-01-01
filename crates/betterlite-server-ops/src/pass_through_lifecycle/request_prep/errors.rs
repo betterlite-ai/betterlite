@@ -7,7 +7,6 @@ use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_logging::private_json::error::PrivateJsonError;
-use betterlite_redact::error::RedactionError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use thiserror::Error;
 use url::ParseError;
@@ -91,8 +90,6 @@ pub enum LoggingFailure {
     State { source: LoggingStateError },
     #[error("the pre-call log could not be recorded")]
     PreCall { source: PrePostError },
-    #[error("the logging redactor could not be built")]
-    Redactor { source: RedactionError },
     // boxed, since the registry error it may carry would grow every PassThroughError past result_large_err's limit
     #[error("the team's callback variables could not be read into the logging object")]
     CallbackParams { source: Box<DynamicCallbackError> },

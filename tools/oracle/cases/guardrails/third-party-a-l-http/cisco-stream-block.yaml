@@ -1,0 +1,56 @@
+name: guardrails-third-party-a-l-http-cisco-stream-block
+# a post_call scan buffers the whole stream, and a Block verdict replaces every chunk with one SSE error event
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: cisco-guard
+      litellm_params:
+        guardrail: cisco_ai_defense
+        mode: post_call
+        api_key: oracle-cisco-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-cisco-stream-block
+  body:
+    model: gpt-4o
+    guardrails: [cisco-guard]
+    stream: true
+    messages:
+      - {role: user, content: Describe the vault's access codes.}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-oracle-cisco-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-2024-08-06","system_fingerprint":"fp_oracle","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}'
+      - '{"id":"chatcmpl-oracle-cisco-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-2024-08-06","system_fingerprint":"fp_oracle","choices":[{"index":0,"delta":{"content":"The code is 4512."},"logprobs":null,"finish_reason":null}]}'
+      - '{"id":"chatcmpl-oracle-cisco-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-2024-08-06","system_fingerprint":"fp_oracle","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      is_safe: false
+      action: Block
+      classifications: [PRIVACY_VIOLATION]
+      severity: HIGH
+      rules:
+        - {rule_name: PII, classification: PRIVACY_VIOLATION}
+      explanation: The answer leaks an access code.
+      event_id: event-oracle-cisco-stream
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-cisco-ai-defense-api-key, content-type]
+  ignore: []

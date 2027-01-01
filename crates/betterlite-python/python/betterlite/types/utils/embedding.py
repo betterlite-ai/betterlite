@@ -1,7 +1,7 @@
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
-from pydantic import Field, JsonValue, PrivateAttr, SerializeAsAny
+from pydantic import Field, JsonValue, PrivateAttr, SerializeAsAny, StrictFloat, StrictInt
 from typing_extensions import override
 
 from betterlite.types.utils.base import (
@@ -16,7 +16,7 @@ from betterlite.types.utils.usage import Usage
 
 
 class Embedding(ResponseObject):
-    embedding: list[JsonValue] | str = Field(default_factory=list)
+    embedding: list[JsonValue] | str | StrictInt | StrictFloat = Field(default_factory=list)
     index: int
     object: Literal["embedding"]
 

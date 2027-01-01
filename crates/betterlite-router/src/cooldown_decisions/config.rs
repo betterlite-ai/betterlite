@@ -69,5 +69,6 @@ pub const fn cooldown_settings(
         enable_health_check_routing: section.enable_health_check_routing,
         staleness_threshold: section.staleness_threshold,
         ignore_transient_errors: section.ignore_transient_errors,
+        read_batch_capacity: section.read_batch_capacity,
     }
 }

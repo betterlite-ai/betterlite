@@ -1,0 +1,20 @@
+kind: http_scenario
+name: completion-model-delete
+config: |-
+  general_settings: {master_key: sk-test, completion_model: vs-group}
+  model_list:
+    - model_name: vs-group
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+env: {}
+steps:
+  - name: delete
+    request:
+      method: DELETE
+      path: /vector_stores/vs_oracle
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_oracle, object: vector_store.deleted, deleted: true}
+    compare: {body: whole, headers: [], upstream_headers: [authorization]}

@@ -100,6 +100,7 @@ where
         request: Box::new(CompletionRequest::parse(body).expect("completion request")),
         dispatch,
         calls,
+        logging: None,
     }
 }
 

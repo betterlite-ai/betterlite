@@ -22,7 +22,8 @@ fn uses_router_model_answers_the_configured_groups_and_aliases() {
     let config = load_config();
     let router = router_from_config(&config, false);
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let catalog: &dyn ModelNameCatalog = &queries.lookup;
     assert!(uses_router_model(
         &json(r#"{"model": "chat"}"#),

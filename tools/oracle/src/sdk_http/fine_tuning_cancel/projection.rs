@@ -9,6 +9,7 @@ pub(super) fn failure(error: &FineTuningCancelError<CancelFailure>) -> Failure {
         FineTuningCancelError::Unsupported { .. } => {
             null_failure("BadRequestError", 400, error.to_string())
         }
+        FineTuningCancelError::Secret(_) => null_failure("Exception", 0, error.to_string()),
         FineTuningCancelError::Timeout(_)
         | FineTuningCancelError::Dispatch(
             CancelFailure::MissingBase | CancelFailure::InvalidHeader,

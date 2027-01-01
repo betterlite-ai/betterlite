@@ -154,6 +154,23 @@ description: >-
   empty-export cases stay; these exact omission/limit forms are the page contract.
 scope:
   paths:
+    - "crates/betterlite/src/background_jobs/bodies/finops.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/tests.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/tests/loggers.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/tests/support.rs"
+    - "crates/betterlite/src/background_jobs/bodies/tests/exports.rs"
+    - "crates/betterlite/src/lifespan/production/tests/config_admin.rs"
+    - "crates/betterlite/src/lifespan/production/tests/config_admin/finops.rs"
+    - "crates/betterlite/src/lifespan/startup/jobs/reports.rs"
+    - "crates/betterlite/src/db_config_overlay/port.rs"
+    - "crates/betterlite/src/background_jobs/register/reloads.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/loggers.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/setup.rs"
+    - "crates/betterlite-server-spend/src/finops/vantage_routes/handlers.rs"
+    - "crates/betterlite-server/src/routes/login/session.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/tests.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/facade.rs"
+    - "crates/betterlite-server/src/app/spend.rs"
     - crates/betterlite-server-spend/src/finops/vantage_exports.rs
     - crates/betterlite-server-spend/src/finops/vantage_exports/**
     - crates/betterlite-server/src/app/spend/finops.rs
@@ -163,6 +180,7 @@ scope:
     - tools/oracle/cases/http/finops-composition/**
     - tools/oracle/cases/ui/cost/cloudzero-modal-and-settings.yaml
     - tools/oracle/cases/ui/cost/cloudzero-preview-ten.yaml
+    - crates/betterlite-server/src/auth/route_match/spend.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L56-L63
@@ -283,6 +301,7 @@ out_of_scope:
   - "Lago/OpenMeter logger functions are B3072 with catalog adapters B8745; PointFive payload/upload functions are B3073 and logger/catalog functions B3074, and its booted case and delivery test are B10518's; this task adds HTTP composition evidence only."
   - "BillingMetricsRecorder is B3078; B8680 owns the edge middleware and gateway accumulator handoff, and B8374 owns recorder shutdown; no enterprise-package branch or paid-license mechanism is added here."
   - "B8610 owns Shared, B10082 the area aggregator, B8662 the spend-report merge and callback startup in app/spend.rs, and B9260 owns the daily-spend fixture extension; the architect installs shared field/call-site glue, module declarations and fuzz-target registration recorded in the planner report."
+  - "B10664 owns FinOps callback lifecycle parity with LiteLLM: supported_db_objects gating, unregistering on deployment sync, the YAML logger built before database environment overrides, and LITELLM_MAX_CALLBACKS limits."
 pitfalls:
   - "The usage modal sends limit 100000 while the standalone export omits limit entirely."
   - "The real FOCUS SELECT omits total_tokens, so adding prompt_tokens and completion_tokens would silently change /vantage/dry-run's total_tokens from zero."

@@ -11,10 +11,17 @@ pub(super) fn check(value: &Json, stdio: &StdioPolicy, strict: bool) -> Result<(
     check_dcr_bridge(fields, strict)?;
     check_transport(fields, stdio)
 }
+fn activates_check(value: &Json) -> bool {
+    // An integer too large for a float or an overflowing exponent is still nonzero.
+    if let Json::Number(number) = value {
+        return number.as_f64().is_none_or(|parsed| parsed != 0.0_f64);
+    }
+    value.is_truthy()
+}
 fn reject_discovery(fields: &Object, strict: bool) -> Result<(), RequestError> {
     if !fields
         .get("per_server_oauth_discovery")
-        .is_some_and(Json::is_truthy)
+        .is_some_and(activates_check)
     {
         return Ok(());
     }
@@ -24,14 +31,14 @@ fn reject_discovery(fields: &Object, strict: bool) -> Result<(), RequestError> {
         || (!strict && !fields.contains_key("oauth2_flow"));
     let delegated = fields
         .get("delegate_auth_to_upstream")
-        .is_some_and(Json::is_truthy);
+        .is_some_and(activates_check);
     if auth_type_ok && flow_ok && !delegated {
         return Ok(());
     }
     Err(RequestError::Value(DISCOVERY_MESSAGE.to_owned()))
 }
 fn check_dcr_bridge(fields: &Object, strict: bool) -> Result<(), RequestError> {
-    if !fields.get("dcr_bridge").is_some_and(Json::is_truthy) {
+    if !fields.get("dcr_bridge").is_some_and(activates_check) {
         return Ok(());
     }
     if !strict && !fields.contains_key("auth_type") {
@@ -70,8 +77,8 @@ fn check_transport(fields: &Object, stdio: &StdioPolicy) -> Result<(), RequestEr
     }
 }
 fn check_remote_url(fields: &Object) -> Result<(), RequestError> {
-    let url = fields.get("url").is_some_and(Json::is_truthy);
-    let spec_path = fields.get("spec_path").is_some_and(Json::is_truthy);
+    let url = fields.get("url").is_some_and(activates_check);
+    let spec_path = fields.get("spec_path").is_some_and(activates_check);
     if url || spec_path {
         return Ok(());
     }
@@ -83,18 +90,18 @@ fn check_stdio(fields: &Object, stdio: &StdioPolicy) -> Result<(), RequestError>
     if !stdio.enabled {
         return Err(RequestError::Value(MCP_STDIO_DISABLED_MESSAGE.to_owned()));
     }
-    let Some(raw_command) = fields.get("command").filter(|value| value.is_truthy()) else {
+    let Some(raw_command) = fields.get("command").filter(|value| activates_check(value)) else {
         return Err(RequestError::Value(
             "command is required for stdio transport".to_owned(),
         ));
     };
-    if !fields.get("args").is_some_and(Json::is_truthy) {
+    if !fields.get("args").is_some_and(activates_check) {
         return Err(RequestError::Value(
             "args is required for stdio transport".to_owned(),
         ));
     }
     let Some(command) = raw_command.as_str() else {
-        return Ok(());
+        return Err(RequestError::Value("Invalid stdio command".to_owned()));
     };
     let basename = command.rsplit_once('/').map_or(command, |(_, tail)| tail);
     if stdio.allowed_commands.contains(basename) {

@@ -117,30 +117,27 @@ fn backends_redis_close_is_ok() {
                 .unwrap(),
         );
         Python::attach(|py| native.close(py)).unwrap();
-        assert!(server.join().unwrap());
+        server.join().unwrap();
     });
 }
 
-fn serves_until_closed(listener: &TcpListener) -> bool {
-    // Construction probes a sync connection before close releases the separate async connection.
-    let (mut probe, _probe_peer) = listener.accept().unwrap();
-    assert!(answer_handshake(&mut probe, true));
-    drop(probe);
-    let (mut client, _client_peer) = listener.accept().unwrap();
-    answer_handshake(&mut client, false)
+fn serves_until_closed(listener: &TcpListener) {
+    // INFO and both startup PINGs each use a fresh connection before the cached client opens.
+    for _connection in 0..4_u8 {
+        let (mut client, _peer) = listener.accept().unwrap();
+        answer_handshake(&mut client);
+    }
 }
 
-fn answer_handshake(stream: &mut TcpStream, probe: bool) -> bool {
+fn answer_handshake(stream: &mut TcpStream) {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     loop {
         let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => return true,
-            Err(_timeout) => return false,
-            Ok(_read) => {}
+        if reader.read_line(&mut line).unwrap() == 0 {
+            return;
         }
         let count: usize = line.trim().strip_prefix('*').unwrap().parse().unwrap();
         let mut command = Vec::new();
@@ -163,9 +160,6 @@ fn answer_handshake(stream: &mut TcpStream, probe: bool) -> bool {
             other => panic!("unexpected Redis command {other:?}"),
         };
         stream.write_all(reply).unwrap();
-        if probe && command.first().map(Vec::as_slice) == Some(b"PING") {
-            return true;
-        }
     }
 }
 

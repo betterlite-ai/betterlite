@@ -48,7 +48,24 @@ pub const BASE_KEYS: [&str; 47] = [
     "scan_raw_request",
 ];
 
-pub const PARAM_KEYS: [&str; 4] = ["guardrail", "decision_model", "checks", "mode"];
+pub(super) const PARAM_FIELDS: [&str; 4] = ["guardrail", "decision_model", "checks", "mode"];
+
+// YAML also accepts the options that guardrail initializers read from base.extra.
+pub const PARAM_KEYS: [&str; 10] = {
+    let [guardrail, decision_model, checks, mode] = PARAM_FIELDS;
+    [
+        guardrail,
+        decision_model,
+        checks,
+        mode,
+        "rules",
+        "default_action",
+        "on_disallowed_action",
+        "access_token_discovery_uri",
+        "token_introspection_endpoint",
+        "required_claims",
+    ]
+};
 
 pub const BOOL_KEYS: [&str; 15] = [
     "experimental_use_latest_role_message_only",

@@ -5,6 +5,7 @@ use betterlite_config::sections::member_row_write::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -139,10 +140,9 @@ impl Harness {
         teams_to_remove: &[String],
         raise_on_error: bool,
     ) -> Result<(), ScimRosterSyncError> {
-        let identity = PostgresMemberIdentity {
-            store: self.store.as_ref(),
-        };
-        let resets = PostgresMemberResets::new(Arc::clone(&self.store), 5.0, TaskTracker::new());
+        let stores = RoutedStores::writer_only(Arc::clone(&self.store));
+        let identity = PostgresMemberIdentity { stores: &stores };
+        let resets = PostgresMemberResets::new(&stores, 5.0, TaskTracker::new());
         let add_session = PostgresMemberAdd {
             client: PrismaClient {
                 writer: self.store.as_ref(),

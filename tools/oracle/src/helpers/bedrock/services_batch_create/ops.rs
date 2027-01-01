@@ -53,7 +53,9 @@ fn build_call(scenario: &Scenario) -> Value {
 fn build_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let secrets = secrets();
     let input = create_input(scenario, &secrets)?;
-    let request = build_create_request(&input).or_value_error()?;
+    let request = runtime()?
+        .block_on(build_create_request(&input))
+        .or_value_error()?;
     serde_json::to_value(&request).or_value_error()
 }
 

@@ -10,7 +10,7 @@ use super::raw;
 use crate::db_object_sync::search_tools::merge::{merge_search_tools, router_entries};
 use crate::db_object_sync::search_tools::parse::parse_search_tools;
 
-pub(super) fn entries(
+pub(super) async fn entries(
     config: &Config,
     secrets: &SecretLookup,
     references: &BTreeMap<String, String>,
@@ -37,7 +37,9 @@ pub(super) fn entries(
         search_config.insert("general_settings".to_owned(), general);
     }
     let values = raw::config_map_to_json_value(&search_config)?;
-    let tools = parse_search_tools(&values, secrets, references)?.unwrap_or_default();
+    let tools = parse_search_tools(&values, secrets, references)
+        .await?
+        .unwrap_or_default();
     let merged = merge_search_tools(&tools, &[]);
     Ok(router_entries(merged))
 }

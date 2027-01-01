@@ -1,7 +1,7 @@
 id: B9692
 milestone: M10 admin ui
 title: Router settings, routing group, alias and retry page requests
-status: todo
+status: done
 depends_on: [B860, B9942, B348, B8594, B8596, B8595, B8675]
 file: tasks/B9692-dashboard-routing-settings-requests.yaml
 covers:
@@ -12,7 +12,7 @@ covers:
   - "ui/litellm-dashboard/src/components/model_group_alias_settings.*"
 parent: B146
 split_from: B146
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4930

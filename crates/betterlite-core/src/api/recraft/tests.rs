@@ -77,6 +77,7 @@ fn upstream(status: u16, body: &str) -> ImageHttpResponse {
 fn billing(image_count: i64) -> ImageBilling {
     ImageBilling {
         image_count,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,

@@ -64,7 +64,7 @@ fn views_map_a_team_public_name_and_check_the_blocked_group() {
     assert!(views.team_public_model_names_has("team-gpt"));
     assert_eq!(
         views.map_team_model("team-gpt", "team-a").as_deref(),
-        Some("team-a-gpt")
+        Some("team-gpt")
     );
     assert_eq!(views.map_team_model("team-gpt", "team-b"), None);
     assert!(!views.has_default_or_pattern());

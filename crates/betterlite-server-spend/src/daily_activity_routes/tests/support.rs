@@ -18,6 +18,7 @@ use betterlite_db::daily_activity_contracts::{
     SpendLogsWindow,
 };
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
@@ -32,7 +33,7 @@ use crate::daily_activity_entities::EntityScopeContext;
 use crate::daily_activity_entities::resolvers::{
     AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER,
 };
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_routes::DailyActivityRouteState;
 use crate::daily_activity_routes::repository::{KeyActivityRepository, RepositorySource};
 use crate::daily_activity_routes::routes;
@@ -225,9 +226,9 @@ pub(super) fn lookup() -> UserLookup {
 }
 
 pub(super) fn state(repository: Arc<FakeRepository>) -> DailyActivityRouteState {
-    let database = Some(Arc::new(PostgresStore { pool: None }));
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let users = Arc::new(lookup());
-    let mut state = DailyActivityRouteState::new(database, Some(users));
+    let mut state = DailyActivityRouteState::new(Some(database), Some(users));
     state.repository = Some(repository);
     state
 }
@@ -241,10 +242,9 @@ pub(super) fn state_without_database(repository: Arc<FakeRepository>) -> DailyAc
 
 // the production source with a pool-less store, so every read reaches the database handle and fails there
 pub(super) fn built_source() -> RepositorySource {
-    let store = PostgresStore { pool: None };
-    let database = Arc::new(store.clone());
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let history = Arc::new(SpendLogHistory::default());
-    let dependencies = daily_activity_dependencies(Some(&database), store, history)
+    let dependencies = daily_activity_dependencies(Some(&database), history)
         .expect("the pool-less dependencies build");
     RepositorySource::Built(dependencies)
 }
@@ -253,7 +253,7 @@ pub(super) fn app(
     resolver: &'static EntityScopeResolver,
     state: DailyActivityRouteState,
 ) -> Router {
-    routes(resolver, state)
+    routes(resolver, state, Arc::new(DisabledAgents))
 }
 
 pub(super) fn user_app(repository: Arc<FakeRepository>) -> Router {
@@ -307,6 +307,7 @@ pub(super) async fn resolved(start: &str, end: &str) -> ResolvedScope {
     let admin_key = auth(ADMIN);
     let users = lookup();
     let context = EntityScopeContext {
+        agents: &DisabledAgents,
         auth: &admin_key,
         lookup: &users,
         database: None,

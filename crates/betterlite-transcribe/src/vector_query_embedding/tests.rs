@@ -60,7 +60,7 @@ fn direct_executor() -> DirectEmbeddingExecutor {
             mock_chat,
             mock_embedding,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
-            bundled_catalog: Arc::default(),
+            model_cost: Arc::default(),
         },
         deployments: Vec::new(),
         defaults: OpenAiDefaults::default(),

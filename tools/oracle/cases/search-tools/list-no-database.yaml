@@ -1,0 +1,23 @@
+# Without a database the list answers the Prisma 500 before it reads any config tool.
+name: search-tools-list-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+  search_tools:
+    - search_tool_name: config-web
+      litellm_params:
+        search_provider: tavily
+        api_key: tvly-config-secret
+env: {}
+request:
+  method: GET
+  path: /search_tools/list
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

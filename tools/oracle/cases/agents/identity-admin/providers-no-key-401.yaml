@@ -1,0 +1,20 @@
+# The identity routes sit behind user_api_key_auth like every keyed route.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L554-L559
+name: agents-identity-providers-no-key-401
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /v1/agents/identity/providers
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: errors-match-litellm keeps the status, type, param and code and lets betterlite word the message

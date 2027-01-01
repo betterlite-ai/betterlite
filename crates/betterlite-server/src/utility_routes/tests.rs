@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "tests/router_selection.rs"]
+pub(super) mod router_selection;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,8 +16,11 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::{Config, RouterSettings};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
@@ -25,6 +31,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use self::router_selection::routed;
 use super::TokenCountRequest;
 use super::TokenCountResponse;
 use super::UtilityRouteError;
@@ -44,7 +51,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
-fn request(model: &str) -> TokenCountRequest {
+pub(super) fn request(model: &str) -> TokenCountRequest {
     TokenCountRequest {
         model: model.to_owned(),
         prompt: None,
@@ -55,7 +62,7 @@ fn request(model: &str) -> TokenCountRequest {
     }
 }
 
-fn message(role: &str, content: &str) -> JsonObject {
+pub(super) fn message(role: &str, content: &str) -> JsonObject {
     IndexMap::from([
         (String::from("role"), Json::Text(role.to_owned())),
         (String::from("content"), Json::Text(content.to_owned())),
@@ -88,7 +95,7 @@ fn tool() -> JsonObject {
     ])
 }
 
-fn config(yaml: &str) -> Config {
+pub(super) fn config(yaml: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -141,7 +148,7 @@ async fn token_counter_uses_the_deployment_model_after_its_first_slash() {
     let config = config(
         "model_list:\n  - model_name: public-model\n    litellm_params:\n      model: azure/gpt-4o\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("public-model");
     held.prompt = Some(String::from("hello world"));
     let answer = counted(&state, &held).await;
@@ -740,15 +747,18 @@ const PROVIDER_REPLY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: 
 
 const OPENAI_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"input_tokens\": 42}";
 
-async fn serve_once(listener: TcpListener, reply: &'static [u8]) {
+// answers one request with the reply and hands back the request head it read
+pub(super) async fn serve_once(listener: TcpListener, reply: &'static [u8]) -> String {
     let (mut socket, _) = listener.accept().await.expect("the test request arrives");
     let mut buffer = [0_u8; 2048];
-    let _read = socket
+    let read = socket
         .read(&mut buffer)
         .await
         .expect("the request head is read");
     socket.write_all(reply).await.expect("the reply is written");
     socket.shutdown().await.expect("the reply is closed");
+    let head = buffer.get(..read).expect("the read fits the buffer");
+    String::from_utf8(head.to_vec()).expect("the request head is UTF-8")
 }
 
 fn openai_config(address: SocketAddr, disabled: bool) -> Config {
@@ -769,7 +779,7 @@ async fn token_counter_provider_error_raises_the_proxy_exception() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, true));
+    let state = routed(&openai_config(address, true));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -792,7 +802,7 @@ async fn token_counter_falls_back_to_local_counting_after_a_provider_error() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, false));
+    let state = routed(&openai_config(address, false));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -813,7 +823,7 @@ async fn token_counter_answers_the_provider_count() {
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&openai_config(address, false));
+    let state = routed(&openai_config(address, false));
     let mut held = request("gpt-4o");
     held.messages = Some(vec![message("user", "hello")]);
     let (result, served) = tokio::join!(
@@ -862,7 +872,7 @@ async fn token_counter_answers_the_generic_internal_error_body_when_gemini_fails
         .await
         .expect("the listener binds");
     let address = listener.local_addr().expect("the listener address");
-    let state = state_for(&gemini_config(address));
+    let state = routed(&gemini_config(address));
     let mut held = request("gemini-pro");
     held.messages = Some(vec![message("user", "hello")]);
     let unauthorized = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nauth";
@@ -885,7 +895,7 @@ async fn token_counter_keeps_the_prefixed_model_of_a_custom_provider() {
     let config = config(
         "model_list:\n  - model_name: custom-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: my_custom\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("custom-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
@@ -901,7 +911,7 @@ async fn token_counter_keeps_the_cut_model_of_a_known_provider_without_a_counter
     let config = config(
         "model_list:\n  - model_name: known-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: mistral\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("known-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
@@ -917,7 +927,7 @@ async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider(
     let config = config(
         "model_list:\n  - model_name: aihubmix-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: aihubmix\n",
     );
-    let state = state_for(&config);
+    let state = routed(&config);
     let mut held = request("aihubmix-anthropic");
     held.prompt = Some(String::from("hello"));
     let answer = token_counter(&state, &held, true)
@@ -928,4 +938,49 @@ async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider(
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
     assert!(answer.total_tokens > 0);
     assert!(!answer.error);
+}
+
+const SWAPPED_MODEL: &str = "betterlite-swapped-model";
+const SWAPPED_MAP: &str = r#"{"betterlite-swapped-model":{"litellm_provider":"openai","mode":"chat","max_tokens":77,"input_cost_per_token":0.5,"output_cost_per_token":1.5}}"#;
+
+// a reload's swap: the catalog and its raw map from the same bytes, with a model the bundled map lacks
+fn swap_cost_map(state: &ServerState) {
+    let bytes = SWAPPED_MAP.as_bytes();
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(bytes, UnknownFields::Warn).expect("the catalog")),
+        cost_map: Arc::new(ModelCostMap::parse(bytes).expect("the raw map")),
+        provenance: CatalogProvenance::default(),
+    };
+    state.executor.model_cost.store(Arc::new(snapshot));
+}
+
+#[tokio::test]
+async fn model_info_follows_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = model_info::lookup(&state, SWAPPED_MODEL, Some("openai")).await;
+    before.unwrap_err();
+    swap_cost_map(&state);
+    let answer = model_info::lookup(&state, SWAPPED_MODEL, Some("openai"))
+        .await
+        .expect("the swapped map has the model");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("max_tokens"),
+        Some(&Json::Number(Number::from(77_u8)))
+    );
+}
+
+#[tokio::test]
+async fn supported_params_follow_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = supported_params::lookup(&state, SWAPPED_MODEL);
+    before.unwrap_err();
+    swap_cost_map(&state);
+    let params = supported_params::lookup(&state, SWAPPED_MODEL)
+        .expect("the swapped map resolves the model to openai")
+        .expect("an openai model supports OpenAI parameters");
+    assert!(params.iter().any(|name| name == "temperature"));
 }

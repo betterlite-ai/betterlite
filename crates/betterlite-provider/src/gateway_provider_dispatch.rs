@@ -1,3 +1,4 @@
+pub mod adapter;
 pub mod call;
 pub mod chat;
 pub mod context;
@@ -6,5 +7,7 @@ pub mod error;
 pub mod handler;
 pub mod images;
 pub mod logging;
+pub mod media;
 pub mod models;
+pub mod speech;
 mod tests;

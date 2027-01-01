@@ -9,6 +9,7 @@ request:
   method: POST
   path: /systemone
   headers:
+    connection: close
     authorization: Bearer oracle-master
     content-type: application/json
   body:

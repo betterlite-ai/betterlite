@@ -17,11 +17,14 @@ use self::prepare::prepare;
 use crate::mcp::outbound_credentials::WallClock;
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
+use betterlite_mcp::client::sdk_transport::error::SdkError;
+use betterlite_mcp::client::sessions::error::SessionError;
 use betterlite_mcp::client_auth_headers::lookup::{ServerAuthHeaders, lookup_server_auth};
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
@@ -30,8 +33,10 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::result_conversion::{GatewayTool, to_gateway_tool};
 use betterlite_redact::secret::Redactor;
 use futures_util::future::join_all;
+use rmcp::ServiceError;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LockResult, PoisonError, RwLockReadGuard};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -80,20 +85,37 @@ impl Default for ListingRequest<'_> {
     }
 }
 
-pub struct ToolListing<F, I> {
-    pub clients: UpstreamClients,
+#[derive(Default)]
+pub struct OwnerStore(pub SharedToolOwners);
+impl OwnerStore {
+    // Native reads through lock() and recovers a poisoned guard. Report the potentially incomplete mapping.
+    pub fn lock(&self) -> LockResult<RwLockReadGuard<'_, ToolOwners>> {
+        self.0
+            .read()
+            .inspect_err(|_error| tracing::warn!("MCP owner registration interrupted"))
+    }
+}
+
+// The gateway shares its clients. An isolated listing can own them and change its stdio policy.
+pub struct ToolListing<F, I, Clients = Arc<UpstreamClients>> {
+    pub clients: Clients,
     pub fetcher: F,
     pub instructions: I,
     pub registry: SharedRegistry,
-    pub local_tools: ToolRegistry,
-    pub owners: Mutex<ToolOwners>,
+    pub local_tools: Arc<ToolRegistry>,
+    pub owners: OwnerStore,
     pub prefix_policy: PrefixPolicy,
     pub timeout: Duration,
     pub clock: Arc<dyn WallClock>,
     pub redactor: Redactor,
 }
 
-impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
+impl<F, I, Clients> ToolListing<F, I, Clients>
+where
+    F: ToolFetcher,
+    I: ServerInstructions + Sync,
+    Clients: Borrow<UpstreamClients> + Sync,
+{
     pub async fn list_tools(
         &self,
         allowed_servers: &[String],
@@ -174,12 +196,19 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         request: &ListingRequest<'_>,
         context: &mut McpContext,
     ) -> Result<Vec<GatewayTool>, ListingError> {
-        if self.clients.skip_blocked_stdio(server, "tool") {
+        if self.clients.borrow().skip_blocked_stdio(server, "tool") {
             return Ok(Vec::new());
         }
         self.list_server(server, request, context)
             .await
-            .map_err(|source| {
+            .map_err(|mut source| {
+                // rmcp wraps failed POSTs, hiding the HTTP error from diagnostics and classification.
+                if let Failure::Session(SessionError::Runtime(error)) = &mut source
+                    && let SdkError::Service(ServiceError::TransportSend(send)) = error.as_ref()
+                    && let Some(SdkError::Http(http)) = send.error.downcast_ref::<SdkError>()
+                {
+                    *error = Arc::new(SdkError::Http(Arc::clone(http)));
+                }
                 log_failure(&source, &server.fields.name, &self.redactor);
                 map_failure(source, &server.fields.name, server.is_dcr_bridge())
             })
@@ -192,7 +221,7 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         context: &mut McpContext,
     ) -> Result<Vec<GatewayTool>, Failure> {
         let client = prepare(
-            &self.clients,
+            self.clients.borrow(),
             server,
             request,
             context,
@@ -207,14 +236,25 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
             .remember_instructions(&server.fields.server_id, fetched.instructions.as_deref());
         let guarded =
             guard_catalog(server, fetched.tools, &self.prefix_policy, request.logging).await?;
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(prefix_tools(
+        let mut owners = ToolOwners::default();
+        let tools = prefix_tools(
             &guarded,
             server,
             &self.prefix_policy,
             request.add_prefix,
             &mut owners,
-        )?)
+        )?;
+        // A reload can retire the server while its upstream or guardrails are pending.
+        let live = self.registry.read().await;
+        if live.server_by_id(&server.fields.server_id, None) == Some(server) {
+            let mut store = self
+                .owners
+                .0
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.mapping.extend(owners.mapping);
+        }
+        Ok(tools)
     }
 
     async fn openapi_tools(

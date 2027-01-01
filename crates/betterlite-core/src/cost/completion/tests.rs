@@ -1,23 +1,31 @@
 #![cfg(test)]
 
 use betterlite_config::cost_adjustments::{AdjustmentEntry, MarginFieldEntry};
+use betterlite_logging::fields::timestamps::Moment;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
+use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::protocol_cost::{A2aCall, A2aUsage, ProtocolCall};
 use betterlite_models::tool_signals::response::{
     Annotation, ChatChoice, ChatMessage, ChatView, ToolBillingResponse,
 };
 use betterlite_models::usage_sum::Usage as SumUsage;
+use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use self::lookup::settings as lookup_settings;
 use self::rig::{
     Recorded, Refusing, Stored, args, chat_usage, chat_view, dec, map, number, rig, searching,
 };
 use super::error::{ChargeInputError, CompletionCostError};
+use super::lookup::CatalogLookup;
 use super::reading;
+use crate::cost::context::response_time::ResponseTiming;
 use crate::cost::prepare::ResponseView;
 use crate::cost::prepare::error::PrepareError;
 use crate::cost::realtime::RealtimeBilling;
@@ -432,4 +440,58 @@ fn the_clock_reading_is_a_utc_moment_and_never_before_the_epoch() {
         reading(&mut earlier),
         Err(ChargeInputError::Clock)
     ));
+}
+
+const LOADED_GPT: &str = r#""gpt-4o":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.0000025,"output_cost_per_token":0.00001}"#;
+
+fn loaded(prices: &str) -> CatalogLookup {
+    let text = format!("{{{LOADED_GPT},{prices}}}");
+    let catalog = ModelCatalog::parse(text.as_bytes(), UnknownFields::Warn).unwrap();
+    CatalogLookup::new(text.as_bytes(), Arc::new(catalog), lookup_settings()).unwrap()
+}
+
+#[tokio::test]
+async fn prefixed_deployment_id() {
+    let prices = loaded(
+        r#""openai/east":{"litellm_provider":"openai","input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
+    );
+    let usage = chat_usage(3, 9);
+    let view = chat_view(&usage, Some("gpt-4o"), None);
+    let mut call = args(Some(&view));
+    call.billing.custom_pricing = Some(true);
+    call.billing.router_model_id = Some("openai/east");
+    let charge = rig(&[]).charge_loaded(&prices.load(), &call).await;
+    assert_eq!(charge.unwrap(), dec("2.1"));
+    call.billing.custom_pricing = None;
+    let catalog = rig(&[]).charge_loaded(&prices.load(), &call).await;
+    assert_eq!(catalog.unwrap(), dec("0.0000975"));
+}
+
+#[tokio::test]
+async fn off_peak_duration() {
+    let prices = loaded(
+        r#""east":{"litellm_provider":"openai","cost_per_second":0.2,"off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}}"#,
+    );
+    let entry = prices.raw_cost_map_entry("east").unwrap();
+    assert!(entry.contains_key("off_peak_pricing"));
+    assert!(!entry.contains_key("input_cost_per_token"));
+    assert!(!entry.contains_key("output_cost_per_token"));
+    let usage = chat_usage(3, 9);
+    let view = chat_view(&usage, Some("gpt-4o"), None);
+    let mut call = args(Some(&view));
+    call.billing.custom_pricing = Some(true);
+    call.billing.router_model_id = Some("east");
+    let start = Moment::Integer(0);
+    let end = Moment::DateTime(
+        DateTime::from_timestamp_millis(1_250)
+            .unwrap()
+            .fixed_offset(),
+    );
+    call.charge.logging.timing = Some(ResponseTiming {
+        start_time: Some(&start),
+        end_time: Some(&end),
+        now: &end,
+    });
+    let charge = rig(&[]).charge_loaded(&prices.load(), &call).await;
+    assert_eq!(charge.unwrap(), dec("0.25"));
 }

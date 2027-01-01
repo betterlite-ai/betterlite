@@ -72,7 +72,7 @@ pub(crate) async fn run(
         .map_err(failure)?;
         (empty, DatabaseSettings::default())
     };
-    apply_writer_url(&secrets, &settings, environment)?;
+    apply_writer_url(&secrets, &settings, environment).await?;
     let mut tasks = JoinSet::new();
     let database_configured = ["DATABASE_URL", "DIRECT_URL"]
         .iter()
@@ -152,13 +152,14 @@ fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, 
     token_auth_flag_enabled(value.as_ref(), name).map_err(failure)
 }
 
-fn apply_writer_url(
+async fn apply_writer_url(
     secrets: &SecretLookup,
     settings: &DatabaseSettings,
     environment: &mut BTreeMap<String, String>,
 ) -> Result<(), RunError> {
     if let Some(url) = settings
         .cli_writer_url(environment, secrets)
+        .await
         .map_err(failure)?
         && !url.expose_secret().is_empty()
     {

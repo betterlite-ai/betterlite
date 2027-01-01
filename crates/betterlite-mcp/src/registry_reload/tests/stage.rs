@@ -192,6 +192,41 @@ async fn stage_assigns_prefixes_across_full_staged_set() {
 }
 
 #[tokio::test]
+async fn failed_spec_reserves_prefix() {
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let (first, second) = colliding_ids();
+    let with_spec = |id: &str, file: &str| {
+        let spec = corpus(file);
+        row(&format!(
+            r#"{{"server_id":"{id}","transport":"http","url":"https://api.test","spec_path":"{spec}"}}"#
+        ))
+    };
+    fixture.rows.set(vec![
+        with_spec(&first, "invalid.json"),
+        with_spec(&second, "petstore.json"),
+    ]);
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    mutator.reload_and_prune_owners().await.unwrap();
+    fixture.settle().await;
+
+    let natural = compute_short_server_prefix(&first, 0).unwrap();
+    let rehashed = compute_short_server_prefix(&second, 1).unwrap();
+    let published = fixture.db_server(&second).await.unwrap();
+    assert_eq!(fixture.db_ids().await, [second]);
+    assert_eq!(
+        published.fields.short_prefix.as_deref(),
+        Some(rehashed.as_str())
+    );
+    let tools = fixture.tools.tools();
+    assert!(tools.contains(&format!("{rehashed}-listpets")));
+    let reserved = format!("{natural}-");
+    assert!(!tools.iter().any(|name| name.starts_with(&reserved)));
+    assert_eq!(fixture.tools.owners()["listpets"], rehashed);
+}
+
+#[tokio::test]
 async fn stage_decrypts_encrypted_env_vars_on_reload() {
     let fixture = test_fixture();
     let sealed = encrypt(&fixture.cipher, "s3cret");

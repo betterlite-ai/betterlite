@@ -13,10 +13,13 @@ use crate::daily_activity_scopes::build::{ResolvedScope, ScopeSelection, build_s
 use crate::daily_activity_scopes::query::EntityQuery;
 
 // _resolve_tag: the caller's key filter, the tags exactly as requested, and no metadata
-pub async fn resolve_tag(
-    context: &EntityScopeContext<'_>,
+pub async fn resolve_tag<Agents>(
+    context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
+) -> Result<ResolvedScope, EntityScopeError>
+where
+    Agents: Sync,
+{
     let admitted = admitted_key::key_identity(context.auth);
     let identity = auth_key_lookup::key_identity(context.auth);
     let caller = TagReadCaller {

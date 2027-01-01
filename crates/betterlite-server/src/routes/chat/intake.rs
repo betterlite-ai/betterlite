@@ -1,4 +1,6 @@
+use std::ptr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::response::Response;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
@@ -7,9 +9,10 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
-use crate::app::inference::chat_stream::stream_caller;
+use crate::app::inference::chat_stream::{DeploymentSlot, stream_caller};
 use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights::{self, strip_untrusted_root_controls};
+use crate::routing::router_weights::strip_untrusted_root_controls;
+use crate::routing::simple_shuffle::pick_matching;
 use crate::server::render::{FailureShape, plain_failure};
 
 use super::{CallContext, ChatRouteState, PreparedChat};
@@ -53,13 +56,26 @@ pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) ->
     )
 }
 
-pub(super) async fn routed_deployment(
+impl PreparedChat {
+    pub(super) fn routed(mut self, slot: DeploymentSlot, started: Instant) -> Self {
+        if let Some(step) = &mut self.stepped {
+            step.parts.extensions.insert((slot, started));
+        } else if let Some(stream) = &mut self.stream {
+            stream.parts.extensions.insert((slot, started));
+        } else {
+            return self;
+        }
+        self.request.retain_stream_usage = self.request.stream;
+        self
+    }
+}
+
+pub(super) async fn startup_row(
     state: &ChatRouteState,
     model: Option<&str>,
     caller: &IntakeCaller,
-) -> Result<ChatDeployment, ProxyModelNotFoundError> {
+) -> Result<(ChatDeployment, DeploymentSlot), ProxyModelNotFoundError> {
     let model_text = model.map(str::to_owned);
-    let scope = router_weights::scope(caller, model).await;
     let read_through = caller
         .server
         .as_ref()
@@ -69,14 +85,23 @@ pub(super) async fn routed_deployment(
     let attempt = move || {
         let shared_executor = Arc::clone(&executor);
         let shared_model = model_text.clone();
-        let scoped = Arc::clone(&scope);
         async move {
             let text = shared_model.as_deref().unwrap_or("None");
             let route = route_endpoint("acompletion").unwrap_or("acompletion");
-            let deployment = scoped
-                .pick(&shared_executor)
+            let group: Vec<&ChatDeployment> = shared_executor
+                .deployments
+                .iter()
+                .filter(|row| row.model_group == text)
+                .collect();
+            let deployment = pick_matching(&shared_executor, text, &group, "a model group")
                 .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
-            Ok(deployment.clone())
+            // The generated id omits prices, so keep the selected row before cloning the deployment.
+            let rows = &shared_executor.deployments;
+            let index = rows
+                .iter()
+                .position(|row| ptr::addr_eq(row, deployment))
+                .ok_or_else(|| ProxyModelNotFoundError::new(route, text, true))?;
+            Ok((deployment.clone(), DeploymentSlot(index)))
         }
     };
     route_with_read_through(model, read_through.as_deref(), attempt).await

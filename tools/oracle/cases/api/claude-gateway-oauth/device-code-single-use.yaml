@@ -1,0 +1,91 @@
+# Start through the shared CLI route to capture the login ID and polling secret separately.
+name: claude-gateway-oauth-device-code-single-use
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: true
+    allow_cli_sso_verification_uri_complete: true
+env:
+  GENERIC_CLIENT_ID: gateway-example
+  GENERIC_CLIENT_SECRET: example-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+  PROXY_BASE_URL: https://proxy.example
+  CLI_JWT_EXPIRATION_HOURS: "3"
+database:
+  seed:
+    users: [{user_id: alice, user_email: alice@example.org, models: [personal]}]
+    teams: [{team_id: blue, team_alias: Blue, models: [shared]}]
+    scim:
+      users: [{user_id: alice, user_role: internal_user, teams: [blue]}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: gateway-access, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {preferred_username: alice, email: alice@example.org}
+steps:
+  - request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    captures:
+      - {name: login, source: {body: {pointer: /login_id}}}
+      - {name: secret, secret: true, source: {body: {pointer: /poll_secret}}}
+      - {name: code, secret: true, source: {body: {pointer: /user_code}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own login handle.}
+        - {pointer: /poll_secret, why: The polling secret is randomly generated.}
+        - {pointer: /user_code, why: The displayed code is unique to the login.}
+        - {pointer: /verification_uri_complete, why: The link embeds the handle and confirmation code.}
+  - request:
+      method: GET
+      path: "/sso/key/generate?source=litellm-cli&key={{capture:login:query}}&user_code={{capture:code:query}}"
+      headers: {}
+      body: null
+    captures:
+      - {name: state, secret: true, source: {location_query: {name: state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/sso/callback?state={{capture:state:query}}&code=cli"
+      headers: {}
+      body: null
+    form: true
+    captures:
+      - {name: browser, secret: true, source: {form: {control: browser_complete_token}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: "", why: The confirmation page contains the random browser token and proxy branding.}
+  - request: &exchange
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: &form {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={{capture:login:form}}.{{capture:secret:form}}&"
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: "/sso/cli/complete/{{capture:login:query}}"
+      headers: *form
+      body: "&user_code={{capture:code:form}}&browser_complete_token={{capture:browser:form}}&"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: "", why: The confirmation page has proxy-specific branding.}]
+  - request: *exchange
+    captures:
+      - {name: bearer, secret: true, source: {body: {pointer: /access_token}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /access_token, why: Each proxy issues a fresh encrypted session.}]
+  - request: *exchange
+    compare: *json

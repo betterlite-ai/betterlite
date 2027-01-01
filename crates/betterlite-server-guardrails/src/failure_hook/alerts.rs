@@ -232,6 +232,7 @@ impl ProxyAlerts {
             | ProxyHookError::SensitiveDataRoute(_)
             | ProxyHookError::ModifyResponse(_)
             | ProxyHookError::RejectedRequest { .. }
+            | ProxyHookError::Provider { .. }
             | ProxyHookError::Other(_)) => other.to_string(),
         };
         message.extend(traceback.chars().take(1000));

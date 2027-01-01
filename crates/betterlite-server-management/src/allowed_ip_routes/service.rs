@@ -38,20 +38,23 @@ pub(super) async fn edit_allowed_ip(
     if edit == RuntimeEdit::Add && !state.database_connected {
         return Err(AllowedIpError::Internal);
     }
-    edit_runtime(state, ip, edit)?;
-    if edit == RuntimeEdit::Add && !state.store_model_in_db {
+    let enabled = state
+        .general_settings
+        .edit_ips(ip, edit, state.store_model_in_db)
+        .await?;
+    if edit == RuntimeEdit::Add && !enabled {
         return Err(AllowedIpError::StorageDisabled);
     }
     persist_edit(state, ip, caller, edit).await
 }
 
 // the runtime assignment itself: add refuses an exact duplicate, delete refuses an absent IP and drops every occurrence
-fn edit_runtime(state: &AllowedIpState, ip: &str, edit: RuntimeEdit) -> Result<(), AllowedIpError> {
-    let mut store = state
-        .general_settings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let current = runtime_allowed_ips(&store)?;
+pub fn edit_runtime(
+    store: &mut SettingsStore,
+    ip: &str,
+    edit: RuntimeEdit,
+) -> Result<(), AllowedIpError> {
+    let current = runtime_allowed_ips(store)?;
     let requested = JsonValue::String(ip.to_owned());
     let updated: Vec<JsonValue> = match edit {
         RuntimeEdit::Add => {

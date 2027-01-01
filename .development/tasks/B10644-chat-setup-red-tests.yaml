@@ -1,0 +1,47 @@
+id: B10644
+title: Two chat setup tests red on main in the uncapped nightly run
+description: >-
+  main's uncapped nightly run 52036901261 (https://github.com/betterlite-ai/betterlite/actions/runs/52036901261) at
+  bb4aaf0e519 fails these two betterlite-server chat setup tests, which no other R2 task (B10637 to B10643) owns: the
+  legacy providers handler serving chat, a stream and an embedding for a plain class, and a routed provider outside the
+  OpenAI chain (aiohttp_openai) starting without its values. The last green run was 51657116136 at ca3db2dd1
+  (2026-12-24 19:57 UTC). Find each cause in ca3db2dd1..origin/main and fix it where it was introduced.
+
+
+  The failing tests: `server::chat_setup::legacy_providers::handler::tests::a_handler_serves_chat_a_stream_and_an_embedding::case_1_plain_class` (betterlite-server); `server::chat_setup::tests::a_routed_provider_outside_the_openai_chain_starts_without_its_values::case_06_aiohttp_openai` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10644.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/server/chat_setup/legacy_providers/handler/**
+    - crates/betterlite-server/src/server/chat_setup/legacy_providers/handler.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - docs/deviations/B10644.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::legacy_providers::handler::/) | test(/^server::chat_setup::tests::a_routed_provider_outside_the_openai_chain_starts_without_its_values(::|$)/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

@@ -1,0 +1,107 @@
+name: mcp-llm-tools-responses-auto-execute-stream
+config: |-
+  model_list:
+    - model_name: mcp-model
+      litellm_params:
+        model: openai/gpt-mcp-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-llm-tools-responses-auto-execute-stream}
+request:
+  method: POST
+  path: /responses
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    model: mcp-model
+    input: Echo orchid.
+    stream: true
+    tools:
+      - type: mcp
+        server_label: alpha
+        server_url: "https://gateway.example/mcp/alpha"
+        require_approval: never
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat a word
+            inputSchema: {type: object, properties: {word: {type: string}}, required: [word]}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_first","object":"response","created_at":1700000000,"status":"in_progress","model":"gpt-mcp-upstream","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call","id":"fc_one","call_id":"call_echo","status":"in_progress","name":"alpha-echo","arguments":"{\"word\":\"orchid\"}"}}'
+      - '{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call","id":"fc_one","call_id":"call_echo","status":"completed","name":"alpha-echo","arguments":"{\"word\":\"orchid\"}"}}'
+      - '{"type":"response.completed","sequence_number":3,"response":{"id":"resp_first","object":"response","created_at":1700000000,"status":"completed","model":"gpt-mcp-upstream","output":[{"type":"function_call","id":"fc_one","call_id":"call_echo","status":"completed","name":"alpha-echo","arguments":"{\"word\":\"orchid\"}"}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}'
+      - '[DONE]'
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        content: [{type: text, text: orchid}]
+        isError: false
+  - *listing
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_final","object":"response","created_at":1700000000,"status":"in_progress","model":"gpt-mcp-upstream","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_one","role":"assistant","status":"in_progress","content":[{"type":"output_text","text":"Orchid.","annotations":[]}]}}'
+      - '{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_one","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Orchid.","annotations":[]}]}}'
+      - '{"type":"response.completed","sequence_number":3,"response":{"id":"resp_final","object":"response","created_at":1700000000,"status":"completed","model":"gpt-mcp-upstream","output":[{"type":"message","id":"msg_one","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Orchid.","annotations":[]}]}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/7/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/10/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/9/body/params/_meta, why: rmcp supplies a generated progress token on tools/call}
+    - {pointer: /0/response/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /2/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /3/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /4/item/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /6/item/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /7/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /8/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /9/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /10/item_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /11/item/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /11/item/approval_request_id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /14/response/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /14/response/output/1/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /14/response/output/1/approval_request_id, why: the gateway generates or encrypts this identifier}

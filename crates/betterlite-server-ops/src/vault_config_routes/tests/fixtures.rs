@@ -109,9 +109,6 @@ impl HttpExchange for Exchange {
             })
         })
     }
-    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::BlockingInAsyncRuntime)
-    }
 }
 pub(crate) struct Control {
     pub client: Option<Arc<HashicorpSecretManager<VaultHttpTransport>>>,

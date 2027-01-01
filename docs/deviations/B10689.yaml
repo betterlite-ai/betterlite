@@ -1,0 +1,6 @@
+task: B10689
+deviations:
+  - what: A wildcard expansion that is only its deployment's custom_llm_provider answers 400 with "the wildcard expansion matches no deployment its pattern registered" instead of the text of the IndexError LiteLLM raises.
+    why: LiteLLM's 400 carries Python's exception text from splitting a model with no slash; the status, type, null param and code "400" match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L594
+kept_bugs: []

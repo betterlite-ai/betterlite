@@ -12,6 +12,7 @@ use rstest::rstest;
 
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRouteView;
+use crate::api::video_router_calls::tests::users::{DOCUMENT, UserPorts, assert_refused, refusing};
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
@@ -152,11 +153,70 @@ pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest
         uploads: Vec::new(),
         view: Some(view),
         router: Some(router),
+        users: Arc::new(UserPorts::default()),
         direct: calls,
         team_id: Some("studio".to_owned()),
         admin_without_team: false,
         user_model: None,
     }
+}
+
+// a request whose data carries user_config, with the given fake as its user router source
+pub(crate) fn user_job(
+    trace: &Trace,
+    users: &Arc<UserPorts>,
+    model: Option<&str>,
+) -> VideoContentRequest {
+    let mut job = request(trace, model);
+    let document = serde_json::from_str::<JsonValue>(DOCUMENT).unwrap();
+    job.fields.insert("user_config".to_owned(), document);
+    job.users = Arc::<UserPorts>::clone(users);
+    job
+}
+
+#[tokio::test]
+async fn user_config_runs_content_on_the_user_router() {
+    let trace = Trace::default();
+    let users = Arc::new(UserPorts::default());
+    let job = user_job(&trace, &users, Some("private"));
+    let bytes = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"user");
+    users.assert_ran("avideo_content", "private");
+    assert!(trace.steps().is_empty());
+}
+
+#[tokio::test]
+async fn user_config_runs_without_a_proxy_router() {
+    let trace = Trace::default();
+    let users = Arc::new(UserPorts::default());
+    let mut job = user_job(&trace, &users, Some("sora"));
+    job.view = None;
+    job.router = None;
+    let bytes = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"user");
+    users.assert_ran("avideo_content", "sora");
+    assert!(trace.steps().is_empty());
+}
+
+#[rstest]
+#[tokio::test]
+async fn user_config_refusal_answers_content_with_its_status(
+    #[values("invalid", "build")] kind: &str,
+) {
+    let trace = Trace::default();
+    let users = refusing(kind);
+    let failure = super::execute(
+        user_job(&trace, &users, Some("cinema")),
+        &context(None, SystemTime::UNIX_EPOCH),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(failure, kind, &users);
+    assert!(trace.steps().is_empty());
 }
 
 #[rstest]

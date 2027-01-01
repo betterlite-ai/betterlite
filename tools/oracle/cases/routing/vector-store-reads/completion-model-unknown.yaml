@@ -1,0 +1,42 @@
+kind: http_scenario
+name: completion-model-unknown
+config: |-
+  general_settings: {master_key: sk-test, completion_model: no-such-group}
+  model_list:
+    - model_name: vs-group
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key: sk-config}
+env: {}
+steps:
+  - name: retrieve
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_oracle
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: list
+    request:
+      method: GET
+      path: /v1/vector_stores?limit=5
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: delete
+    request:
+      method: DELETE
+      path: /vector_stores/vs_oracle
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream: []
+    compare:
+      body: whole
+      headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]

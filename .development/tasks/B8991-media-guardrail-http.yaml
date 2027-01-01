@@ -55,8 +55,21 @@ description: >-
   capture decoders; no parser, fuzz target or helper adapter is introduced.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/video_routes/tests.rs"
+    - "crates/betterlite-server/src/api/video_content_remix_routes/processing.rs"
+    - "crates/betterlite-server/src/api/audio_routes/transcription.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/guardrails/tests.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params/tests.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/guardrails.rs"
     - tools/oracle/cases/guardrails/media-http/**
     - tools/oracle/fixtures/guardrail-media/**
+    - crates/betterlite-guardrails/src/generic_guardrail_contracts.rs
+    - crates/betterlite-server-guardrails/src/guardrails/video_translation.rs
+    - crates/betterlite-server/src/app/inference/handler_hooks/audio.rs
+    - crates/betterlite-server/src/app/inference/pre_call_hooks/adapters.rs
+    - crates/betterlite-server-ops/src/pre_call_step/step.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12510-L12803

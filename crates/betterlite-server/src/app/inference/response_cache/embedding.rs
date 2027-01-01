@@ -8,8 +8,10 @@ use betterlite_cache::embedding_merge::response::{
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::write_completion::result::CacheableResult;
+use betterlite_core::operation::embedding::WireResponse;
 use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
+    ResponseRow, SimilarityScore,
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as _;
@@ -35,7 +37,7 @@ impl CacheHitServices for EmbeddingHits<'_> {
         self.counter.count_response_text(self.model, text).await
     }
 
-    // the embeddings route logs no success of its own yet, so a complete hit has no callbacks to run
+    // the embeddings route logs a complete hit itself on the request's logging state, so the merge runs no callbacks
     fn log_complete_hit(&self, _hit: &CompleteHit<'_>) -> Result<(), CountError> {
         Ok(())
     }
@@ -45,8 +47,8 @@ impl CacheHitServices for EmbeddingHits<'_> {
 pub(crate) fn stored_embeddings(
     response: &EmbeddingResponse,
 ) -> Result<CacheableResult, ResponseCacheError> {
-    let stored =
-        serde_json::to_value(response).and_then(serde_json::from_value::<StoredEmbeddings>)?;
+    let stored = serde_json::to_value(WireResponse::from(response))
+        .and_then(serde_json::from_value::<StoredEmbeddings>)?;
     Ok(CacheableResult::Embedding(stored))
 }
 
@@ -60,7 +62,7 @@ pub(crate) fn merged_answer(
     for record in &fresh.data {
         data.push(Embedding {
             embedding: payload(&record.embedding),
-            index: i64::from(record.index),
+            index: i64::try_from(record.wire().index)?,
         });
     }
     let counts = &fresh.usage;
@@ -70,7 +72,8 @@ pub(crate) fn merged_answer(
             prompt_tokens: i64::from(counts.prompt_tokens),
             completion_tokens: i64::from(counts.completion_tokens),
             total_tokens: i64::from(counts.total_tokens),
-            prompt_tokens_details: None,
+            prompt_tokens_details: serde_json::to_value(&counts.prompt_tokens_details)
+                .and_then(serde_json::from_value)?,
         }),
     };
     let Some(merged) = merge_with_api_result(Some(cached), &api, started, Utc::now())? else {
@@ -84,6 +87,7 @@ fn payload(vector: &EmbeddingVector) -> EmbeddingPayload {
     match vector {
         EmbeddingVector::Floats(values) => EmbeddingPayload::Vector(values.clone()),
         EmbeddingVector::Base64(text) => EmbeddingPayload::Text(text.clone()),
+        EmbeddingVector::Score(score) => EmbeddingPayload::Score(score.value.clone()),
     }
 }
 
@@ -98,12 +102,16 @@ pub(crate) fn client_answer(
         let embedding = match item.embedding {
             EmbeddingPayload::Vector(values) => EmbeddingVector::Floats(values),
             EmbeddingPayload::Text(text) => EmbeddingVector::Base64(text),
+            EmbeddingPayload::Score(value) => EmbeddingVector::Score(SimilarityScore {
+                value,
+                index_high: 0,
+            }),
         };
-        records.push(EmbeddingRecord {
+        records.push(EmbeddingRecord::try_from(ResponseRow {
             object: EMBEDDING_OBJECT.to_owned(),
             embedding,
-            index: u32::try_from(item.index)?,
-        });
+            index: u64::try_from(item.index)?,
+        })?);
     }
     let prompt_tokens_details = match &usage.prompt_tokens_details {
         Some(details) => Some(

@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::azure_arc_identity::ArcHost;
 use crate::azure_client_secret::authority::{Authority, discover_authority};
 use crate::azure_client_secret::transport::Clock;
-use crate::azure_username_password::UsernamePasswordInput;
 use crate::azure_username_password::authority::Bridged;
 use crate::azure_username_password::token::{self, PasswordToken};
 use crate::azure_username_password::transport::Transport as PasswordTransport;
+use crate::azure_username_password::{Throttle, UsernamePasswordInput};
 
 use super::super::grant::{ChainToken, Grant, LinkError, UsernamePasswordRecord};
 use super::NativeGrants;
@@ -18,6 +18,7 @@ const REUSE_WINDOW_SECONDS: i64 = 300;
 pub struct State {
     token: Option<ChainToken>,
     authority: Option<Authority>,
+    throttle: Throttle,
 }
 
 // the environment branch keeps the SDK's configured tenant, which the B675 wrapper replaces with organizations
@@ -100,8 +101,14 @@ impl Grant for EnvironmentPasswordGrant<'_> {
             }
         }
         let authority = self.authority()?;
-        let response = token::request_token(self.transport, &authority, &self.input)
-            .map_err(|error| LinkError::Authentication(error.to_string()))?;
+        let response = token::request_token(
+            self.transport,
+            &*self.clock,
+            &authority,
+            &self.input,
+            &mut self.lock()?.throttle,
+        )
+        .map_err(|error| LinkError::Authentication(error.to_string()))?;
         let token = password_token(&response, now)?;
         self.lock()?.token = Some(token.clone());
         Ok(token)
@@ -109,17 +116,13 @@ impl Grant for EnvironmentPasswordGrant<'_> {
 }
 
 fn password_token(response: &PasswordToken, now: i64) -> Result<ChainToken, LinkError> {
-    let overflow =
-        || LinkError::Authentication("the token lifetime overflows the clock".to_owned());
-    let expires_on = now.checked_add(response.expires_in).ok_or_else(overflow)?;
-    let refresh_on = match response.refresh_in {
-        Some(refresh_in) => Some(now.checked_add(refresh_in).ok_or_else(overflow)?),
-        None => response.refresh_on,
-    };
+    let expires_on = now.checked_add(response.expires_in).ok_or_else(|| {
+        LinkError::Authentication("the token lifetime overflows the clock".to_owned())
+    })?;
     Ok(ChainToken {
         token: response.access_token.clone(),
         expires_on: Some(expires_on),
         token_type: Some(response.token_type.clone()),
-        refresh_on,
+        refresh_on: response.refresh_on,
     })
 }

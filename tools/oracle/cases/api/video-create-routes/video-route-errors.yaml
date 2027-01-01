@@ -30,12 +30,16 @@ steps:
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization]
       ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
-  - name: status-not-found
+  # OpenAI status validates a 404 body as a VideoObject in LiteLLM. The Rust
+  # error_envelopes cases check that the status route preserves the 404.
+  - name: create-not-found
     request:
-      method: GET
-      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpmaXhlZDt2aWRlb19pZDp2aWRlb18xMjM=
+      method: POST
+      path: /v1/videos
       headers:
         authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: cinema, prompt: new}
     upstream:
       - status: 404
         headers: {content-type: application/json}
@@ -44,21 +48,37 @@ steps:
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization]
       ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
-  - name: unknown-status-provider
+  - name: status-provider-failure
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpmaXhlZDt2aWRlb19pZDp2aWRlb18xMjM=
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 500
+        headers: {content-type: application/json}
+        body: {error: {message: video service failure}}
+    compare:
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
+  # Unknown provider names trigger unhandled exceptions in LiteLLM. The Rust
+  # error_envelopes cases check B3339 and B3340's 400 responses for those inputs.
+  - name: malformed-status-body
     request:
       method: GET
       path: /videos/video_123
       headers:
         authorization: Bearer sk-test
-        custom-llm-provider: other
+      body_kind: bytes
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
     upstream: []
     compare:
-      headers_present: [x-litellm-call-id]
       ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
-  - name: unknown-list-provider
+  - name: missing-list-provider
     request:
       method: GET
-      path: /v1/videos?custom_llm_provider=other
+      path: /v1/videos
       headers:
         authorization: Bearer sk-test
     upstream: []

@@ -63,10 +63,12 @@ pub async fn load(state: &Arc<ServerState>) -> Result<(), SsoLoadError> {
     let ports = sso_ports(state).map_err(|error| SsoLoadError::Ports(Box::new(error)))?;
     // one services value, so the keyed and public routers share the assertion cache, the CLI cache and the user writes
     let services = ports.services(settings.subscribe());
+    let mounted = sso::mount(&services).map_err(|error| SsoLoadError::Config(Box::new(error)))?;
     let loaded = SharedSso {
-        keyed: sso::routes(&services).map_err(|error| SsoLoadError::Config(Box::new(error)))?,
-        public: sso::public_routes(&services)
-            .map_err(|error| SsoLoadError::Config(Box::new(error)))?,
+        keyed: mounted.keyed,
+        public: mounted.public,
+        stores: mounted.stores,
+        entropy: mounted.entropy,
         settings,
         environment,
     };

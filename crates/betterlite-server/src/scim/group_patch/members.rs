@@ -48,7 +48,7 @@ impl Services {
             zones: &self.zones,
         };
         let provisioner = Provisioner {
-            store: stores.writer.as_ref(),
+            stores,
             settings,
             effects: &effects,
             org_adder: &effects,

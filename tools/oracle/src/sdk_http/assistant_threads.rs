@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
 
@@ -72,10 +73,12 @@ impl CallKind for Call {
         let resources = resources(env);
         let azure = azure_endpoints::Settings::default();
         let sources = NoSources;
+        let secrets = case_secrets(env);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
         let threads = AssistantThreads {
             transport: Arc::new(outbound_client(env)?),
             resources: &resources,
+            secrets: &secrets,
             azure: &azure,
             environment: env,
             sources: &sources,
@@ -150,7 +153,6 @@ fn resources(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
         api_key: None,
         openai_key: None,
         azure_key: None,
-        azure_ad_token: env.get("AZURE_AD_TOKEN").cloned().map(SecretString::from),
         organization: None,
         vertex_project: None,
         vertex_location: None,
@@ -158,13 +160,6 @@ fn resources(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
         openai_api_base: env.get("OPENAI_API_BASE").cloned(),
         openai_api_key: env.get("OPENAI_API_KEY").cloned().map(SecretString::from),
         openai_organization: env.get("OPENAI_ORGANIZATION").cloned(),
-        azure_api_base: env.get("AZURE_API_BASE").cloned(),
-        azure_api_version: env.get("AZURE_API_VERSION").cloned(),
-        azure_openai_api_key: env
-            .get("AZURE_OPENAI_API_KEY")
-            .cloned()
-            .map(SecretString::from),
-        azure_api_key: env.get("AZURE_API_KEY").cloned().map(SecretString::from),
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,

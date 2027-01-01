@@ -11,14 +11,14 @@ use super::provider_info::{ProviderInfo, ProviderInfoLookup};
 use super::routes::PassThroughRoutes;
 use super::streaming::{content_type, form_body_value};
 use super::target_url::provider_target_url;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response::detail;
 
 pub struct ProviderRouteDeps<'deps> {
     pub providers: &'deps dyn ProviderInfoLookup,
-    pub credentials: &'deps PassthroughEndpointRouter,
+    pub credentials: &'deps SharedEndpointRouter,
     pub routes: &'deps dyn PassThroughRoutes,
 }
 

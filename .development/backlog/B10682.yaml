@@ -1,0 +1,13 @@
+id: B10682
+milestone: R2 bug fixes
+title: "Preserve provider errors in chat and text completion streams"
+status: done
+depends_on: [B140]
+file: tasks/B10682-stream-provider-errors.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4992

@@ -27,6 +27,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -55,13 +57,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
 
+use crate::anthropic_dispatch::gateway::runtime::CapabilityCatalogs;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::gemini;
-use crate::vertex_dispatch::runtime::CatalogLookup;
+use crate::vertex_dispatch::runtime::{CatalogLookup, LiveLookup};
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 #[derive(Clone)]
@@ -182,6 +185,7 @@ fn deployment() -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -485,28 +489,28 @@ async fn a_second_call_through_the_same_deployment_reuses_its_credentials() {
     assert_eq!(first.project, second.project);
 }
 
-// the proxy's _stream_usage_tracking_updates: a chat stream asks the provider for usage, even when the caller turned it off
+// _complete_vertex_ai hands the caller's optional params on as given: a stream asks for no usage of its own
 #[test]
-fn a_vertex_stream_asks_the_provider_for_usage() {
-    let asked = Json::Object(IndexMap::from([(
-        String::from("include_usage"),
-        Json::Bool(true),
-    )]));
+fn a_vertex_stream_sends_only_the_callers_stream_options() {
     let streamed =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .expect("the streamed request parses");
     let streamed_options = convert::options(&streamed).expect("the streamed options encode");
-    assert_eq!(streamed_options.get("stream_options"), Some(&asked));
-    let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
-        .expect("the plain request parses");
-    let plain_options = convert::options(&plain).expect("the plain options encode");
-    assert_eq!(plain_options.get("stream_options"), None);
+    assert_eq!(streamed_options.get("stream_options"), None);
     let denied = ChatRequest::parse(
         br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
     )
     .expect("the denied request parses");
     let denied_options = convert::options(&denied).expect("the denied options encode");
-    assert_eq!(denied_options.get("stream_options"), Some(&asked));
+    let kept = Json::Object(IndexMap::from([(
+        String::from("include_usage"),
+        Json::Bool(false),
+    )]));
+    assert_eq!(denied_options.get("stream_options"), Some(&kept));
+    let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
+        .expect("the plain request parses");
+    let plain_options = convert::options(&plain).expect("the plain options encode");
+    assert_eq!(plain_options.get("stream_options"), None);
 }
 
 // LiteLLM's check_cache raises VertexAIError with the list status, and a create that fails keeps the create status
@@ -821,6 +825,89 @@ fn model_catalog(source: &str) -> Arc<ModelCatalog> {
     )
 }
 
+fn snapshot(source: &str) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        catalog: model_catalog(source),
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).expect("the cost map parses")),
+        provenance: CatalogProvenance::default(),
+    })
+}
+
+fn live(loaded: Arc<CatalogSnapshot>) -> LiveLookup {
+    let catalogs = CapabilityCatalogs::from(Arc::<CatalogSnapshot>::default());
+    LiveLookup {
+        cost: catalogs.model_cost(&loaded),
+        snapshot: loaded,
+    }
+}
+
+fn system_messages(loaded: Arc<CatalogSnapshot>, model: &str) -> bool {
+    live(loaded)
+        .supports(CapabilityKind::SystemMessages, model, "vertex_ai")
+        .expect("the factory answers")
+}
+
+#[test]
+fn vertex_chat_follows_a_swapped_cost_map() {
+    let store = CatalogStore::default();
+    assert!(!system_messages(store.load(), "added"));
+    store.store(snapshot(r#"{"vertex_ai/Added":{}}"#));
+    assert!(!system_messages(store.load(), "added"));
+    let swap = |qualified: &str| {
+        store.store(snapshot(&format!(
+            r#"{{"vertex_ai/Added":{qualified},"added":{{"supports_system_messages":true}}}}"#
+        )));
+    };
+    swap(r#"{"supports_system_messages":false}"#);
+    assert!(!system_messages(store.load(), "added"));
+    swap(r#"{"supports_response_schema":false}"#);
+    assert!(system_messages(store.load(), "added"));
+}
+
+// LiteLLM's lowercase index maps each folded key to the last key the map holds in its order
+#[test]
+fn the_snapshot_lookup_reads_the_last_case_folded_key() {
+    let ordered = |first: bool, second: bool| {
+        snapshot(&format!(
+            r#"{{"vertex_ai/ADDED":{{"supports_system_messages":{first}}},"vertex_ai/Added":{{"supports_system_messages":{second}}}}}"#
+        ))
+    };
+    assert!(system_messages(ordered(false, true), "added"));
+    assert!(!system_messages(ordered(true, false), "added"));
+}
+
+#[test]
+fn the_snapshot_lookup_skips_an_entry_of_another_provider() {
+    let declared = |provider: &str| {
+        snapshot(&format!(
+            r#"{{"added":{{"litellm_provider":"{provider}","supports_system_messages":true}}}}"#
+        ))
+    };
+    assert!(!system_messages(declared("openai"), "added"));
+    assert!(system_messages(
+        declared("vertex_ai-language-models"),
+        "added"
+    ));
+}
+
+#[test]
+fn the_snapshot_lookup_strips_a_stable_vertex_version() {
+    let loaded = || snapshot(r#"{"vertex_ai/added":{"supports_system_messages":true}}"#);
+    assert!(system_messages(loaded(), "added-001"));
+    assert!(!system_messages(loaded(), "added-preview"));
+}
+
+#[test]
+fn the_snapshot_lookup_reads_response_schema_through_its_own_check() {
+    let lookup = live(snapshot(
+        r#"{"vertex_ai/added":{"supports_system_messages":false,"supports_response_schema":true}}"#,
+    ));
+    let schema = lookup.supports(CapabilityKind::ResponseSchema, "added", "vertex_ai");
+    let system = lookup.supports(CapabilityKind::SystemMessages, "added", "vertex_ai");
+    assert!(schema.expect("the factory answers"));
+    assert!(!system.expect("the factory answers"));
+}
+
 // the catalog is read under vertex_ai/<model> first, the key LiteLLM asks the model list for
 #[test]
 fn the_catalog_lookup_asks_the_qualified_name_first() {
@@ -879,4 +966,27 @@ fn the_catalog_lookup_reports_a_missing_model_by_its_qualified_name() {
         error.message,
         "the model catalog has no entry for vertex_ai/missing-model"
     );
+}
+
+#[tokio::test]
+async fn text_headers() {
+    use crate::prepared::tests::text_headers as fixture;
+
+    use super::gemini;
+    use betterlite_core::vertex_completion_dispatch::Route;
+    let runtime = execution::composed();
+    let transport = client();
+    execution::text_agent().await;
+    request_headers::text_partner().await;
+    let (base, server) = request_headers::recorded(request_headers::ANSWER);
+    let mut call = execution::request("gemini-2.5-flash", false);
+    fixture::attach_chat(&mut call.request);
+    let resolution = request_headers::call_resolution(&call, Route::Gemini, base);
+    let settings = execution::dispatch_settings();
+    let sent = gemini::dispatch(&runtime, &call, &resolution, &transport, &settings);
+    sent.await.unwrap();
+    let captured = server.finish().unwrap();
+    fixture::clean(captured.body.as_bytes());
+    assert!(captured.head.contains("x-trace: visible"));
+    assert!(captured.head.contains("cookie: credential-sentinel"));
 }

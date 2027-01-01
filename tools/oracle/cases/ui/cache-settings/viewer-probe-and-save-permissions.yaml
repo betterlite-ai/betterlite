@@ -1,0 +1,75 @@
+# Who may use the caching page's settings tabs. A proxy_admin_viewer, an internal user and a caller without a key
+# send the page's reads, probes and saves for both forms, and each gateway answers them with the same status and
+# body. The viewer's reads pass, since the viewer check admits every safe method (the ping then reports that no cache
+# is set up), while its probes and saves are unsafe methods on routes outside the viewer's write list and are
+# refused; the coordination probe and save also need a proxy admin themselves. The admin's reads at the end show that
+# no refused save stored anything.
+name: ui-cache-settings-viewer-probe-and-save-permissions
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-cache-settings-viewer-probe-and-save-permissions}
+upstream: []
+database:
+  seed:
+    users: [{user_id: cache-admin, user_email: admin@example.com}, {user_id: cache-viewer}, {user_id: cache-member}]
+    keys:
+      - {token: sk-cache-admin, user_id: cache-admin, role: proxy_admin}
+      - {token: sk-cache-viewer, user_id: cache-viewer, role: proxy_admin_viewer}
+      - {token: sk-cache-member, user_id: cache-member, role: internal_user}
+steps:
+  # the viewer: both reads, both probes, both saves and the health ping
+  - request: {method: GET, path: /cache/settings, headers: &viewer {authorization: Bearer sk-cache-viewer, content-type: application/json}, body: null}
+    compare: &guarded
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /fields
+          why: the page renders its own field tables and reads only the values from a read it is allowed
+        - pointer: /error/message
+          why: betterlite writes its own message for an auth refusal
+  - request:
+      method: POST
+      path: /cache/settings/test
+      headers: *viewer
+      body: &cache-form {cache_settings: {type: redis, host: 127.0.0.1, port: "1", ssl: false, ssl_check_hostname: false}}
+    compare: *guarded
+  - request: {method: POST, path: /cache/settings, headers: *viewer, body: *cache-form}
+    compare: *guarded
+  - request: {method: GET, path: /cache/ping, headers: *viewer, body: null}
+    compare: *guarded
+  - request: {method: GET, path: /coordination_redis/settings, headers: *viewer, body: null}
+    compare: *guarded
+  - request:
+      method: POST
+      path: /coordination_redis/settings/test
+      headers: *viewer
+      body: &coordination-form {settings: {host: 127.0.0.1, port: 1, ssl: false}}
+    compare: *guarded
+  - request: {method: POST, path: /coordination_redis/settings, headers: *viewer, body: *coordination-form}
+    compare: *guarded
+  # the internal user: the same reads, probes and saves
+  - request: {method: GET, path: /cache/settings, headers: &member {authorization: Bearer sk-cache-member, content-type: application/json}, body: null}
+    compare: *guarded
+  - request: {method: POST, path: /cache/settings/test, headers: *member, body: *cache-form}
+    compare: *guarded
+  - request: {method: POST, path: /cache/settings, headers: *member, body: *cache-form}
+    compare: *guarded
+  - request: {method: GET, path: /coordination_redis/settings, headers: *member, body: null}
+    compare: *guarded
+  - request: {method: POST, path: /coordination_redis/settings/test, headers: *member, body: *coordination-form}
+    compare: *guarded
+  - request: {method: POST, path: /coordination_redis/settings, headers: *member, body: *coordination-form}
+    compare: *guarded
+  # no key at all
+  - request: {method: GET, path: /cache/settings, headers: &anonymous {content-type: application/json}, body: null}
+    compare: *guarded
+  - request: {method: POST, path: /cache/settings, headers: *anonymous, body: *cache-form}
+    compare: *guarded
+  - request: {method: POST, path: /coordination_redis/settings/test, headers: *anonymous, body: *coordination-form}
+    compare: *guarded
+  # the admin's reads: neither form has a stored row
+  - request: {method: GET, path: /cache/settings, headers: &admin {authorization: Bearer sk-cache-admin, content-type: application/json}, body: null}
+    compare: *guarded
+  - request: {method: GET, path: /coordination_redis/settings, headers: *admin, body: null}
+    compare: *guarded

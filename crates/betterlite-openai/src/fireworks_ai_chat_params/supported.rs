@@ -1,7 +1,8 @@
 use betterlite_models::fireworks_catalog_metadata::{Capability, Catalog, capability_exact};
 
-use super::FireworksCapabilities;
+use super::{EXTRA_BODY_CONSUMED_PARAMS, FireworksCapabilities};
 
+const REASONING_HISTORY: &str = "reasoning_history";
 const BASE_SUPPORTED_PARAMS: [&str; 37] = [
     "stream",
     "max_completion_tokens",
@@ -42,6 +43,12 @@ const BASE_SUPPORTED_PARAMS: [&str; 37] = [
     "sampling_mask",
 ];
 
+pub(crate) fn accepts_text_param(name: &str) -> bool {
+    BASE_SUPPORTED_PARAMS.contains(&name)
+        || name == REASONING_HISTORY
+        || EXTRA_BODY_CONSUMED_PARAMS.contains(&name)
+}
+
 // LiteLLM's get_supported_openai_params: the fixed list, then the tool and reasoning gates.
 #[must_use]
 pub async fn supported_openai_params<P>(
@@ -71,7 +78,7 @@ where
         || capabilities.supports_reasoning(model).await
     {
         params.push("reasoning_effort");
-        params.push("reasoning_history");
+        params.push(REASONING_HISTORY);
         params.push("thinking");
     }
     params

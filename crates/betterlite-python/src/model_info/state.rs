@@ -1,7 +1,7 @@
 use super::convert::RuntimeEntries;
 use super::error::ModelInfoError;
 use super::fetch::RuntimeInitError;
-use super::map::{count_entries, finalize};
+use super::map::count_entries;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::Section as _;
@@ -13,6 +13,7 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::fetch_policy::revision::git_blob_id;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_metadata_resolution::finalize::finalize;
 use betterlite_models::model_metadata_resolution::names::{
     ModelCostMap, NameNormalizers, VertexModelSets,
 };

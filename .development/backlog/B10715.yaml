@@ -1,0 +1,13 @@
+id: B10715
+milestone: R2 bug fixes
+title: Keep proxy router provider memberships across catalog replay and swaps
+status: done
+depends_on: [B10698]
+file: tasks/B10715-router-replay-memberships.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4941

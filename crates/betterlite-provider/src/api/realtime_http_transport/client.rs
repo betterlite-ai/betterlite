@@ -5,6 +5,11 @@ use betterlite_http::proxy::ProxiedClient;
 // The pooled client a deployment would get: get_async_httpx_client reaches the OpenAI handler, whatever provider serves the model
 pub trait RealtimeClientSource: Send + Sync {
     fn client(&self) -> Result<ProxiedClient, ClientError>;
+
+    // The deployment knows the order of its extra headers before the SDK sorts them by name.
+    fn header_order(&self) -> &[&str] {
+        &[]
+    }
 }
 
 // An async handler the caller supplied is reused; a sync one is replaced by the pooled OpenAI client, as the isinstance check does

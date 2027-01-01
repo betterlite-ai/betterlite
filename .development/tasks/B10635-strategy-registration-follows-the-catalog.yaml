@@ -54,6 +54,15 @@ description: >-
   start registers a deployment that the database first load installed.
 scope:
   paths:
+    - "crates/betterlite-router/src/adaptive_persistence/load.rs"
+    - "crates/betterlite-config/src/sections/deployment_construction.rs"
+    - "crates/betterlite-config/src/sections/deployment_construction/tests.rs"
+    - crates/betterlite-config/src/sections/complexity_scoring.rs
+    - crates/betterlite-config/src/sections/complexity_scoring/tests.rs
+    - crates/betterlite-config/src/sections/tier_definitions/tests.rs
+    - "crates/betterlite/src/lifespan/startup/model_sync/deployment.rs"
+    - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
+    - "crates/betterlite/src/lifespan/router_boot/tests/deployment_sync.rs"
     - crates/betterlite-server/src/routing/strategy_registration.rs
     - crates/betterlite-server/src/routing/strategy_registration/**
     - crates/betterlite-server/src/server/inputs.rs
@@ -104,6 +113,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10716 owns three adaptive registration cases the last review found: an invalid quality router is rejected before adaptive preferences resolve against the catalog, admission validates adaptive slots only when the incoming or replaced deployment takes part in adaptive routing, and deferred malformed adaptive sections keep their unsupported nested keys."
   - "The live registration, its start step and the adaptive snapshots: B10634. The budget side of registered and released: B10442. The cost map side of upserts: B10606."
 pitfalls:
   - The first database load runs before server start sets the slot; registering only in the effects misses every deployment that load installed.
@@ -111,5 +121,5 @@ pitfalls:
   - upsert_deployment has already called released(old) when admit runs, so admit upserts with no previous Release.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0

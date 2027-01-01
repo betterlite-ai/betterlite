@@ -1,0 +1,29 @@
+# PUT answers the db_not_connected error when no database is connected.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L786-L834
+name: agents-update-no-database-500
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: PUT
+  path: /v1/agents/agent-1
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    agent_name: research
+    agent_card_params:
+      protocolVersion: "1.0"
+      name: research
+      description: Finds papers
+      url: http://127.0.0.1:9/research
+      version: "1.0.0"
+      defaultInputModes: [text]
+      defaultOutputModes: [text]
+      capabilities: {streaming: false}
+      skills: []
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -7,7 +7,6 @@ use crate::dispatch::error::DispatchError;
 use crate::routes::CallType;
 use betterlite_config::types::Config;
 use betterlite_context::call_context::CallContext;
-use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
@@ -198,13 +197,6 @@ async fn realtime_event(
 impl From<NativeError> for DispatchError {
     fn from(error: NativeError) -> Self {
         let status = native_status(&error).unwrap_or(500);
-        let rejected = Self::Rejected {
-            status,
-            error_type: openai_error_type_for(status).to_owned(),
-            param: None,
-            code: status.to_string(),
-            message: error.to_string(),
-        };
         match error {
             NativeError::Dispatch(source) => source,
             NativeError::Unsupported
@@ -222,7 +214,10 @@ impl From<NativeError> for DispatchError {
             | NativeError::MistralIdentity(_)
             | NativeError::MistralDecode(_)
             | NativeError::MistralFiles(_)
-            | NativeError::MistralBatches(_) => rejected,
+            | NativeError::MistralBatches(_) => Self::Native {
+                status,
+                source: Box::new(error),
+            },
         }
     }
 }

@@ -1,3 +1,4 @@
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
@@ -8,7 +9,7 @@ const TEAM_MEMBER_EMAIL_SQL: &str =
     r#"SELECT user_email FROM "LiteLLM_UserTable" WHERE user_id = ANY($1::TEXT[])"#;
 
 pub async fn get_all_team_member_emails(
-    database: Option<&PostgresStore>,
+    database: Option<&RoutedStores>,
     team_id: Option<&str>,
 ) -> Result<Vec<String>, BudgetEmailError> {
     tracing::debug!(
@@ -18,27 +19,27 @@ pub async fn get_all_team_member_emails(
     let Some(found_team_id) = team_id else {
         return Ok(Vec::new());
     };
-    let Some(store) = database else {
+    let Some(stores) = database else {
         return Err(BudgetEmailError::NoDatabase);
     };
-    let Some(user_ids) = team_member_ids(store, found_team_id).await? else {
+    let Some(user_ids) = team_member_ids(stores, found_team_id).await? else {
         return Ok(Vec::new());
     };
     tracing::debug!(
         "Email Alerting: Got {} team members for team_id={found_team_id}",
         user_ids.len()
     );
-    emails_for_user_ids(store, &user_ids).await
+    emails_for_user_ids(stores.read_target(), &user_ids).await
 }
 
 async fn team_member_ids(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     team_id: &str,
 ) -> Result<Option<Vec<String>>, BudgetEmailError> {
     let repository = TeamRepository {
         database: TeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: &stores.writer,
         },
         use_writer: false,
     };

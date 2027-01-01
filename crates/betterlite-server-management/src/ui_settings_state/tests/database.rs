@@ -1,3 +1,4 @@
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -48,8 +49,11 @@ async fn database_repository_reads_the_ui_settings_row() {
     };
     let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
-        store: &store,
-        availability: &availability,
+        client: PrismaClient {
+            writer: &store,
+            reader: &store,
+            availability: &availability,
+        },
     };
     assert_eq!(repository.stored_ui_settings().await.unwrap(), None);
     let client = pool.get().await.unwrap();

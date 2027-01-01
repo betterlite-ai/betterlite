@@ -33,7 +33,7 @@ pub enum ModelCostMapError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ModelCostMap {
     pub entries: IndexMap<String, Box<RawValue>>,
     pub vertex: VertexModelSets,

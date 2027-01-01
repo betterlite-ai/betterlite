@@ -1,0 +1,48 @@
+name: mcp-server-admin-update-alias-conflict-400
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-alias-conflict-400}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database insert times}
+        - {pointer: /updated_at, why: independent database update times}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: wiki
+        server_name: wiki_search
+        transport: http
+        url: https://mcp.example.test/wiki
+        alias: guide
+    captures:
+      - {name: other, source: {body: {pointer: /server_id}}}
+    compare: *row
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {server_id: docs, alias: GUIDE}
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,195 @@
+mod intake;
+mod multipart;
+mod ports;
+mod provider_routes;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{MatchedPath, Request};
+use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse as _, Response};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use rstest::rstest;
+
+use super::super::mount;
+use super::{
+    GOOGLE_KEY, MASTER_BEARER, UPGRADE, answered, assert_caller_headers, assert_live_forward, bare,
+};
+use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::routes::tests::{router, state_for};
+use crate::state::ServerState;
+
+const MASTER_KEY: &str = "oracle-b8608-master";
+const AIPLATFORM: &str = "/vertex_ai/v1/projects/oracle-project/locations/us-central1/publishers/google/models/gemini-2.0-flash:generateContent";
+const NO_LOCATION: &str = "/vertex_ai/v1/projects/oracle-project/publishers/google/models/gemini-2.0-flash:generateContent";
+
+fn loaded(yaml: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(yaml)
+    .unwrap()
+}
+
+fn keyed_state() -> Arc<ServerState> {
+    state_for(&loaded(&format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n"
+    )))
+}
+
+fn mounted() -> Router {
+    let ps = PassThroughState::new(&keyed_state()).unwrap();
+    mount(Router::new(), &ps)
+}
+
+// a route layer runs only once a path and method matched, so it answers with the template and no handler runs
+async fn matched_template(request: Request, next: Next) -> Response {
+    let Some(template) = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned())
+    else {
+        return next.run(request).await;
+    };
+    template.into_response()
+}
+
+#[rstest]
+#[case::discovery(
+    "/vertex_ai/discovery/v1/projects/p/locations/global/collections/default_collection",
+    "/vertex_ai/discovery/{*endpoint}"
+)]
+#[case::aiplatform(AIPLATFORM, "/vertex_ai/{*endpoint}")]
+#[case::hyphen_alias(
+    "/vertex-ai/v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent",
+    "/vertex-ai/{*endpoint}"
+)]
+#[case::live("/vertex_ai/live", "/vertex_ai/live")]
+#[case::azure("/azure/openai/deployments/d/chat/completions", "/azure/{*endpoint}")]
+#[case::azure_ai(
+    "/azure_ai/openai/deployments/d/chat/completions",
+    "/azure_ai/{*endpoint}"
+)]
+#[case::milvus("/milvus/v2/vectordb/entities/search", "/milvus/{*endpoint}")]
+#[case::vertex_batches("/vertex_ai/v1/batches", "/vertex_ai/v1/batches")]
+#[case::azure_files("/azure/v1/files", "/azure/v1/files")]
+#[tokio::test]
+async fn every_method_matches_its_template(
+    #[case] path: &str,
+    #[case] template: &str,
+    #[values("GET", "POST", "PUT", "DELETE", "PATCH")] method: &str,
+) {
+    let app = mounted().route_layer(from_fn(matched_template));
+    let answer = answered(&app, bare(method, path, &[])).await;
+    assert_eq!(answer, (StatusCode::OK, template.to_owned()));
+}
+
+// Axum normally accepts HEAD on GET routes, even on a bare mount without key auth.
+#[rstest]
+#[case::discovery("/vertex_ai/discovery/v1/projects/p")]
+#[case::aiplatform(AIPLATFORM)]
+#[case::hyphen_alias("/vertex-ai/v1/projects/p")]
+#[case::live("/vertex_ai/live")]
+#[case::azure("/azure/openai/deployments/d")]
+#[case::azure_ai("/azure_ai/openai/deployments/d")]
+#[case::milvus("/milvus/v2/vectordb/entities/search")]
+#[case::vertex_batches("/vertex_ai/v1/batches")]
+#[tokio::test]
+async fn an_unlisted_method_is_refused(
+    #[case] path: &str,
+    #[values("OPTIONS", "HEAD")] method: &str,
+) {
+    let (status, _body) = answered(&mounted(), bare(method, path, &[])).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+// With a caller but no WebSocket version or key, the socket layer rejects the incomplete handshake.
+#[tokio::test]
+async fn a_live_upgrade_reaches_the_socket_layer() {
+    let mut request = bare("GET", "/vertex_ai/live", &UPGRADE);
+    request.extensions_mut().insert(ports::key());
+    let (status, _body) = answered(&mounted(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn removed_key_mappings_stay_out_of_raw_vertex_headers() {
+    let startup = "general_settings:\n  master_key: sk-b3629-master\n  pass_through_endpoints:\n    - path: /mapped\n      target: http://127.0.0.1:9/mapped\n      headers:\n        litellm_user_api_key: X-Pass-Old-Key\n";
+    let headers = [MASTER_BEARER, ("x-pass-old-key", "sk-mapped"), GOOGLE_KEY];
+    assert_caller_headers(
+        startup,
+        r#"{"pass_through_endpoints":[]}"#,
+        &headers,
+        &["x-pass-old-key", "old-key"],
+    )
+    .await;
+}
+
+// with no auth layer the aiplatform handler refuses for its missing AuthContext, which only that handler extracts
+#[rstest]
+#[case::plain_get("GET", &[])]
+#[case::plain_post("POST", &[])]
+#[case::upgrade_post("POST", &[("connection", "Upgrade"), ("upgrade", "websocket")])]
+#[case::upgrade_without_connection("GET", &[("upgrade", "websocket")])]
+#[tokio::test]
+async fn a_live_request_that_is_no_upgrade_reaches_the_aiplatform_route(
+    #[case] method: &str,
+    #[case] headers: &[(&str, &str)],
+) {
+    assert_live_forward(&mounted(), method, headers).await;
+}
+
+// the whole app merges without a route collision, and each family answers its own error behind key auth
+#[rstest]
+#[case::aiplatform(NO_LOCATION, "{}", 400, "No Vertex AI location")]
+#[case::hyphen_alias(
+    "/vertex-ai/v1/projects/oracle-project/publishers/google/models/gemini-2.0-flash:generateContent",
+    "{}",
+    400,
+    "No Vertex AI location"
+)]
+#[case::live("/vertex_ai/live", "{}", 400, "No Vertex AI location")]
+#[case::azure(
+    "/azure/openai/deployments/d/chat/completions",
+    r#"{"messages": []}"#,
+    500,
+    "AZURE_API_BASE"
+)]
+#[case::azure_ai(
+    "/azure_ai/openai/deployments/d/chat/completions",
+    r#"{"messages": []}"#,
+    500,
+    "AZURE_API_BASE"
+)]
+#[case::milvus(
+    "/milvus/v2/vectordb/entities/search",
+    r#"{"collectionName": "oracle-index", "data": [[1, 2]], "limit": 3}"#,
+    500,
+    "Unable to find Milvus vector store"
+)]
+#[tokio::test]
+async fn the_booted_app_answers_through_each_handler(
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] status: u16,
+    #[case] detail: &str,
+) {
+    let app = router(keyed_state(), Router::new(), Router::new());
+    let bearer = format!("Bearer {MASTER_KEY}");
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("authorization", bearer)
+        .header("x-goog-api-key", "oracle-b8608-google-key")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let (answered_status, text) = answered(&app, request).await;
+    assert_eq!(answered_status.as_u16(), status, "{text}");
+    assert!(text.contains(detail), "{text}");
+}

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -14,6 +14,8 @@ use betterlite_config::sections::vertex_embedding_dispatch::Settings as Embeddin
 use betterlite_core::vertex_embedding_dispatch::{Defaults, Resolution, pin};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingResponse, EmbeddingUsage};
 use betterlite_vertex::gemini_embedding_call::error::GeminiEmbeddingCallError;
 use betterlite_vertex::gemini_embedding_records::input::{
@@ -29,6 +31,7 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::arguments::{EmbedContentArguments, MultimodalArguments, TextArguments};
+use super::calls::prepare as live_prepare;
 use super::{
     EmbedContentOutcome, MultimodalOutcome, TextOutcome, VertexEmbeddingError,
     VertexEmbeddingHandlers, VertexEmbeddingInput, VertexEmbeddingPrepareError,
@@ -97,6 +100,32 @@ fn embed_content_catalog() -> ModelCatalog {
     catalog(&format!(
         r#"{{"vertex_ai/{EMBED_CONTENT_MODEL}": {{"litellm_provider": "vertex_ai", "mode": "embedding", "uses_embed_content": true}}}}"#
     ))
+}
+
+#[test]
+fn vertex_embedding_binding_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let source: Arc<dyn CatalogInput> = Arc::<CatalogStore>::clone(&store);
+    let select = || {
+        let defaults = Defaults {
+            vertex: &VertexSettings::default(),
+            embedding: &EmbeddingSettings::default(),
+        };
+        let input = request(
+            EMBED_CONTENT_MODEL,
+            EmbeddingInput::Text("hi".to_owned()),
+            "{}",
+        );
+        live_prepare(input, defaults, &source).unwrap()
+    };
+    let before = select();
+    assert_eq!(labelled(&before.request).0, "text");
+    let new_catalog = Arc::new(embed_content_catalog());
+    store.store(Arc::new(CatalogSnapshot::from(Arc::clone(&new_catalog))));
+    let after = select();
+    assert_eq!(labelled(&after.request).0, "embed_content");
+    assert!(Arc::ptr_eq(&after.catalog, &new_catalog));
+    assert!(!Arc::ptr_eq(&before.catalog, &after.catalog));
 }
 
 fn assert_text_arguments() {

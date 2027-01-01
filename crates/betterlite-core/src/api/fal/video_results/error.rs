@@ -1,7 +1,9 @@
+use betterlite_http::proxy::limits::body_text::DecodeError;
 use betterlite_http::proxy::transport_error::TransportError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use thiserror::Error;
 
+use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::error::{FalVideoError, FalVideoException};
 
 use super::unsupported::UnsupportedOperation;
@@ -38,7 +40,10 @@ pub enum VideoResultsError {
     #[error("fal.ai video result did not include a video URL: {detail}")]
     MissingVideoUrlDetail { detail: String },
     #[error("the fal.ai video artifact answered HTTP {status}")]
-    ArtifactStatus { status: u16 },
+    #[rustfmt::skip]
+    ArtifactStatus { status: u16, headers: VideoHeaders, text: String },
+    #[error("the fal.ai video artifact response text could not be decoded")]
+    ArtifactDecode(#[source] DecodeError),
     #[error("the fal.ai video artifact could not be downloaded")]
     ArtifactTransport(#[source] TransportError),
     #[error(transparent)]

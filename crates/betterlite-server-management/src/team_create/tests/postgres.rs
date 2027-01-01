@@ -324,6 +324,7 @@ impl Fixture {
     pub(super) fn backend<'call>(&'call self, fakes: &'call Fakes) -> PostgresTeamCreate<'call> {
         PostgresTeamCreate {
             store: &self.database.store,
+            reader: &self.database.store,
             cache: None,
             member_settings: &self.database.member_settings,
             member_params: None,

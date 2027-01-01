@@ -44,6 +44,7 @@ impl From<Raised> for PlainFailure {
             timeout: None,
             attribute_error: false,
             cooldown_seconds: None,
+            hook: None,
         }
     }
 }
@@ -64,6 +65,10 @@ impl From<CallFailure> for LlmApiFailure {
         plain.param = failure.param;
         // the class's own headers, already through allowed_response_headers
         plain.headers = failure.headers;
+        // the provider's headers, which failure_headers projects only when the class set none
+        if let Some(provider) = failure.provider_headers {
+            plain.response_headers.extend(*provider);
+        }
         plain.timeout = failure.timeout;
         plain.cooldown_seconds = failure.cooldown;
         Self::Other(Box::new(plain))
@@ -143,13 +148,16 @@ impl From<ProxyHookError> for LlmApiFailure {
                 return Self::from((status, JsonValue::String(detail)));
             }
             ProxyHookError::Proxy(exception) => return Self::Proxy(exception),
-            ProxyHookError::GuardrailRaised { status, .. } => Some(status),
+            ProxyHookError::GuardrailRaised { status, .. }
+            | ProxyHookError::Provider { status, .. } => Some(status),
             ProxyHookError::RejectedRequest { .. } => Some(BAD_REQUEST),
             ProxyHookError::SensitiveDataRoute(_)
             | ProxyHookError::ModifyResponse(_)
             | ProxyHookError::Other(_) => None,
         };
-        Self::from(Raised { status, message })
+        let mut plain = PlainFailure::from(Raised { status, message });
+        plain.hook = Some(Box::new(error));
+        Self::Other(Box::new(plain))
     }
 }
 

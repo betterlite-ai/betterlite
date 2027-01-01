@@ -7,6 +7,7 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::agent_platform_dispatch::context::{DispatchContext, DispatchGlobals};
 use betterlite_provider::agent_platform_dispatch::error::DispatchError;
 use betterlite_provider::agent_platform_dispatch::table::dispatch;
+use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 
@@ -44,22 +45,25 @@ pub(super) fn dispatch_case(case: &DispatchCase) -> HelperResult {
         registry: Some(&registry),
         entra: &NoEntra,
     };
-    let Some(outcome) = dispatch(tag(case.platform), &context, &handler) else {
-        return missing_arm();
+    let Some(dispatched) = dispatch(tag(case.platform), &context, &handler).now_or_never() else {
+        return Err(failure("the dispatch did not finish at once"));
+    };
+    let Some(outcome) = dispatched else {
+        return Err(failure("the dispatch table has no arm for this platform"));
     };
     Ok(outcome_value(handler.requests(), outcome))
 }
 
 // the dispatch table always has an arm for the three tags this helper hands it
-fn missing_arm() -> HelperResult {
-    Err(Box::new(HelperError {
+fn failure(message: &str) -> Box<HelperError> {
+    Box::new(HelperError {
         class: String::from("NoDispatchArm"),
         status: None,
         error_type: None,
         param: None,
         code: None,
-        message: String::from("the dispatch table has no arm for this platform"),
-    }))
+        message: String::from(message),
+    })
 }
 
 fn outcome_value(requests: Vec<Value>, outcome: Result<Value, DispatchError>) -> Value {

@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_azure_milvus::{
     AccessError, AzureMilvusDeps, AzureRelayCall, AzureRouterPort, BodyError, ProviderError,
     RequestBodyPort, VectorAccessPort, VectorProvider, VectorProviderPort, VectorRegistryPort,
@@ -329,6 +329,7 @@ impl Default for FakeProvider {
     }
 }
 
+#[async_trait]
 impl VectorProviderPort for FakeProvider {
     fn has_config(&self, provider: VectorProvider) -> bool {
         self.configured.contains(&provider)
@@ -345,7 +346,7 @@ impl VectorProviderPort for FakeProvider {
         }
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         _provider: VectorProvider,
         _litellm_params: &VectorStoreParams,
@@ -547,7 +548,7 @@ pub(crate) struct Fakes {
     pub(crate) provider: Arc<FakeProvider>,
     pub(crate) router: Option<Arc<FakeRouter>>,
     pub(crate) body: Arc<FakeBody>,
-    pub(crate) credentials: Arc<PassthroughEndpointRouter>,
+    pub(crate) credentials: Arc<SharedEndpointRouter>,
     pub(crate) ping: Option<PingSetting>,
 }
 
@@ -560,10 +561,10 @@ impl Fakes {
             provider: Arc::new(FakeProvider::default()),
             router: None,
             body: Arc::new(FakeBody::new(json(r#"{"collectionName":"coll"}"#))),
-            credentials: Arc::new(credentials(&[
+            credentials: Arc::new(SharedEndpointRouter::from(credentials(&[
                 ("AZURE_API_BASE", AZURE_BASE),
                 ("AZURE_API_KEY", AZURE_KEY),
-            ])),
+            ]))),
             ping: None,
         }
     }

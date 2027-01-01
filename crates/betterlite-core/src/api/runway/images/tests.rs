@@ -868,6 +868,7 @@ fn image_call<'request>(
 fn billing(image_count: i64) -> ImageBilling {
     ImageBilling {
         image_count,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -924,6 +925,7 @@ fn the_requested_size_and_quality_do_not_change_the_charge() {
     let record = priced_record(r#"{"output_cost_per_image":2.5}"#);
     let shaped = ImageBilling {
         image_count: 2,
+        provider_specific_fields: Vec::new(),
         size: Some("1920x1080".to_owned()),
         quality: Some("hd".to_owned()),
         usage: None,

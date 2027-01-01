@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
@@ -37,7 +38,9 @@ use crate::routing_timeouts::seconds::Seconds;
 use crate::search_tool_routing::attempt::{
     SearchAttempt, SearchCall, SearchSource, select_attempt,
 };
-use crate::search_tool_routing::entry::{SearchToolEntry, SearchToolList, SearchToolParams};
+use crate::search_tool_routing::entry::{
+    SearchToolEntry, SearchToolList, SearchToolParams, search_tools_from_value,
+};
 use crate::search_tool_routing::error::{SearchRunError, SearchToolRoutingError};
 use crate::search_tool_routing::run::{SearchRoute, run_search_with_fallbacks};
 
@@ -927,4 +930,70 @@ async fn fallbacks_mock_rate_limit_fails_before_the_search_runs() {
         "This is a mock exception for model=web, to trigger a rate limit error."
     );
     assert!(search.recorded().is_empty());
+}
+
+#[test]
+fn from_value_keeps_tool_fields_and_all_parameters() {
+    let tools = search_tools_from_value(json(r#"[{
+        "search_tool_id":"id-1","search_tool_name":"web",
+        "litellm_params":{"search_provider":"serper","api_key":"user-key","api_base":"https://search.example",
+            "max_results":0,"options":{"sources":["docs"]},"empty":null},
+        "search_tool_info":{"description":"first"}
+    },{"search_tool_name":"web"}]"#)).unwrap();
+    let [first, second] = tools.as_slice() else {
+        panic!("both tools with the same name must survive");
+    };
+    assert_eq!(first.search_tool_id.as_deref(), Some("id-1"));
+    assert_eq!(first.search_tool_name.as_deref(), Some("web"));
+    let info = json(r#"{"description":"first"}"#);
+    assert_eq!(first.search_tool_info, Some(info));
+    let params = &first.litellm_params;
+    assert_eq!(params.search_provider.as_deref(), Some("serper"));
+    assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), "user-key");
+    assert_eq!(params.api_base.as_deref(), Some("https://search.example"));
+    assert_eq!(
+        Json::Object(params.extra.clone()),
+        json(r#"{"max_results":0,"options":{"sources":["docs"]},"empty":null}"#)
+    );
+    assert_eq!(second.search_tool_name.as_deref(), Some("web"));
+    assert!(second.litellm_params.search_provider.is_none());
+}
+
+#[test]
+fn from_value_defers_missing_provider_until_selection() {
+    let tools = search_tools_from_value(json(
+        r#"[{},{"search_tool_name":"web","litellm_params":{"country":"US"}}]"#,
+    ))
+    .unwrap();
+    assert!(tools.first().unwrap().search_tool_name.is_none());
+    let list = SearchToolList::new(tools);
+    let error = select_attempt(&list, "web", &JsonMap::new(), &mut Fixed { value: 0 }).unwrap_err();
+    assert!(matches!(
+        error,
+        SearchToolRoutingError::ProviderMissing { .. }
+    ));
+}
+
+#[rstest::rstest]
+#[case::object("{}", "search_tools")]
+#[case::non_object_item("[{},1]", "[1]")]
+#[case::sequence_item("[[]]", "[0]")]
+#[case::wrong_info(r#"[{"search_tool_info":true}]"#, "search_tool_info")]
+#[case::wrong_params(r#"[{"litellm_params":false}]"#, "litellm_params")]
+#[case::wrong_key(r#"[{"litellm_params":{"api_key":7}}]"#, "api_key")]
+#[case::misplaced(r#"[{"api_key":"sk-hidden","litellm_params":{}}]"#, "api_key")]
+#[case::unknown(r#"[{"typo":null}]"#, "typo")]
+fn from_value_refuses_bad_shapes(#[case] source: &str, #[case] field: &str) {
+    let error = search_tools_from_value(json(source)).unwrap_err();
+    let UserConfigRefusal::Invalid { message, param } = error else {
+        panic!("an invalid search tool must fail admission");
+    };
+    assert_eq!(param.as_deref(), Some("search_tools"));
+    assert!(message.contains(field), "{message}");
+    assert!(!message.contains("sk-hidden"));
+}
+
+#[test]
+fn from_value_null_defaults_to_empty() {
+    assert!(search_tools_from_value(Json::Null).unwrap().is_empty());
 }

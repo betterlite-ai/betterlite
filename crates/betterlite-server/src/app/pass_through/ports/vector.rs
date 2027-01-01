@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use async_trait::async_trait;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_core::api::vector_tool_selection::selection::get_vector_store_by_name;
 use betterlite_foundry::vector_stores::environment::{self as azure_search, Params};
@@ -93,6 +94,7 @@ impl VectorProviderAdapter {
     }
 }
 
+#[async_trait]
 impl VectorProviderPort for VectorProviderAdapter {
     fn has_config(&self, provider: VectorProvider) -> bool {
         match provider {
@@ -108,12 +110,12 @@ impl VectorProviderPort for VectorProviderAdapter {
         self.config(provider).auth_credentials(litellm_params)
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
     ) -> Result<String, ProviderError> {
-        self.config(provider).store_url(litellm_params)
+        self.config(provider).store_url(litellm_params).await
     }
 
     // milvus_proxy_route: httpx.URL(endpoint).path with a leading slash, joined under the base path
@@ -128,15 +130,17 @@ impl VectorProviderPort for VectorProviderAdapter {
 }
 
 // BaseVectorStoreConfig's two reads the pass-through routes make
-trait StoreConfig {
+#[async_trait]
+trait StoreConfig: Sync {
     fn auth_credentials(
         &self,
         litellm_params: &VectorStoreParams,
     ) -> Result<IndexMap<String, String>, ProviderError>;
 
-    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError>;
+    async fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError>;
 }
 
+#[async_trait]
 impl StoreConfig for MilvusProviderPorts {
     fn auth_credentials(
         &self,
@@ -145,14 +149,15 @@ impl StoreConfig for MilvusProviderPorts {
         answered(milvus_config::auth_headers(litellm_params))
     }
 
-    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
-        answered(self.complete_url(litellm_params))
+    async fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
+        answered(self.complete_url(litellm_params).await)
     }
 }
 
 // AzureAIVectorStoreConfig, which reads nothing but litellm_params
 struct AzureSearch;
 
+#[async_trait]
 impl StoreConfig for AzureSearch {
     // get_auth_credentials answers secret header values, which the route sends as plain text
     fn auth_credentials(
@@ -168,7 +173,7 @@ impl StoreConfig for AzureSearch {
             .collect())
     }
 
-    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
+    async fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
         let api_base = litellm_params.api_base.as_deref();
         answered(azure_search::complete_url(
             api_base,

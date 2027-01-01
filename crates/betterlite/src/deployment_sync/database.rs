@@ -33,10 +33,7 @@ impl UiSettingsSync for DatabaseUiSettings {
             return;
         };
         let repository = RecordingUiSettingsRepository {
-            inner: DatabaseUiSettingsRepository {
-                store: client.writer,
-                availability: client.availability,
-            },
+            inner: DatabaseUiSettingsRepository { client },
             applied: AtomicBool::new(false),
         };
         let mut flags = UiSettingsDict::new();
@@ -49,6 +46,7 @@ impl UiSettingsSync for DatabaseUiSettings {
         config
             .general_settings
             .apply_db_row(DbRow::UiSettings, flags);
+        state.policy.publish(&config);
         drop(config);
     }
 }

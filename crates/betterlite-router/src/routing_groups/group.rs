@@ -31,12 +31,12 @@ pub struct ParseOutcome {
 }
 
 // A group before its strategy name is typed, so field and schema errors precede every name check.
-struct RawGroup {
-    group_name: String,
-    models: Vec<String>,
-    routing_strategy: String,
-    routing_strategy_args: Option<JsonMap>,
-    model_priorities: Option<BTreeMap<String, u64>>,
+pub struct RawGroup {
+    pub group_name: String,
+    pub models: Vec<String>,
+    pub routing_strategy: String,
+    pub routing_strategy_args: Option<JsonMap>,
+    pub model_priorities: Option<BTreeMap<String, u64>>,
 }
 
 impl RoutingGroup {
@@ -71,7 +71,7 @@ impl RawGroup {
         })
     }
 
-    fn schema_checked(self) -> Result<Self, RoutingGroupError> {
+    pub fn schema_checked(self) -> Result<Self, RoutingGroupError> {
         if self.routing_strategy != PRIORITY_STRATEGY {
             if self
                 .model_priorities

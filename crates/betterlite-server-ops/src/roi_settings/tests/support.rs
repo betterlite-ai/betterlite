@@ -22,7 +22,7 @@ use betterlite_auth::auth_identity::roles::PrincipalType;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -289,8 +289,7 @@ pub(crate) fn erased(memory: &Arc<MemoryRepository>) -> Arc<dyn SettingsReposito
 
 pub(crate) fn disconnected_repository() -> DatabaseSettingsRepository {
     DatabaseSettingsRepository {
-        store: Arc::new(PostgresStore { pool: None }),
-        availability: Availability::default(),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     }
 }
 

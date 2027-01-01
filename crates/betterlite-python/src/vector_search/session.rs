@@ -8,6 +8,7 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::openai_credentials::Raw as OpenAiCredentialsRaw;
+use betterlite_core::api::vector_store_search::defaults::{Configs, Executors, Filters, Inline};
 use betterlite_core::api::vector_store_search::error::VectorStoreSearchError;
 use betterlite_core::api::vector_store_search::service::SdkDeps;
 use betterlite_core::api::vector_store_search::service::create_call::create as create_store;
@@ -36,7 +37,6 @@ use crate::completion::setup::openai_defaults;
 
 use super::convert::{CreateWire, SearchWire, create_call, parse, search_call};
 use super::error::SessionError;
-use super::seams::{Configs, Executors, Filters, Inline};
 use super::source::{ProxiedSource, SilentSink};
 
 mod tests;
@@ -105,7 +105,11 @@ impl SessionCore {
             organization: wire.organization,
         };
         Ok(Self {
-            configs: Configs::new(credentials, globals, env_api_key),
+            configs: Configs {
+                credentials,
+                globals,
+                env_api_key,
+            },
             filters: Filters,
             executors: Executors,
             signing: Inline,

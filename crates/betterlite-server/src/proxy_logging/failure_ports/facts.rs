@@ -23,6 +23,9 @@ pub fn hook_error_facts(error: &ProxyHookError) -> ExceptionFacts {
         ProxyHookError::RejectedRequest { message, .. } => {
             failure_facts("RejectedRequestError", message.clone(), Some(400_u16))
         }
+        ProxyHookError::Provider { status, message } => {
+            failure_facts("Exception", message.clone(), Some(*status))
+        }
         ProxyHookError::Other(message) => failure_facts("Exception", message.clone(), None),
     }
 }

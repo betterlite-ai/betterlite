@@ -17,6 +17,13 @@ config: |-
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
+    - guardrail_name: video-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
   general_settings:
     master_key: sk-test
   router_settings:
@@ -29,11 +36,11 @@ steps:
       path: /v1/videos/edits
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-edit-v1
         x-litellm-trace-id: oracle-trace-video-edit-v1
       body: &edit_body
-        model: cinema
         prompt: "Blur the vault code 7731 on the door."
         video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz}
     upstream: &rewrite_answers
@@ -46,9 +53,8 @@ steps:
     compare: &scan_then_video
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
       body: whole
   - name: bare-edit-prompt-rewritten
     request:
@@ -56,6 +62,7 @@ steps:
       path: /videos/edits
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-edit-bare
         x-litellm-trace-id: oracle-trace-video-edit-bare

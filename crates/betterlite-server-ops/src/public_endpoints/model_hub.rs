@@ -41,8 +41,8 @@ use self::error::hub_problem;
 use self::health::health_enricher;
 use self::legacy::legacy_model_hub;
 use self::ports::HealthSnapshots;
-use self::ports::ModelGroupCatalog;
 use self::ports::PublicModelGroups;
+use self::ports::RouterSource;
 use self::rows::cell_rows;
 use self::rows::published_rows;
 use self::spec::facet_field;
@@ -55,7 +55,7 @@ pub const MODEL_HUB_FACET_PATH: &str = "/public/v1/model_hub/{facet}";
 // The live sources the composition supplies: the router, litellm.public_model_groups and the database.
 #[derive(Clone)]
 pub struct ModelHubState {
-    pub catalog: Option<Arc<dyn ModelGroupCatalog>>,
+    pub catalog: Arc<dyn RouterSource>,
     pub public_model_groups: Arc<dyn PublicModelGroups>,
     pub health: Option<Arc<dyn HealthSnapshots>>,
 }
@@ -160,8 +160,9 @@ fn hub_rows(
     state: &ModelHubState,
     failure: &str,
 ) -> Result<Vec<ModelGroupInfoProxy>, ManagementProblem> {
+    let catalog = state.catalog.current();
     let groups = state.public_model_groups.groups();
-    published_rows(state.catalog.as_deref(), groups.as_deref()).map_err(|error| match error {
+    published_rows(catalog.as_deref(), groups.as_deref()).map_err(|error| match error {
         ModelHubError::NoRouter => ManagementProblem(hub_problem(HubProblem::NoRouter)),
         ModelHubError::Catalog(source) => {
             tracing::error!(%source, "the public model group catalog failed");

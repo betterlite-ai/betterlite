@@ -6,6 +6,7 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_repository::config::ConfigError;
+use betterlite_models::source::CatalogStore;
 use betterlite_server_ops::fallback_management::{Repository, Service};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -69,7 +70,13 @@ impl Fixture {
     pub fn service(&self, models: Option<BTreeSet<String>>) -> Service {
         let settings = settings_store(&self.config, &self.environment);
         let store: Arc<dyn Repository> = Arc::<Rows>::clone(&self.rows);
-        Service::new(&self.config, settings, Some(store), models)
+        Service::new(
+            &self.config,
+            settings,
+            Some(store),
+            models,
+            Arc::new(CatalogStore::bundled()),
+        )
     }
 }
 

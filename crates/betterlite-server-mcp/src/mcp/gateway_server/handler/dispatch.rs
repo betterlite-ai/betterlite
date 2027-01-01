@@ -1,3 +1,4 @@
+use opentelemetry::{Context, context::FutureExt as _};
 use rmcp::RoleServer;
 use rmcp::model::{ErrorData, GetPromptRequestParams, ReadResourceRequestParams};
 use rmcp::service::RequestContext;
@@ -69,7 +70,7 @@ where
 }
 
 // the port call both dispatchers share, with the progress sink of the request that carried the token
-async fn execute<Operations>(
+pub(super) async fn execute<Operations>(
     server: &GatewayServer<Operations>,
     context: &RequestContext<RoleServer>,
     operation: GatewayOperation,
@@ -81,6 +82,7 @@ where
     server
         .operations
         .execute(operation, operation_context, host_progress(context))
+        .with_context(Context::current_with_value(context.clone()))
         .await
 }
 

@@ -1,0 +1,25 @@
+# The repository search needs a read admin, so an internal user's key answers 403 before GitHub is called.
+kind: http_scenario
+name: roi-connections-repositories-non-admin-403
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-member
+  keys:
+    - token: sk-roi-member
+      user_id: roi-member
+      role: internal_user
+steps:
+  - name: internal user search
+    request:
+      method: GET
+      path: /roi-calculator/repositories?query=api
+      headers:
+        authorization: Bearer sk-roi-member
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

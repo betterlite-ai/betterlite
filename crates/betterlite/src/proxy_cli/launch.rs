@@ -11,7 +11,7 @@ use betterlite_server_ops::worker_options::dev_reload::configure_dev_reload;
 use betterlite_server_ops::worker_options::uvicorn_settings::{
     UvicornOverrides, resolve_uvicorn_settings,
 };
-use betterlite_server_ops::worker_options::{DirectoryMode, prometheus_directory};
+use betterlite_server_ops::worker_options::{Backend, DirectoryMode, prometheus_directory};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use serde::Serialize;
@@ -21,8 +21,10 @@ use super::database::DatabaseSetup;
 use super::deps::ports::{LifespanRunner, RealLifespanRunner};
 use super::deps::{Ports, SharedWriter};
 use super::error::RunError;
-use super::options::{Resolved, ServerKind, server_kind};
+use super::options::Resolved;
 use super::style::{GREEN, YELLOW};
+use crate::lifespan::ProxyLifespanInputs;
+use crate::listener_flags::listener_options;
 use crate::startup_input::{LocalPortProber, PortProber, check_metrics_port, choose_port};
 use crate::terminal_styling::{color, supports_color};
 
@@ -75,13 +77,8 @@ impl Launch<'_> {
         if let Some((endpoint, folder)) = metrics_port.zip(directory.as_deref()) {
             self.start_metrics(endpoint, folder, &mut output)?;
         }
-        match server_kind(self.cli) {
-            ServerKind::Uvicorn => self.serve_uvicorn(config, port, &mut output).await?,
-            ServerKind::Alternate(backend) => {
-                let parts = self.ports.parts;
-                backends::launch(parts, self.resolved, backend, port, directory.as_deref()).await?;
-            }
-        }
+        self.serve(config, port, directory.as_deref(), &mut output)
+            .await?;
         Ok(0)
     }
 
@@ -169,22 +166,43 @@ impl Launch<'_> {
         Ok(())
     }
 
-    async fn serve_uvicorn(
+    async fn serve(
         &mut self,
         mut config: Config,
         port: u16,
+        directory: Option<&Path>,
         output: &mut SharedWriter,
     ) -> Result<(), RunError> {
-        self.configure_worker_options(&mut config, port, output)?;
+        let plan = if let Some(backend) = self.resolved.listener.launcher {
+            Some(backends::plan(self.resolved, backend, port, directory)?)
+        } else {
+            self.configure_worker_options(&mut config, port, output)?;
+            if self.cli.reload > 0 {
+                self.configure_reload(&mut config)?;
+            }
+            None
+        };
+        let listener = listener_options(&self.resolved.listener)?;
         self.ssl_notice(output)?;
-        if self.cli.reload > 0 {
-            self.configure_reload(&mut config)?;
-        }
-        let inputs = lifespan::inputs(self, config, port)?;
+        let inputs = ProxyLifespanInputs {
+            lifecycle: lifespan::inputs(self, config, port)?,
+            listener,
+        };
         let runner: Arc<dyn LifespanRunner> = match &self.ports.parts.lifespan {
             Some(runner) => Arc::clone(runner),
             None => Arc::new(RealLifespanRunner),
         };
+        if let Some(alternate) = plan {
+            let launcher = self
+                .ports
+                .parts
+                .backends
+                .as_deref()
+                .ok_or(RunError::Unavailable {
+                    feature: "the alternate server launchers",
+                })?;
+            return launcher.launch(alternate, inputs, runner).await;
+        }
         runner.run(inputs).await.map_err(RunError::from)
     }
 
@@ -199,10 +217,10 @@ impl Launch<'_> {
             host: Some(self.resolved.server.host.clone()),
             port: Some(port),
             log_config: None,
-            keepalive_timeout: self.resolved.worker.keepalive_timeout,
-            timeout_worker_healthcheck: self.resolved.worker.timeout_worker_healthcheck,
-            max_requests: self.resolved.worker.max_requests_before_restart,
-            max_requests_jitter: self.resolved.worker.max_requests_jitter,
+            keepalive_timeout: self.resolved.listener.keepalive_timeout,
+            timeout_worker_healthcheck: self.resolved.timeout_worker_healthcheck,
+            max_requests: self.resolved.listener.max_requests_before_restart,
+            max_requests_jitter: self.resolved.listener.max_requests_jitter,
         };
         let settings = resolve_uvicorn_settings(
             &config.sections.worker_options_reload.worker_options,
@@ -223,8 +241,8 @@ impl Launch<'_> {
 
     fn ssl_notice(&self, output: &mut SharedWriter) -> Result<(), RunError> {
         let (Some(certfile), Some(keyfile)) = (
-            &self.resolved.server.ssl_certfile_path,
-            &self.resolved.server.ssl_keyfile_path,
+            &self.resolved.listener.ssl_certfile_path,
+            &self.resolved.listener.ssl_keyfile_path,
         ) else {
             return Ok(());
         };
@@ -236,6 +254,13 @@ impl Launch<'_> {
         let line = color(GREEN, &message, supports_color(self.environment));
         writeln!(output, "{line}")?;
         writeln!(output)?;
+        if self.resolved.listener.launcher == Some(Backend::Hypercorn)
+            && self.resolved.server.ciphers.is_some()
+        {
+            let warning = "LiteLLM: --ciphers is not applied when using --run_hypercorn.";
+            let painted = color(YELLOW, warning, supports_color(self.environment));
+            writeln!(output, "{painted}\n")?;
+        }
         Ok(())
     }
 

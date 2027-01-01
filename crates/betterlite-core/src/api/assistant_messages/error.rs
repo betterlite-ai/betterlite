@@ -12,6 +12,7 @@ use betterlite_prompts::arguments::json::Json;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 use super::options::OptionError;
@@ -22,6 +23,8 @@ pub enum SetupError {
     Options(#[from] OptionError),
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error("the selected message is not a valid SDK message: {source}")]
     Data {
         #[source]
@@ -97,6 +100,7 @@ fn setup_class(error: &SetupError, provider: &str) -> ErrorClass {
     match error {
         SetupError::Options(OptionError::MalformedAttachment)
         | SetupError::Timeout(_)
+        | SetupError::Secret(_)
         | SetupError::Data { .. }
         | SetupError::Deadline { .. } => {
             ErrorClass::Unclassified(Box::new(context(error.to_string(), provider)))

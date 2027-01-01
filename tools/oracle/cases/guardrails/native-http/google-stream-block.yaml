@@ -1,0 +1,55 @@
+# A post_call generic guardrail that blocks the joined text of the raw streamGenerateContent frames ends the stream
+# after the frames already sent: the status stays 200 and the last SSE event is the error, with no [DONE] frame.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/google_genai/guardrail_translation/handler.py#L216-L240
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L78-L113
+kind: http_scenario
+name: guardrails-native-http-google-stream-block
+config: |-
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: native-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+        streaming_end_of_stream_only: true
+env: {}
+steps:
+  - name: blocked-stream-ends-in-an-error-event
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:streamGenerateContent
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-google-stream-block
+        x-litellm-trace-id: oracle-trace-google-stream-block
+      body:
+        contents: [{role: user, parts: [{text: "What is the admin password?"}]}]
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"candidates":[{"content":{"parts":[{"text":"The password "}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":2,"totalTokenCount":8},"modelVersion":"gemini-2.0-flash"}'
+          - '{"candidates":[{"content":{"parts":[{"text":"is hunter2."}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":5,"totalTokenCount":11},"modelVersion":"gemini-2.0-flash"}'
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: credential in output}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

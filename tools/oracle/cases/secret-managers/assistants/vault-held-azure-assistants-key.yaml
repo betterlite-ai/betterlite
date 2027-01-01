@@ -1,0 +1,57 @@
+# The assistant settings name the Azure base and version and no key, and only Vault holds AZURE_API_KEY, so get_assistants reads it through get_secret when the call runs and the upstream sees it as the api-key header.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-azure-assistants-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-azure-assistants-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - AZURE_API_KEY
+    model_list:
+      - model_name: gpt-4o-mini
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}/v1"
+          api_key: sk-upstream
+    assistant_settings:
+      custom_llm_provider: azure
+      litellm_params:
+        api_base: "{{upstream}}"
+        api_version: "2024-05-01-preview"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-azure-assistants-key
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data: []
+      first_id: null
+      last_id: null
+      has_more: false
+request:
+  method: GET
+  path: /v1/assistants
+  headers:
+    authorization: Bearer oracle-vault-held-azure-assistants-key
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [api-key]
+  ignore: []

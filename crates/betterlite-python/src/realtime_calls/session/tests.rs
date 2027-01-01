@@ -3,7 +3,6 @@
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::sections::openai_realtime::DEFAULT_MAX_MESSAGE_SIZE_BYTES;
 use betterlite_config::tls::Verification;
-use secrecy::ExposeSecret;
 
 use super::RealtimeSession;
 
@@ -20,12 +19,9 @@ fn build_reads_the_sections_and_environment_of_one_session() {
     );
     assert!(session.refresh_enabled);
     assert_eq!(session.verification, Verification::Disabled);
+    let environment = session.secrets.environment.try_lock().unwrap();
     assert_eq!(
-        session
-            .connection
-            .openai_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
+        environment.get("OPENAI_API_KEY").map(String::as_str),
         Some("sk-env")
     );
 }
@@ -40,5 +36,5 @@ fn build_keeps_the_defaults_an_empty_environment_answers() {
     assert_eq!(session.logged_event_types, LoggedEventTypes::Default);
     assert!(!session.refresh_enabled);
     assert_eq!(session.verification, Verification::Enabled);
-    assert!(session.connection.openai_api_key.is_none());
+    assert!(session.secrets.environment.try_lock().unwrap().is_empty());
 }

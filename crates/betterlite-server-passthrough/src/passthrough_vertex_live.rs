@@ -10,7 +10,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_vertex::endpoint_target::region::{DEFAULT_LOCATION, select_region};
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
@@ -53,8 +53,9 @@ pub trait LiveFailurePort: Send + Sync {
 // LiteLLM keeps one module-level VertexBase for this route, so the token state is built once and shared
 pub struct VertexLiveDeps {
     pub credentials: Arc<RwLock<PassthroughEndpointRouter>>,
-    pub tokens: CredentialRefresh,
-    pub catalog: Arc<ModelCatalog>,
+    pub tokens: Arc<CredentialRefresh>,
+    // litellm.model_cost is read on each call, so a cost map reload reaches the region lookup
+    pub model_cost: Arc<CatalogStore>,
     pub relay: Arc<dyn WebSocketRelayPort>,
     pub models: Option<Arc<dyn LiveModelPort>>,
     pub failures: Arc<dyn LiveFailurePort>,
@@ -142,7 +143,7 @@ async fn live_access(
         .filter(|named| !named.is_empty())
         .map_or_else(
             || base.to_owned(),
-            |model| select_region(&deps.catalog, model, Some(base)).region,
+            |model| select_region(&deps.model_cost.load().catalog, model, Some(base)).region,
         );
     let credentials =
         configured_credentials(record.and_then(|found| found.vertex_credentials.as_ref()))?;

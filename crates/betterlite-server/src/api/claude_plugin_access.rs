@@ -17,8 +17,8 @@ use betterlite_core::api::claude_plugin_policy::{
 use betterlite_core::api::claude_plugin_read::PluginManifestFields;
 
 use crate::api::claude_plugin_read::{ClaudePluginReadDecodeError, decode_claude_plugin_read};
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::auth::MarketplaceKeyAuth;
 use self::store::{ClaudePluginAccessStore, PostgresPluginAccessStore};
@@ -50,8 +50,9 @@ pub(crate) fn mount(state: ClaudePluginAccessState) -> Router {
 }
 
 pub(crate) fn database_store(state: &Arc<ServerState>) -> Option<Arc<dyn ClaudePluginAccessStore>> {
-    let store: Arc<dyn ClaudePluginAccessStore> =
-        Arc::new(PostgresPluginAccessStore::new(cli_writer_store(state)?));
+    let store: Arc<dyn ClaudePluginAccessStore> = Arc::new(PostgresPluginAccessStore {
+        stores: routed_stores(state)?,
+    });
     Some(store)
 }
 

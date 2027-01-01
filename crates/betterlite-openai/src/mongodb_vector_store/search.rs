@@ -38,7 +38,7 @@ pub fn search_request(
         EmbeddingVector::Floats(values) if is_finite_vector(values) => {
             values.iter().cloned().map(Json::Number).collect()
         }
-        EmbeddingVector::Floats(_) | EmbeddingVector::Base64(_) => {
+        EmbeddingVector::Floats(_) | EmbeddingVector::Base64(_) | EmbeddingVector::Score(_) => {
             return Err(MongoDbError::BadRequest {
                 message: INVALID_VECTOR.to_owned(),
             });

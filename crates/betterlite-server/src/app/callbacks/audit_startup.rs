@@ -48,4 +48,4 @@ pub async fn install_audit_callbacks(
     Ok(())
 }
 
-mod tests;
+pub(crate) mod tests;

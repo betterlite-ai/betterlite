@@ -70,6 +70,8 @@ const CREDENTIAL_FIELDS: &[&str] = &[
     "mock_response", "mock_tool_calls", "name", "file_ids", "expires_after", "metadata",
     "chunking_strategy", "attributes", "max_num_results", "filters", "ranking_options",
     "rewrite_query", "vector_store_id", "query", "user", "tags",
+    "vertex_credentials", "vertex_project", "vertex_location",
+    "vertex_ai_credentials", "vertex_ai_project", "vertex_ai_location",
 ];
 
 impl VectorStoreCredentials for ConfigCredentials {

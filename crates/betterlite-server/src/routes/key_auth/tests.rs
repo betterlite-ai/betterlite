@@ -24,7 +24,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 mod headers;
-mod models;
+pub(crate) mod models;
 mod redaction;
 mod replay;
 

@@ -5,14 +5,19 @@ use betterlite_cache::configuration::backend_construction::BackendConstructionEr
 use betterlite_cache::configuration::cache::Backend;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_server_ops::semantic_cache::EmbeddingRouter as _;
+use secrecy::ExposeSecret as _;
 use tracing::Level;
 
 use super::support::{
     AttachCall, RecordingCaches, cache_params, cache_runtime, capture_logs, dual_cache,
-    environment, refused_port, router_handle, standalone_cache,
+    environment, refused_port, router_handle, standalone_cache, wiring,
 };
 use crate::cache_settings_update::manager::{CacheReinit as _, CacheReinitError};
+use crate::redis_cache_wiring::build::RedisCacheRequest;
 use crate::shared_ports::cache::ConfigCacheSlot as _;
 use crate::shared_ports::cache::params::parse;
 
@@ -85,6 +90,7 @@ async fn reinit_environment_fallback_logs_and_attaches() {
 async fn reinit_without_redis_logs_the_config_cache_line() {
     let caches = RecordingCaches::new(false);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(!runtime.reinit.attach.config.has_redis());
     let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
     assert!(outcome.expect("the local cache opens").is_none());
     assert!(logs.iter().any(|line| line.message == CONFIG_CACHE_LINE));
@@ -94,6 +100,7 @@ async fn reinit_without_redis_logs_the_config_cache_line() {
 async fn reinit_configured_config_redis_skips_the_line() {
     let caches = RecordingCaches::new(true);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(runtime.reinit.attach.config.has_redis());
     let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
     assert!(outcome.expect("the local cache opens").is_none());
     assert!(
@@ -101,6 +108,32 @@ async fn reinit_configured_config_redis_skips_the_line() {
             .iter()
             .any(|line| line.message.starts_with("litellm_config_cache:"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_settings_reattach_the_latest_redis_without_publishing_a_startup_client() {
+    let first = refused_port();
+    let second = refused_port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let initial = cache_params(&format!(
+        r#"{{"type":"redis","url":"redis://{}"}}"#,
+        first.address
+    ));
+    let latest = format!("redis://{}", second.address);
+    let updated = cache_params(&format!(r#"{{"type":"redis","url":"{latest}"}}"#));
+    runtime.reinit.init_cache(&initial).unwrap();
+    runtime.reinit.init_cache(&updated).unwrap();
+    let spend = caches.spend.caches();
+    let cli = caches.cli.caches();
+    let config = caches.config.target.caches();
+    assert_eq!(spend.len(), 2);
+    let last = &spend[1];
+    let settings = &last.transport.settings;
+    assert_eq!(settings.url.as_ref().unwrap().expose_secret(), latest);
+    assert!(Arc::ptr_eq(last, &cli[1]));
+    assert!(Arc::ptr_eq(last, &config[1]));
+    assert!(runtime.usage_redis().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,6 +177,31 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
     assert_eq!(caches.config.target.calls(), vec![AttachCall::Replaced]);
     let attached = caches.config.target.caches();
     assert!(Arc::ptr_eq(&attached[0], &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn semantic_cloud_target_drops_coordination_credentials() {
+    let refused = refused_port();
+    let address = refused.address;
+    let source = format!(r#"{{"url":"redis://user:private@{address}/2"}}"#);
+    let request = RedisCacheRequest {
+        overrides: serde_json::from_str(&source).unwrap(),
+        family: RedisCacheFamily::Standalone,
+        namespace: None,
+        redis_flush_size: None,
+    };
+    let usage = wiring().build(request, &environment(&[])).await.unwrap();
+    let runtime = cache_runtime(
+        Some(Arc::new(usage)),
+        &RecordingCaches::new(false),
+        environment(&[]),
+        router_handle(false),
+        false,
+    );
+    let selected = runtime.reinit.deps.cloud_target.read().unwrap();
+    let target = selected.origin(None).unwrap();
+    assert_eq!(target.ascii_serialization(), format!("redis://{address}"));
+    assert!(!format!("{target:?}").contains("private"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -485,4 +543,52 @@ async fn reinit_environment_fallback_reads_the_live_environment() {
     assert!(matches!(&cache.backend, Backend::Memory(_)));
     let attached = caches.spend.caches();
     assert!(Arc::ptr_eq(&attached[0], &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_semantic_cache_keeps_one_backend_per_snapshot() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(runtime.slot.snapshot().is_none());
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://test","similarity_threshold":1}"#,
+    );
+    runtime.init_cache(&params).unwrap();
+    let (cache, backend) = runtime.slot.snapshot().unwrap();
+    let invalid = cache_params(r#"{"type":"redis-semantic"}"#);
+    let Err(failure) = runtime.init_cache(&invalid) else {
+        panic!("missing threshold must fail");
+    };
+    assert!(matches!(&failure, CacheReinitError::Semantic(_)));
+    assert_eq!(
+        failure.to_string(),
+        "similarity_threshold must be provided, passed None"
+    );
+    assert!(Arc::ptr_eq(&cache, &runtime.slot.get().unwrap()));
+    runtime.init_cache(&cache_params("{}")).unwrap();
+    let (replacement, current) = runtime.slot.snapshot().unwrap();
+    assert!(current.is_none());
+    assert_eq!(replacement.cache_type, LiteLlmCacheType::Local);
+    assert_eq!(cache.cache_type, LiteLlmCacheType::RedisSemantic);
+    assert!(matches!(&cache.backend, Backend::Injected(_)));
+    assert!(backend.is_some());
+}
+
+#[test]
+fn semantic_router_reads_current_deployments() {
+    let handle = router_handle(true);
+    let router = handle.get().unwrap();
+    assert!(handle.deployment("embed").is_none());
+    let row = DeploymentSpec {
+        model_name: "embed".to_owned(),
+        model_info: cache_params(r#"{"max_input_tokens":29}"#),
+        litellm_params: cache_params(r#"{"model":"openai/actual"}"#),
+        extra: cache_params("{}"),
+    };
+    let mut catalog = router.catalog_snapshot().as_ref().clone();
+    catalog.push(row.clone());
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    assert_eq!(handle.deployment("embed"), Some(row));
+    assert!(handle.deployment("other").is_none());
+    assert!(router_handle(false).deployment("embed").is_none());
 }

@@ -107,9 +107,10 @@ where
         let config = &self.server.config;
         let environment = &self.server.shared.environment;
         let names: BTreeSet<String> = BTreeSet::new();
+        let snapshot = self.server.shared.model_cost.load();
         // the dispatcher resolves the provider exactly as the chat dispatcher does
         let resolution = ResolutionContext {
-            catalog: self.server.shared.bundled_catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &names,
             custom_providers: &names,
             environment,
@@ -120,6 +121,7 @@ where
         let dispatcher = AssistantDispatcher {
             settings: &config.sections.assistant_settings,
             resources: &config.sections.resource_sdk_settings,
+            secrets: &self.server.shared.live_secrets,
             azure: &config.sections.azure_endpoints,
             environment,
             sources: self.sources.clone(),
@@ -218,6 +220,7 @@ fn read_delete_failure(
     match error {
         AssistantReadDeleteError::Limits(limit) => limit_failure(limit),
         AssistantReadDeleteError::Timeout(timeout) => RouteFailure::plain(timeout.to_string()),
+        AssistantReadDeleteError::Secret(secret) => RouteFailure::plain(secret.to_string()),
         AssistantReadDeleteError::MissingAssistantId => RouteFailure::plain(String::from(
             "assistant_id is required for delete_assistant",
         )),

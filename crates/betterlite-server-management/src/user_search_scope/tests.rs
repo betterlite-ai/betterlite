@@ -11,6 +11,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::UiSettingsDict;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_faults::{DbError as DatabaseFault, ErrorType};
 use betterlite_db::database_replica::availability::Availability;
@@ -737,8 +738,11 @@ async fn postgres_stored_flag_scopes_org_members() {
     let ui_cache = cache();
     let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
-        store: &store,
-        availability: &availability,
+        client: PrismaClient {
+            writer: &store,
+            reader: &store,
+            availability: &availability,
+        },
     };
     let settings = CachedScopeSettings {
         cache: &ui_cache,
@@ -794,8 +798,11 @@ async fn postgres_cached_truthy_flag_wins_over_stored_row() {
     cache_truthy_scope_flag(&ui_cache).await;
     let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
-        store: &store,
-        availability: &availability,
+        client: PrismaClient {
+            writer: &store,
+            reader: &store,
+            availability: &availability,
+        },
     };
     let settings = CachedScopeSettings {
         cache: &ui_cache,
@@ -835,8 +842,11 @@ async fn postgres_page_offset_and_created_desc() {
     let ui_cache = cache();
     let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
-        store: &store,
-        availability: &availability,
+        client: PrismaClient {
+            writer: &store,
+            reader: &store,
+            availability: &availability,
+        },
     };
     let settings = CachedScopeSettings {
         cache: &ui_cache,

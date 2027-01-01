@@ -1,0 +1,44 @@
+# The admin fires a config agent's kill switch: the configured method, headers, query, JSON body and bearer
+# auth reach the webhook, and its 2xx answer comes back as the result with the body text.
+# 66f62d18... is sha256("research"), the config agent's id.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1058-L1106
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L186-L239
+name: agent-admin-kill-switch-success
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+      kill_switch:
+        url: "{{upstream}}/stop"
+        method: PUT
+        headers: {x-reason-code: admin}
+        query_params: {reason: admin}
+        body: {mode: hard}
+        auth: {type: bearer, token: stop-secret}
+env: {}
+request:
+  method: POST
+  path: /v1/agents/66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 202
+    headers: {content-type: text/plain}
+    body: stopped
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-reason-code]
+  ignore:
+    - {pointer: /url, why: the reported URL names the mock upstream address each peer reaches}

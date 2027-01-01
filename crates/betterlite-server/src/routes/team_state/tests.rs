@@ -13,7 +13,7 @@ use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::membership_load::cache::MembershipCache;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -26,6 +26,7 @@ use betterlite_server_management::team_state::ports::{
 };
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
@@ -34,7 +35,7 @@ use crate::auth::route_match::{RouteMatchError, admit};
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
 use crate::management_effects::fixtures::journal::Effect;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{ReplicaPair, empty_config, state_for, state_over};
 use crate::state::ServerState;
 
 use super::live::LiveDeps;
@@ -172,10 +173,7 @@ async fn handler_error_response_keeps_status_and_body() {
 #[tokio::test]
 async fn available_teams_answers_bad_request_without_a_database() {
     let state = state_for(&empty_config());
-    let state_routes = team_state_routes(
-        &state,
-        AvailableTeams::Configured(vec!["team-a".to_owned()]),
-    );
+    let state_routes = team_state_routes(&state, Some(r#"{"available_teams": ["team-a"]}"#));
     let error = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err();
@@ -188,10 +186,7 @@ async fn available_teams_with_a_malformed_setting_answers_internal_error() {
     let state = state_for(&config_with_database(
         "postgresql://user:pass@127.0.0.1:1/betterlite",
     ));
-    let state_routes = team_state_routes(
-        &state,
-        AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
-    );
+    let state_routes = team_state_routes(&state, Some(r#"{"available_teams": "team-a"}"#));
     let response = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err()
@@ -313,7 +308,7 @@ async fn block_and_unblock_write_the_path_flag() {
     execute(&pool, TEAM_SEED).await;
     let config = config_with_database(fixture.options.url.expose_secret());
     let state = state_for(&config);
-    let state_routes = team_state_routes(&state, AvailableTeams::Absent);
+    let state_routes = team_state_routes(&state, None);
     let caller = Some(Extension(caller_context(
         r#"{"user_id":"admin","user_role":"proxy_admin"}"#,
     )));
@@ -339,6 +334,64 @@ async fn block_and_unblock_write_the_path_flag() {
     fixture.close_async().await.expect("fixture close");
 }
 
+#[tokio::test]
+async fn block_reads_use_the_writer() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, blocked)
+           VALUES ('team-a', 'SIDE', false)"#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let live = LiveDeps::resolve(&state);
+    let ids = ["team-a".to_owned()];
+    let updated = live.set_blocked("team-a", true).await.unwrap().unwrap();
+    assert!(updated.fields.base.blocked);
+    assert_eq!(updated.fields.base.team_alias.as_deref(), Some("writer"));
+    assert_eq!(live.record("team-a").await.unwrap().unwrap(), updated);
+    let teams = live.teams_by_ids(&ids).await.unwrap();
+    assert_eq!(teams.len(), 1);
+    let replica = teams.first().unwrap();
+    assert!(!replica.fields.base.blocked);
+    assert_eq!(replica.fields.base.team_alias.as_deref(), Some("replica"));
+    pair.degrade();
+    assert_eq!(live.record("team-a").await.unwrap().unwrap(), updated);
+    assert_eq!(live.teams_by_ids(&ids).await.unwrap(), [updated]);
+    pair.close().await;
+}
+
+#[rstest]
+#[case::block("/team/block", false)]
+#[case::unblock("/team/unblock", true)]
+#[tokio::test]
+async fn revoked_team_admin_is_denied(#[case] path: &'static str, #[case] initial: bool) {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles)
+           VALUES ('team-a', '[{"user_id":"SIDE-admin","role":"admin"}]')"#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state_routes = team_state_routes(&state, None);
+    let before = state_routes
+        .live
+        .set_blocked("team-a", initial)
+        .await
+        .unwrap();
+    let caller = caller_context(r#"{"user_id":"replica-admin","user_role":"internal_user"}"#);
+    let error = handlers::set_block(
+        State(state_routes.clone()),
+        Uri::from_static(path),
+        Some(Extension(caller)),
+        Bytes::from_static(br#"{"team_id":"team-a"}"#),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+    assert_eq!(state_routes.live.record("team-a").await.unwrap(), before);
+    pair.close().await;
+}
+
 fn auth_source(fields: &str) -> UserAPIKeyAuth {
     let map: BTreeMap<String, JsonData> = serde_json::from_str(fields).expect("auth fields");
     UserAPIKeyAuth::construct(AuthInput::Dict(map)).expect("auth constructs")
@@ -361,11 +414,20 @@ fn team_base() -> TeamBase<String> {
         .base
 }
 
-fn team_state_routes(state: &Arc<ServerState>, available_teams: AvailableTeams) -> TeamStateRoutes {
+// the routes read default_internal_user_params per call, so a test stores the row the way /config/update does
+fn team_state_routes(state: &Arc<ServerState>, stored: Option<&str>) -> TeamStateRoutes {
+    if let Some(raw) = stored {
+        let value: JsonValue = serde_json::from_str(raw).expect("the stored row");
+        state
+            .shared
+            .config_sync
+            .runtime_overrides
+            .set("default_internal_user_params", value);
+    }
     TeamStateRoutes {
         live: Arc::new(LiveDeps::resolve(state)),
         metadata: Arc::new(TeamMetadataSchemaRegistry::default()),
-        available_teams,
+        defaults: Arc::clone(&state.creation_defaults),
     }
 }
 

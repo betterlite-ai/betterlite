@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use self::routed::read_activity;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Query, State};
@@ -10,9 +11,7 @@ use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_server_management::team_activity::date_range::{
     SpendByUserQuery, validate_spend_by_user,
 };
@@ -23,9 +22,8 @@ use betterlite_server_management::team_activity::scope::{
 use betterlite_server_management::team_activity::spend::team_user_spend_response;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, PageCallbacks,
 };
-use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Deserialize;
 
@@ -136,23 +134,8 @@ async fn daily_page(
         },
     )
     .await?;
-    let (writer, reader) = stores
-        .sessions()
-        .await
-        .map_err(|error| TeamActivityError::internal(&error))?;
-    let database = PostgresDailyActivityDatabase {
-        writer: &writer,
-        reader: reader.as_ref(),
-    };
-    let repository = daily_activity_repository(
-        database,
-        stores.writer.as_ref().clone(),
-        Arc::new(SpendLogHistory::default()),
-    );
     let request = daily_page_request(&scope, query);
-    get_daily_activity(&repository, &request)
-        .await
-        .map_err(pages_error)
+    read_activity(stores, &request).await.map_err(pages_error)
 }
 
 fn daily_page_request<'page>(
@@ -206,7 +189,7 @@ async fn team_spend_by_user(
     .await?;
     let caller_user_id = key_identity(auth).user_id.unwrap_or_default();
     let response = team_user_spend_response(
-        &stores.writer,
+        stores.read_target(),
         &scope,
         validated.start_date,
         validated.end_date,
@@ -249,4 +232,5 @@ fn pages_error(error: PagesError) -> TeamActivityError {
     }
 }
 
+pub(super) mod routed;
 mod tests;

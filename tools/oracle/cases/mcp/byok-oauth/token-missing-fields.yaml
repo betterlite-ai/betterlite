@@ -1,0 +1,17 @@
+name: mcp-byok-oauth-token-missing-fields
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/oauth/token
+  headers: {host: proxy.example.test, content-type: application/x-www-form-urlencoded}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

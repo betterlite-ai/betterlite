@@ -78,7 +78,7 @@ pub(crate) fn decision_object(data: &JsonMap) -> JsonObject {
         .collect()
 }
 
-fn decision_json(value: &JsonValue) -> Json {
+pub(crate) fn decision_json(value: &JsonValue) -> Json {
     match value {
         JsonValue::Null => Json::Null,
         JsonValue::Bool(flag) => Json::Bool(*flag),

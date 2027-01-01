@@ -75,7 +75,8 @@ impl Members {
         lookups: ScimLookups<'_>,
         user_id: &str,
     ) -> Result<(), RepairError> {
-        let store = lookups.store;
+        let stores = lookups.stores;
+        let store = stores.writer.as_ref();
         let invalidation = self
             .delete
             .invalidation

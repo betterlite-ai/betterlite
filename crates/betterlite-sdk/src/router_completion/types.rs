@@ -1,20 +1,21 @@
+pub mod timeout;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
-use super::acompletion::{RouterAsyncAttempt, finish_outcome};
-use super::answer_metadata::{ASYNC_CALL, timed_call};
-use super::ports::CallCompaction;
-use super::support::{AttemptContext, message_list, text_field};
-use super::{CHAT_SURFACE, CountKind, ORIGINAL_FUNCTION, RouterCompletion};
+use self::timeout::TimeoutError;
+use super::ports::{CallCompaction, HookStamps};
+use super::{CountKind, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
@@ -44,28 +45,18 @@ pub struct RouterError {
     pub num_retries: Option<i64>,
     // boxed to keep the error under result_large_err's 128-byte limit
     pub timeout: Option<Box<Json>>,
+    #[source]
+    pub routing_timeout: Option<Box<TimeoutError>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
     // boxed like timeout, for result_large_err's 128-byte limit
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
     // the provider's headers the failed call answered with, boxed for the same limit
     pub response_headers: Option<Box<ResponseHeaders>>,
-}
-
-impl RouterError {
-    #[must_use]
-    const fn bare(class: ErrorClass) -> Self {
-        Self {
-            class,
-            kind: CallErrorKind::Normal,
-            num_retries: None,
-            timeout: None,
-            failed_deployment_id: None,
-            original: None,
-            no_deployment: None,
-            response_headers: None,
-        }
-    }
+    // the openai SDK's e.body of a provider answer, boxed for the same limit
+    pub sent_body: Option<Box<Json>>,
+    // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
+    pub context: Option<Box<ContextManagementError>>,
 }
 
 impl From<CallError> for RouterError {
@@ -74,36 +65,39 @@ impl From<CallError> for RouterError {
             class: error.class,
             kind: error.kind,
             num_retries: error.num_retries,
-            timeout: error.timeout.map(Box::new),
+            timeout: error.timeout,
+            routing_timeout: None,
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
             response_headers: error.response_headers,
+            sent_body: error.sent_body,
+            context: None,
         }
     }
 }
 
 impl From<serde_json::Error> for RouterError {
     fn from(error: serde_json::Error) -> Self {
-        Self::bare(plain_error(&error.to_string()))
+        Self::from(plain_error(&error.to_string()))
     }
 }
 
 impl From<&str> for RouterError {
     fn from(text: &str) -> Self {
-        Self::bare(plain_error(text))
+        Self::from(plain_error(text))
     }
 }
 
 impl From<String> for RouterError {
     fn from(text: String) -> Self {
-        Self::bare(plain_error(&text))
+        Self::from(plain_error(&text))
     }
 }
 
 impl From<ErrorClass> for RouterError {
     fn from(class: ErrorClass) -> Self {
-        Self::bare(class)
+        Self::from(CallError::from(class))
     }
 }
 
@@ -136,13 +130,57 @@ pub trait SyncChunkStream: Send {
     fn provider(&self) -> Option<&str>;
 }
 
+// A retry may exclude a deployment even when the exception has no cooldown stamp.
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct RetryFailure {
+    #[source]
+    pub error: Box<RouterError>,
+    pub retry_skip_deployment_id: Option<String>,
+    pub pre_routing: HookStamps,
+}
+
+impl From<RouterError> for RetryFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            error: Box::new(error),
+            retry_skip_deployment_id: None,
+            pre_routing: HookStamps::default(),
+        }
+    }
+}
+
+impl From<RetryFailure> for RouterError {
+    fn from(failure: RetryFailure) -> Self {
+        *failure.error
+    }
+}
+
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
+    // The attempt owns the request scope across retries and stream takeovers.
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AsyncAnswer, RetryFailure> {
+        self.call(request).await.map_err(RetryFailure::from)
+    }
+
+    // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
+    fn delegate_nested_fallbacks(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
 pub trait SyncAttempt: Send + Sync {
+    fn logging(&self) -> Option<&LoggingHandle> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError>;
 }
 
@@ -168,10 +206,12 @@ pub struct Selection<'request>(
     pub Option<&'request dyn CallCompaction>,
 );
 
-// A pick and the request keys the route assigned while it picked, which Python's filters make in place on request_kwargs.
+// A pick and the request keys the route assigned or dropped while it picked, which Python's filters and pre-routing hook make in place on request_kwargs.
 pub struct Picked {
     pub deployment: Deployment,
     pub edits: RequestMap,
+    // the keys the tier pins and the ceiling restore took off the request, which an edit of the same key puts back
+    pub removed: Vec<String>,
 }
 
 impl Picked {
@@ -179,6 +219,9 @@ impl Picked {
     pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
         if let Some(edited) = self.edits.get("messages") {
             messages.clone_from(edited);
+        }
+        for key in &self.removed {
+            drop(request.shift_remove(key));
         }
         request.extend(self.edits);
         self.deployment
@@ -194,50 +237,6 @@ pub struct AttemptScope {
 
 // The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
 pub struct PromptCalls<'router>(pub &'router RouterCompletion, pub &'router AttemptScope);
-
-impl PromptCalls<'_> {
-    // litellm.acompletion(**kwargs) once original_function is popped; model_info and the kwargs stand in for a deployment.
-    pub async fn direct(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        request.shift_remove(ORIGINAL_FUNCTION);
-        let model = text_field(&request, "model")?.to_owned();
-        let model_info = if let Some(Json::Object(info)) = request.get("model_info") {
-            info.clone()
-        } else {
-            JsonObject::new()
-        };
-        let context = AttemptContext {
-            messages: Json::List(message_list(&request)?),
-            stream_request: request.clone(),
-            deployment: Deployment {
-                model_name: model.clone(),
-                litellm_params: request.clone(),
-                model_info,
-            },
-            model_name: Some(model.clone()),
-            group: model,
-            request,
-            scope: self.1.clone(),
-        };
-        let parts = self.0.parts.as_ref();
-        let compaction = parts.compaction.begin(CHAT_SURFACE);
-        let arguments = context.request.clone();
-        let target = parts.async_target.as_ref();
-        let logging = self.1.logging.as_ref();
-        let answered = timed_call(parts, target, ASYNC_CALL, arguments, logging).await?;
-        finish_outcome(self.0, &context, &compaction, None, answered).await
-    }
-
-    // async_function_with_fallbacks: B310 walking an attempt that runs one deployment.
-    pub async fn with_fallbacks(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt {
-            router: self.0.clone(),
-            compaction: self.0.parts.compaction.begin(CHAT_SURFACE),
-            scope: self.1.clone(),
-        });
-        let run = self.0.fallback_run(request, self.1.caller.clone());
-        self.0.parts.fallbacks.run(Box::new(run), attempt).await
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterService {

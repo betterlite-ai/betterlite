@@ -20,7 +20,7 @@ impl RouterDeployments {
     pub fn new(state: &ServerState) -> Self {
         Self {
             router: Arc::clone(&state.shared.router),
-            tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
         }
     }
 
@@ -32,7 +32,8 @@ impl RouterDeployments {
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &self.tables.context())
+        let snapshot = self.tables.model_cost.load();
+        resolve(&request, &self.tables.context(&snapshot))
             .map(|resolved| resolved.provider.slug().to_owned())
             .inspect_err(|error| {
                 tracing::debug!(%error, model, "the deployment's provider did not resolve");

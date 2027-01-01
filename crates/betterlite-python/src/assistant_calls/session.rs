@@ -34,10 +34,12 @@ use betterlite_openai::assistants::records::AssistantObject;
 use betterlite_openai::threads::records::ThreadRecord;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::convert::{self, ModuleSettings, ThreadRequest};
 use super::error::CallError;
 use super::error::family::ThreadOutcome;
+use crate::user_secret_manager::session_secrets;
 
 mod tests;
 
@@ -77,6 +79,8 @@ pub(crate) struct Session {
     environment: BTreeMap<String, String>,
     settings: resource_sdk_settings::Settings,
     resources: ResourceSdkSettings,
+    // the SDK reads get_secret through the user's manager, over the session's environment
+    secrets: LiveSecrets,
     azure: azure_endpoints::Settings,
     pub(crate) redactor: Redactor,
     catalog: Arc<ModelCatalog>,
@@ -111,10 +115,12 @@ impl Session {
             .map_err(|source| SessionError::Redactor { source })?;
         let catalog = BundledCatalog::default().get();
         let resources = ResourceSdkSettings::from(&settings);
+        let secrets = session_secrets(&environment);
         Ok(Self {
             environment,
             settings,
             resources,
+            secrets,
             azure,
             redactor,
             catalog,
@@ -141,6 +147,7 @@ impl Session {
             dispatch,
             limits: ApiLimits::default(),
             settings: self.settings.clone(),
+            secrets: self.secrets.clone(),
         };
         facade.run(input).await.map(|result| result.step)
     }
@@ -153,6 +160,7 @@ impl Session {
         let context = self.resolution();
         let records = AssistantRecords {
             settings: self.settings.clone(),
+            secrets: self.secrets.clone(),
             azure: self.azure.clone(),
             environment: &self.environment,
             sources: &NoSources,
@@ -216,6 +224,7 @@ impl Session {
         AssistantThreads {
             transport: Arc::new(self.client.clone()),
             resources: &self.resources,
+            secrets: &self.secrets,
             azure: &self.azure,
             environment: &self.environment,
             sources: &NoSources,

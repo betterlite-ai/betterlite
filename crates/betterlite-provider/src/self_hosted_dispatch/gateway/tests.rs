@@ -98,6 +98,7 @@ fn deployment(
         self_hosted: runtime.map(Arc::clone),
         subscription: None,
         model_id: Some(String::from("dep-1")),
+        aws_environment: None,
     }
 }
 
@@ -433,15 +434,8 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
         Some(&Json::Bool(case.streamed)),
         "{body:?}"
     );
-    if case.streamed {
-        let Some(Json::Object(options)) = body.get("stream_options") else {
-            panic!("the chat stream asks the member for usage: {body:?}");
-        };
-        assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
-        assert_eq!(options.len(), 1);
-    } else {
-        assert!(body.get("stream_options").is_none(), "{body:?}");
-    }
+    // no member here posts to an OpenAI base, so no stream gets get_stream_options' usage default
+    assert!(body.get("stream_options").is_none(), "{body:?}");
 }
 
 #[rstest]
@@ -987,3 +981,5 @@ async fn serve_reply(listener: TcpListener, content_type: &str, reply: &str) -> 
     socket.shutdown().await.expect("the close");
     request
 }
+
+mod text_headers;

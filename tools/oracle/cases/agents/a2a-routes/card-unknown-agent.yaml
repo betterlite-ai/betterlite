@@ -1,0 +1,18 @@
+# A card request for an agent neither the registry nor the read-through knows is a 404 that names the path id.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L595-L598
+name: a2a-routes-card-unknown-agent
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /a2a/missing/.well-known/agent-card.json
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

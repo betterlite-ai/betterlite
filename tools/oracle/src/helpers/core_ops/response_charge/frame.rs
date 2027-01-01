@@ -16,6 +16,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::tool_fees::prices::ToolPrices;
 use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
@@ -31,6 +32,7 @@ use betterlite_oracle_helper_api::error::HelperError;
 
 pub(super) struct Stage {
     lookup: CatalogLookup,
+    snapshot: Arc<CatalogSnapshot>,
     discount: BTreeMap<String, AdjustmentEntry>,
     margin: BTreeMap<String, AdjustmentEntry>,
     database: TimeZoneDatabase,
@@ -63,6 +65,7 @@ pub(super) fn build_stage(input: &Input) -> Result<Stage, Box<HelperError>> {
     .map_err(|error| failure("CatalogError", error.to_string()))?;
     let (discount, margin) = values::adjustments(input);
     Ok(Stage {
+        snapshot: lookup.model_cost.load(),
         lookup,
         discount,
         margin,
@@ -102,7 +105,7 @@ pub(super) fn build_adapters<'stage>(
         search: SearchPricing {
             rates: &stage.search_rates,
         },
-        resolution: stage.lookup.resolution(),
+        resolution: stage.lookup.resolution(&stage.snapshot),
     }
 }
 

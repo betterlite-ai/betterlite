@@ -1,14 +1,16 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use http::{HeaderMap, Method};
+use http::header::{ACCEPT, ACCEPT_ENCODING, CONNECTION, USER_AGENT};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::error::WorkloadIdentityError;
+use super::error::{OAuthDetails, WorkloadIdentityError};
 
 pub const TOKEN_EXCHANGE_URL: &str = "https://auth.openai.com/oauth/token";
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -53,6 +55,10 @@ struct RawExchange {
 struct RawOAuthError {
     error: Option<Lenient<String>>,
     error_description: Option<Lenient<String>>,
+    #[serde(rename = "type")]
+    error_type: Option<Lenient<String>>,
+    param: Option<Lenient<String>>,
+    code: Option<Lenient<String>>,
 }
 
 #[derive(Debug)]
@@ -78,7 +84,12 @@ pub fn exchange_request(
         method: Method::POST,
         url: Url::parse(exchange_url).map_err(WorkloadIdentityError::ExchangeUrl)?,
         query: Vec::new(),
-        headers: HeaderMap::new(),
+        headers: HeaderMap::from_iter([
+            (ACCEPT, HeaderValue::from_static("*/*")),
+            (ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate")),
+            (CONNECTION, HeaderValue::from_static("keep-alive")),
+            (USER_AGENT, HeaderValue::from_static("python-httpx/0.28.1")),
+        ]),
         body: RequestBody::Json(serde_json::to_vec(&body).map_err(WorkloadIdentityError::Encode)?),
         deadline: EXCHANGE_DEADLINE,
     })
@@ -97,6 +108,7 @@ pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIden
     };
     let access_token = raw
         .access_token
+        .filter(|_| bytes.trim_ascii_start().starts_with(b"{"))
         .and_then(Lenient::into_value)
         .filter(|text| !text.is_empty())
         .ok_or(WorkloadIdentityError::InvalidField {
@@ -116,6 +128,16 @@ pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIden
     })
 }
 
+fn request_id(headers: &HeaderMap) -> Option<String> {
+    let encoding = header_encoding(headers);
+    let values: Vec<_> = headers
+        .get_all("x-request-id")
+        .iter()
+        .map(|value| decode_value(value.as_bytes(), encoding))
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
 pub fn token_from_response(
     response: &UpstreamResponse,
 ) -> Result<TokenExchange, WorkloadIdentityError> {
@@ -124,6 +146,7 @@ pub fn token_from_response(
         let body = serde_json::from_slice::<Option<RawOAuthError>>(&response.body)
             .ok()
             .flatten()
+            .filter(|_| response.body.trim_ascii_start().starts_with(b"{"))
             .unwrap_or_default();
         let message = body
             .error_description
@@ -132,7 +155,13 @@ pub fn token_from_response(
             .unwrap_or_else(|| OAUTH_FALLBACK_MESSAGE.to_owned());
         return Err(WorkloadIdentityError::OAuth {
             status,
-            error: body.error.and_then(Lenient::into_value),
+            error: Box::new(OAuthDetails {
+                name: body.error.and_then(Lenient::into_value),
+                error_type: body.error_type.and_then(Lenient::into_value),
+                param: body.param.and_then(Lenient::into_value),
+                code: body.code.and_then(Lenient::into_value),
+                request_id: request_id(&response.headers),
+            }),
             message,
         });
     }

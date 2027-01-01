@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -52,10 +52,9 @@ impl Fixture {
 
     fn rows(&self) -> DatabaseGeneralSettings {
         DatabaseGeneralSettings {
-            store: Arc::new(PostgresStore {
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore {
                 pool: Some(self.pool.clone()),
-            }),
-            availability: Availability::default(),
+            })),
         }
     }
 

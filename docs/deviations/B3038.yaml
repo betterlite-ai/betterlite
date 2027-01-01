@@ -19,12 +19,6 @@ deviations:
     why: B745 reports a deployment limit it cannot convert as a Result, so the descriptor carries that error
       instead of panicking.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L950-L976
-  - what: >-
-      key_model_descriptor passes no deployment catalog to B745, so a deployment's default_api_key_rpm_limit and
-      default_api_key_tpm_limit do not reach model_per_key until a caller supplies a catalog.
-    why: The builder the task specifies holds only the window size and the group resolver, and the tree has no
-      production DeploymentLimitCatalog yet; B745 already accepts one.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L950-L976
 kept_bugs:
   - what: >-
       A descriptor value formats an absent id as "None", so keys with no team, projects with no id and models with

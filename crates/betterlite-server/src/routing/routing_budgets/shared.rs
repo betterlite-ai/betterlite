@@ -1,6 +1,6 @@
 use crate::state::{
     ServerState,
-    shared::{CacheEvents, connect_redis},
+    shared::redis::{CacheEvents, connect_redis},
 };
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::{

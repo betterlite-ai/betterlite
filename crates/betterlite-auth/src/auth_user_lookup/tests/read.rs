@@ -99,8 +99,10 @@ async fn empty_id_lookup() {
 #[tokio::test]
 async fn typed_hit_without_database() {
     let harness = harness_without_store();
-    *harness.cache.cached.lock().unwrap() =
-        Some(model(&user_with("u1", Some("a@example.com"), None)));
+    harness.cache.cached.lock().unwrap().insert(
+        "u1".to_owned(),
+        model(&user_with("u1", Some("a@example.com"), None)),
+    );
     let lookup = harness.lookup();
     let user = lookup
         .get_user_object(request(Some("u1")))
@@ -116,7 +118,12 @@ async fn typed_hit_without_database() {
 #[tokio::test]
 async fn hit_backfill_error_outside_catch() {
     let harness = Harness::default();
-    *harness.cache.cached.lock().unwrap() = Some(model(&user_with("u1", None, None)));
+    harness
+        .cache
+        .cached
+        .lock()
+        .unwrap()
+        .insert("u1".to_owned(), model(&user_with("u1", None, None)));
     harness
         .store
         .failures

@@ -1,0 +1,60 @@
+name: mcp-server-admin-make-public-saves-list
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+    store_model_in_db: true
+env: {ORACLE_CASE_GROUP: mcp-server-admin-make-public-saves-list}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database insert times}
+        - {pointer: /updated_at, why: independent database update times}
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {mcp_server_ids: [docs, docs]}
+    captures:
+      - {name: saved, source: {body: {pointer: /message}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {server_id: docs, description: listed}
+    captures:
+      - {name: updated, source: {body: {pointer: /server_id}}}
+    compare: *row
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {mcp_server_ids: []}
+    captures:
+      - {name: cleared, source: {body: {pointer: /message}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {server_id: docs, description: hidden}
+    captures:
+      - {name: unlisted, source: {body: {pointer: /server_id}}}
+    compare: *row

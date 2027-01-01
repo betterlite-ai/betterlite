@@ -1,14 +1,11 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_core::api::claude_plugin_policy::{PluginWhere, PluginWhereBranch};
 use betterlite_db::auxiliary_repository::bindings::ClaudeCodePluginTable;
 use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableAccess, TableError,
+    PrismaTableRepository, TableAccess, TableError,
 };
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use deadpool_postgres::Client;
@@ -49,27 +46,13 @@ pub(crate) trait ClaudePluginReadStore: Send + Sync {
 }
 
 pub(crate) struct PostgresPluginReadStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    pub(crate) stores: RoutedStores,
 }
 
 impl PostgresPluginReadStore {
-    #[must_use]
-    pub(crate) fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
     fn access(&self) -> Result<TableAccess<'_>, TableError> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
         PrismaTableRepository::new(
-            Some(client),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             ClaudeCodePluginTable,
         )

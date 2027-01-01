@@ -14,7 +14,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use betterlite_core::api::skills::continuation::messages::{
     ContinuationRequest, MessagesContinuation as _,
 };
@@ -211,7 +210,28 @@ fn continuation_request(
     }
 }
 
-fn rendered_response(response: Option<HookResponse>) -> JsonValue {
+async fn run_continuation(
+    yaml: &str,
+    environment: BTreeMap<String, String>,
+    request: &ContinuationRequest,
+) -> JsonValue {
+    let state = state_for(&support::load(yaml));
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment);
+    let continuation = MessagesDispatchContinuation {
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
+    };
+    let response = timeout(SERVING_TIMEOUT, continuation.create(request))
+        .await
+        .unwrap()
+        .unwrap();
     let Some(HookResponse::Dict(fields)) = response else {
         panic!("the continuation did not answer a response object");
     };
@@ -455,23 +475,13 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
     let model_list = format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: executor-deployment\n"
     );
-    let state = state_for(&support::load_with_environment(&model_list, environment));
-    let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
-        },
-    };
     let request = continuation_request(
         PROVIDER_MODEL,
         &format!("[{SKILL_TOOL}]"),
         64_u64,
         TOOL_HISTORY,
     );
-    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered = rendered_response(response);
+    let rendered = run_continuation(&model_list, environment, &request).await;
     assert_eq!(text_at(&rendered, "/id"), Some("msg_tool"));
     assert_eq!(text_at(&rendered, "/stop_reason"), Some("tool_use"));
     assert_eq!(text_at(&rendered, "/content/1/type"), Some("tool_use"));
@@ -494,24 +504,13 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     let executor_base = format!("http://{}", executor.address);
     let advisor_base = format!("http://{}", advisor.address);
     let environment = advisor_environment_at(&executor_base, &advisor_base);
-    let config = support::load_with_environment("", environment);
-    let state = state_for(&config);
-    let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
-        },
-    };
     let request = continuation_request(
         EXECUTOR_MODEL,
         &format!("[{SKILL_TOOL},{ADVISOR_TOOL}]"),
         32_u64,
         GREETING_HISTORY,
     );
-    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered = rendered_response(response);
+    let rendered = run_continuation("", environment, &request).await;
     assert_eq!(text_at(&rendered, "/id"), Some("msg_exec_2"));
     assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
     assert_eq!(text_at(&rendered, "/stop_reason"), Some("end_turn"));
@@ -533,23 +532,14 @@ fn message_server() -> ScriptedServer {
 }
 
 async fn assert_environment_continuation(
-    config: &Config,
+    model_list: &str,
     model: &str,
     environment_server: ScriptedServer,
     deployment_server: ScriptedServer,
 ) {
-    let state = state_for(config);
-    let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
-        },
-    };
+    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
     let request = continuation_request(model, &format!("[{SKILL_TOOL}]"), 64_u64, GREETING_HISTORY);
-    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered = rendered_response(response);
+    let rendered = run_continuation(model_list, environment, &request).await;
     assert_eq!(text_at(&rendered, "/id"), Some("msg_1"));
     assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
     let environment_requests = environment_server.finish().await;
@@ -569,14 +559,12 @@ async fn assert_environment_continuation(
 async fn skills_continuation_uses_environment_credentials_for_provider_model() {
     let environment_server = message_server();
     let deployment_server = message_server();
-    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
     let deployment_base = format!("http://{}", deployment_server.address);
     let model_list = format!(
         "model_list:\n  - model_name: anthropic/claude-3-haiku-20240307\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: model-name-decoy\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
     );
-    let config = support::load_with_environment(&model_list, environment);
     assert_environment_continuation(
-        &config,
+        &model_list,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,
@@ -588,14 +576,12 @@ async fn skills_continuation_uses_environment_credentials_for_provider_model() {
 async fn skills_continuation_uses_environment_credentials_for_deployment_id_model() {
     let environment_server = message_server();
     let deployment_server = message_server();
-    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
     let deployment_base = format!("http://{}", deployment_server.address);
     let model_list = format!(
         "model_list:\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
     );
-    let config = support::load_with_environment(&model_list, environment);
     assert_environment_continuation(
-        &config,
+        &model_list,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,

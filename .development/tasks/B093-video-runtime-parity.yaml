@@ -97,6 +97,26 @@ description: >-
   remains; the owned remainder is composition and HTTP observation, below the 750-line logic split limit.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/completion_ports/routing/route_inputs.rs"
+    - "crates/betterlite-server/src/proxy_router.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/azure/tests.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/sdk.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/status.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/videos.rs"
+    - "crates/betterlite-sdk/src/router_video.rs"
+    - "crates/betterlite-sdk/src/router_video/executor.rs"
+    - "crates/betterlite-sdk/src/router_video/tests.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/sdk.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/transport.rs"
+    - "crates/betterlite-server/src/api/video_content_remix_routes/processing.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/tests.rs"
+    - "crates/betterlite-server/src/api/video_edit_extension_routes/tests.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/tests/upstream.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/tests.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/tests.rs"
+    - "crates/betterlite-server/src/api/video_edit_extension_routes.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/api/video_character_routes.rs"
     - crates/betterlite-server/src/app/inference/video_runtime.rs
     - crates/betterlite-server/src/app/inference/video_runtime/**
     - crates/betterlite-server/src/routes/video_create.rs
@@ -198,5 +218,5 @@ pitfalls:
   - The four route files already receive B8804's production pre-call step; constructing a new standalone step here bypasses hooks after otherwise successful wiring.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0

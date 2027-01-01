@@ -3,38 +3,47 @@ name: legacy-dynamic-limits-dynamic-legacy
 config: |
   general_settings:
     master_key: oracle-master
-  litellm_settings:
-    callbacks: [dynamic_rate_limiter]
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 10
-        tpm: 1000
-    - model_name: zero-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 0
-        tpm: 0
-    - model_name: zero-token-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 10
-        tpm: 0
-    - model_name: zero-request-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 0
-        tpm: 1000
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    litellm_settings:
+      callbacks: [dynamic_rate_limiter]
+    model_list:
+      # The post-call hook looks up the served deployment in the router catalog by ID.
+      - model_name: limited-chat
+        model_info: {id: limited-deployment}
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 10
+          tpm: 1000
+      - model_name: zero-chat
+        model_info: {id: zero-deployment}
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 0
+          tpm: 0
+      - model_name: zero-token-chat
+        model_info: {id: zero-token-deployment}
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 10
+          tpm: 0
+      - model_name: zero-request-chat
+        model_info: {id: zero-request-deployment}
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 0
+          tpm: 1000
+    router_settings: {num_retries: 0}
 env: {}
 database:
   seed:
@@ -90,14 +99,16 @@ steps:
     compare:
       headers:
         - content-type
+        - x-litellm-model-id
         - x-litellm-model_group
         - x-ratelimit-remaining-litellm-project-tokens
         - x-ratelimit-remaining-litellm-project-requests
         - x-ratelimit-remaining-model-tokens
         - x-ratelimit-remaining-model-requests
         - x-ratelimit-current-active-projects
-      # the active project count is unset until the pre-call hook's background set write lands, so only the other five must be sent
+      # The active project count can be unset until the pre-call hook's background set write lands.
       headers_present:
+        - x-litellm-model-id
         - x-litellm-model_group
         - x-ratelimit-remaining-litellm-project-tokens
         - x-ratelimit-remaining-litellm-project-requests

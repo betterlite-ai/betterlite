@@ -5,6 +5,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_openai::ovhcloud_chat::request::complete_url as ovhcloud_complete_url;
 use betterlite_openai::small_chat_hosts::moonshot;
 use betterlite_openai::small_chat_hosts::novita::NovitaConfig;
+use betterlite_openai::text_completion_execution::http::headers::TextHeaders;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::ExposeSecret as _;
 use url::Url;
@@ -16,7 +17,8 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestK
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::{
     drop_nested_paths,
-    headers::{mark_sensitive, sdk_accept, supplied_error},
+    headers::{insert_compatible, mark_sensitive, sdk_accept, supplied_error},
+    stream_options::sdk_stream_options,
 };
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::Purpose;
@@ -48,7 +50,6 @@ struct Context<'request> {
 struct Mapped {
     optional: Object,
     call_drop: bool,
-    stream_options: bool,
 }
 
 pub(super) struct Prepared<'chat> {
@@ -89,12 +90,15 @@ pub(super) fn prepare<'chat>(
             provider: <&'static str>::from(provider),
         },
     };
+    let protected = chat.request.text_headers.as_deref().filter(|text| {
+        supplied.is_none() && provider != ProviderId::Maritalk && !text.merged.is_empty()
+    });
     let explicit = match supplied {
         Some(headers) => Some(headers),
         None => chat.request.supplied_headers().map_err(supplied_error)?,
     };
-    let headers = context_headers(&context, explicit);
-    let request = build(&context, headers.clone(), stream)?;
+    let headers = context_headers(&context, explicit, protected);
+    let request = build(&context, headers.clone(), stream, protected)?;
     Ok(Prepared {
         messages: &chat.request.messages,
         deployment: effective,
@@ -107,14 +111,20 @@ fn build(
     context: &Context<'_>,
     fields: Headers,
     stream: bool,
+    protected: Option<&TextHeaders>,
 ) -> Result<PreparedRequest, OperationError> {
     let mut mapped = mapped_parameters(context)?;
-    if stream && mapped.stream_options {
-        ask_for_usage(&mut mapped.optional);
+    let url = complete_url(context)?;
+    // the openai_compatible members reach openai_chat_completions, and the native ones post through their own handlers
+    if stream && !NATIVE_CHAT.contains(&context.provider) {
+        sdk_stream_options(context.deployment, url.as_str(), &mut mapped.optional)?;
     }
     let mut headers = headers(context, fields)?;
+    if let Some(text) = protected {
+        let keyed = context.deployment.api_key.is_some();
+        insert_compatible(text, &mut headers, context.provider, keyed)?;
+    }
     mark_sensitive(&mut headers);
-    let url = complete_url(context)?;
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
     if stream || NATIVE_CHAT.contains(&context.provider) {
         body.insert(String::from("stream"), Json::Bool(stream));
@@ -144,23 +154,7 @@ fn mapped_parameters(context: &Context<'_>) -> Result<Mapped, OperationError> {
     Ok(Mapped {
         optional,
         call_drop: listed.call_drop,
-        stream_options: supported.contains(&"stream_options"),
     })
-}
-
-// the caller's own options stay, a value that is not an object is replaced, and an explicit false is overwritten
-fn ask_for_usage(optional: &mut Object) {
-    if let Some(Json::Object(options)) = optional.get_mut("stream_options") {
-        options.insert(String::from("include_usage"), Json::Bool(true));
-        return;
-    }
-    optional.insert(
-        String::from("stream_options"),
-        Json::Object(Object::from([(
-            String::from("include_usage"),
-            Json::Bool(true),
-        )])),
-    );
 }
 
 fn complete_url(context: &Context<'_>) -> Result<Url, OperationError> {
@@ -206,7 +200,14 @@ fn headers(context: &Context<'_>, mut headers: Headers) -> Result<http::HeaderMa
     sensitive(&headers)
 }
 
-fn context_headers(context: &Context<'_>, explicit: Option<Headers>) -> Headers {
+fn context_headers(
+    context: &Context<'_>,
+    explicit: Option<Headers>,
+    protected: Option<&TextHeaders>,
+) -> Headers {
+    if let Some(text) = protected {
+        return TextHeaders::public_values(&text.merged);
+    }
     if context.provider == ProviderId::Maritalk {
         return Headers::new();
     }

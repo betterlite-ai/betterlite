@@ -4,19 +4,17 @@ use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_completion::RouterSettings;
 
-use super::RouterPortError;
-use crate::state::ServerState;
+use super::{RouterPortError, RouterSeam};
 
-pub(super) fn router_settings(state: &ServerState) -> Result<RouterSettings, RouterPortError> {
-    let plans = &state.config.sections.fallback_plans;
-    let timeouts = &state.config.sections.routing_timeouts;
+pub(super) fn router_settings(seam: &RouterSeam<'_>) -> Result<RouterSettings, RouterPortError> {
+    let plans = &seam.config.sections.fallback_plans;
+    let timeouts = &seam.config.sections.routing_timeouts;
     Ok(RouterSettings {
-        cache_responses: state
-            .shared
+        cache_responses: seam
             .router
             .get()
             .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst)),
-        default_priority: state
+        default_priority: seam
             .config
             .sections
             .request_scheduler

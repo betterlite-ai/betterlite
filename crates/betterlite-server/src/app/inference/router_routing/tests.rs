@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+mod a2a_agents;
+mod acompletion_calls;
+mod dispatch_list_cases;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -8,6 +12,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http_fixture::error::FixtureError;
@@ -30,7 +35,8 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::failure::{class_failure, generic_failure, stream_failure};
-use super::{routed, router_routing, stream_items, take_hidden_params};
+use super::{calls_routing, routed, router_routing, stream_items, take_hidden_params};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
@@ -68,7 +74,7 @@ fn configured(source: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -120,6 +126,11 @@ fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
 
 fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
     router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+}
+
+fn table_routing(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
+    let calls = router_calls(state).unwrap();
+    calls_routing(route_type, Arc::clone(&state.shared.router), &calls)
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
@@ -185,7 +196,10 @@ async fn agenerate_content_reaches_the_upstream_through_the_router() {
     let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = fallback_state(primary.address, backup.address);
     let routing = routing_for("agenerate_content", &state);
-    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    let outcome = routing
+        .route_call(request("primary"), false, None)
+        .await
+        .unwrap();
     assert_eq!(model_id(&outcome), Some("primary-one"));
     let MessagesOutcome::Message { body, .. } = outcome else {
         panic!("the router answered no message");
@@ -212,7 +226,10 @@ async fn agenerate_content_falls_back_to_the_second_deployment_on_a_500() {
     let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = fallback_state(primary.address, backup.address);
     let routing = routing_for("agenerate_content", &state);
-    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    let outcome = routing
+        .route_call(request("primary"), false, None)
+        .await
+        .unwrap();
     assert_eq!(model_id(&outcome), Some("backup-one"));
     assert!(primary.finish().unwrap().line.contains("gemini-2.0-flash"));
     assert!(backup.finish().unwrap().line.contains("gemini-1.5-flash"));
@@ -225,7 +242,7 @@ async fn specific_deployment_routes_a_deployment_name() {
     let state = fallback_state(primary.address, backup.address);
     let routing = routing_for("agenerate_content", &state);
     let outcome = routing
-        .route_call(request("gemini/gemini-1.5-flash"), true)
+        .route_call(request("gemini/gemini-1.5-flash"), true, None)
         .await
         .unwrap();
     assert_eq!(model_id(&outcome), Some("backup-one"));
@@ -238,7 +255,10 @@ async fn agenerate_content_stream_answers_the_frames() {
     let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = fallback_state(primary.address, backup.address);
     let routing = routing_for("agenerate_content_stream", &state);
-    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    let outcome = routing
+        .route_call(request("primary"), false, None)
+        .await
+        .unwrap();
     assert_eq!(model_id(&outcome), Some("primary-one"));
     let MessagesOutcome::Stream { source, .. } = outcome else {
         panic!("the router answered no stream");
@@ -274,7 +294,7 @@ async fn a_caller_key_reaches_the_chat_deployment_the_router_copied(#[case] conf
     let routing = routing_for("agenerate_content", &state);
     let mut data = request("chat");
     data.insert("api_key".to_owned(), JsonValue::from("caller-key"));
-    let outcome = routing.route_call(data, false).await.unwrap();
+    let outcome = routing.route_call(data, false, None).await.unwrap();
     let routed_id = model_id(&outcome).map(str::to_owned);
     assert!(routed_id.is_some_and(|id| id != "chat-one"));
     let sent = openai.finish().unwrap();
@@ -292,7 +312,7 @@ async fn a_router_rate_limit_answers_a_call_failure_with_its_cooldown() {
     // the router runs its pre-call checks only when the call carries messages or input
     let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     data.insert("messages".to_owned(), messages);
-    let failure = call_failure(routing.route_call(data, false).await);
+    let failure = call_failure(routing.route_call(data, false, None).await);
     // RouterRateLimitError carries no status_code, so the proxy answers it as a 500 with the router's type
     assert!(
         failure
@@ -310,7 +330,7 @@ async fn a_router_rate_limit_answers_a_call_failure_with_its_cooldown() {
 async fn unknown_route_type_is_a_500_that_names_it() {
     let state = installed(FACTS);
     let routing = routing_for("amystery_call", &state);
-    let failure = call_failure(routing.route_call(request("primary"), false).await);
+    let failure = call_failure(routing.route_call(request("primary"), false, None).await);
     assert_eq!(failure.status, Some(500));
     assert!(
         failure.message.contains("amystery_call"),
@@ -524,6 +544,23 @@ fn generic_failure_keeps_a_class_status(#[case] error: GenericError, #[case] sta
     assert_eq!(failure.message, message);
 }
 
+// the router hands the polyfill error back as it was raised, so the route answers it on its context branch
+#[test]
+fn generic_failure_keeps_a_context_error() {
+    let cause = FailureCause::Context {
+        class: api_class(400, None, "bad edit"),
+        error: ContextManagementError {
+            status_code: 400,
+            message: "the edit is refused".to_owned(),
+        },
+    };
+    let MessagesCallError::Context(context) = generic_failure(GenericError::from(cause)) else {
+        panic!("the context error became a call failure");
+    };
+    assert_eq!(context.status, 400);
+    assert_eq!(context.message, "the edit is refused");
+}
+
 fn headed_failure(cause: FailureCause, headers: &ResponseHeaders) -> GenericError {
     GenericError::Failed(Box::new(GenericFailure {
         cause,
@@ -623,4 +660,88 @@ fn take_hidden_params_takes_only_an_object(#[case] text: &str, #[case] model_id:
     assert_eq!(hidden.is_empty(), model_id.is_none());
     assert!(!fields.contains_key("_hidden_params"));
     assert!(fields.contains_key("id"));
+}
+
+#[rstest]
+#[case::create("avector_store_file_create", "POST /vector_stores/vs_a/files")]
+#[case::list("avector_store_file_list", "GET /vector_stores/vs_a/files")]
+#[case::retrieve("avector_store_file_retrieve", "GET /vector_stores/vs_a/files/f")]
+#[case::content(
+    "avector_store_file_content",
+    "GET /vector_stores/vs_a/files/f/content"
+)]
+#[case::update("avector_store_file_update", "POST /vector_stores/vs_a/files/f")]
+#[case::delete("avector_store_file_delete", "DELETE /vector_stores/vs_a/files/f")]
+#[tokio::test]
+async fn vector_file_route_uses_its_call_type(#[case] route: &'static str, #[case] target: &str) {
+    let mock = upstream("200 OK", &JSON_HEADERS, r#"{"id":"f"}"#);
+    let source = format!(
+        "{FACTS}\nlitellm_settings:\n  api_base: http://{}\n  api_key: sk-global\n",
+        mock.address
+    );
+    let state = installed(&source);
+    let routing = table_routing(route, &state);
+    let data = serde_json::from_str(
+        r#"{"model":null,"vector_store_id":"vs_a","file_id":"f","attributes":{}}"#,
+    )
+    .unwrap();
+    let handle = logging(3.0_f64);
+    let outcome = routing
+        .route_call(data, false, Some(Arc::clone(&handle.state)))
+        .await
+        .unwrap();
+    let MessagesOutcome::Message { body, hidden } = outcome else {
+        panic!("file calls do not stream");
+    };
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("f"));
+    assert!(!body.contains_key("_hidden_params"));
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("state-call")
+    );
+    assert!(
+        handle
+            .state
+            .lock()
+            .unwrap()
+            .optional_params
+            .contains_key("vector_store_id")
+    );
+    assert_eq!(mock.finish().unwrap().line, format!("{target} HTTP/1.1"));
+}
+
+#[tokio::test]
+async fn vector_file_fallback_keeps_the_request_log() {
+    let primary = upstream(
+        "500 Internal Server Error",
+        &JSON_HEADERS,
+        "try another deployment",
+    );
+    let backup = upstream("200 OK", &JSON_HEADERS, r#"{"id":"f"}"#);
+    let source = FALLBACK
+        .replace("PRIMARY_HOST", &primary.address.to_string())
+        .replace("BACKUP_HOST", &backup.address.to_string())
+        .replace("gemini/gemini-2.0-flash", "openai/text-embedding-3-small")
+        .replace("gemini/gemini-1.5-flash", "openai/text-embedding-3-large");
+    let state = installed(&source);
+    let routing = table_routing("avector_store_file_create", &state);
+    let data =
+        serde_json::from_str(r#"{"model":"primary","vector_store_id":"vs_a","file_id":"f"}"#)
+            .unwrap();
+    let handle = logging(0.0_f64);
+    let outcome = routing
+        .route_call(data, false, Some(handle.state))
+        .await
+        .unwrap();
+    let MessagesOutcome::Message { body, hidden } = outcome else {
+        panic!("file calls do not stream");
+    };
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("f"));
+    assert_eq!(
+        hidden.get("litellm_call_id").and_then(JsonValue::as_str),
+        Some("state-call")
+    );
+    let target = "POST /vector_stores/vs_a/files HTTP/1.1";
+    assert_eq!(primary.finish().unwrap().line, target);
+    assert_eq!(backup.finish().unwrap().line, target);
 }

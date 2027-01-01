@@ -2,6 +2,7 @@ use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{
@@ -88,12 +89,15 @@ fn scope_inputs<'view>(
     view: &'view RequestWorld,
     caller: &UserAPIKeyAuth,
 ) -> Result<(ManagementScopeReads<'view>, ScopeCaller), ModelInfoV2Error> {
-    let Some(client) = view.world.client() else {
+    let Some(stores) = view.world.stores.as_ref() else {
         return Err(ModelInfoV2Error::database_not_connected());
     };
     let scope_caller =
         ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
-    Ok((ManagementScopeReads { client }, scope_caller))
+    let reads = ManagementScopeReads {
+        client: stores.client(),
+    };
+    Ok((reads, scope_caller))
 }
 
 fn loaded_router(view: &RequestWorld) -> Result<&ProxyRouter, ModelInfoV2Error> {
@@ -115,14 +119,15 @@ async fn scope(
         .iter()
         .map(spec_of_row)
         .collect::<Result<Vec<_>, _>>()?;
-    // the catalog lookup borrows a snapshot and its provider closure is not Send, so each arm reads it after its await
+    let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
+    // The provider closure is not Send, so each arm constructs its lookup after its await.
     let scoped = match pass {
         ScopePass::UserModels => {
             let stored = read_user_models(specs, &scope_caller, Some(&reads))
                 .await
                 .map_err(|error| management_scope_error(&error))?;
-            let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let queries = router.catalog_queries(&snapshot, &indexes);
             non_admin_all_models(stored, &queries.lookup)
                 .map_err(|error| management_scope_error(&error))?
         }
@@ -130,8 +135,7 @@ async fn scope(
             let rows = read_caller_rows(&scope_caller, &reads)
                 .await
                 .map_err(|error| management_scope_error(&error))?;
-            let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let queries = router.catalog_queries(&snapshot, &indexes);
             scope_caller
                 .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
                 .map_err(|error| management_scope_error(&error))?
@@ -143,7 +147,7 @@ async fn scope(
 #[async_trait]
 impl Effects for RequestWorld {
     fn database_connected(&self) -> bool {
-        self.world.store.is_some()
+        self.world.stores.is_some()
     }
 
     async fn by_id(
@@ -170,7 +174,7 @@ impl Effects for RequestWorld {
         call: &SearchCall<'_>,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let database = PostgresSearchDatabase {
-            client: self.world.client(),
+            client: self.world.stores.as_ref().map(RoutedStores::client),
         };
         let reads = self.world.team_reads();
         let decrypt = self.world.decryption(&self.tasks);

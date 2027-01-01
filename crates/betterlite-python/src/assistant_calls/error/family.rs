@@ -103,7 +103,8 @@ pub(crate) fn read_delete(
         AssistantReadDeleteError::InvalidFlag { .. }
         | AssistantReadDeleteError::MissingAssistantId
         | AssistantReadDeleteError::Limits(_)
-        | AssistantReadDeleteError::Timeout(_) => payload("Exception", message),
+        | AssistantReadDeleteError::Timeout(_)
+        | AssistantReadDeleteError::Secret(_) => payload("Exception", message),
         AssistantReadDeleteError::MissingReply { .. }
         | AssistantReadDeleteError::MismatchedReply => NativeErrorPayload {
             status_code: Some(500),

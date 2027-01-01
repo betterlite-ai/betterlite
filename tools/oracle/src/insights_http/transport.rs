@@ -18,10 +18,6 @@ use hyper::server::conn::http1::Builder;
 use hyper::service::service_fn;
 use hyper::upgrade::{self, OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
-use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair};
-use rustls::ServerConfig;
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tempfile::NamedTempFile;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -32,6 +28,7 @@ use tokio_rustls::server::TlsStream;
 
 use super::error::InsightsHttpError;
 use super::origin::{Exchanges, answer_origin};
+use crate::runner::http_scenarios::run::tls_front::origin_certificate;
 
 pub(crate) const HOST: &str = "api.anthropic.com";
 pub(crate) const ORIGIN: &str = "api.anthropic.com:443";
@@ -49,7 +46,7 @@ pub(crate) struct AnthropicFixture {
 
 impl AnthropicFixture {
     pub(crate) async fn start() -> Result<Self, InsightsHttpError> {
-        let (config, ca_pem) = origin_certificate()?;
+        let (config, ca_pem) = origin_certificate(HOST).map_err(InsightsHttpError::Certificate)?;
         let mut ca_file = NamedTempFile::new().map_err(InsightsHttpError::Io)?;
         ca_file
             .write_all(ca_pem.as_bytes())
@@ -103,25 +100,6 @@ impl AnthropicFixture {
         }
         Ok(())
     }
-}
-
-fn origin_certificate() -> Result<(ServerConfig, String), InsightsHttpError> {
-    let key_pair = KeyPair::generate().map_err(InsightsHttpError::Certificate)?;
-    let mut params =
-        CertificateParams::new(vec![HOST.to_owned()]).map_err(InsightsHttpError::Certificate)?;
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    // the leaf is its own trust anchor, so Python 3.13's strict check needs no authority key id
-    let certificate = params
-        .self_signed(&key_pair)
-        .map_err(InsightsHttpError::Certificate)?;
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der()));
-    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(InsightsHttpError::Tls)?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.der().clone()], key)
-        .map_err(InsightsHttpError::Tls)?;
-    Ok((config, certificate.pem()))
 }
 
 async fn accept_tunnels(

@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::mem::take;
 use std::time::Instant;
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::error::ScenarioError;
 use super::super::model::{
     CapturedValue, HttpScenario, POLLING_KEY_PREFIX, POLLING_TTL_SECONDS, Placeholders, Step,
-    response_document, scalar_text, substitute_value,
+    UPSTREAM_CA, response_document, scalar_text, substitute_value,
 };
 use super::{
     Clock, Peer, PeerFactory, PeerFixture, PeerRole, PeerStart, PeerTranscript, PhysicalNames,
-    StepCapture, child_environment, render_config,
+    StepCapture, Upstream,
 };
 use crate::case::Request;
 use crate::http::Response;
@@ -21,7 +21,7 @@ pub(super) struct PeerRun<'input> {
     pub(super) scenario: &'input HttpScenario,
     pub(super) clock: &'input dyn Clock,
     pub(super) deadline: Instant,
-    pub(super) upstream: &'input str,
+    pub(super) upstream: Upstream<'input>,
     pub(super) fixture: PeerFixture<'input>,
     pub(super) peer: Option<Box<dyn Peer>>,
     pub(super) captures: BTreeMap<String, CapturedValue>,
@@ -60,8 +60,8 @@ impl PeerRun<'_> {
         let journal = self.fixture.repository.insert(&self.scenario.setup)?;
         self.write_polling(&names)?;
         check_deadline(self.clock, self.deadline)?;
-        let config = render_config(self.scenario, &names, self.upstream);
-        let env = child_environment(&self.scenario.env);
+        let config = render_config(self.scenario, &names, self.upstream.http);
+        let env = child_environment(&self.scenario.env, self.upstream.ca_file);
         let peer = factory.start(PeerStart {
             role: self.role,
             config: &config,
@@ -159,6 +159,7 @@ impl PeerRun<'_> {
         let placeholders = Placeholders {
             index,
             captures: &self.captures,
+            upstream_https: self.upstream.https,
         };
         let path = placeholders.resolve(&step.request.path)?;
         let mut headers = BTreeMap::new();
@@ -226,4 +227,23 @@ fn combine_cleanup(
             cleanup: Box::new(cleanup),
         }),
     }
+}
+
+fn render_config(scenario: &HttpScenario, names: &PhysicalNames, upstream: &str) -> String {
+    scenario
+        .config
+        .replace("{{upstream}}", upstream)
+        .replace("{{postgres}}", names.database_url.expose_secret())
+        .replace("{{redis}}", &names.redis_url)
+}
+
+// a case trusts the TLS side of the mock by naming the CA file, as in SSL_CERT_FILE: "{{upstream_ca}}"
+fn child_environment(caller: &BTreeMap<String, String>, ca_file: &str) -> BTreeMap<String, String> {
+    let mut env = caller
+        .iter()
+        .map(|(name, value)| (name.clone(), value.replace(UPSTREAM_CA, ca_file)))
+        .collect::<BTreeMap<_, _>>();
+    env.insert("LITELLM_LOCAL_MODEL_COST_MAP".to_owned(), "True".to_owned());
+    env.insert("LITELLM_MASTER_KEY".to_owned(), "oracle-master".to_owned());
+    env
 }

@@ -318,6 +318,7 @@ impl Harness {
             completion: Arc::clone(&self.completion),
             binder: reservation_binder,
             connector: upstream_connector,
+            redactor: Arc::new(Redactor::new(16).unwrap()),
         }
     }
 

@@ -217,7 +217,7 @@ pub(super) struct FakeRefresh {
 }
 
 impl RouterSearchRefresh for FakeRefresh {
-    fn refresh(&self) -> impl Future<Output = Result<(), SearchRefreshError>> + Send {
+    fn refresh(&self) -> PortFuture<'_, (), SearchRefreshError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let outcome = if self.fails {
             Err(SearchRefreshError {
@@ -226,7 +226,7 @@ impl RouterSearchRefresh for FakeRefresh {
         } else {
             Ok(())
         };
-        ready(outcome)
+        Box::pin(ready(outcome))
     }
 }
 
@@ -354,7 +354,7 @@ pub(super) fn build(setup: Fixture) -> Harness {
     });
     let database = setup.database.then(|| SearchToolDatabase {
         table: table.clone(),
-        reconnect: NoReconnect,
+        reconnect: Some(NoReconnect),
         registry: SearchToolRegistry { now: fixed_now },
     });
     let shared_teams = Arc::clone(&teams);

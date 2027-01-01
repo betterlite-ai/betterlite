@@ -7,6 +7,7 @@ pub const CONTAINER_ID: &str = "container_id";
 pub const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 pub const MODEL: &str = "model";
 pub const MODEL_ID: &str = "model_id";
+pub const USER_CONFIG: &str = "user_config";
 
 // the provider default the router swaps for the one a managed id names
 const OPENAI: &str = "openai";

@@ -37,13 +37,8 @@ fn snapshot(settings: &Settings) -> BTreeMap<&'static str, Option<String>> {
         ("litellm_settings.api_key", settings.api_key.as_ref().map(exposed)),
         ("litellm_settings.openai_key", settings.openai_key.as_ref().map(exposed)),
         ("env.OPENAI_API_KEY", settings.openai_api_key.as_ref().map(exposed)),
-        ("env.AZURE_API_BASE", settings.azure_api_base.clone()),
         ("litellm_settings.api_version", settings.api_version.clone()),
-        ("env.AZURE_API_VERSION", settings.azure_api_version.clone()),
         ("litellm_settings.azure_key", settings.azure_key.as_ref().map(exposed)),
-        ("env.AZURE_OPENAI_API_KEY", settings.azure_openai_api_key.as_ref().map(exposed)),
-        ("env.AZURE_API_KEY", settings.azure_api_key.as_ref().map(exposed)),
-        ("env.AZURE_AD_TOKEN", settings.azure_ad_token.as_ref().map(exposed)),
         ("litellm_settings.vertex_project", settings.vertex_project.clone()),
         ("env.VERTEXAI_PROJECT", settings.vertexai_project.clone()),
         ("litellm_settings.vertex_location", settings.vertex_location.clone()),
@@ -71,13 +66,8 @@ fn defaults_are_unset() {
 #[case::litellm_settings_api_key("litellm_settings:\n  api_key: sk-configured\n", &[], "litellm_settings.api_key", "sk-configured")]
 #[case::litellm_settings_openai_key("litellm_settings:\n  openai_key: sk-openai\n", &[], "litellm_settings.openai_key", "sk-openai")]
 #[case::env_openai_api_key("litellm_settings: {}\n", &[("OPENAI_API_KEY", "sk-env")], "env.OPENAI_API_KEY", "sk-env")]
-#[case::env_azure_api_base("litellm_settings: {}\n", &[("AZURE_API_BASE", "https://azure.example")], "env.AZURE_API_BASE", "https://azure.example")]
 #[case::litellm_settings_api_version("litellm_settings:\n  api_version: 2024-02-01\n", &[], "litellm_settings.api_version", "2024-02-01")]
-#[case::env_azure_api_version("litellm_settings: {}\n", &[("AZURE_API_VERSION", "2024-06-01")], "env.AZURE_API_VERSION", "2024-06-01")]
 #[case::litellm_settings_azure_key("litellm_settings:\n  azure_key: azure-configured\n", &[], "litellm_settings.azure_key", "azure-configured")]
-#[case::env_azure_openai_api_key("litellm_settings: {}\n", &[("AZURE_OPENAI_API_KEY", "azure-openai-env")], "env.AZURE_OPENAI_API_KEY", "azure-openai-env")]
-#[case::env_azure_api_key("litellm_settings: {}\n", &[("AZURE_API_KEY", "azure-env")], "env.AZURE_API_KEY", "azure-env")]
-#[case::env_azure_ad_token("litellm_settings: {}\n", &[("AZURE_AD_TOKEN", "azure-token")], "env.AZURE_AD_TOKEN", "azure-token")]
 #[case::litellm_settings_vertex_project("litellm_settings:\n  vertex_project: project-configured\n", &[], "litellm_settings.vertex_project", "project-configured")]
 #[case::env_vertexai_project("litellm_settings: {}\n", &[("VERTEXAI_PROJECT", "project-env")], "env.VERTEXAI_PROJECT", "project-env")]
 #[case::litellm_settings_vertex_location("litellm_settings:\n  vertex_location: location-configured\n", &[], "litellm_settings.vertex_location", "location-configured")]

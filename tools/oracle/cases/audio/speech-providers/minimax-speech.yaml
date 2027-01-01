@@ -1,0 +1,180 @@
+kind: http_scenario
+name: minimax-speech
+config: |-
+  model_list:
+    - model_name: minimax-voice
+      litellm_params:
+        model: minimax/speech-02-hd
+        api_base: "{{upstream}}"
+        api_key: sk-minimax
+    - model_name: minimax-voice-configured
+      litellm_params:
+        model: os.environ/TTS_MODEL
+        api_base: "{{upstream}}"
+        api_key: sk-minimax
+        voice: nova
+        speed: os.environ/TTS_SPEED
+        response_format: os.environ/TTS_FORMAT
+        extra_headers: {X-Provider: inherited, X-Deployment: present}
+    - model_name: minimax-voice-upper
+      litellm_params:
+        model: minimax/speech-02-hd
+        api_base: "{{upstream}}"
+        api_key: sk-minimax
+        response_format: WAV
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  TTS_MODEL: minimax/speech-02-hd
+  TTS_FORMAT: wav
+  TTS_SPEED: "2"
+steps:
+  - name: decode-hex-audio
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: nova, speed: 1.5, response_format: wav}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "524946462d617564696f"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []
+  - name: prefer-call-key-and-forward-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: minimax-voice
+        input: Read the forecast.
+        voice: nova
+        api_key: sk-call
+        extra_headers: {X-Provider: custom}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-provider]
+      body: whole
+  - name: voice-object-falls-back-to-id
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: {voice_id: "", id: echo, name: nova}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      body: whole
+  - name: omitted-voice-uses-minimax-default
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      body: whole
+  - name: rate-limited
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: alloy}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {detail: quota}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the upstream quota error with its own provider context}
+  - name: inherit-deployment-voice-and-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice-configured, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment]
+      body: whole
+  - name: replace-deployment-voice-and-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: minimax-voice-configured
+        input: Read the forecast.
+        voice: echo
+        speed: 0.75
+        response_format: mp3
+        extra_headers: {X-Provider: caller}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment]
+      body: whole
+  - name: clear-deployment-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice-configured, input: Read the forecast., extra_headers: {}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment]
+      body: whole
+  - name: uppercase-deployment-format-falls-back
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice-upper, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      body: whole

@@ -25,7 +25,8 @@ fn deployment_base(config: &Config, id: &str) -> Option<String> {
     ))
     .unwrap();
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let deployment = queries.lookup.get_deployment(id).unwrap()?;
     let model = litellm_model(deployment);
     RuntimeApiBase::bundled().api_base(model, &deployment.litellm_params)

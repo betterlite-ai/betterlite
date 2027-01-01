@@ -7,7 +7,10 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::super::BedrockChatPrepared;
+use super::super::platform::live_platform_environment;
 use super::execution::{configured_with, prepare, signed_call};
+use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 
 const MODEL: &str = "claude_platform/claude-sonnet-4-5";
@@ -114,4 +117,31 @@ async fn live_platform_call_api_base_asks_no_base_name() {
     let (unset, _, _) = signed_call(&inputs, prepare(&inputs, false)).await;
     assert_eq!(unset, "https://vault.example/v1/messages");
     assert_eq!(*reader.reads.lock().unwrap(), [AWS_BASE_URL]);
+}
+
+// validate_environment refuses a call with no workspace before it reads the key, and get_complete_url never runs
+#[tokio::test]
+async fn live_platform_missing_workspace_asks_no_key_or_base() {
+    let hosted = [
+        AWS_WORKSPACE_ID,
+        WORKSPACE_ID,
+        AWS_API_KEY,
+        AWS_BASE_URL,
+        AWS_API_BASE,
+    ];
+    let (mut inputs, reader) = platform("", &hosted, &[]);
+    inputs.api_base = String::new();
+    let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
+        panic!("expected a Bedrock chat call")
+    };
+    let (shared, runtime, index) = inputs.bedrock().unwrap();
+    let environment = live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+        .await
+        .unwrap();
+    assert!(environment.anthropic_aws_api_key.is_none());
+    assert!(environment.anthropic_aws_base_url.is_none());
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        [AWS_WORKSPACE_ID, WORKSPACE_ID]
+    );
 }

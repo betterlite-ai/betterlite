@@ -22,7 +22,6 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use opentelemetry::trace::SpanContext;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::permissions::{ScriptedPermissions, permission_fixture};
@@ -75,6 +74,7 @@ impl KeySource for ScriptedSource {
     }
 }
 
+#[derive(Clone)]
 struct ScriptedReconnect {
     timeout: Option<f64>,
     lock: Option<f64>,
@@ -182,13 +182,12 @@ pub(super) fn key_object_fixture(input: &KeyObjectInput) -> Result<ReadFixture, 
         calls: Mutex::new(Vec::new()),
     });
     let reconnect_calls: ReconnectCalls = Arc::new(Mutex::new(Vec::new()));
-    let reconnect_client: Box<dyn DbReconnect + Send> = Box::new(ScriptedReconnect {
+    let reconnect = ScriptedReconnect {
         timeout: input.reconnect.timeout,
         lock: input.reconnect.lock,
         answer: input.reconnect.answer,
         calls: Arc::clone(&reconnect_calls),
-    });
-    let reconnect = Some(Arc::new(AsyncMutex::new(reconnect_client)));
+    };
     Ok(ReadFixture {
         reader: Some(reader(Arc::clone(&source), reconnect)),
         source,
@@ -236,13 +235,10 @@ fn cached_auth(stored: Option<&Value>) -> Result<Option<UserAPIKeyAuth>, Box<Hel
     ))
 }
 
-fn reader(
-    source: Arc<ScriptedSource>,
-    reconnect: Option<Arc<AsyncMutex<Box<dyn DbReconnect + Send>>>>,
-) -> Arc<KeyReader> {
+fn reader(source: Arc<ScriptedSource>, reconnect: ScriptedReconnect) -> Arc<KeyReader> {
     Arc::new(KeyReader {
         source,
-        reconnect,
+        reconnect: Some(Arc::new(move || Box::new(reconnect.clone()))),
         gate: Arc::new(LoopBoundSemaphore {
             value: 8,
             slot: Mutex::new(None),

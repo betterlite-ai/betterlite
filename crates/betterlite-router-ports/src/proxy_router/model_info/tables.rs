@@ -61,7 +61,8 @@ pub async fn live_registration_info(
     model_cost: &JsonObject,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
-    let resolution = router.lookup.resolution();
+    let cost_snapshot = router.lookup.model_cost.load();
+    let resolution = router.lookup.resolution(&cost_snapshot);
     let snapshot = router.live_snapshot();
     let cost_map = router.cost_map_snapshot();
     let lookup = RouterModelInfo {
@@ -75,7 +76,8 @@ pub async fn live_registration_info(
 }
 
 // B175's provider overlays read a catalog only for fireworks_ai, and only its prefixed keys and this model
-pub(super) fn fireworks_catalog(
+#[must_use]
+pub fn fireworks_catalog(
     cost_map: &ModelCostMap,
     custom_llm_provider: Option<&str>,
     model: &str,

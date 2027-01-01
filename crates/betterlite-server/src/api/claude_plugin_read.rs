@@ -19,8 +19,8 @@ use betterlite_core::api::claude_plugin_read::error::PluginManifestError;
 use betterlite_models::decisions::Json;
 use thiserror::Error;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::store::{ClaudePluginReadStore, PostgresPluginReadStore};
 
@@ -65,8 +65,9 @@ pub(crate) fn mount(state: ClaudePluginReadState) -> Router {
 }
 
 pub(crate) fn database_store(state: &Arc<ServerState>) -> Option<Arc<dyn ClaudePluginReadStore>> {
-    let store: Arc<dyn ClaudePluginReadStore> =
-        Arc::new(PostgresPluginReadStore::new(cli_writer_store(state)?));
+    let store: Arc<dyn ClaudePluginReadStore> = Arc::new(PostgresPluginReadStore {
+        stores: routed_stores(state)?,
+    });
     Some(store)
 }
 

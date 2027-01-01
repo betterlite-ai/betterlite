@@ -120,6 +120,7 @@ fn the_router_settings_carry_every_configured_key() {
         staleness_threshold: 90.0,
         ignore_transient_errors: true,
         read_interval_seconds: 0.25,
+        read_batch_capacity: 2,
     });
     assert_eq!(
         cooldown_settings(&section, 12.0),
@@ -129,6 +130,7 @@ fn the_router_settings_carry_every_configured_key() {
             enable_health_check_routing: true,
             staleness_threshold: 90.0,
             ignore_transient_errors: true,
+            read_batch_capacity: 2,
         }
     );
 }

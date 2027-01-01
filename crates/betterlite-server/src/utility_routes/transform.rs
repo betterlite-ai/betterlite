@@ -101,7 +101,7 @@ pub(super) fn transform_request(
     }
     match request.call_type.as_str() {
         // litellm.completion runs the pre-call log synchronously and raises before the provider call
-        "completion" => capture_chat(state, body),
+        "completion" => Ok(capture_chat(state, body)),
         // litellm.acompletion returns a coroutine nobody awaits, so no pre-call log ever runs
         "acompletion" => Ok(error_body(&EMPTY_MESSAGE)),
         other => Ok(error_body(&format!(
@@ -116,15 +116,15 @@ fn error_body(error: &dyn Display) -> Json {
     Json::Object(IndexMap::from([field]))
 }
 
-fn capture_chat(state: &ServerState, body: &JsonObject) -> Result<Json, UtilityRouteError> {
+fn capture_chat(state: &ServerState, body: &JsonObject) -> Json {
     let metadata = MetadataState::build(
         &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
+        &state.executor.model_cost.load(),
         state.shared.router.get().as_deref(),
-    )?;
+    );
     match chat_request(state, &metadata, body) {
-        Ok(captured) => Ok(captured),
-        Err(error) => Ok(error_body(&error)),
+        Ok(captured) => captured,
+        Err(error) => error_body(&error),
     }
 }
 

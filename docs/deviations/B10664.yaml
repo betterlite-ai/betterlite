@@ -1,0 +1,11 @@
+task: B10664
+deviations:
+  - what: >-
+      Read-only GenericAPILogger rows in GET /get/config/callbacks can differ
+      from LiteLLM when database edits overlap pending deployment syncs.
+    why: >-
+      betterlite decides which admin callback rows to show from its typed
+      registry. Database edits can reach the admin view before deployment
+      sync updates the registered callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19121-L19138
+kept_bugs: []

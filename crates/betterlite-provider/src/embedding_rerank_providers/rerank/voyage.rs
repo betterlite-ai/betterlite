@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{
     RerankBilledUnits, RerankDocument, RerankResponse, RerankResponseDocument, RerankResponseMeta,
@@ -90,12 +89,13 @@ pub(super) fn voyage_params(request: &MapCohereRerankParams<'_>) -> Params {
 }
 
 pub(super) fn voyage_headers(
-    environment: &(dyn EnvironmentLookup + Send + Sync),
+    environment_key: Option<&SecretString>,
     api_key: Option<&SecretString>,
 ) -> Result<Headers, voyage_rerank::VoyageRerankError> {
-    let key = voyage_rerank::api_key(api_key.map(ExposeSecret::expose_secret), |name| {
-        environment.lookup(name)
-    })?;
+    let key = voyage_rerank::api_key(
+        api_key.map(ExposeSecret::expose_secret),
+        environment_key.map(ExposeSecret::expose_secret),
+    )?;
     Ok(text_headers(voyage_rerank::headers(
         BaseObject::new(),
         &key,

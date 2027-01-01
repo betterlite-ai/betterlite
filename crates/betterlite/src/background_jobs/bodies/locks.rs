@@ -2,16 +2,12 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use async_trait::async_trait;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{
     LockCache, LockCacheError, LockScript, NoPodLockEventSink, PodLockManager,
 };
 use betterlite_db::spend_retention::runner::error::LockReleaseError;
 use betterlite_db::spend_retention::runner::lock::CleanupLock;
-use betterlite_server_management::key_rotation::ports::RotationLock;
-use betterlite_server_management::ui_session_cleanup::error::CleanupLockError;
-use betterlite_server_management::ui_session_cleanup::ports::SessionCleanupLock;
 use uuid::Uuid;
 
 use super::super::ports::SpendLockManager;
@@ -86,44 +82,6 @@ pub(super) fn shared_budget_manager(
 }
 
 pub(super) struct SharedJobLock(pub(super) Arc<dyn SpendLockManager>);
-
-#[async_trait]
-impl RotationLock for SharedJobLock {
-    fn has_cache(&self) -> bool {
-        true
-    }
-
-    async fn acquire(&self, cronjob_id: &str, ttl: i64) -> Option<bool> {
-        self.0
-            .acquire_lock(cronjob_id, Some(ttl), true)
-            .await
-            .or(Some(true))
-    }
-
-    async fn release(&self, cronjob_id: &str) {
-        self.0.release_lock(cronjob_id).await;
-    }
-}
-
-#[async_trait]
-impl SessionCleanupLock for SharedJobLock {
-    fn has_cache(&self) -> bool {
-        true
-    }
-
-    async fn acquire(&self, cronjob_id: &str) -> Result<Option<bool>, CleanupLockError> {
-        Ok(self
-            .0
-            .acquire_lock(cronjob_id, None, true)
-            .await
-            .or(Some(true)))
-    }
-
-    async fn release(&self, cronjob_id: &str) -> Result<(), CleanupLockError> {
-        self.0.release_lock(cronjob_id).await;
-        Ok(())
-    }
-}
 
 impl CleanupLock for SharedJobLock {
     fn redis_backed(&self) -> bool {

@@ -3,7 +3,7 @@ use self::native::NativeRagSession;
 use pyo3::prelude::*;
 mod convert;
 mod cost;
-mod deps;
+pub(crate) mod deps;
 mod embedder;
 mod error;
 mod ingest;

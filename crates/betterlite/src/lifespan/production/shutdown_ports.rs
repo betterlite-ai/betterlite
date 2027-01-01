@@ -15,9 +15,22 @@ use thiserror::Error;
 use tokio::time::{error::Elapsed, timeout};
 use tokio_postgres::types::ToSql;
 
-use super::shutdown::SpendStopPorts;
+use betterlite_db::gateway_request_tracking::flush_gateway_requests::flush_gateway_requests;
+use betterlite_db::gateway_request_tracking::gateway_request_redis::GatewayRequestRedisBuffer;
+use betterlite_db::gateway_request_tracking::gateway_request_redis::adapters::{
+    PodLockLease, RedisGatewayRequestsList,
+};
+use betterlite_redis::cache_primitives::version::RedisVersionValue;
+use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_server::spend::runtime::SpendRuntime;
+
+use super::shutdown::{GATEWAY_FLUSH_DEADLINE, SpendStopPorts};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
+use crate::background_jobs::ports::GatewayFlush;
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::BoxFuture;
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{RuntimeRef, StepResult};
 
@@ -124,4 +137,51 @@ pub(super) async fn drain_logs(
         }
         (None, _) | (Some(_), None) => Ok(()),
     }
+}
+
+// The scheduled flush captures the writer's selection once, before the first tick.
+pub(in crate::lifespan) fn gateway_flush(
+    handle: &DatabaseHandle,
+    runtime: &SpendRuntime,
+    redis: Option<&RedisCache>,
+) -> GatewayFlush {
+    let database = Arc::new(BoundedGatewayRequests {
+        store: Arc::clone(&handle.store),
+        deadline: GATEWAY_FLUSH_DEADLINE,
+    });
+    let buffer = gateway_buffer(runtime, redis).map(Arc::new);
+    Arc::new(move |acc| -> BoxFuture<'static, ()> {
+        let writer = Arc::clone(&database);
+        let selected = buffer.clone();
+        Box::pin(
+            async move { flush_gateway_requests(writer.as_ref(), &acc, selected.as_deref()).await },
+        )
+    })
+}
+
+pub(super) fn gateway_buffer(
+    runtime: &SpendRuntime,
+    redis: Option<&RedisCache>,
+) -> Option<GatewayRequestRedisBuffer> {
+    let cache = redis.filter(|_| runtime.settings.use_redis_transaction_buffer)?;
+    let settings = RedisListOperationsSettings {
+        namespace: cache.namespace.clone(),
+        redis_version: RedisVersionValue::Integer(i64::from(cache.redis_major_version)),
+        default_major_version: cache.redis_major_version,
+    };
+    let lists = RedisListOperations::new(
+        settings,
+        Arc::clone(&cache.transport),
+        Arc::clone(&cache.hooks),
+        Arc::clone(&cache.gate),
+    );
+    Some(GatewayRequestRedisBuffer {
+        list: Arc::new(RedisGatewayRequestsList {
+            lists: Arc::new(lists),
+        }),
+        lease: Arc::new(PodLockLease {
+            manager: Arc::clone(&runtime.leases),
+        }),
+        dequeue_count: usize::try_from(runtime.settings.dequeue_count).unwrap_or(1),
+    })
 }

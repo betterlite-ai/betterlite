@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_model_not_found::route_endpoint;
 use betterlite_openai::videos::VideoOptions;
@@ -10,6 +11,10 @@ use rstest::rstest;
 use super::calls::{VideoRouterCalls, VideoRouterError};
 use super::route::{VideoRoute, VideoRouteInput, VideoRouteView, plan_video_route};
 use super::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use crate::api::user_router_ports::UserConfigRefusal;
+use crate::dispatch::llm_passthrough::route::RouteFlag;
+
+pub(crate) mod users;
 
 #[derive(Debug)]
 struct FakeView {
@@ -74,6 +79,7 @@ const fn input(kind: VideoCallKind, model: Option<&str>) -> VideoRouteInput<'_> 
         team_id: None,
         is_proxy_admin_without_team: false,
         has_api_key_or_base: false,
+        has_user_config: RouteFlag(false),
         user_model: None,
     }
 }
@@ -701,4 +707,91 @@ fn plan_no_router_without_a_name_is_not_found_without_a_name() {
             model: String::new()
         }
     );
+}
+
+fn every_router_branch() -> FakeView {
+    FakeView {
+        recognized: vec!["sora-2"],
+        team_models: vec![("sora-2", "team-1", "team/sora")],
+        team_public: vec!["sora-2"],
+        model_names: vec!["listed"],
+        pass_through: true,
+        default_or_pattern: true,
+        deployments: vec!["sora-2"],
+    }
+}
+
+// LiteLLM runs the user_config branch whether or not the proxy has a router, for any model or none
+#[rstest]
+#[case::generation_known(VideoCallKind::Generation, Some("sora-2"), "sora-2")]
+#[case::generation_unknown(VideoCallKind::Generation, Some("mystery-video"), "mystery-video")]
+#[case::generation_listed(VideoCallKind::Generation, Some("listed"), "listed")]
+#[case::generation_no_model(VideoCallKind::Generation, None, "")]
+#[case::status_no_model(VideoCallKind::Status, None, "")]
+#[case::content_empty_model(VideoCallKind::Content, Some(""), "")]
+#[case::edit_unknown(VideoCallKind::Edit, Some("mystery-video"), "mystery-video")]
+fn user_config_comes_before_every_router_check(
+    #[case] kind: VideoCallKind,
+    #[case] model: Option<&str>,
+    #[case] expected: &str,
+    #[values(true, false)] with_view: bool,
+) {
+    let view = every_router_branch();
+    let loaded: Option<&dyn VideoRouteView> = with_view.then_some(&view);
+    let request = VideoRouteInput {
+        team_id: Some("team-1"),
+        is_proxy_admin_without_team: true,
+        has_user_config: RouteFlag(true),
+        user_model: Some("user/sora"),
+        ..input(kind, model)
+    };
+    assert_eq!(
+        plan_video_route(&request, loaded),
+        VideoRoute::UserConfig {
+            model: expected.to_owned()
+        }
+    );
+}
+
+#[rstest]
+#[case::with_a_view(true, VideoRoute::Router { model: "sora-2".to_owned(), specific_deployment: false })]
+#[case::without_a_view(false, VideoRoute::Direct)]
+fn user_config_comes_after_the_credential_shortcut(
+    #[case] with_view: bool,
+    #[case] expected: VideoRoute,
+) {
+    let view = empty_view();
+    let loaded: Option<&dyn VideoRouteView> = with_view.then_some(&view);
+    let request = VideoRouteInput {
+        has_api_key_or_base: true,
+        has_user_config: RouteFlag(true),
+        ..input(VideoCallKind::Generation, Some("sora-2"))
+    };
+    assert_eq!(plan_video_route(&request, loaded), expected);
+}
+
+#[rstest]
+#[case::invalid(
+    UserConfigRefusal::Invalid { message: "bad row".to_owned(), param: Some("redis_host".to_owned()) },
+    400,
+    WireField::Text("redis_host".to_owned())
+)]
+#[case::invalid_without_param(
+    UserConfigRefusal::Invalid { message: "bad row".to_owned(), param: None },
+    400,
+    WireField::Null
+)]
+#[case::build(UserConfigRefusal::Build("bad row".to_owned()), 500, WireField::Null)]
+fn user_config_refusal_keeps_its_status_and_param(
+    #[case] refusal: UserConfigRefusal,
+    #[case] status: u16,
+    #[case] param: WireField,
+) {
+    let VideoRouterError::Mapped { class, message } = VideoRouterError::from(refusal) else {
+        panic!("a refusal is a mapped router failure");
+    };
+    assert_eq!(message, "bad row");
+    let metadata = class.metadata();
+    assert_eq!(metadata.status_code, status);
+    assert_eq!(metadata.param, param);
 }

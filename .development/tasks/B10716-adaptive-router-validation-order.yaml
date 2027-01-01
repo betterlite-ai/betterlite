@@ -1,0 +1,104 @@
+id: B10716
+title: Strategy registration validates adaptive routers in LiteLLM's order
+description: |-
+  Review of B10635 (PR #4914) found three cases in betterlite-server's
+  routing/strategy_registration. LiteLLM builds quality routers before
+  indexing deployments and resolves adaptive preferences only when it
+  initializes a slot in the resulting catalog.
+
+  At startup.rs:41, prepare reads preferences from a backend that will fail
+  registration and can reject its adaptive consumer first. Reject invalid
+  non-adaptive deployments before resolving preferences. After remove_rejected,
+  use the first surviving deployment of each requested name.
+
+  At catalog.rs:236, Admission::admit validates every vacant adaptive slot
+  even on an unrelated write. Gate that pass on whether the incoming spec
+  or the deployment it replaces participates in adaptive routing. Look up
+  the predecessor by ID in the published catalog. Keep validating and
+  registering the incoming strategy even when the adaptive pass is skipped.
+
+  At adaptive.rs:101 and 107, Deferred::load removes whole database objects
+  before retrying the loader. Defer malformed adaptive settings until used
+  while preserving unknown keys inside those same objects for betterlite's
+  unsupported-path check. Keep the original model_list indices in errors.
+  Add the regressions to routing::strategy_registration::tests in tests.rs.
+scope:
+  paths:
+    - crates/betterlite-server/src/routing/strategy_registration.rs
+    - crates/betterlite-server/src/routing/strategy_registration/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9050-L9057
+    why: _create_deployment indexes the deployment only after _add_deployment succeeds.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9729-L9739
+    why: _add_deployment initializes quality routers immediately and defers adaptive routers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9481-L9489
+    why: A quality router needs quality_router_default_model or quality_router_config.default_model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9607-L9609
+    why: set_model_list finalizes adaptive routers after registering their backends.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9972-L9978
+    why: Either side of an upsert can trigger the adaptive pass.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9237-L9250
+    why: Dedicated adaptive routers and complexity routers with adaptive enabled participate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9347-L9349
+    why: A duplicate with the same model name and tags skips initialization while its slot is occupied.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9406-L9425
+    why: Initialization parses adaptive_router_config and reads adaptive_router_preferences from the first indexed backend for each available model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1221-L1245
+    why: The adaptive types constrain weights, require available_models and require a quality_tier from 1 through 3.
+dod:
+  - text: >-
+      In catalog_start_next_backend put a database quality router named small
+      with no default model and quality_tier 4 before a valid small backend
+      with quality_tier 3. Start an adaptive router consuming small. Assert
+      startup drops only the quality router and the live adaptive snapshot
+      uses the surviving backend's tier 3 preferences.
+    proof: [startup-order, strategy-regressions]
+  - text: >-
+      In quality_upsert_after_delete register a valid adaptive owner and retain
+      a database duplicate with the same name and tags and weights of 0.6
+      each for quality and cost. Delete the owner and release its slot. Admit
+      an unrelated valid quality router and assert it registers, the duplicate
+      remains in the catalog and the adaptive slot stays vacant.
+    proof: [quality-upsert, strategy-regressions]
+  - text: >-
+      In catalog_start_config_path give a duplicate database router an
+      adaptive_router_config containing fallback_model but no available_models.
+      In catalog_start_preference_path give an unused database backend
+      adaptive_router_preferences containing confidence but no quality_tier.
+      Include a valid adaptive owner first in each catalog. Assert startup
+      returns ConfigError::Unsupported with the original row index and the
+      full nested path to fallback_model or confidence respectively.
+    proof: [config-path, preference-path, strategy-regressions]
+checks:
+  optional: []
+  commands:
+    - id: startup-order
+      why: A rejected quality router's tier 4 can remove the adaptive consumer before the valid backend becomes visible.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::catalog_start_next_backend$/)'
+    - id: quality-upsert
+      why: Invalid weights in a vacant adaptive slot can block an unrelated quality upsert.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::quality_upsert_after_delete$/)'
+    - id: config-path
+      why: Deferring missing available_models can hide fallback_model on a duplicate.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::catalog_start_config_path$/)'
+    - id: preference-path
+      why: Deferring missing quality_tier can hide confidence on an unused backend.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::catalog_start_preference_path$/)'
+    - id: strategy-regressions
+      why: Preserve startup retries, duplicate slot ownership and live registration across database edits.
+      run: >-
+        grep -q 'fn catalog_start_next_backend' crates/betterlite-server/src/routing/strategy_registration/tests.rs
+        && cargo nextest run --locked -p betterlite-server -p betterlite --no-tests=fail -E 'test(/^routing::strategy_registration::/) | test(/^deployment_sync::router_port::/) | test(/^lifespan::handoff/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10635 owns the database sync port and catalog handoff. Keep the shared config loader and router predicates unchanged.
+pitfalls:
+  - catalog_start_surviving_facts uses a valid tier on the rejected row, so it never exercises the early failure in prepare.
+  - The old strategy has already been released when admit runs. Its slot alone cannot tell whether the replaced deployment participated.
+  - An unsupported key on a different row already survives reload in catalog_start_unknown_path. Put each unknown key inside the malformed object itself.
+review_level: standard
+budget:
+  max_changed_lines: 450
+  max_new_expects: 0

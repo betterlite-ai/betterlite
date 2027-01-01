@@ -220,10 +220,10 @@ async fn live_nlp_cloud_its_own_key_leaves_the_variable_unasked() {
     assert!(asked(&reader).is_empty());
 }
 
-// get_secret answers "true" as a bool that the key slot refuses, and the answer names the variable only
+// get_secret answers "True" as a bool that the key slot refuses, and the answer names the variable only
 #[tokio::test]
 async fn live_nlp_cloud_a_boolean_key_fails_naming_the_variable() {
-    let reader = manager(&[("NLP_CLOUD_API_KEY", "true")]);
+    let reader = manager(&[("NLP_CLOUD_API_KEY", "True")]);
     let runtime = live_runtime(&settings(NO_SETTINGS), &reader, None, BTreeMap::new());
 
     let outcome = sent_chat(Regional::NlpCloud, entry("chatdolphin", None, &runtime)).await;

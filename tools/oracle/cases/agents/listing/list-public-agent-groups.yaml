@@ -1,0 +1,44 @@
+# litellm_settings.public_agent_groups marks the listed agent public and leaves the other one private.
+# 66f62d18... is sha256("research"), the id the registry gives the config agent.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L459-L465
+name: agents-list-public-agent-groups
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    public_agent_groups: [66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0]
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+    - agent_name: billing
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: billing
+        description: Answers invoice questions
+        url: http://127.0.0.1:9/billing
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {}
+request:
+  method: GET
+  path: /v1/agents
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

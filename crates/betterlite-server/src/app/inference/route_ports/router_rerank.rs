@@ -5,20 +5,18 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
-use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_logging::analytics::python::repr;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use serde_json::Number;
 
-use super::{ARERANK, HIDDEN_PARAMS};
+use super::{ARERANK, HIDDEN_PARAMS, blocked_model};
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::RerankRouting;
 use crate::api::rerank_routes::direct::DirectRerank;
@@ -31,7 +29,8 @@ use crate::messages_call::outcome::MessagesRouting;
 use crate::messages_call::plan::{
     MessagesRoute, MessagesRouteInput, plan_messages_route, route_input,
 };
-use crate::messages_call::{MessagesCallError, merge_overrides, team_model};
+use crate::messages_call::{merge_overrides, team_model};
+use crate::route_read_through::ModelReadThrough;
 use crate::state::ServerState;
 
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
@@ -40,6 +39,8 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 pub(crate) struct RouterRerank {
     calls: Result<RerankCalls, Arc<RouterCallsError>>,
     direct: DirectRerank,
+    // model_registry_read_through, which route_request asks once for a model no branch takes
+    read_through: Option<Arc<dyn ModelReadThrough>>,
 }
 
 // Router.arerank and the router facts route_request plans on; arerank is no generic call, so the facts' own route_call stays unused
@@ -58,6 +59,7 @@ pub(crate) fn rerank_router(state: &Arc<ServerState>) -> Arc<dyn RerankRouting> 
     Arc::new(RouterRerank {
         calls,
         direct: DirectRerank::from_server(state),
+        read_through: state.model_read_through.read_through.clone(),
     })
 }
 
@@ -69,34 +71,57 @@ impl RerankRouting for RouterRerank {
         is_proxy_admin: bool,
     ) -> Result<RerankResponse, RerankFailure> {
         let calls = self.calls.as_ref().map_err(RerankFailure::internal)?;
-        let mut data: JsonMap = converted(router_request(args.clone())).map_err(class_failure)?;
-        data.insert(String::from("model"), JsonValue::String(args.model.clone()));
-        data.remove("enable_tag_filtering");
+        let (model, request) = router_request(args.clone());
+        let mut data: JsonMap = converted(request).map_err(class_failure)?;
+        data.insert(String::from("model"), JsonValue::String(model));
         let input = route_input(ARERANK, &data, is_proxy_admin, None);
-        match plan_messages_route(&input, Some(calls.routing.as_ref())) {
+        if let Some(outcome) = self.attempt(calls, data.clone(), &input, &args).await {
+            return outcome;
+        }
+        let Some(read_through) = self.read_through.as_deref() else {
+            return Err(not_found(&args.model));
+        };
+        // the read-through may change the router's models, so the second attempt plans again
+        if args.model.is_empty() || !read_through.attempt_model(&args.model).await {
+            return Err(not_found(&args.model));
+        }
+        let retried = self.attempt(calls, data, &input, &args).await;
+        retried.unwrap_or_else(|| Err(not_found(&args.model)))
+    }
+}
+
+impl RouterRerank {
+    // _route_request_single_attempt; None is the ProxyModelNotFoundError it raises when no branch takes the model
+    async fn attempt(
+        &self,
+        calls: &RerankCalls,
+        mut data: JsonMap,
+        input: &MessagesRouteInput,
+        args: &AsyncRerankArgs,
+    ) -> Option<Result<RerankResponse, RerankFailure>> {
+        let outcome = match plan_messages_route(input, Some(calls.routing.as_ref())) {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
                 if input.has_override.0 && !input.has_api_key_or_base.0 {
                     merge_overrides(&mut data);
                 }
-                routed(calls, data, &input, specific_deployment).await
+                routed(calls, data, input, specific_deployment).await
             }
             MessagesRoute::Direct => self
                 .direct
-                .arerank(args)
+                .arerank(args.clone())
                 .await
                 .map_err(RerankFailure::from_exception),
-            MessagesRoute::Blocked => Err(blocked(&args.model)),
+            MessagesRoute::Blocked => Err(class_failure(blocked_model(Some(&args.model)))),
             // data["model"] raises KeyError('model'), which prints as the quoted key; a rerank body without a model never decodes this far
             MessagesRoute::MissingModel => Err(RerankFailure::internal("'model'")),
-            // _route_user_config_request builds a Router per request, which only the container, pass-through and video routes have
-            MessagesRoute::UserConfig => Err(RerankFailure::internal(
-                "user_config is not supported on /rerank",
-            )),
-            // B4788 builds the agent registry; until then every a2a/ model is the absent agent LiteLLM answers not found for
-            MessagesRoute::A2aAgent | MessagesRoute::NotFound => Err(not_found(&args.model)),
-        }
+            // B4788 builds the agent registry; until then every a2a/ model is the absent agent LiteLLM falls through to not found for
+            MessagesRoute::UserConfig | MessagesRoute::A2aAgent | MessagesRoute::NotFound => {
+                return None;
+            }
+        };
+        Some(outcome)
     }
 }
 
@@ -116,16 +141,29 @@ async fn routed(
         // the single calls take the deployment name where route_request passes True for the model it names
         request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Text(model.clone()));
     }
-    let answer = calls
-        .single
-        .async_call(&model, AsyncCall::Rerank, request)
+    single_rerank(&calls.single, &model, request, &AttemptScope::default())
         .await
-        .map_err(|error| router_failure(&error))?;
+        .map_err(RerankFailure::from_exception)
+}
+
+pub(crate) async fn single_rerank(
+    single: &RouterSingleCalls,
+    model: &str,
+    request: RequestMap,
+    scope: &AttemptScope,
+) -> Result<RerankResponse, RerankException> {
+    let answer = single
+        .async_call(model, AsyncCall::Rerank, request, scope)
+        .await
+        .map_err(|error| RerankException {
+            class: error.class(),
+            message: error.to_string(),
+        })?;
     rerank_answer(answer)
 }
 
 // Router.arerank(**data): the model goes on its own and every other key of data rides along as kwargs
-fn router_request(args: AsyncRerankArgs) -> RequestMap {
+pub(crate) fn router_request(args: AsyncRerankArgs) -> (String, RequestMap) {
     let mut request = RequestMap::new();
     request.insert(String::from("query"), Json::Text(args.query));
     let documents = args.documents.iter().map(RerankDocument::as_json).collect();
@@ -148,7 +186,7 @@ fn router_request(args: AsyncRerankArgs) -> RequestMap {
         request.insert(String::from("max_chunks_per_doc"), count);
     }
     request.extend(args.kwargs);
-    request
+    (args.model, request)
 }
 
 // an exception that carries its class, which the route answers by the class's status, type and param
@@ -159,44 +197,24 @@ fn class_failure(class: ErrorClass) -> RerankFailure {
     })
 }
 
-// what the router raised, with the class its cause carries; an unknown call type is a bare Exception
-fn router_failure(error: &GenericError) -> RerankFailure {
-    match error {
-        GenericError::Failed(failure) => RerankFailure::from_exception(RerankException {
-            class: failure.cause.class(),
-            message: error.to_string(),
-        }),
-        GenericError::UnknownCallType(_) => RerankFailure::internal(error),
-    }
-}
-
-// _raise_if_model_fully_blocked raises PermissionDeniedError with an empty provider for the model
-fn blocked(model: &str) -> RerankFailure {
-    let message = MessagesCallError::Blocked.to_string();
-    let details = ResponseDetails::for_provider(message, Some(model.to_owned()), "");
-    class_failure(ErrorClass::PermissionDenied(Box::new(details)))
-}
-
-// ProxyModelNotFoundError is an HTTPException, so the route answers str(e): its status, then the detail dict's repr
+// ProxyModelNotFoundError, the 400 HTTPException route_request raises when no branch takes the model
 fn not_found(model: &str) -> RerankFailure {
     let route = route_endpoint(ARERANK).unwrap_or(ARERANK);
     let error = ProxyModelNotFoundError::new(route, model, true);
-    let status = ProxyModelNotFoundError::STATUS.as_u16();
-    repr(&error.detail).map_or_else(
-        |failure| RerankFailure::internal(&failure),
-        |detail| RerankFailure::http_exception(status, &detail),
-    )
+    RerankFailure::http_detail(ProxyModelNotFoundError::STATUS.as_u16(), &error.detail)
 }
 
 // the executor's body read back into the record the route answers, its hidden params kept for the route's headers
-fn rerank_answer(answer: AsyncAnswer) -> Result<RerankResponse, RerankFailure> {
+fn rerank_answer(answer: AsyncAnswer) -> Result<RerankResponse, RerankException> {
+    let invalid_answer = |message: &str| RerankException {
+        class: plain_error(message),
+        message: message.to_owned(),
+    };
     let AsyncAnswer::Response(body) = answer else {
-        return Err(RerankFailure::internal(
-            "the router answered a rerank with a stream",
-        ));
+        return Err(invalid_answer("the router answered a rerank with a stream"));
     };
     let Json::Object(mut fields) = *body else {
-        return Err(RerankFailure::internal(
+        return Err(invalid_answer(
             "the router's rerank answer is not an object",
         ));
     };
@@ -204,14 +222,14 @@ fn rerank_answer(answer: AsyncAnswer) -> Result<RerankResponse, RerankFailure> {
         Some(Json::Object(params)) => params.into_iter().collect(),
         None => BTreeMap::new(),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            return Err(RerankFailure::internal(
+            return Err(invalid_answer(
                 "the router's rerank hidden params are not an object",
             ));
         }
     };
     let mut response: RerankResponse = serde_json::to_value(&fields)
         .and_then(serde_json::from_value)
-        .map_err(|error| RerankFailure::internal(&error))?;
+        .map_err(|error| invalid_answer(&error.to_string()))?;
     response.hidden_params = hidden;
     Ok(response)
 }

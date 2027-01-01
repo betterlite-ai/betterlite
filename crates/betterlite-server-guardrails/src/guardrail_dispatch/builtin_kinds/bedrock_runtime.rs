@@ -6,6 +6,9 @@ use crate::guardrails::unified_guardrail::{
     apply_record::InvocationClock,
     recorder::{AppliedGuardrailRecorder as _, MetadataGuardrailRecorder},
 };
+use betterlite_bedrock::aws_endpoints::live_reads::{
+    AwsEnvironment, AwsRead, AwsReadError, read_environment,
+};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::guardrail_hooks::{
     chunks::StreamChunk,
@@ -40,8 +43,8 @@ use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_records::messages::messages_for_call_type as guardrail_messages;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
-use secrecy::SecretString;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 type Values = Vec<GuardrailValue>;
 type ScanResult = Result<GuardrailValue, HookFailure>;
 type StreamResult = Result<Vec<StreamChunk>, HookFailure>;
@@ -55,16 +58,13 @@ pub(super) struct ProductionHookRuntime {
     pub(super) base: GuardrailBase,
     pub(super) client: ProxiedClient,
     pub(super) aws: AwsCredentialChain,
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) tool_calls: Arc<dyn CallerToolCalls>,
     pub(super) tool_cache: Arc<DualLocalCache>,
     pub(super) usage_cache: Arc<DualCache<LocalMemoryOps>>,
     pub(super) routes: Arc<RouteCatalog>,
     pub(super) clock: Arc<dyn InvocationClock>,
-    pub(super) runtime_endpoint: Option<String>,
-    pub(super) region_name: Option<String>,
-    pub(super) region: Option<String>,
-    pub(super) bearer_token: Option<SecretString>,
+    pub(super) secrets: LiveSecrets,
     pub(super) now: fn() -> SystemTime,
 }
 impl ProductionHookRuntime {
@@ -72,6 +72,8 @@ impl ProductionHookRuntime {
         &'run self,
         request_data: &'run mut Object,
         log_target: Option<&'run mut GuardrailLogTarget>,
+        environment: &'run AwsEnvironment,
+        snapshot: &'run CatalogSnapshot,
     ) -> ApiInvocation<'run> {
         ApiInvocation {
             guardrail: &self.guardrail,
@@ -79,14 +81,33 @@ impl ProductionHookRuntime {
             request_data,
             log_target,
             environment: ChecksEnvironment {
-                runtime_endpoint: self.runtime_endpoint.as_deref(),
-                region_name: self.region_name.as_deref(),
-                region: self.region.as_deref(),
-                bearer_token: self.bearer_token.as_ref(),
+                runtime_endpoint: environment.runtime_endpoint.as_deref(),
+                region_name: environment.region_name.as_deref(),
+                region: environment.region.as_deref(),
+                bearer_token: environment.bearer_token.as_ref(),
             },
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             now: self.now,
         }
+    }
+    // make_bedrock_api_request reads the bearer for a request without api_key, then the region the guardrail does not name, then the endpoint, once per scan
+    pub(super) async fn aws_environment(
+        &self,
+        request_data: &Object,
+    ) -> Result<AwsEnvironment, AwsReadError> {
+        let mut reads = Vec::new();
+        if matches!(
+            request_data.get("api_key"),
+            None | Some(GuardrailValue::Null)
+        ) {
+            reads.push(AwsRead::BearerToken);
+        }
+        let explicit_region = self.guardrail.optional_params.0.get("aws_region_name");
+        if matches!(explicit_region, None | Some(GuardrailValue::Null)) {
+            reads.push(AwsRead::RegionNames);
+        }
+        reads.push(AwsRead::RuntimeEndpoint);
+        read_environment(&self.secrets, &reads).await
     }
 }
 impl GuardrailContract for ProductionHookRuntime {

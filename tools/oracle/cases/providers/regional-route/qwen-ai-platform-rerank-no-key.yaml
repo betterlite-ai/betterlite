@@ -1,0 +1,20 @@
+# With no key in the call or the environment the brand's config raises before any request leaves.
+name: qwen-ai-platform-rerank-no-key
+config: |
+  model_list:
+    - model_name: qwen_ai_platform/qwen3-rerank
+      litellm_params:
+        model: qwen_ai_platform/qwen3-rerank
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/rerank
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: qwen_ai_platform/qwen3-rerank, query: hello, documents: [first, second]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own message}]

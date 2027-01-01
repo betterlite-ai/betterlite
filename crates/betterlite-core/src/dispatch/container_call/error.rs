@@ -6,6 +6,7 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use crate::api::container_router_calls::types::{
     ContainerCallError, ContainerRouterError, ContainerSdkError,
 };
+use crate::api::user_router_ports::UserConfigRefusal;
 use crate::dispatch::error::DispatchError;
 
 // the status _handle_llm_api_exception answers for an error with no usable status_code
@@ -33,7 +34,8 @@ impl ContainerEntryError {
             Self::Call(
                 ContainerCallError::Router(ContainerRouterError::Refused { .. })
                 | ContainerCallError::Sdk(ContainerSdkError::Argument { .. })
-                | ContainerCallError::Unavailable(_),
+                | ContainerCallError::Unavailable(_)
+                | ContainerCallError::UserConfig(_),
             )
             | Self::NotFound(_) => None,
         }
@@ -58,6 +60,13 @@ impl ContainerEntryError {
                 | ContainerCallError::Sdk(ContainerSdkError::Argument { .. })
                 | ContainerCallError::Unavailable(_)),
             ) => (INTERNAL_STATUS, None, None, error.to_string()),
+            Self::Call(ContainerCallError::UserConfig(refusal)) => {
+                let param = match refusal {
+                    UserConfigRefusal::Invalid { param, .. } => param.clone(),
+                    UserConfigRefusal::Build(_) => None,
+                };
+                (refusal.status(), None, param, refusal.to_string())
+            }
         };
         DispatchError::Rejected {
             status,

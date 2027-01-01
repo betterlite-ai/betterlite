@@ -17,6 +17,8 @@ pub struct MessagesSetup(pub(crate) Arc<GatewaySetupError>);
 // A startup failure of the router's call bundle; a failed call itself answers GenericError.
 #[derive(Debug, Error)]
 pub enum RouterCallsError {
+    #[error("the call type table was shared before its routing checks were installed")]
+    SharedTable,
     #[error(transparent)]
     Completion(#[from] RouterPortError),
     #[error("the call type executors cannot be registered: {0}")]
@@ -37,6 +39,8 @@ pub enum RouterCallsError {
     Redactor(#[source] RedactionError),
     #[error("the decisions client's TLS settings could not be read: {0}")]
     Decisions(#[source] TlsPolicyError),
+    #[error("the video client's TLS settings could not be read: {0}")]
+    Videos(#[source] TlsPolicyError),
     #[error("the agent routes' TLS settings could not be read: {0}")]
     Agents(#[source] TlsPolicyError),
 }

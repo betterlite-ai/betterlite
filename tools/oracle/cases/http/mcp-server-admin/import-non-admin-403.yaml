@@ -1,0 +1,24 @@
+name: mcp-server-admin-import-non-admin-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-non-admin-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-user}]
+    keys:
+      - {token: sk-mcp-user, user_id: mcp-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-user, content-type: application/json}
+      body:
+        mcpServers:
+          Docs Search: {url: "https://mcp.example.test/mcp"}
+          Weather: {url: "https://mcp.example.test/sse"}
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

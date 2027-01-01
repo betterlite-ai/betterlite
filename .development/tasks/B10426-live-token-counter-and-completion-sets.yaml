@@ -46,6 +46,30 @@ description: >-
   policy_catalog_routes tests (the suggestion's chat model set grows with the swap).
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/realtime/production.rs"
+    - "crates/betterlite-server/src/app/inference/router_routing/realtime.rs"
+    - "crates/betterlite-server/src/api/responses_routes/answer.rs"
+    - "crates/betterlite-server/src/api/realtime_secret_routes/flow.rs"
+    - "crates/betterlite-server/src/app/spend/shadow_eval.rs"
+    - "crates/betterlite-server/src/app/inference/suggest_model/tests.rs"
+    - "crates/betterlite-server/src/app/inference/suggest_model.rs"
+    - "crates/betterlite-server/src/app/guardrails/policy_tools.rs"
+    - "crates/betterlite-server-ops/src/policy_catalog_routes/sdk/provider.rs"
+    - "crates/betterlite-server-ops/src/policy_catalog_routes/sdk/ports.rs"
+    - "crates/betterlite-server/src/routing/router_core/startup.rs"
+    - "crates/betterlite-server/src/proxy_logging/failure_ports.rs"
+    - "crates/betterlite-server/src/app/inference/route_ports.rs"
+    - "crates/betterlite-server/src/app/inference/shared_stream_ports/tests.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/parking/tests.rs"
+    - "crates/betterlite-server/src/passthrough_runtime/cost/slot_costs/tests.rs"
+    - "crates/betterlite-server/src/api/responses_routes/tests/tool_call_scopes.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/pre_call_inputs/tests.rs"
+    - "crates/betterlite-python/src/router_call/assembly/ports.rs"
+    - "crates/betterlite-python/src/router_call/catalog.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs"
+    - "crates/betterlite-server-ops/src/semantic_cache/tokenizer.rs"
+    - "crates/betterlite-server/src/app/inference/completion_target.rs"
+    - "crates/betterlite-server/src/app/management/invitations/completion.rs"
     - crates/betterlite-tokenizer/src/engine/selection.rs
     - crates/betterlite-tokenizer/src/count.rs
     - crates/betterlite-tokenizer/src/count/runtime.rs
@@ -170,5 +194,5 @@ pitfalls:
   - "Most test supports pass an empty catalog; `Arc::default()` gives an empty store with the same answers."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0

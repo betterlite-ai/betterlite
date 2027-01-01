@@ -12,13 +12,14 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::{
     OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
 };
+use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
-use std::collections::BTreeMap;
 use std::future::Future;
 pub(super) struct Operations<'call> {
-    pub(super) environment: &'call BTreeMap<String, String>,
+    pub(super) secrets: LiveSecrets,
     pub(super) config: &'call Config,
     pub(super) source: Direct,
     pub(super) redactor: Redactor,
@@ -28,12 +29,9 @@ impl RerankOperations for Operations<'_> {
     fn map_options(&self, request: OptionsRequest<'_>) -> Result<Params, Box<RawException>> {
         let (params, config, model, provider) = optional_params(request);
         match family_choice(config) {
-            FamilyChoice::Family(kind) => map_with(
-                &family(kind, self.config, self.environment),
-                params,
-                model,
-                provider,
-            ),
+            FamilyChoice::Family(kind) => {
+                map_with(&family(kind, self.config, None), params, model, provider)
+            }
             FamilyChoice::Nvidia => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
                     map_with(&selected, params, model, provider)
@@ -66,7 +64,8 @@ impl Operations<'_> {
         };
         match family_choice(request.config) {
             FamilyChoice::Family(kind) => {
-                let config = family(kind, self.config, self.environment);
+                let key = send_key(kind, &request, &self.secrets).await?;
+                let config = family(kind, self.config, key);
                 send_with(&config, request, logging, &http).await
             }
             FamilyChoice::Nvidia => match select_rerank_config(request.model) {

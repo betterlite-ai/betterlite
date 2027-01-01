@@ -26,7 +26,7 @@ fn run_for_an_unsupported_provider_answers_an_error() {
 fn stream_for_an_unsupported_provider_answers_an_error() {
     let session = Session::build("{}").unwrap();
     let call: RunCall = read("assistant run request", RUN).unwrap();
-    let outcome = session.run_sdk().run_thread_stream(call.into_call());
+    let outcome = get_runtime().block_on(session.run_sdk().run_thread_stream(call.into_call()));
     assert!(matches!(
         outcome,
         Err(AssistantRunError::Unsupported { .. })

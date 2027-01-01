@@ -1,0 +1,59 @@
+name: mcp-server-admin-delete-then-fetch-404
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+    store_model_in_db: true
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-then-fetch-404}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database insert times}
+        - {pointer: /updated_at, why: independent database update times}
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {mcp_server_ids: [docs]}
+    captures:
+      - {name: saved, source: {body: {pointer: /message}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/docs
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # Publication fetches by ID from the live registry. A repeated delete checks the database.
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {mcp_server_ids: [docs]}
+    captures:
+      - {name: missing, source: {body: {pointer: /detail}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/docs
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

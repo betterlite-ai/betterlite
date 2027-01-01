@@ -8,7 +8,7 @@ use betterlite_sdk::call_setup::RequestMap;
 const METADATA: &str = "metadata";
 const MODEL_GROUP: &str = "model_group";
 
-// router.py's forwarded kwargs: the deployment's litellm_params, the prompt a chat attempt names, the router's caching flag, then the request's own fields
+// router.py's forwarded kwargs: the deployment's litellm_params, the argument the attempt passes ahead of caching, the router's caching flag, then the request's own fields
 pub(crate) fn generic_kwargs(
     deployment: &ChatDeployment,
     data: &JsonMap,
@@ -38,14 +38,14 @@ pub(crate) fn generic_kwargs(
     Ok(kwargs)
 }
 
-// the chat attempt's kwargs, which _update_kwargs_with_deployment gives the group under metadata
+// a deployment attempt's kwargs (every call type but Responses and Messages), which _update_kwargs_with_deployment gives the group under metadata
 pub(crate) fn call_kwargs(
     deployment: &ChatDeployment,
     data: &JsonMap,
-    prompt_field: &str,
+    prompt_field: Option<&str>,
     cache_responses: bool,
 ) -> Result<KeyObject, serde_json::Error> {
-    let mut kwargs = generic_kwargs(deployment, data, Some(prompt_field), cache_responses)?;
+    let mut kwargs = generic_kwargs(deployment, data, prompt_field, cache_responses)?;
     // the cache key reads the group from the metadata instead of the deployment model
     let group = KeyValue::String(deployment.model_group.clone());
     match kwargs.get_mut(METADATA) {

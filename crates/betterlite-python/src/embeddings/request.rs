@@ -4,11 +4,13 @@ use betterlite_context::embedding_optional_params::embedding_optional_params;
 use betterlite_context::embedding_optional_params::error::EmbeddingParamsError;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
-use betterlite_context::non_default_params::mapper::DropPolicy;
+use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest, EncodingFormat};
+use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS;
 use serde_json::Number;
 use std::collections::BTreeMap;
 // main.py's default_params: never a provider argument, so a kwarg of this name stays out of the body
@@ -39,7 +41,7 @@ pub(crate) fn build(
     // the mapping keeps or drops the caller's own value, so its presence decides and the typed argument fills it
     let dimensions = params.remove("dimensions").and(arguments.dimensions);
     let user = params.remove("user").and_then(|_| arguments.user.clone());
-    let mut fields = body_fields(&mut params)?;
+    let mut fields = body_fields(&mut params, provider, arguments)?;
     let encoding_format = encoding_field(requested, &mut fields);
     let value =
         serde_json::to_value(fields).map_err(|error| CallFailure::Invalid(error.to_string()))?;
@@ -73,6 +75,9 @@ fn optional_params(
     let passed = passed_params(arguments, model, &filtered);
     let allowed = arguments.allowed_openai_params.clone().unwrap_or_default();
     let additional_drop = arguments.additional_drop_params.clone().unwrap_or_default();
+    let vertex: &dyn OptionalParamsMapper = &VertexEmbeddingParams;
+    let mapper = matches!(provider, "gemini" | "vertex_ai").then_some(vertex);
+    let supported = mapper.map(|config| config.supported_openai_params(model));
     embedding_optional_params(&ParamsRequest {
         model,
         custom_llm_provider: provider,
@@ -85,10 +90,34 @@ fn optional_params(
             litellm_drop_params,
         },
         provider_config: None,
-        mapper: None,
-        supported: None,
+        mapper,
+        supported: supported.as_deref(),
     })
     .map_err(|error| params_failure(&error))
+}
+struct VertexEmbeddingParams;
+
+impl OptionalParamsMapper for VertexEmbeddingParams {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_OPENAI_PARAMS
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        mut optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        // The provider adapters translate the typed dimensions field to outputDimensionality.
+        if let Some(value) = non_default_params.get("dimensions") {
+            optional_params.insert("dimensions".to_owned(), value.clone());
+        }
+        Ok(optional_params)
+    }
 }
 // get_optional_params_embeddings' locals(): the named arguments plus the kwargs it was handed
 fn passed_params(arguments: &EmbeddingArguments, model: &str, filtered: &Params) -> Params {
@@ -139,6 +168,9 @@ pub(crate) fn requested_encoding(
     provider: &str,
     environment: &BTreeMap<String, String>,
 ) -> Option<String> {
+    if matches!(provider, "gemini" | "vertex_ai") {
+        return None;
+    }
     let from_params = match params.get("encoding_format") {
         Some(JsonValue::Text(text)) if !text.is_empty() => Some(text.clone()),
         Some(
@@ -183,10 +215,22 @@ fn encoding_field(
         None => None,
     }
 }
-// the OpenAI handler's raw post spreads extra_body into the body; every other optional param is a body field
-fn body_fields(params: &mut Params) -> Result<BTreeMap<String, Json>, CallFailure> {
+fn body_fields(
+    params: &mut Params,
+    provider: &str,
+    arguments: &EmbeddingArguments,
+) -> Result<BTreeMap<String, Json>, CallFailure> {
     let mut fields: BTreeMap<String, Json> = BTreeMap::new();
-    if let Some(JsonValue::Object(body)) = params.remove("extra_body") {
+    // Flattening extra_body would turn nested fields into Gemini transport headers.
+    let extra_body = if provider == "gemini" {
+        if let Some(headers) = arguments.extra.get("headers") {
+            fields.insert("headers".to_owned(), headers.clone());
+        }
+        None
+    } else {
+        params.remove("extra_body")
+    };
+    if let Some(JsonValue::Object(body)) = extra_body {
         for (name, value) in body {
             fields.insert(name, json_from_value(&value)?);
         }

@@ -1,0 +1,23 @@
+name: container-file-content
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream:
+  # Only octet-stream responses permit non-UTF-8 in the oracle's HTTP reader.
+  - &png {status: 200, headers: {}, body: {body_kind: bytes, content_type: application/octet-stream, fixture: passthrough-sdk-call/upstream-overloaded.txt}}
+  - *png
+  - &csv {status: 200, headers: {}, body: {body_kind: bytes, content_type: application/octet-stream, fixture: container-file-routes/primes.csv}}
+  - *csv
+  - &raw {status: 200, headers: {}, body: {body_kind: bytes, content_type: application/octet-stream, fixture: binary-response.bin}}
+  - *raw
+steps:
+  - request: {method: GET, path: /v1/containers/cntr_box/files/cfile_chart.png/content, headers: &auth {authorization: Bearer sk-test}, body: null}
+    compare: &ok {headers: [content-type, content-length], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_chart.png/content, headers: *auth, body: null}, compare: *ok}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_data.csv/content, headers: *auth, body: null}, compare: *ok}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_data.csv/content, headers: *auth, body: null}, compare: *ok}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc/content, headers: *auth, body: null}, compare: *ok}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_doc/content, headers: *auth, body: null}, compare: *ok}

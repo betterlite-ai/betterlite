@@ -117,7 +117,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let database = routed_stores(state);
     let store = database.as_ref().map(|stores| -> Arc<dyn UserInfoStore> {
         Arc::new(PostgresUserInfoStore {
-            store: stores.writer.as_ref().clone(),
+            stores: stores.clone(),
         })
     });
     Router::new()

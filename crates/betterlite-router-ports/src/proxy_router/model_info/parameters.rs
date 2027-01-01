@@ -6,6 +6,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
 };
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_provider::api::chat_params::ChatParams;
 
 const OLLAMA_PARAMS: &[&str] = &[
@@ -38,6 +39,7 @@ const OLLAMA_CHAT_PARAMS: &[&str] = &[
 ];
 
 pub(super) struct RouterParameters<'call, 'resolution> {
+    pub openai: Option<&'call CatalogCapabilities>,
     pub resolution: &'call ResolutionContext<'resolution>,
     pub cost_map: &'call ModelCostMap,
 }
@@ -50,6 +52,13 @@ impl SupportedParameterSource for RouterParameters<'_, '_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Result<Option<Vec<String>>, Infallible> {
+        let chat = ChatParams {
+            resolution: self.resolution,
+            cost_map: self.cost_map,
+        };
+        if let Some(catalog) = self.openai {
+            return Ok(chat.supported_with_catalog(model, custom_llm_provider, None, catalog));
+        }
         let request = ResolutionRequest {
             model,
             custom_llm_provider,
@@ -68,11 +77,7 @@ impl SupportedParameterSource for RouterParameters<'_, '_> {
                 | ProviderIdentity::Known(_),
             )
             | None => {
-                let openai = ChatParams {
-                    resolution: self.resolution,
-                    cost_map: self.cost_map,
-                };
-                return Ok(openai.supported(model, custom_llm_provider, None));
+                return chat.supported_openai_params(model, custom_llm_provider);
             }
         };
         Ok(parameters.map(|names| names.iter().map(|name| (*name).to_owned()).collect()))

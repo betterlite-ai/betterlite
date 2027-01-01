@@ -12,6 +12,7 @@ use betterlite_mcp::request_headers::raw_headers::{
 };
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_mcp::rest_access::headers::{McpRequestHeaders, extract_mcp_headers};
+use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use serde::Deserialize;
 
 use super::error::ToolListError;
@@ -53,6 +54,7 @@ impl CallerFacts {
 }
 
 pub struct RequestFacts {
+    pub root: Option<String>,
     pub raw: RawHeaders,
     pub mcp: McpRequestHeaders,
     pub plain_headers: BTreeMap<String, String>,
@@ -91,17 +93,18 @@ impl RequestFacts {
             from_trusted_proxy: is_request_from_trusted_proxy(&network_request, network),
         };
         let base_url = get_request_base_url(&network.proxy_base_url, &origin).ok();
-        let request_path = request
-            .original_path
-            .unwrap_or(request.request_path)
-            .to_owned();
+        let path = request.original_path.unwrap_or(request.request_path);
         Ok(Self {
+            root: request
+                .extensions
+                .and_then(|extensions| extensions.get::<RequestRootPath>())
+                .map(|root| root.0.clone()),
             raw,
             mcp,
             plain_headers,
             client_ip,
             base_url,
-            request_path,
+            request_path: path.to_owned(),
         })
     }
 }

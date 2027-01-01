@@ -22,7 +22,6 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::reservation_binding::ReservationBinder as _;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server::auth::auth_request_models::CoreDecoders;
@@ -204,11 +203,11 @@ async fn serve(
 
 // B8481's production services over the in-memory spend counter cache; a store without a pool still builds the settlement engine
 fn counter_services() -> Arc<BudgetServices> {
-    let startup = StartupOutputs::in_memory().unwrap();
+    let startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     build(ProductionBudget {
         db: Some(Arc::new(PostgresStore { pool: None })),
         auth_cache: Arc::clone(&startup.auth_cache),
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         tasks: TaskTracker::new(),
         reservations_enabled: true,
         spend_counter_cache: Arc::clone(&startup.spend_counter_cache),

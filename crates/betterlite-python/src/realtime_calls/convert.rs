@@ -139,13 +139,10 @@ pub(crate) fn http_failure(error: &RealtimeHttpCallsError<RealtimeHttpError>) ->
             status_code: Some(400),
             headers: None,
         },
-        RealtimeHttpCallsError::Record(source) => {
-            CallFailure::class("ValueError", source.to_string())
-        }
-        RealtimeHttpCallsError::Logging(source) => {
-            CallFailure::class("ValueError", source.to_string())
-        }
-        RealtimeHttpCallsError::Timeout { .. } => {
+        RealtimeHttpCallsError::Record(_)
+        | RealtimeHttpCallsError::Logging(_)
+        | RealtimeHttpCallsError::Secret(_)
+        | RealtimeHttpCallsError::Timeout { .. } => {
             CallFailure::class("ValueError", error.to_string())
         }
     }

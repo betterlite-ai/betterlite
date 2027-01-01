@@ -37,12 +37,14 @@ use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
 mod ports;
+pub(super) mod reload;
 
 use self::ports::Ports;
 
 const NEW_MODEL_PATH: &str = "/model/new";
 
 struct ModelCreateState {
+    server: Arc<ServerState>,
     database: Option<RoutedStores>,
     access: Arc<TeamAccess>,
     attribution: Arc<dyn PtuAttribution>,
@@ -64,6 +66,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         TeamAccess::from,
     ));
     let route_state = Arc::new(ModelCreateState {
+        server: Arc::clone(state),
         database: routed_stores(state),
         access,
         attribution: Arc::clone(&state.ptu_rollup.attribution),

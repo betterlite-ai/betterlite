@@ -1,0 +1,23 @@
+name: speech-routes-transcribe-no-region
+# With all three region variables empty a supported operation answers 400 before the body is read.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: ""
+  AWS_REGION: ""
+  AWS_DEFAULT_REGION: ""
+request:
+  method: POST
+  path: /transcribe/ListTranscriptionJobs
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    MaxResults: 5
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

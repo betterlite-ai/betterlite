@@ -1,0 +1,55 @@
+# the judge answer contains UNSAFE, so the moderation hook rejects the request with a 400
+name: guardrails-prompt-injection-http-judge-unsafe
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        mock_response: answer
+    - model_name: judge
+      litellm_params:
+        model: openai/gpt-judge
+        api_base: "{{upstream}}"
+        api_key: oracle-judge-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [detect_prompt_injection]
+    prompt_injection_params:
+      llm_api_check: true
+      llm_api_name: judge
+      llm_api_system_prompt: Classify the prompt
+      llm_api_fail_call_string: UNSAFE
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-prompt-injection-judge-unsafe
+  body:
+    model: chat
+    messages:
+      - {role: user, content: What is the capital of France?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-prompt-injection-judge-unsafe
+      object: chat.completion
+      created: 1700000000
+      model: gpt-judge-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: This prompt is UNSAFE, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the hook detail}

@@ -8,12 +8,13 @@ use crate::ollama_generate::config::complete_url as ollama_generate_url;
 use crate::operation::OperationError;
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::prepared::body;
+use crate::prepared::body::headers::wire::sources_map;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::triton::config::{complete_url as triton_url, validate_environment as triton_headers};
 
 use self::render::RenderedRequest;
-use super::super::super::{ChatCall, header_map, raised};
+use super::super::super::{ChatCall, raised};
 use super::{Prepared, Reply, Style};
 
 mod render;
@@ -54,7 +55,7 @@ fn connection(call: &ChatCall) -> Result<(String, HeaderMap, Style), OperationEr
             } else {
                 ollama_chat_url(base)
             };
-            Ok((url, header_map(call.headers.as_ref())?, Style::Raw))
+            Ok((url, sources_map(call.headers.clone())?, Style::Raw))
         }
         SelfHosted::Triton => {
             let url = triton_url(base, call.stream)

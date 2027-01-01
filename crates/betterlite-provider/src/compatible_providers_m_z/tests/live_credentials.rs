@@ -136,6 +136,31 @@ async fn live_nadir_chat_asks_for_its_base_and_no_key() {
     assert_eq!(asked(&reader), ["NADIR_API_BASE"]);
 }
 
+#[tokio::test]
+async fn live_morph_without_a_resolved_base_uses_the_provider_default() {
+    let reader = manager(&[]);
+    let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
+    let call = entry("morph-model", Some("sk-deployment"), &runtime);
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+    let (url, authorization) = sent("morph", &request, call).await;
+    assert_eq!(url, "https://api.morphllm.com/v1/chat/completions");
+    assert_eq!(authorization, "Bearer sk-deployment");
+}
+
+#[test]
+fn morph_without_a_runtime_ignores_the_synthetic_openai_base() {
+    let params = r#"{"model":"morph-model","api_key":"sk-deployment"}"#;
+    let call = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+    let prepared = Compatible::from_slug("morph")
+        .unwrap()
+        .prepare(&request, &call, &catalog())
+        .unwrap();
+    let (url, authorization) = url_and_authorization(&prepared);
+    assert_eq!(url, "https://api.morphllm.com/v1/chat/completions");
+    assert_eq!(authorization, "Bearer sk-deployment");
+}
+
 // the setup wizard and the Python binding prepare without the regional runtime, so no stage runs and nothing is read
 #[test]
 fn custom_without_stage_maritalk_sends_its_own_key_to_the_public_base() {

@@ -1,0 +1,16 @@
+name: agent-activity-user-unrestricted-owned-only
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: agent-activity-user-unrestricted-owned-only}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice, user_id: alice, role: internal_user}]
+request:
+  method: GET
+  path: "/agent/daily/activity?page=3"
+  headers: {authorization: Bearer sk-alice}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

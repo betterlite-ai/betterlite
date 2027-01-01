@@ -52,7 +52,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -88,6 +88,8 @@ fn request(call_type: &str, text: &str) -> GenericRequest {
     GenericRequest {
         call_type: String::from(call_type),
         args: serde_json::from_str(text).unwrap(),
+        logging: None,
+        caller: None,
     }
 }
 
@@ -260,8 +262,11 @@ async fn decisions_executors_register_each_call_type_once() {
     assert_eq!(names, ["adecisions", "asystemone"]);
     GenericExecutors::new(executors).unwrap();
     let calls = router_calls(&state).unwrap();
+    let stored = state.shared.router_calls.get().unwrap();
+    assert!(Arc::ptr_eq(&calls.decisions, &stored.decisions));
+    drop(calls);
     // RouterCalls.decisions and the two executors, whose one list the generic and single calls share
-    assert_eq!(Arc::strong_count(&calls.decisions), 3);
+    assert_eq!(Arc::strong_count(&stored.decisions), 3);
 }
 
 #[tokio::test]

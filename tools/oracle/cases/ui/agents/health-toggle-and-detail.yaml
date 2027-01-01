@@ -1,0 +1,113 @@
+# The Agents table's health toggle and the detail view. The table loads GET /v1/agents with no query, and the toggle
+# refetches it with ?health_check=true. The proxy then sends one GET to each card url: ledger_agent's url is a closed
+# local port, so it drops out, and notes_agent (a custom agent whose card url is empty) is kept after any reachable
+# one. Both agents come from the add form's own bodies: the A2A form's card for ledger_agent and the custom form's
+# card for notes_agent. A row click reads GET /v1/agents/{id}, one record and not the list. An internal user with no
+# agent grants sees an empty list, but a direct read of an agent that has no managed identity is open by default
+# and comes back without the key, header and identity fields only an admin sees.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6080
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/AgentsPanel.tsx#L41-L124
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/agent_config.ts#L265-L326
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L241-L272
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L506
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/auth/agent_permission_handler.py#L604-L651
+name: ui-agents-health-toggle-and-detail
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-agents-health-toggle-and-detail}
+upstream: []
+database:
+  seed:
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  # the A2A form with a card url on a port nothing listens on
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: ledger_agent
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: Ledger agent
+          description: Reconciles ledger entries
+          url: "http://127.0.0.1:9/ledger"
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills:
+            - {id: reconcile, name: Reconcile, description: Match ledger lines, tags: [finance], examples: []}
+    captures: [{name: ledger-id, source: {body: {pointer: /agent_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  # the custom form's card has no url, so the health check keeps it without a request
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: *admin
+      body:
+        agent_name: notes_agent
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: notes_agent
+          description: Keeps meeting notes
+          url: ""
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills: []
+    captures: [{name: notes-id, source: {body: {pointer: /agent_id}}}]
+    compare: *record
+  # toggle off: both agents in creation order, each with litellm_params.is_public added
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/provider/url, why: *base}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /1/agent_id, why: *id}
+        - {pointer: /1/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /1/agent_card_params/provider/url, why: *base}
+        - {pointer: /1/created_at, why: *clock}
+        - {pointer: /1/updated_at, why: *clock}
+  # toggle on: the refused connection drops ledger_agent and only notes_agent is left
+  - request: {method: GET, path: "/v1/agents?health_check=true", headers: *admin, body: null}
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/provider/url, why: *base}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+  # the detail view still opens the agent the health check dropped
+  - request: {method: GET, path: "/v1/agents/{{capture:ledger-id:query}}", headers: *admin, body: null}
+    compare: *record
+  - request: {method: GET, path: "/v1/agents/{{capture:notes-id:query}}", headers: *admin, body: null}
+    compare: *record
+  # an internal user's table is empty with the toggle on or off
+  - request: {method: GET, path: /v1/agents, headers: &member {authorization: Bearer sk-support, content-type: application/json}, body: null}
+    compare: &empty {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/v1/agents?health_check=true", headers: *member, body: null}
+    compare: *empty
+  # the same user's direct read gets the record with the admin-only fields left out
+  - request: {method: GET, path: "/v1/agents/{{capture:ledger-id:query}}", headers: *member, body: null}
+    compare: *record

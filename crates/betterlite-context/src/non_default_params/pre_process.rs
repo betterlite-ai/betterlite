@@ -95,21 +95,30 @@ pub fn pre_process_non_default_params(
         }
     }
     if options.add_provider_specific_params {
-        let openai_params: Vec<&str> = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace().collect();
-        non_default_params = add_provider_specific_params(
-            non_default_params,
-            &ProviderSpecificRequest {
-                passed_params: &processed.passed_params,
-                custom_llm_provider: request.custom_llm_provider,
-                openai_params: &openai_params,
-                additional_drop_params: request.additional_drop_params,
-            },
-        )?;
+        non_default_params =
+            add_chat_provider_params(non_default_params, &processed.passed_params, request)?;
     }
     if options.remove_sensitive_keys {
         remove_sensitive_keys(&mut non_default_params);
     }
     Ok(non_default_params)
+}
+
+pub fn add_chat_provider_params(
+    optional_params: Params,
+    passed_params: &Params,
+    request: &PreProcessRequest<'_>,
+) -> Result<Params, NonDefaultParamsError> {
+    let openai_params: Vec<&str> = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace().collect();
+    add_provider_specific_params(
+        optional_params,
+        &ProviderSpecificRequest {
+            passed_params,
+            custom_llm_provider: request.custom_llm_provider,
+            openai_params: &openai_params,
+            additional_drop_params: request.additional_drop_params,
+        },
+    )
 }
 
 pub fn remove_sensitive_keys(params: &mut Params) {

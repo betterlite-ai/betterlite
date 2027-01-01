@@ -15,7 +15,7 @@ where
     Client: Sync,
 {
     let job = Job::Status;
-    match plan(request, job.kind())? {
+    match plan(request, job.kind()).await? {
         Target::Direct(calls, args) => calls.call(job, args).await.map_err(rejected),
         Target::Router(calls, model, args) => json(calls.avideo_status(&model, args).await, job),
     }

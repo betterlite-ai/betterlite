@@ -47,7 +47,7 @@ fn master_context() -> AuthContext {
     context
 }
 
-fn production_policy(state: &Arc<ServerState>) -> ProductionPolicy {
+pub(crate) fn production_policy(state: &Arc<ServerState>) -> ProductionPolicy {
     let request = Request::post("/v1/chat/completions")
         .body(Body::empty())
         .expect("the request builds");

@@ -1,0 +1,18 @@
+task: B5838
+deviations:
+  - what: An Eden stream event whose normalized frame is larger than 1 MiB ends the stream with the SSE size error, the same as a raw provider event over 1 MiB.
+    why: The gateway caps every SSE event at 1 MiB so one event cannot hold unbounded memory. LiteLLM reads events of any size, and filling Eden's missing usage details or tool-call types can grow an event just under the cap past it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L170-L197
+  - what: A video status, content or list reply with a non-2xx status returns EdenAiError with that status, the body text and the reply headers.
+    why: LiteLLM calls raise_for_status and lets httpx.HTTPStatusError escape; the status reaches the client the same way, and a typed error carries the provider body without Python's exception text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/videos/transformation.py#L116-L137
+  - what: A reply whose content-type contains application/json but whose body is not a JSON object returns EdenAiError with status 502 and a message naming audio/transcriptions.
+    why: LiteLLM calls response.json() and lets the JSONDecodeError escape as an unhandled 500; a typed upstream error says which endpoint answered with what.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L78
+  - what: A transcription reply without a JSON content-type whose bytes are not UTF-8 returns EdenAiError with status 502.
+    why: httpx decodes response.text with the charset it detects and replaces invalid bytes, while betterlite refuses bytes that are not UTF-8 instead of mangling them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L76-L77
+  - what: The video character create and get routes answer custom_llm_provider edenai with the unavailable error, a 500, as they did before the Eden AI video config existed.
+    why: EdenAIVideoConfig inherits OpenAIVideoConfig's character transforms, so LiteLLM would forward the call to Eden's /v3/videos/characters, an endpoint Eden's video docs don't list. The character routes belong to B3345, and their transport has no Eden backend yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L1172-L1193
+kept_bugs: []

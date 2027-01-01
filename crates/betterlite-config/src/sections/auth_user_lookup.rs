@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 pub const ROLE_PERMISSIONS_PATH: &str = "general_settings.role_permissions";
 pub const DEFAULT_USER_PARAMS_PATH: &str = "litellm_settings.default_internal_user_params";
@@ -131,6 +132,16 @@ fn role_permissions(
         .and_then(serde_json::from_value::<Vec<RoleBasedPermissions>>)
         .map_err(|_source| invalid(path, false))?;
     Ok(Some(parsed))
+}
+
+// a stored litellm_settings row holds the mapping the config file does, so it goes through the same conversion
+pub fn parse_user_defaults(
+    value: &JsonValue,
+    lookup: &dyn EnvironmentLookup,
+) -> Result<Option<DefaultUserParams>, ConfigError> {
+    let raw =
+        RawValue::deserialize(value).map_err(|_error| invalid(DEFAULT_USER_PARAMS_PATH, false))?;
+    user_defaults(raw, lookup)
 }
 
 fn user_defaults(

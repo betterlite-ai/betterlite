@@ -132,7 +132,10 @@ fn maps_betterlite_errors_to_litellm_codes(
     #[case] error_type: &str,
 ) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("built-in patterns compile");
-    assert_eq!(error.failure(&redactor), expected(status, error_type, None));
+    assert_eq!(
+        error.failure(&redactor, ErrorBodyKind::Structured),
+        expected(status, error_type, None)
+    );
 }
 
 #[test]
@@ -142,7 +145,28 @@ fn an_unknown_provider_is_a_bad_request() {
         provider: String::from("voyage"),
     };
     assert_eq!(
-        error.failure(&redactor),
+        error.failure(&redactor, ErrorBodyKind::Structured),
         expected(400, "invalid_request_error", None)
+    );
+}
+
+// get_error_class builds the native error from text and status alone, so a provider's type and param never reach the client
+#[test]
+fn message_only_body_drops_provider_type_and_param() {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("built-in patterns compile");
+    let error = ChatError::Provider {
+        response: Box::new(UpstreamResponse {
+            status: 400,
+            headers: HeaderMap::new(),
+            body: br#"{"error":{"message":"bad","type":"grok_invalid","param":"temperature","code":"1001"}}"#.to_vec(),
+        }),
+    };
+    assert_eq!(
+        error.failure(&redactor, ErrorBodyKind::MessageOnly),
+        expected(400, "invalid_request_error", None)
+    );
+    assert_eq!(
+        error.failure(&redactor, ErrorBodyKind::Structured),
+        expected(400, "grok_invalid", Some("temperature"))
     );
 }

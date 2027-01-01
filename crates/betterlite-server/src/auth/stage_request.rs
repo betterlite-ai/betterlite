@@ -1,8 +1,12 @@
+use crate::virtual_key_auth::PopulatedRequest;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, header};
+use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_destination::parameters::populate_request_parameters;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_mcp::mcp::oauth_routes::wire::query_parameters;
 use indexmap::IndexMap;
 
 use crate::auth::query_json;
@@ -21,13 +25,18 @@ pub struct StageRequest {
 impl StageRequest {
     pub(crate) fn read(request: &Request<Body>, body: Option<&Bytes>) -> Self {
         let path = request.uri().path();
-        let route = decoded_route_path(path).unwrap_or_else(|| path.to_owned());
+        let mut route = decoded_route_path(path).unwrap_or_else(|| path.to_owned());
         let content_type = request
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        let request_data = auth_body(request.uri().query(), body, content_type, &route);
+        let request_data = if let Some(populated) = request.extensions().get::<PopulatedRequest>() {
+            route.clone_from(&populated.route);
+            populated.parsed.body.clone()
+        } else {
+            auth_body(request.uri().query(), body, content_type, &route)
+        };
         Self {
             route,
             method: Some(request.method().as_str().to_uppercase()),
@@ -52,6 +61,15 @@ fn auth_body(
     let Some(request_data) = parsed else {
         return JsonObject::new();
     };
+    if let Some(mut fields) = oauth_data(route, query, &request_data) {
+        if classify_media_type(content_type) == MediaTypeKind::Form
+            && let Some(Json::Text(raw)) = request_data.get("metadata")
+            && let Ok(metadata) = serde_json::from_str(raw)
+        {
+            fields.insert("metadata".to_owned(), metadata);
+        }
+        return fields;
+    }
     let mut query_params: IndexMap<String, String> = IndexMap::new();
     for (name, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         query_params
@@ -59,6 +77,18 @@ fn auth_body(
             .or_insert(value.into_owned());
     }
     populate_request_parameters(&request_data, &RequestData::new(), &query_params, route)
+}
+
+pub(crate) fn oauth_data(route: &str, raw: Option<&str>, body: &JsonObject) -> Option<JsonObject> {
+    let mut path = RequestData::new();
+    if route != "/introspect" {
+        let id = route
+            .strip_prefix("/v1/mcp/server/oauth/")?
+            .strip_suffix("/register")?;
+        path.insert("server_id".to_owned(), Json::Text(id.to_owned()));
+    }
+    let params = query_parameters(raw);
+    Some(populate_request_parameters(body, &path, &params, route))
 }
 
 mod tests;

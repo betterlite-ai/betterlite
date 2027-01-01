@@ -1,7 +1,6 @@
 mod convert;
 mod core;
 mod error;
-mod stack;
 mod transport;
 
 use std::future::Future;

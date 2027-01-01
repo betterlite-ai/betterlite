@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use super::TransportDeps;
 use super::client::select;
 use super::error::RealtimeHttpError;
-use super::send::{WireRequest, send};
+use super::send::{WireRequest, merge_headers, send};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEndpoint {
@@ -56,16 +56,14 @@ where
 {
     let client = select(deps.source, deps.supplied)?;
     let model = call.model.unwrap_or_default();
-    let (url, mut headers) = endpoint(deps.config, call, model)?;
-    for (name, value) in call.extra_headers.into_iter().flatten() {
-        headers.insert(name.clone(), Json::Text(value.clone()));
-    }
+    let (url, defaults) = endpoint(deps.config, call, model)?;
+    let headers = merge_headers(defaults, call.extra_headers, deps.source.header_order());
     let record = PreCall {
         input: Json::Object(call.request_data.clone()),
         model: None,
         additional_args: AdditionalArgs {
             api_base: Some(url.clone()),
-            headers: Some(headers.clone().into_iter().collect()),
+            headers: Some(headers.clone()),
             complete_input_dict: Some(RawBody::Object(call.request_data.clone())),
             request_str: None,
             openai_sdk: None,

@@ -1,0 +1,11 @@
+task: B10576
+deviations:
+  - what: >-
+      Wildcard discovery fails the listing with a lookup error if it exceeds 16,384 provider
+      occurrences or a 64 MiB budget for queued parameters and distinct provider answers.
+      LiteLLM applies no aggregate limit to this expansion.
+    why: >-
+      A provider can return many wildcard names in one response. Sharing identical answers
+      and bounding both the queue and its contents limits the memory one request can retain.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L380-L410
+kept_bugs: []

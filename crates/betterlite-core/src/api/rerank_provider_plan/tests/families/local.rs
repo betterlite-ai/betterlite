@@ -148,10 +148,14 @@ fn voyage_takes_the_second_name(ops: &FakeOps) {
         None,
         None,
     );
-    let mut voyage_settings = defaults();
-    voyage_settings.environment.voyage_ai_api_key = Some(SecretString::from("second-key"));
-    run_one(&voyage, ops, &voyage_settings, &[], rerank_call("voyage"))
-        .expect("voyage takes the second name");
+    run_one(
+        &voyage,
+        ops,
+        &defaults(),
+        &[("VOYAGE_AI_API_KEY", "second-key")],
+        rerank_call("voyage"),
+    )
+    .expect("voyage takes the second name");
     let send = last(ops);
     assert_eq!(send.config, SelectedConfig::Voyage);
     assert_eq!(send.api_key.as_deref(), Some("second-key"));
@@ -164,10 +168,14 @@ fn voyage_takes_the_environment_base(ops: &FakeOps) {
         None,
         None,
     );
-    let mut voyage_base = defaults();
-    voyage_base.environment.voyage_api_base = Some(String::from("https://voyage-env.test"));
-    run_one(&voyage, ops, &voyage_base, &[], rerank_call("voyage"))
-        .expect("voyage takes the environment base");
+    run_one(
+        &voyage,
+        ops,
+        &defaults(),
+        &[("VOYAGE_API_BASE", "https://voyage-env.test")],
+        rerank_call("voyage"),
+    )
+    .expect("voyage takes the environment base");
     assert_eq!(
         last(ops).api_base.as_deref(),
         Some("https://voyage-env.test")

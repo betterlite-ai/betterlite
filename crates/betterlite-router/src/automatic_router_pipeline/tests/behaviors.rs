@@ -56,6 +56,7 @@ async fn quality_routes(model: &'static str) {
     let arm = Arm::default();
     let mut call = case(model, Some(SYSTEM));
     let response = run(&ports, Some(&arm), &mut call).await.unwrap().unwrap();
+    assert_eq!(call.decisions.into_inner(), 1);
     assert_eq!(response.model, "premium");
     assert_eq!(response.messages, Some(messages(SYSTEM)));
     let calls = ports.calls.into_inner().unwrap();
@@ -92,6 +93,7 @@ async fn no_strategy() {
         r#"{"metadata": {"kept": 1}, "_alias_marker_forwarded_params": ["aws_region_name"]}"#,
     )
     .unwrap();
+    assert_eq!(call.decisions.into_inner(), 0);
     assert_eq!(call.kwargs, expected);
     assert_eq!(ports.calls.into_inner().unwrap(), ["plugins plain"]);
     let armed = arm.calls.into_inner().unwrap();

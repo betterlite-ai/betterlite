@@ -17,6 +17,7 @@ use betterlite_logging::passthrough_stream_logging::object::{
 };
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::Redactor;
 use betterlite_vertex::vertex_relay_metadata::types::{
     CompletionCost, CompletionCostRequest, CompletionResponse,
@@ -208,7 +209,7 @@ pub(super) fn unpriced() -> Arc<FixedCost> {
 
 pub(super) fn logger_for(cost: &Arc<FixedCost>) -> VertexPredictLogger {
     let shared = Arc::clone(cost);
-    VertexPredictLogger::new(shared)
+    VertexPredictLogger::new(shared, Arc::new(CatalogStore::bundled()))
 }
 
 pub(super) fn result_json(outcome: &HandlerOutcome) -> Json {

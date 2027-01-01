@@ -3,8 +3,8 @@ mod fakes;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::io_token_reservations::clock::{IoClock, minute_label};
 use betterlite_router::io_token_reservations::counter::IoCounter;
 use betterlite_router::io_token_reservations::error::{IoPreCallError, RateLimitExceeded};
@@ -137,12 +137,10 @@ async fn scenario(input: &Input) -> Result<Output, String> {
     let counter = Arc::new(ProbeCounter::default());
     let keys = minute_keys(&deployment, &minute_label(now));
     seed(&counter, keys.as_ref(), payload.counters);
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
     let reservations = reservations(
         Arc::clone(&counter),
         payload.estimate,
-        catalog,
+        Arc::new(CatalogStore::bundled()),
         Arc::new(move || now),
     );
     let error = match reservations.pre_call_check(&deployment, &mut request).await {
@@ -180,7 +178,7 @@ fn request_body(payload: &Payload) -> IndexMap<String, Json> {
 fn reservations<T>(
     counter: Arc<T>,
     estimate: i64,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     clock: IoClock,
 ) -> IoTokenReservations
 where
@@ -189,7 +187,7 @@ where
     IoTokenReservations {
         counter,
         estimator: Arc::new(ProbeEstimator { estimate }),
-        catalog,
+        model_cost,
         clock,
     }
 }

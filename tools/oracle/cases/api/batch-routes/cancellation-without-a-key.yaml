@@ -1,0 +1,25 @@
+name: batch-cancellation-without-a-key
+# no provider and no OpenAI key anywhere: the default OpenAI fallback cannot serve the id, so the route answers 404; a requested provider skips that 404 and fails on its own missing key before any request
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel?custom_llm_provider=openai
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the OpenAI SDK constructor raises Missing credentials where betterlite's batches client reports the not-initialized error (docs/deviations/B517.yaml)"}

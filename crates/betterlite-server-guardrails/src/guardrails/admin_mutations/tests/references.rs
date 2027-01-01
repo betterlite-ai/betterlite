@@ -14,12 +14,12 @@ use super::{
 const VAULT_REFERENCE: &str = "os.environ/GUARD_VAULT_KEY";
 const VAULT_VALUE: &str = "vault-held-secret";
 
-// only the manager holds GUARD_VAULT_KEY, and the live map holds GUARD_FLAG as the text "true"
+// only the manager holds GUARD_VAULT_KEY, and the live map holds GUARD_FLAG as the text "True"
 fn vault_harness() -> Harness {
     let reader = Arc::new(RecordingReader::default());
     let answers = [("GUARD_VAULT_KEY".to_owned(), VAULT_VALUE.to_owned())];
     reader.answers.lock().unwrap().extend(answers);
-    let map = BTreeMap::from([("GUARD_FLAG".to_owned(), "true".to_owned())]);
+    let map = BTreeMap::from([("GUARD_FLAG".to_owned(), "True".to_owned())]);
     let hosted = Some(vec!["GUARD_VAULT_KEY".to_owned()]);
     let secrets = live_with_reader(reader, hosted, Arc::new(AsyncMutex::new(map)));
     harness_from(FakeGuardrails::default(), FakeReviews::default(), secrets)

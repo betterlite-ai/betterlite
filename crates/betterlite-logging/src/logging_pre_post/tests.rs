@@ -12,5 +12,6 @@ mod pre_call_callbacks;
 mod pre_call_classifier;
 mod pre_call_logging;
 mod pre_call_raw_request;
+mod pre_call_tool_credentials;
 mod raw_body;
 mod support;

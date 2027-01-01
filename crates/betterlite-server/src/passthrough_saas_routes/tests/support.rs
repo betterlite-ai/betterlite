@@ -105,6 +105,7 @@ impl TestDeps {
             },
             passthrough_timeout: PassThroughTimeoutSettings {
                 request_timeout: self.request_timeout,
+                bedrock_agent_runtime_disabled: false,
             },
         }))
     }

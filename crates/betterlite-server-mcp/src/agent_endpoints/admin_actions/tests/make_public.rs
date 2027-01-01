@@ -360,3 +360,42 @@ async fn bulk_accepts_an_agent_found_in_the_database() {
     let body: AgentMakePublicResponse = reply.json();
     assert_eq!(body.public_agent_groups, vec![String::from("agent-2")]);
 }
+
+// get_config refreshes the list first, so an agent another replica published after startup stays listed
+#[tokio::test]
+async fn single_appends_to_the_list_the_reload_found() {
+    let fixture = Fixture::new();
+    fixture.registry.register(known("agent-1", "Agent One"));
+    fixture.groups.seed(&["agent-0"]);
+    fixture.config.reload_with(&["agent-0", "agent-2"]);
+    let reply = post(
+        fixture.state(),
+        &make_public_path("agent-1"),
+        &caller(ADMIN),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let expected = vec![
+        String::from("agent-0"),
+        String::from("agent-2"),
+        String::from("agent-1"),
+    ];
+    assert_eq!(fixture.config.saved(), Some(expected.clone()));
+    assert_eq!(fixture.groups.current(), Some(expected));
+}
+
+// the reloaded list decides the duplicate check too
+#[tokio::test]
+async fn single_refuses_an_agent_the_reload_already_lists() {
+    let fixture = Fixture::new();
+    fixture.registry.register(known("agent-1", "Agent One"));
+    fixture.config.reload_with(&["agent-1"]);
+    let reply = post(
+        fixture.state(),
+        &make_public_path("agent-1"),
+        &caller(ADMIN),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(fixture.config.saved(), None);
+}

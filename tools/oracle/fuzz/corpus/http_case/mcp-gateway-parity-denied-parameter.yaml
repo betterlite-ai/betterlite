@@ -1,0 +1,64 @@
+name: mcp-gateway-parity-denied-parameter
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    alpha:
+      server_id: test-alpha
+      transport: http
+      protocol_version: "2025-03-26"
+      auth_type: none
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+      allowed_params: {echo: [text]}
+env: {ORACLE_CASE_GROUP: mcp-gateway-parity-denied-parameter}
+request:
+  method: POST
+  path: /mcp/
+  headers:
+    authorization: Bearer sk-mcp-master
+    content-type: application/json
+    accept: "application/json, text/event-stream"
+    mcp-protocol-version: "2025-03-26"
+  body:
+    jsonrpc: "2.0"
+    id: 2
+    method: tools/call
+    params: {name: alpha-echo, arguments: {text: orchid, times: 2}}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        protocolVersion: "2025-03-26"
+        capabilities: {tools: {}, prompts: {}, resources: {}}
+        serverInfo: {name: test-upstream, version: "1"}
+  - {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat the text
+            inputSchema:
+              type: object
+              properties: {text: {type: string}, times: {type: integer}}
+              required: [text]
+  - *initialize
+compare:
+  headers: [content-type, www-authenticate]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /0/result/content/0/text, why: betterlite writes its own message for the refused parameters}
+    - {pointer: /upstream/0/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body/params/clientInfo, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}

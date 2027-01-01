@@ -105,6 +105,7 @@ fn the_generic_pass_through_needs_the_caller_base() {
 #[test]
 fn the_generic_pass_through_sends_the_caller_key_as_given() {
     let mut fixture = fixture(environment_of(&[("CORTECS_API_KEY", "never-read")]));
+    fixture.hosts.global_api_key = Some(secret_key("global-key"));
     fixture.api_key = Some(secret_key("caller-key"));
     let config = generic(false);
     let prepared = config

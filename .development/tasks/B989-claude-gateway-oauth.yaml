@@ -94,6 +94,9 @@ description: >-
   The browser half of the device flow comes from B1613 (CLI login start and confirm), B1614 (CLI poll grants) and B8770 (public SSO mount); call what they install and don't rebuild it.
 scope:
   paths:
+  - crates/betterlite-server-management/src/sso.rs
+  - crates/betterlite-server/src/state/shared.rs
+  - crates/betterlite-server/src/app/management/memory_sso/generation.rs
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/claude_gateway_oauth.rs
   - crates/betterlite-server/src/api/claude_gateway_oauth/**

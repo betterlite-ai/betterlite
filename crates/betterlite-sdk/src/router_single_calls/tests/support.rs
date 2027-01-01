@@ -29,13 +29,13 @@ use crate::router_call_contract::{
 };
 use crate::router_completion::ports::{
     CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
-    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
-    StreamWrappers,
+    FallbackStreamHelpers, HookStamps, PromptManagement, ReasoningSteps, RouterMetrics, Routing,
+    Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
-    SyncAttempt, SyncBridge,
+    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, Picked,
+    PreparedHidden, PromptCalls, RetryFailure, RouterError, RouterService, RouterStream, Selection,
+    StreamTakeover, SyncAnswer, SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_single_calls::RouterSingleCalls;
@@ -128,12 +128,15 @@ pub(crate) struct SelectionRecord {
     pub(crate) specific: Option<String>,
     pub(crate) request: RequestMap,
     pub(crate) sync: bool,
+    pub(crate) caller: Option<UserAPIKeyAuth>,
 }
 
 pub(crate) struct FakeRouting {
     pub(crate) deployment: Mutex<Deployment>,
     pub(crate) selection_error: Mutex<Option<RouterError>>,
     pub(crate) selections: Mutex<Vec<SelectionRecord>>,
+    // the stamps a pre-routing hook left before the failing selection's route
+    pub(crate) selection_pick: Mutex<HookStamps>,
 }
 
 // The failure a fake service was given, or nothing to stop the call.
@@ -156,6 +159,7 @@ impl FakeRouting {
             specific: selection.2.map(str::to_owned),
             request: selection.3.clone(),
             sync,
+            caller: selection.4.cloned(),
         };
         lock(&self.selections).push(record);
     }
@@ -171,6 +175,16 @@ impl Routing for FakeRouting {
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         self.record(selection, true);
         self.pick()
+    }
+
+    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
+        self.select_editing(selection)
+            .await
+            .map_err(|error| RetryFailure {
+                error: Box::new(error),
+                retry_skip_deployment_id: None,
+                pre_routing: lock(&self.selection_pick).clone(),
+            })
     }
 
     fn model_names_contains(&self, _model: &str) -> bool {
@@ -275,6 +289,8 @@ pub(crate) struct FakeFallbacks {
     pub(crate) runs: Mutex<Vec<FallbackRun>>,
     pub(crate) by_model: AtomicBool,
     pub(crate) failing_models: Mutex<BTreeSet<String>>,
+    // the attempt each run was handed, so a test can run its retry or fallback hop again
+    pub(crate) attempts: Mutex<Vec<Arc<dyn AsyncAttempt>>>,
 }
 
 impl FakeFallbacks {
@@ -324,6 +340,7 @@ impl FallbackRuns for FakeFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.attempts).push(Arc::clone(&attempt));
         lock(&self.runs).push((*run).clone());
         if self.by_model.load(Ordering::SeqCst) {
             return self.model_reply(&run.request);
@@ -777,6 +794,7 @@ fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
         deployment: Mutex::new(deployment),
         selection_error: Mutex::new(None),
         selections: Mutex::new(Vec::new()),
+        selection_pick: Mutex::default(),
     })
 }
 
@@ -787,6 +805,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         runs: Mutex::new(Vec::new()),
         by_model: AtomicBool::new(false),
         failing_models: Mutex::new(BTreeSet::new()),
+        attempts: Mutex::new(Vec::new()),
     })
 }
 

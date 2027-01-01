@@ -66,7 +66,7 @@ impl JudgeRouter for LiveJudgeRouter {
         };
         let snapshot = router.catalog_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .resolved_litellm_models(model, team_id)
             .inspect_err(|error| tracing::debug!(%error, "the judge model lists no litellm models"))
             .unwrap_or_default()

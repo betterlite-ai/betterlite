@@ -1,0 +1,54 @@
+# every request of the call's MCP session carries the signer's Authorization, and the startup listing carries none
+name: guardrails-tool-mcp-http-jwt-signed-tool-call
+config: |
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    github: {server_id: github, transport: http, url: "{{upstream}}/__mcp_fixture/github", available_on_public_internet: true, allow_all_keys: true}
+  guardrails:
+    - guardrail_name: jwt-signer
+      litellm_params: {guardrail: mcp_jwt_signer, mode: pre_mcp_call, default_on: true}
+env:
+  ORACLE_CASE_GROUP: jwt-signed-tool-call
+  # the same synthetic RSA-2048 key as jwt-jwks-configured-key, used nowhere else
+  MCP_JWT_SIGNING_KEY: "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDt1Go/o9N4xMj6\ntEfWJNQLACtiz6iIIdrYA/bfsjdhASnWeYOG9sVmF6VHo13w07/ODys97a2YK1Lt\nXP7EXjr07us4Pq8cRKQaDyN/JZK0+3k+OZOOE0d2e0wI4XVMI70YnqifnkqWz1Ku\nOIikSqTmsfGcf3BClKbdO+Zvhy/DSJ+wSPe1cYX3Ryg2Nl0oqgo+vQSxksMyOohL\niTOFZbqsd1LQt0p8t/byat+IO5s3Ksaf6AzEG+7Ujhc6RASuw6YvlNozZyjsM7pN\nRgNeWmOHBBNxeoPG2tzMK73qhoWjdcaaeBjIQGHNqGEHNlajaIB0S32R6aPcvFxy\nzifgjGjdAgMBAAECggEAKqJ0I5F2VQWN8+eCo0B55Lj0jiOk1jafeS8IwCQ+Kj0f\np2ukKPsu+vTNM9D1A7mp/kIY4eKsRoWpuZR8tW4hCoyUDUKreJlTg7poBiCRsrEM\nFJwUuBj7rCFBSaxFL0+O1A2JNAgX3f4vl7zZvf4FnreSlRgBY2Yrnahh0Gd/J/YR\n7P4R1hn5jblA8W3CNI5ucOb9c4w4YHe3z60hOJWR2XYJD10It8QZ0+S1leqGM1Q1\n0rrYaXk1TDVk5VrnN+TdX7B8Jan1DDp0I26bErrfo/LZf7gxUHN9TfYMQGHUe9pD\n4cSCCRA3yyWOQXl+S0Yzcpz/cRAD0QaZNmCSC0F7cQKBgQD+EgaJ9nvGtd8FlGG6\nhq/qTsPxIxqBq2fgyiZnBLR6kOup1iXvY4usnFRsrZwLror4CRmS5zMllKOqU0y+\ncMkH3Az5UFccC5W6VFm9bQs92eM19TdexKijw1N1gW2/vYh0BgcYZHAJsLUqcUAn\ngF2CJFZmGNJ3SJIF5zIO420/BQKBgQDvotBOpdnf0PxCmuLW5m1qcOq4T1y0QgTR\n20r2efxRhy4J74dzVUutRiL3rBwvpmFlplE+5zEL+8Cbq0bLolTCBy5/14XJvQMk\nIqgJpG9mM0z1WtfWwet/atlCPtgaauq/CffgB7lFjQqKo96A4FU6JtoJxtPNUqUI\nTw9eVto5+QKBgQCq1ywWcOth/sFsWw4sAo0fnL8c0mHsd3luKgAQnZVOJUyR8zGm\n+uTcuHH8cfDP2hoQFu5fXZ+C0aQLz9923xgOdOU0b9VjQlb35+g/+6bnfC/QBIeq\n7coH9DuWc+V8XNH4UmVK/Z5opa3sUCK3bRVzgUOne2FqXB30YjXC1SKMkQKBgQCQ\naOdrXdsMW96JLNmic75gNKfeZkURg+9vn91u51g8sV/3MNfJkw9F3kxYQOnDdVqg\nbTfs1lniRNZveSnysWKugrFs7S58wmDQN+pX1TYkuqmX+iS0EKygXn2KxGBqmx/X\n/GPaKA1ocnR11AbUV1xE7QDcf2tIApPdi/dQ/LoJ0QKBgF7y4UOFK/lx4wVsLqDt\nUGPwYjHCiGxmJRGkUONO4MSptvKWOaGHJ7WSmijbnEyQJ+8hgRI0HJMbZAdcxGv+\ngIF6s/DunMxcL4UATNjiLgSJ7HCd2sZL+Mmh5uxl+JOl2kPRQQPYkqYEi+ptVRzS\nXBGg2YGH4u4pR3UzDzbs4u3o\n-----END PRIVATE KEY-----\n"
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {server_id: github, name: create_issue, arguments: {title: oracle}}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: github, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {tools: [{name: create_issue, description: Open an issue., inputSchema: {type: object, properties: {title: {type: string}}, required: [title]}}]}
+  - *initialize
+  - *initialized
+  # an error result keeps the call session at three requests, since a successful one makes LiteLLM's MCP client list tools again to check the output schema
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {content: [{type: text, text: Issue opened.}], isError: true}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: the startup listing's initialize carries each MCP client's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: the startup tools/list has no cursor and rmcp adds progress metadata (docs/deviations/B9653.yaml)}
+    - {pointer: /upstream/3/body, why: the call session's initialize carries each MCP client's own clientInfo}
+    - {pointer: /upstream/5/body/params/_meta, why: each MCP client puts its own progress token on tools/call (docs/deviations/B9653.yaml)}
+    - {pointer: /upstream/3/headers/authorization, why: the signed token's iat and exp come from each gateway's clock}
+    - {pointer: /upstream/4/headers/authorization, why: the signed token's iat and exp come from each gateway's clock}
+    - {pointer: /upstream/5/headers/authorization, why: the signed token's iat and exp come from each gateway's clock}

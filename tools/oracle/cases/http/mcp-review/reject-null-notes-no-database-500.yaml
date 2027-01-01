@@ -1,0 +1,11 @@
+name: mcp-review-reject-null-notes-no-database-500
+config: |
+  general_settings: {master_key: sk-mcp-master}
+env: {}
+upstream: []
+request:
+  method: PUT
+  path: "/v1/mcp/server/docs-id/reject"
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body: {review_notes: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

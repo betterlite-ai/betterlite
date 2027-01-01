@@ -1,0 +1,4 @@
+litellm_settings:
+  callbacks: [prometheus]
+  azure_content_safety_params:
+    endpoint: https://safety.example.com

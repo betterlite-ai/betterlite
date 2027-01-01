@@ -12,12 +12,14 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::api::assistant_dispatch::AssistantDispatcher;
 use betterlite_server::api::assistant_dispatch::request::AssistantRequest;
 use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
 
@@ -46,6 +48,7 @@ pub struct Outcome {
 // The loaded config and the borrowed services every run shares.
 struct Wiring<'wiring> {
     resources: &'wiring resource_sdk_settings::Settings,
+    secrets: &'wiring LiveSecrets,
     azure: &'wiring azure_endpoints::Settings,
     environment: &'wiring BTreeMap<String, String>,
     resolution: &'wiring ResolutionContext<'wiring>,
@@ -86,8 +89,10 @@ async fn execute(
     };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
     let transport = Arc::new(outbound_client(env)?);
+    let secrets = case_secrets(env);
     let wiring = Wiring {
         resources: &loaded.sections.resource_sdk_settings,
+        secrets: &secrets,
         azure: &loaded.sections.azure_endpoints,
         environment: env,
         resolution: &resolution,
@@ -121,6 +126,7 @@ async fn one(
     let dispatcher = AssistantDispatcher {
         settings: &settings,
         resources: wiring.resources,
+        secrets: wiring.secrets,
         azure: wiring.azure,
         environment: wiring.environment,
         sources: NoSources,

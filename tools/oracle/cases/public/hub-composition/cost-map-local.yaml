@@ -1,0 +1,13 @@
+# The bundled map after finalize is the whole top-level object: sample_spec kept, fallback_generalizations gone, aliases expanded.
+name: public-hub-composition-cost-map-local
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {LITELLM_LOCAL_MODEL_COST_MAP: "True"}
+request: {method: GET, path: /public/litellm_model_cost_map, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

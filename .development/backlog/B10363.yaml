@@ -1,13 +1,13 @@
 id: B10363
 milestone: M8 platform
 title: Read replica routing for the management, ops, spend, MCP and logging stores
-status: todo
+status: done
 depends_on: [B10360]
 file: tasks/B10363-read-replica-routing-crates.yaml
 covers: []
 parent: B8613
 split_from: B10360
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4569

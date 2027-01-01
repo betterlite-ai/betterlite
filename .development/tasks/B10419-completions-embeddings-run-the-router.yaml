@@ -94,6 +94,17 @@ description: >-
   Python prints repr (rule errors-match-litellm).
 scope:
   paths:
+  - crates/betterlite-router-ports/src/completion_ports/routing_helpers.rs
+  - crates/betterlite-router-ports/src/completion_ports/routing_helpers/**
+  - crates/betterlite-router-ports/src/completion_ports/routing.rs
+  - crates/betterlite-router-ports/src/completion_ports/routing/route_inputs.rs
+  - crates/betterlite-router-ports/src/completion_ports/error_classes.rs
+  - crates/betterlite-router-ports/src/completion_ports/tests/support.rs
+  - crates/betterlite-router-ports/src/completion_ports/tests/routes.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/pure_cases.rs
+  - crates/betterlite-server/src/app/inference/router_completion/inputs.rs
+  - crates/betterlite-server/src/app/inference/router_completion/assemble.rs
+  - crates/betterlite-python/src/router_call/assembly/ports/config.rs
   - crates/betterlite-server/src/routes/completions.rs
   - crates/betterlite-server/src/routes/completions/**
   - crates/betterlite-server/src/routes/embeddings.rs
@@ -125,7 +136,7 @@ dod:
     Both routes run route_request through MessagesCallSteps and the router's single calls, so a routed call retries,
     falls back, skips cooling deployments and serves a deployment added after startup, and each attempt logs on the
     request's state, so a failed attempt cools its deployment.
-  proof: [route-tests, oracle]
+  proof: [route-tests, oracle, router-ports]
 - text: Neither route picks a deployment itself, and their other tests and the chat tests still pass.
   proof: [no-route-pick, regressions]
 checks:
@@ -152,6 +163,9 @@ checks:
     run: >-
       test -s crates/betterlite-server/src/app/inference/router_calls/text_executors.rs
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::chat::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+  - id: router-ports
+    why: RoutingView still passes every deployment through, or a reserved pool stops answering LiteLLM's BadRequestError.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::/) | test(/^call_ports::/)'
 oracle_cases:
 - tools/oracle/cases/routing/router-single-calls/completion-retry.yaml
 - tools/oracle/cases/routing/router-single-calls/embedding-fallback.yaml
@@ -164,7 +178,7 @@ deviations: []
 out_of_scope:
 - "The chat route and the router routing's signature: B10418. The target's deployment resolution and the one RouterCalls: B9946."
 - "The failure exits of both routes: B10350. The handle in the SDK's generic calls and the attempt wrapper: B10434. The metadata step itself: B10435."
-- "The router's single-call logic: B8352. Its adapters: B8631."
+- "The router's single-call logic: B8352. The router ports are B8630's and B8631's (both merged); this task changes only RoutingView's access-group and reservation filters, the Reserved and Blocked error classes and RoutingConfig's clock."
 pitfalls:
 - 'RouterSingleCalls binds `prompt` and `input` from the AsyncCall it is given; pass them from the data and leave the rest of the data as the request, or the call sends them twice.'
 - 'The executor list is shared by RouterGeneric and RouterSingleCalls and refuses a duplicate name; add the two names once.'
@@ -172,5 +186,5 @@ pitfalls:
 - 'The no-route-pick check needs both read_through.rs files gone and no pick_deployment or router_weights::scope left in the two route folders; delete, do not rename.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0

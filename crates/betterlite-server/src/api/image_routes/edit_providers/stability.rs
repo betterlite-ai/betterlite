@@ -1,4 +1,5 @@
 use std::slice;
+use std::sync::PoisonError;
 
 use betterlite_core::api::image_edit_call::call::ImageEditStep;
 use betterlite_core::api::image_edit_call::error::{ImageEditError, ProviderFailure};
@@ -23,6 +24,8 @@ use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
 use super::super::success::now_seconds;
+use super::super::transport::RecordingClient;
+use super::EditCatalog;
 use super::handler::{OwnedEdit, handled};
 
 const API_KEY_SECRET: &str = "STABILITY_API_KEY";
@@ -31,6 +34,7 @@ const API_BASE_SECRET: &str = "STABILITY_API_BASE";
 // StabilityImageEditConfig through B2451's handler, its key and base read through LiveSecrets when the call leaves them unset
 pub(super) struct StabilityEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) catalog: EditCatalog<'call>,
 }
 
 impl ImageEditProvider for StabilityEdits<'_> {
@@ -57,7 +61,7 @@ impl ImageEditProvider for StabilityEdits<'_> {
         let mask = request.mask.cloned();
         Ok(ImageEditStep::Pending(Box::pin(async move {
             let config = self.config(&edit, mask).await?;
-            handled(self.calls, &config, &edit).await
+            handled(self.calls, self.catalog.client, &config, &edit).await
         })))
     }
 }
@@ -99,8 +103,9 @@ impl StabilityEdits<'_> {
             config,
             auth,
             mask,
+            client: self.catalog.client,
             prices: CatalogPrices {
-                catalog: &self.calls.executor.bundled_catalog,
+                catalog: &self.catalog.snapshot.catalog,
             },
         })
     }
@@ -179,6 +184,7 @@ struct StabilityEdit<'catalog> {
     auth: ImageHeaders,
     // B999 hands the mask file beside the options, where LiteLLM's transform reads it among them
     mask: Option<ImageFile>,
+    client: &'catalog RecordingClient,
     prices: CatalogPrices<'catalog>,
 }
 
@@ -216,7 +222,6 @@ impl BaseImageEditConfig for StabilityEdit<'_> {
         Ok((built.data, built.files))
     }
 
-    // the price header rides on the reply's hidden params, which the route's answer has no place for yet, see docs/deviations/B10534.yaml
     fn transform_image_edit_response(
         &self,
         reply: ImageEditReply<'_>,
@@ -227,6 +232,9 @@ impl BaseImageEditConfig for StabilityEdit<'_> {
             now_seconds(),
             &self.prices,
         )?;
+        let record = &self.client.record;
+        let mut metadata = record.lock().unwrap_or_else(PoisonError::into_inner);
+        metadata.additional.extend(answer.additional_headers);
         Ok(answer.response)
     }
 

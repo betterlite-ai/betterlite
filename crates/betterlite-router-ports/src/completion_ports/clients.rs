@@ -1,21 +1,42 @@
 use std::sync::Arc;
+use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
+use betterlite_router::automatic_router_pipeline::FORWARDED_PARAMS_KEY;
 use betterlite_router::deployment_clients::clients::{
     CachedClient, CachedClients, ClientDeployment, ClientKind, ClientLookup,
 };
 use betterlite_router::deployment_clients::guard::{DeploymentSlot as GuardSlot, LimitSource};
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
+use betterlite_router::pre_routing_registry::attempt::Forwarded;
 use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
 use super::error_classes::parallel_limit_error;
-use super::errors::{RETRY_SKIPPED, integer, list, object, text};
+use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
+use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::router_source::RouterSource;
+
+fn stream_rates(deployment: &Deployment, request: &RequestMap, mut prices: JsonObject) -> Json {
+    let provider = text(&prices, "litellm_provider").unwrap_or("openai");
+    let mut rates = build_custom_pricing_entry(provider, &deployment.litellm_params, None);
+    rates.extend(build_custom_pricing_entry(provider, request, None));
+    let seconds = ["input_cost_per_second", "output_cost_per_second"];
+    if rates.contains_key("input_cost_per_token") && rates.contains_key("output_cost_per_token")
+        || rates.contains_key("cost_per_second")
+        || seconds.iter().any(|key| rates.contains_key(*key))
+    {
+        prices.extend(rates);
+    }
+    Json::Object(prices)
+}
+pub const TEXT_PRICING: &str = "_router_text_pricing";
+pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
 pub struct ClientsConfig {
@@ -84,12 +105,36 @@ fn update_deployment(
     };
     context.update(&view);
 }
+
+pub(crate) fn take_parameter_names(request: &mut RequestMap, field: &str) -> Option<Vec<String>> {
+    let Json::List(keys) = request.shift_remove(field)? else {
+        return None;
+    };
+    let names = keys
+        .into_iter()
+        .filter_map(|key| {
+            if let Json::Text(name) = key {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some(names)
+}
+
 pub(crate) fn update_request(
     deployment: &Deployment,
     request: &mut RequestMap,
     metadata_key: &str,
     mode: RequestUpdateMode,
 ) {
+    request.shift_remove(EXCLUDED_IDS);
+    request.shift_remove(RETRY_SKIPPED);
+    // Marker defaults only fill gaps in the selected deployment's parameters.
+    if let Some(names) = take_parameter_names(request, FORWARDED_PARAMS_KEY) {
+        Forwarded(names).before_deployment(request, &deployment.litellm_params);
+    }
     let metadata = object(request, metadata_key);
     let request_tags = tags_from(metadata.get("tags"));
     let tools = list(request, "tools");
@@ -205,10 +250,25 @@ impl ClientsAdapter {
 
 impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
-        let _router = self.source.current()?;
+        let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_request(deployment, request, key, RequestUpdateMode::Completion);
-        request.shift_remove(RETRY_SKIPPED);
+        let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
+        let stream = request
+            .get("stream")
+            .or_else(|| deployment.litellm_params.get("stream"));
+        if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+            let id = text(&deployment.model_info, "id").unwrap_or_default();
+            let guard = router.registry.lock();
+            let registry = guard.unwrap_or_else(PoisonError::into_inner);
+            let prices = object(&registry.model_cost, id);
+            drop(registry);
+            let effective = stream_rates(deployment, request, prices);
+            request.insert(TEXT_PRICING.to_owned(), effective);
+        }
+        // Both failure logging and the exception stamp read the effective model_info.
+        let adjusted = GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?;
+        let active = adjusted.as_ref().unwrap_or(deployment);
+        update_request(active, request, key, RequestUpdateMode::Completion);
         Ok(())
     }
 

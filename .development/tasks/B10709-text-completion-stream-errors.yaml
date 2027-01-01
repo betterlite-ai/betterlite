@@ -1,0 +1,179 @@
+id: B10709
+title: Preserve text completion chunks and report iteration errors with the caller's model
+description: |-
+  B10649 leaves stream iteration errors to this task. Since B6042 (#3109),
+  collect_stream in moderation/text.rs has returned a provider error
+  during the call, losing the chunks in kept. B10649's reviewed attempt
+  at 2b694719285 deferred the error but still lost those chunks. Carry
+  the shaped chunks and an optional terminal error together through
+  TextAnswer::Chunks and ChunksWire. Yield the chunks in order, raise
+  once, then signal exhaustion. Preserve the stream budget and usage.
+
+  Map a provider iteration failure in two stages. First classify the raw
+  error with its actual status, leaving a missing status unknown. Then
+  map the wrapped failure for the caller using the resulting status and
+  model context. Assigning 500 up front hides a bare 429 in the message.
+  Reuse the exception dispatch and mid_stream_failure logic behind
+  provider/text_stream.rs. Keep SDK keyword rejection distinct from an
+  SSE error even when the provider's message names the SDK method.
+
+  B10618 (#4792) built the router's error context from the transport
+  model. For Router.atext_completion preserve the selected deployment's
+  original model through Errors::iteration and caller_error. The group alias,
+  stripped request model and reconstructed provider prefix can all differ
+  from that name. Keep the existing deployment failure handling.
+
+  In _text/text.py retain the outer async model before resolving engine
+  or rewriting the model for transport. Use it on the failed wrapper and
+  exception. Keep custom_llm_provider=None on the async wrapper and
+  llm_provider="openai" on its exception. LiteLLM takes args[0] even
+  though text_completion binds it to prompt. Use the actual model argument
+  for positional calls and record the correction in docs/deviations/B10709.yaml.
+
+  In every Python iteration failure case require a TextCompletionStreamWrapper
+  before inspecting attributes or reading it. Fail explicitly on any
+  other result, including None. Put only next or anext inside pytest.raises
+  so an exception during the call, a normal return or early exhaustion fails
+  the test. Apply this to both keyword and provider failures.
+scope:
+  paths:
+    - "crates/betterlite-python/src/moderation/native.rs"
+    - "crates/betterlite-python/python/betterlite/_native_moderation.pyi"
+    - "crates/betterlite-python/src/moderation.rs"
+    - "crates/betterlite-router-ports/src/router_caches/generic_attempts.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/sdk.rs"
+    - "crates/betterlite-python/src/moderation/convert.rs"
+    - crates/betterlite-python/src/moderation/text.rs
+    - crates/betterlite-python/src/moderation/text/stream.rs
+    - crates/betterlite-python/python/betterlite/exceptions/_server.py
+    - crates/betterlite-python/src/moderation/text/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
+    - crates/betterlite-python/python/betterlite/_text/text.py
+    - crates/betterlite-python/tests/test_text_completion.py
+    - docs/deviations/B10709.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L244-L254
+    why: The sync generator wraps a rejected SDK keyword with a default status of 500.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L263-L273
+    why: The sync handler yields each chunk before wrapping a later exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L309
+    why: The async generator calls the SDK before entering the provider iteration handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L311-L321
+    why: The async handler preserves the same order and the exception's status.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2273-L2285
+    why: The inner stream classifies the original exception before fallback handling.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L62-L65
+    why: A standalone 429 counts when the provider status is unknown or 429.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L307-L316
+    why: The OpenAI mapper passes the actual status into the rate limit check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7381-L7389
+    why: The synchronous wrapper maps the caught exception with its own model and provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5056-L5074
+    why: The async router passes the selected deployment's parameters to atext_completion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L757-L771
+    why: The async iterator maps failures with the outer model and defaults the provider to openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395-L7398
+    why: The async entry reads the first positional argument or the model keyword before dispatch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7423-L7433
+    why: The wrapper and its iterator share the outer model and initially unset provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7460-L7462
+    why: The first positional parameter is prompt and the second is model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7517-L7522
+    why: The inner text call substitutes engine only when model is None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7653-L7658
+    why: OpenAI text models acquire the text-completion-openai prefix inside the sync call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7670-L7679
+    why: Only the sync wrapper uses the inner model and resolved provider.
+dod:
+  - text: >-
+      test_text_before_error drives standalone text_completion and atext_completion
+      against HTTP 200 SSE. Yield "hello" then " world" from two valid events.
+      An error event with message "stream failed" must raise InternalServerError
+      500 on the third read. The next read must signal exhaustion.
+    proof: [text-calls]
+  - text: >-
+      test_text_error_status opens both standalone streams with a statusless
+      first SSE error. Assert RateLimitError 429 on the first read for
+      "upstream returned 429" and InternalServerError 500 for "stream failed".
+      In Rust, iteration_status checks that an explicit 500 with the same
+      bare 429 still maps to InternalServerError 500.
+    proof: [text-calls, iteration-status]
+  - text: >-
+      routed_text_error_model opens an async stream through a group alias
+      for together_ai/model. Return an SSE error "AsyncCompletions.create() failed"
+      from the mock provider. Require a caller-visible InternalServerError 500
+      on iteration with model="together_ai/model" and llm_provider="openai".
+      Assert the provider received model="model".
+    proof: [routed-error, text-endpoint]
+  - text: >-
+      test_async_text_outer_model calls atext_completion("hi", model="together_ai/model",
+      stream=True, max_completion_tokens=2) and repeats with the model as the
+      second positional argument. Assert model="together_ai/model" on both
+      the wrapper and first-read APIConnectionError 500, with providers None
+      and "openai" respectively. Assert zero HTTP requests and document why
+      LiteLLM exposes "hi" in both places.
+    proof: [text-calls, positional-deviation]
+  - text: >-
+      test_async_text_engine_error passes prompt="hi", model=None and
+      engine="together_ai/model" with stream=True. Verify the provider receives
+      model="model" and returns an SSE error "stream failed". Both the wrapper
+      and the first-read InternalServerError 500 retain model=None. Omitting
+      the model keyword entirely with a keyword prompt still raises KeyError
+      before dispatch.
+    proof: [text-calls]
+  - text: >-
+      test_text_keyword_failure uses both standalone methods with stream=True,
+      model="openai/gpt-3.5-turbo-instruct" and max_completion_tokens=2
+      explicitly allowed. Require a wrapper and zero HTTP requests. Assert
+      InternalServerError 500 on the first sync read and APIConnectionError
+      500 on the first async read. Check the wrapper and exception models
+      against "text-completion-openai/gpt-3.5-turbo-instruct" for sync
+      and the original model for async. Assert custom_llm_provider="openai"
+      for sync and None for async. Both exceptions report llm_provider="openai".
+      Returning None from either answer path must fail the test.
+    proof: [text-calls, text-endpoint]
+checks:
+  optional: []
+  commands:
+    - id: iteration-status
+      why: A genuine provider status must still gate the bare-number check.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^moderation::text::tests::iteration_status($|::)/)'
+    - id: routed-error
+      why: Only a live routed provider error exercises the final model mapping.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::routed_text_error_model($|::)/)'
+    - id: text-endpoint
+      why: Changes to the deferred answer can break existing text stream and keyword tests.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::(text::|endpoint_text_stream_|endpoint_direct_text_stream)/) | test(/^router_call::endpoints::provider::text_stream::tests::/)'
+    - id: text-calls
+      why: Only the installed wheel exercises both failed wrapper paths and Python exception attributes.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_text_completion.py -k text
+    - id: positional-deviation
+      why: The positional prompt correction needs a pinned explanation.
+      run: >-
+        grep -Fq 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395' docs/deviations/B10709.yaml
+oracle_cases: []
+deviations:
+  - what: Use the supplied model for a failed async stream even when the prompt is positional.
+    why: Treating args[0] as the model exposes prompt text in wrapper and exception metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395
+out_of_scope:
+  - B10649 owns parameter preparation, named stream drops and buffered calls.
+  - Keep B10662's router retry timing, stream accounting and disconnect handling. Leave gateway and chat streams unchanged.
+pitfalls:
+  - Match the failure source structurally. A provider can send the literal text "AsyncCompletions.create() failed".
+  - A match with only response and wrapper cases silently accepts None when neither case runs.
+  - The endpoint tests include tests/text_stream.rs in the parent tests module. Keep routed_text_error_model at that level.
+  - The shared Python error converter turns a missing model into an empty string. Preserve the outer None in the text wrapper and its exception.
+  - Several scoped files are near their line limits. Reuse the existing fixtures and consolidate repeated assertions.
+review_level: standard
+budget:
+  max_changed_lines: 1000
+  max_new_expects: 0

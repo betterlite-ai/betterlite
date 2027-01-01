@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::OracleError;
 use crate::http;
+use crate::http::capture_billing::{ADMIN_KEY_VARIABLE, MODE_VARIABLE, STARTUP_HOOKS_VARIABLE};
 pub(crate) mod release_fixture;
 
 pub(crate) struct Gateway {
@@ -45,6 +46,11 @@ impl Gateway {
         process
             .args(spec.args)
             .current_dir(spec.cwd)
+            // Only a case may supply billing credentials, recording mode, startup hooks or the Teams webhook.
+            .env_remove(ADMIN_KEY_VARIABLE)
+            .env_remove(MODE_VARIABLE)
+            .env_remove(STARTUP_HOOKS_VARIABLE)
+            .env_remove("MS_TEAMS_WEBHOOK_URL")
             .envs(spec.env)
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(stderr));

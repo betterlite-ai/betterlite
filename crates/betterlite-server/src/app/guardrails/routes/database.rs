@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex};
 
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::policy_persistence::attachment_row::{AttachmentRow, AttachmentTableSource};
 use betterlite_db::policy_persistence::postgres_tables::{
     PostgresPolicyTables, PostgresTableError,
 };
 use betterlite_db::policy_persistence::{AttachmentStore, PolicyStore};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_policy::row_adapter::{
@@ -20,24 +19,14 @@ use betterlite_server_guardrails::guardrails::admin_mutations::review_rows::{
 use chrono::{DateTime, Utc};
 
 pub struct Database {
-    pub store: Arc<PostgresStore>,
-    pub availability: Availability,
+    pub stores: RoutedStores,
     pub publish: PublishChange<TableError>,
 }
 
 impl Database {
-    #[must_use]
-    pub fn prisma(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            reader: &self.store,
-            writer: &self.store,
-            availability: &self.availability,
-        }
-    }
-
     fn review_rows(&self) -> PostgresReviewRows<'_> {
         PostgresReviewRows {
-            client: Some(self.prisma()),
+            client: Some(self.stores.client()),
             publish: Arc::clone(&self.publish),
         }
     }
@@ -94,7 +83,7 @@ impl PolicyPersistence {
 
     fn tables(&self) -> PostgresPolicyTables<'_> {
         PostgresPolicyTables {
-            client: Some(self.client.prisma()),
+            client: Some(self.client.stores.client()),
             publish: Arc::clone(&self.client.publish),
         }
     }

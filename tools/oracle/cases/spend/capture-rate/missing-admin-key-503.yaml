@@ -1,0 +1,46 @@
+name: b8663-missing-admin-key-503
+config: |
+  general_settings:
+    master_key: oracle-b8663-missing
+env: {}
+upstream: []
+# Leave the billing selector unset because it would install OPENAI_ADMIN_KEY.
+database: {}
+steps:
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18
+      headers: &admin {authorization: Bearer oracle-b8663-missing}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&provider=openai&project_ids=proj-alpha&project_ids=proj-beta
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17
+      headers: *admin
+      body: null
+    compare: *exact
+  # A 179-day difference reaches the missing credential, while 180 days fails before billing.
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-29
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-30
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=1
+      headers: *admin
+      body: null
+    compare: *exact

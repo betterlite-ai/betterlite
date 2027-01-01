@@ -1,0 +1,24 @@
+task: B10693
+deviations:
+  - what: Retire only the departing server's handlers and replay missing routes in registration order.
+    why: Prefix removal can erase surviving tools or leave a deleted upstream callable after alias reuse.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2886-L2906
+  - what: Hide configured handlers while a database row overrides their ID.
+    why: A configured handler could otherwise run under the database server's identity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
+  - what: Prefer the selected owner's exact operation after reload or discovery. Withhold ambiguous handlers.
+    why: Authorization and execution must select the same upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2852-L2864
+  - what: Discard an admin specification fetch if its server was removed or replaced.
+    why: A delayed fetch could restore the previous upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
+  - what: Discard staged rows when a newer database reload starts or an admin changes the registry.
+    why: An older reload could republish a deleted server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
+  - what: Retire handlers before replacing a configured upstream, publish only handlers matching the installed definition, and reconcile surviving routes with installed names even if a spec fails.
+    why: Delayed specs can restore a previous upstream, and a new definition can claim a shared alias used to authorize an existing handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
+  - what: On a failed admin spec fetch, retire OpenAPI handlers if the server naming, upstream URL, spec location or authorization settings changed.
+    why: Those changes can leave stale routes, operations or credentials in use. An unchanged registration remains callable during a spec outage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3331-L3340
+kept_bugs: []

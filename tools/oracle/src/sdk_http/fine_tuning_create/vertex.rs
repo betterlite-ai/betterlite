@@ -6,8 +6,8 @@ use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::FineTuneJob;
+use betterlite_provider::api::fine_tuning_dispatch::vertex::adapter_size;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::probe::AccessToken;
@@ -66,21 +66,6 @@ pub(crate) async fn create(
     })
     .await
     .map_err(SendError::from)
-}
-// LiteLLM reads adapter_size from the caller's original map, and a falsy value never reaches Vertex
-fn adapter_size(original: &Extra) -> Option<String> {
-    match original.get("adapter_size")? {
-        Json::Text(text) if !text.is_empty() => Some(text.clone()),
-        Json::Number(number) if number.as_f64().is_some_and(|value| value != 0.0_f64) => {
-            Some(number.to_string())
-        }
-        Json::Null
-        | Json::Bool(_)
-        | Json::Number(_)
-        | Json::Text(_)
-        | Json::List(_)
-        | Json::Object(_) => None,
-    }
 }
 fn transport(
     api_base: &str,

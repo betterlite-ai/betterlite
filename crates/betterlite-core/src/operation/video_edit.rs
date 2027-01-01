@@ -16,6 +16,7 @@ use crate::api::video_extension_call::VideoExtensionCall;
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRouteView;
 use crate::api::video_router_calls::types::{VideoCallArgs, VideoReply};
+use crate::api::video_router_calls::user_config::VideoUserPorts;
 
 mod tests;
 
@@ -29,6 +30,7 @@ pub struct VideoEditRequest {
     pub args: VideoCallArgs,
     pub direct: Arc<dyn Calls>,
     pub routing: Option<Routing>,
+    pub users: Arc<VideoUserPorts>,
     pub user_model: Option<String>,
     pub team: Option<String>,
     pub admin: bool,

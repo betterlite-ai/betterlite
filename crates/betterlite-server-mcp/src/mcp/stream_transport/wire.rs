@@ -1,10 +1,16 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
-use rmcp::model::{ClientJsonRpcMessage, ErrorCode, RequestId, ServerJsonRpcMessage};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Request, Response, StatusCode, header};
+use betterlite_logging::otel::fan_out::scope::RequestScopeSource;
+use rmcp::model::{
+    ClientJsonRpcMessage, ErrorCode, GetExtensions as _, RequestId, ServerJsonRpcMessage,
+};
 use serde::Serialize;
 use serde_json::error::Category;
+
+use crate::mcp::message_tracing::MessageTrace;
 
 pub const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
 
@@ -70,10 +76,30 @@ pub(super) async fn decode_post(
             session_id,
         )));
     }
-    let Ok(bytes) = to_bytes(request.into_body(), MAX_REQUEST_BYTES).await else {
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = to_bytes(body, MAX_REQUEST_BYTES).await else {
         return Err(Box::new(body_too_large()));
     };
-    decode_message(&bytes).map_err(|error| Box::new(decode_error_response(&error, session_id)))
+    let mut message = decode_message(&bytes)
+        .map_err(|error| Box::new(decode_error_response(&error, session_id)))?;
+    attach_extensions(&mut message, parts.extensions);
+    Ok(message)
+}
+
+fn attach_extensions(message: &mut ClientJsonRpcMessage, mut http: Extensions) {
+    let ClientJsonRpcMessage::Request(call) = message else {
+        return;
+    };
+    let extensions = call.request.extensions_mut();
+    if let Some(mut trace) = http.remove::<MessageTrace>() {
+        // Read the admitted POST's destinations here, before crossing the session channel.
+        trace.destinations = trace.destinations.or_else(|| {
+            let source = http.get::<Arc<dyn RequestScopeSource>>()?;
+            Some(source.scope().destinations)
+        });
+        extensions.insert(trace);
+    }
+    extensions.insert(http);
 }
 
 pub(super) fn accepted_media_types(headers: &HeaderMap) -> (bool, bool) {

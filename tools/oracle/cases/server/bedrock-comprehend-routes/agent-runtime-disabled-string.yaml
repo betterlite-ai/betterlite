@@ -1,0 +1,22 @@
+name: bedrock-comprehend-agent-runtime-disabled-string
+# The string "true" also turns the agent-runtime gate on, so a knowledge base retrieve answers 403.
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_bedrock_agent_runtime_passthrough: "true"
+env: {}
+request:
+  method: POST
+  path: /bedrock/knowledgebases/oracle-kb/retrieve
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    retrievalQuery:
+      text: hello
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

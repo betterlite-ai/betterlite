@@ -37,14 +37,12 @@ where
     Client: ChatTransport,
     Counter: ReasoningTokenCounter + Send + 'call,
 {
-    let counter = deps.counter;
     // async takes any supplied client; sync keeps only an HTTPHandler and otherwise opens its own
-    let client = match deps.clients.supplied.as_ref() {
-        Some(supplied) if call.style == CallStyle::Async || supplied.kind == ClientKind::Sync => {
-            supplied.transport
-        }
-        _ => deps.clients.pooled,
-    };
+    let client = deps
+        .clients
+        .supplied
+        .filter(|item| call.style == CallStyle::Async || item.kind == ClientKind::Sync)
+        .map_or(deps.clients.pooled, |item| item.transport);
     let reply = client
         .post_buffered(StreamPost {
             url: Url::parse(call.api_base)?,
@@ -60,19 +58,19 @@ where
     };
     let facts = ReplyFacts {
         call,
-        body: prepared.body,
+        body: prepared.recorded_body,
         optional_params: prepared.optional_params,
         json_mode: prepared.json_mode,
     };
     match reply {
-        Ok(answer) => reply_outcome(deps.config, facts, answer, logging, &counter),
-        Err(failure) => Err(buffered_failure(failure, &facts.call, &facts.body, logging)),
+        Ok(answer) => reply_outcome(deps.config, facts, &answer, logging, &deps.counter),
+        Err(failure) => Err(buffered_failure(failure, facts, logging)),
     }
 }
 fn reply_outcome<Config, ClientFailure, Counter>(
     config: &Config,
     facts: ReplyFacts<'_>,
-    reply: BufferedReply,
+    reply: &BufferedReply,
     logging: LogContext<'_, '_>,
     counter: &Counter,
 ) -> Result<ChatOutcome<ClientFailure, Counter>, ChatCallError<ClientFailure, Counter::Failure>>
@@ -81,11 +79,6 @@ where
     ClientFailure: StdError + Send + Sync + 'static,
     Counter: ReasoningTokenCounter,
 {
-    let BufferedReply {
-        status_code,
-        headers,
-        body: reply_body,
-    } = reply;
     let request = ResponseRequest {
         messages: &facts.call.messages,
         optional_params: &facts.optional_params,
@@ -100,9 +93,9 @@ where
         TransformResponse {
             envelope: &mut envelope,
             raw: &RawResponse {
-                status: status_code,
-                headers: &headers,
-                body: &reply_body,
+                status: reply.status_code,
+                headers: &reply.headers,
+                body: &reply.body,
             },
             request: &request,
         },
@@ -114,15 +107,13 @@ where
 // Both buffered paths raise the transport failure as AnthropicError; only the async path logs it first
 fn buffered_failure<ClientFailure, CounterFailure>(
     failure: PostFailure<ClientFailure>,
-    call: &CallFacts<'_>,
-    body: &IndexMap<String, Json>,
+    facts: ReplyFacts<'_>,
     logging: LogContext<'_, '_>,
 ) -> ChatCallError<ClientFailure, CounterFailure>
 where
     ClientFailure: StdError + Send + Sync + 'static,
     CounterFailure: StdError + Send + Sync + 'static,
 {
-    let LogContext { state, env } = logging;
     let (status_code, message, headers) = match failure {
         PostFailure::Status(status) => {
             let details = *status;
@@ -137,29 +128,30 @@ where
             (500, source.to_string(), None)
         }
     };
-    if call.style == CallStyle::Async {
-        post_call(
-            state,
-            &PostCall {
-                input: Json::List(call.messages.clone()),
-                original_response: Json::Text(message.clone()),
-                additional_args: AdditionalArgs {
-                    api_base: None,
-                    headers: None,
-                    complete_input_dict: Some(RawBody::Object(body.clone())),
-                    request_str: None,
-                    openai_sdk: None,
-                    passthrough: IndexMap::new(),
-                },
-            },
-            env,
-        );
+    if facts.call.style == CallStyle::Async {
+        log_failure(facts, &message, logging);
     }
     ChatCallError::Anthropic {
         status_code,
         message,
         headers,
     }
+}
+fn log_failure(facts: ReplyFacts<'_>, message: &str, logging: LogContext<'_, '_>) {
+    let LogContext { state, env } = logging;
+    let call = PostCall {
+        input: Json::List(facts.call.messages),
+        original_response: Json::Text(message.to_owned()),
+        additional_args: AdditionalArgs {
+            api_base: None,
+            headers: None,
+            complete_input_dict: Some(RawBody::Object(facts.body)),
+            request_str: None,
+            openai_sdk: None,
+            passthrough: IndexMap::new(),
+        },
+    };
+    post_call(state, &call, env);
 }
 // httpx decodes the body with replacement characters; a body that is not text at all still needs a message
 fn text_of(body: Vec<u8>) -> String {

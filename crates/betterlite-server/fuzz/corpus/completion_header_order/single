@@ -1,0 +1,1 @@
+{"headers":{"x-id":"id","X-Id":"other"},"extra_headers":{"x-id":"replacement"},"provider_specific_header":{"custom_llm_provider":"azure, openai","extra_headers":{"x-scope":"first","X-Scope":"second"}}}

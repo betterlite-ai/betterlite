@@ -27,6 +27,7 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let raw = RawHeaders::from_pairs(&[]).or_value_error()?;
         let facts = RequestFacts {
+            root: None,
             mcp: extract_mcp_headers(&raw),
             raw,
             plain_headers: BTreeMap::new(),

@@ -40,8 +40,6 @@ pub(crate) fn success_headers(
         ),
         ("x-litellm-overhead-duration-ms", milliseconds(overhead)),
         ("x-litellm-callback-duration-ms", "0.0".to_owned()),
-        ("x-litellm-attempted-retries", "0".to_owned()),
-        ("x-litellm-attempted-fallbacks", "0".to_owned()),
     ];
     insert_all(&mut headers, values);
     // a regional deployment resolves its base from the environment at call time, so B10230's empty header stays (docs/deviations/B10230.yaml)
@@ -167,7 +165,7 @@ where
 }
 
 // The slugs main.py sends to a regional arm, whose base the environment names when the deployment has none
-fn is_regional_model(litellm_model: &str) -> bool {
+pub(crate) fn is_regional_model(litellm_model: &str) -> bool {
     let slug = litellm_model
         .split_once('/')
         .map_or(litellm_model, |(slug, _)| slug);

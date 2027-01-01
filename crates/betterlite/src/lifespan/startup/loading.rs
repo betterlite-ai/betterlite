@@ -2,12 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_pyhost::json_values::JsonObject;
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
 use betterlite_server::routing::routing_value_store::apply_store_environment;
+use betterlite_server::server::chat_setup::vertex_embedding::vertex_embedding_calls;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -17,19 +19,23 @@ use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::{Resolved, Shared};
-use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
-use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
+use crate::db_config_overlay::environ::Workers;
+use crate::db_config_overlay::port::normalize_storage;
+use crate::db_config_overlay::reload::{
+    PendingReload, finish_reload, reload_stores, resolve_reload,
+};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
+use crate::db_config_overlay::state::PASS_THROUGH_ENDPOINTS;
 use crate::db_object_sync::prompts::Prompts;
 use crate::lifespan::config_load::alerting::apply_alerting;
 use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::ports::Env;
 use crate::lifespan::router_boot::plugins::resolve_plugins;
 use crate::lifespan::router_boot::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
-use crate::lifespan::sync_wiring::overlay::proxy_config;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 
 pub(super) struct Loaded {
@@ -42,7 +48,7 @@ pub(super) struct Loaded {
     pub(super) values: SyncValues,
 }
 
-// the one config read Started.proxy_config came from, kept for the overlay so the file is read once
+// The overlay builder needs the resolved routes. The settings stores come from Loaded.proxy_config.
 pub(super) struct ConfigRead {
     pub(super) file: ConfigMap,
     pub(super) source: ConfigSource,
@@ -61,8 +67,9 @@ pub(super) async fn load(
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let (config_state, read) = file_state(runner, &values, startup.path).await?;
-    let cache = caches(runner, first, shared, &values, startup.resolved)?;
+    let (config_state, read) =
+        file_state(runner, &values, startup.path, &startup.resolved.references).await?;
+    let cache = caches(runner, first, shared, &values, startup.resolved).await?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     register_plugins(shared, config_state.as_ref())?;
@@ -109,7 +116,8 @@ async fn router(
         cache,
         handle: shared.router.as_ref(),
         plugins,
-    })?;
+    })
+    .await?;
     Ok(())
 }
 
@@ -169,42 +177,44 @@ async fn file_state(
     runner: &Runner<'_>,
     values: &SyncValues,
     config_path: Option<&str>,
+    reference_environment: &Env,
 ) -> Result<(Arc<ProxyConfigState>, ConfigRead), LifespanError> {
     let path = config_path.map(PathBuf::from);
     let source = ConfigSource {
         config_file_path: path.clone(),
         bucket_reader: None,
     };
-    let raw = read_config(&source, &runner.inputs.environment, &values.workers)
+    let raw = read_config(&source, reference_environment, &values.workers)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
+    let sections = &runner.inputs.config.sections;
+    let store = sections.model_public_settings.store_model_in_db;
+    let mut state = ProxyConfigState::new(path.unwrap_or_default(), store);
+    reload_stores(&mut state, &raw).map_err(|error| StepError::new("proxy_config", error))?;
     // start has no database-owned values yet, so the reload scrub gets an empty set
     let pending = PendingReload {
         config: raw,
-        lookup: runner.secrets.as_ref().clone(),
         owned: Vec::new(),
     };
-    let (file, oidc_cache) =
-        resolve_reload(pending, runner.inputs.environment.clone(), &values.workers)
-            .await
-            .map_err(|error| StepError::new("proxy_config", error))?;
-    restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
-    let store = runner
-        .inputs
-        .config
-        .sections
-        .model_public_settings
-        .store_model_in_db;
-    let state = proxy_config(&file, path.unwrap_or_default(), store)?;
+    let mut file = resolve_reload(pending, &runner.secrets, reference_environment)
+        .await
+        .map_err(|error| StepError::new("proxy_config", error))?;
+    normalize_storage(&state, &mut file)?;
+    let mut routes = finish_reload(&mut state, file).values;
+    state.store_model_in_db = state.store_model_in_db_enabled();
+    routes.retain(|section, _| section == "general_settings");
+    if let Some(JsonValue::Object(general)) = routes.get_mut("general_settings") {
+        general.retain(|key, _| key == PASS_THROUGH_ENDPOINTS);
+    }
     let read = ConfigRead {
-        file,
+        file: routes,
         source,
         config_file_path: config_path.map(str::to_owned),
     };
     Ok((Arc::new(state), read))
 }
 
-fn caches(
+async fn caches(
     runner: &Runner<'_>,
     first: &First,
     shared: &Shared,
@@ -218,7 +228,11 @@ fn caches(
     let cli_sso = Arc::clone(&first.cli_sso_cache);
     let config_cache = Arc::clone(&values.config_cache);
     let auth = Arc::clone(&shared.auth_cache.cache);
+    let vertex = vertex_embedding_calls(config, &resolved.chat, &first.tasks, &resolved.aws)
+        .map_err(|error| StepError::new("boot_cache", error))?;
     let cache = boot_cache(CacheBootInputs {
+        vertex,
+        client: &resolved.chat.client,
         config,
         secrets: shared.secrets.as_ref(),
         references: &resolved.references,
@@ -234,6 +248,7 @@ fn caches(
         wiring: Arc::new(wiring),
         router: Arc::clone(&shared.router),
         clock: Arc::clone(&first.clock),
-    })?;
+    })
+    .await?;
     Ok(cache)
 }

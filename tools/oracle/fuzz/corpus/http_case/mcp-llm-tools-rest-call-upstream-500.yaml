@@ -1,0 +1,57 @@
+name: mcp-llm-tools-rest-call-upstream-500
+config: |-
+  model_list:
+    - model_name: mcp-model
+      litellm_params:
+        model: openai/gpt-mcp-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-llm-tools-rest-call-upstream-500}
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    name: alpha-echo
+    arguments: {word: orchid}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat a word
+            inputSchema: {type: object, properties: {word: {type: string}}, required: [word]}
+  - *initialize
+  - *initialized
+  - {status: 500, headers: {content-type: application/json}, body: {error: unavailable}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params/_meta, why: rmcp supplies a generated progress token on tools/call}

@@ -87,6 +87,7 @@ pub(super) fn failure_outcome(error: &AssistantRunError) -> Outcome {
         | AssistantRunError::InvalidTimeout { .. }
         | AssistantRunError::InvalidTimeoutText { .. }
         | AssistantRunError::InvalidExtraBody => named("ValueError", 0, None, error.to_string()),
+        AssistantRunError::Secret(_) => named("Exception", 0, None, error.to_string()),
         AssistantRunError::Dispatch(dispatch) => raw_failure(dispatch),
         AssistantRunError::Mapped(failure) => mapped_failure(failure),
     }

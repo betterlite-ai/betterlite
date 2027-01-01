@@ -80,6 +80,7 @@ pub mod model_info_search;
 mod model_list;
 pub mod model_team_scope;
 pub mod organization_create;
+pub mod passthrough_integration;
 pub mod passthrough_route_factory;
 pub mod passthrough_route_helpers;
 pub mod passthrough_runtime;

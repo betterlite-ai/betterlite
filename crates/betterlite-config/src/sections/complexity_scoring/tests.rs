@@ -180,11 +180,42 @@ fn a_tier_matrix_reads_a_bare_model_and_a_pool() {
 }
 
 #[test]
-fn a_parameterized_tier_entry_is_rejected() {
+fn detailed_tiers_project_to_model_names() {
+    let keys = "        tiers:
+          SIMPLE:
+            model_name: os.environ/SINGLE_MODEL
+            litellm_params: {temperature: 0.2}
+          MEDIUM:
+            - os.environ/BARE_MODEL
+            - model_name: os.environ/POOL_MODEL
+              litellm_params: {temperature: 0.4}
+            - fallback
+          REASONING: null
+";
+    let variables = [
+        ("SINGLE_MODEL", "small"),
+        ("POOL_MODEL", "middle"),
+        ("BARE_MODEL", "unused"),
+    ];
+    let config = only(keys, &variables).unwrap().unwrap();
+    assert_eq!(
+        config.tier_models,
+        Some(BTreeMap::from([
+            ("SIMPLE".to_owned(), single("small")),
+            (
+                "MEDIUM".to_owned(),
+                TierModelValue::Pool(strings(&["os.environ/BARE_MODEL", "middle", "fallback"])),
+            ),
+        ]))
+    );
+}
+
+#[test]
+fn a_tier_entry_without_a_model_name_is_rejected() {
     let keys = "        tier_models:\n          SIMPLE:\n            model: nested\n";
     let error = settings(&deployment(keys), &[]).unwrap_err();
     assert!(
-        error.contains("a model name or a list of model names"),
+        error.contains("a model name, a tier model entry, or a list of either"),
         "got {error}"
     );
 }

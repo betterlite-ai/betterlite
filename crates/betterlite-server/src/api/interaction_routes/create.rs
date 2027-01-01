@@ -107,6 +107,7 @@ where
     };
     let request = fields.request(routes.server.config.sections.routing_timeouts.global)?;
     let mut registry = Registry::default();
+    let snapshot = routes.google.tables.model_cost.load();
     let deps = AsyncInteractionCreateDeps {
         clients: &mut routes.clients(),
         http: &mut Logging::default(),
@@ -114,7 +115,7 @@ where
         callbacks: &handles.callbacks,
         release: routes.release.clone(),
         redactor: &routes.server.executor.redactor,
-        resolution: &routes.google.tables.context(),
+        resolution: &routes.google.tables.context(&snapshot),
         endpoint: &endpoint,
         now: &SystemTime::now,
         ids: &UuidV4,

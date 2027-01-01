@@ -214,6 +214,7 @@ fn model_per_key_reads_the_group_limits() {
 #[test]
 fn model_per_key_adds_nothing_without_limits() {
     let builder = builder(60, &[("gpt4", "gpt-4")]);
+    assert!(builder.resolver.deployment_catalog().is_none());
     let auth =
         auth(r#"{"api_key": "sk-oracle", "team_metadata": {"model_rpm_limit": {"other": 7}}}"#);
     let mut descriptors = Vec::new();

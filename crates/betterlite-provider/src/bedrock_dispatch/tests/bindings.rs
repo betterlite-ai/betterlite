@@ -7,17 +7,21 @@ use super::requests::with_params;
 use super::{call, catalog};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
+use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup as _;
 use betterlite_bedrock::model_routes::{BedrockRoute, ParamValue};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Number;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,21 +48,25 @@ fn key_priority(#[case] provider: BedrockChat) {
     assert_eq!(explicit.api_key.unwrap().expose_secret(), "given");
 }
 
+// a reloaded alias is a key of its own in LiteLLM's map, so it routes and prices like the entry it names
+#[rstest]
+#[case::own_key(r#"{"bedrock/catalog-model":{"litellm_provider":"bedrock_converse"}}"#)]
+#[case::alias(r#"{"bedrock/catalog-canonical":{"litellm_provider":"bedrock_converse","aliases":["bedrock/catalog-model"]}}"#)]
 #[tokio::test]
-async fn catalog_route() {
+async fn catalog_route(#[case] source: &str) {
     let mut inputs = deployment();
     inputs.model = "catalog-model".to_owned();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    let entry = serde_json::from_str(r#"{"litellm_provider":"bedrock_converse"}"#).unwrap();
-    shared
-        .map
-        .entries
-        .insert("bedrock/catalog-model".to_owned(), entry);
-    let model = shared.bedrock_model_info("catalog-model").await.unwrap();
-    assert!(model.fields.contains_key("litellm_provider"));
+    let shared = inputs.anthropic.as_ref().unwrap();
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        catalog: Arc::new(ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap()),
+        provenance: CatalogProvenance::default(),
+    }));
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&inputs, false) else {
         panic!("no Bedrock result")
     };
+    shared.catalog_store.store(Arc::default());
+    assert!(!inner.snapshot.cost_map.entries.is_empty());
     assert_eq!(inner.completion.route, BedrockRoute::Converse);
     assert!(
         inner
@@ -251,6 +259,47 @@ async fn special_routes() {
         agent.get("prompt"),
         Some(&ParamValue::Text("hello".to_owned()))
     );
+}
+
+async fn platform_max_tokens(inputs: &Deployment, limit: u32) -> Option<ParamValue> {
+    let source = format!(
+        r#"{{"claude-live":{{"litellm_provider":"anthropic","mode":"chat","max_output_tokens":{limit}}}}}"#
+    );
+    inputs
+        .anthropic
+        .as_ref()
+        .unwrap()
+        .catalog_store
+        .store(Arc::new(CatalogSnapshot {
+            cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+            catalog: Arc::new(
+                ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap(),
+            ),
+            provenance: CatalogProvenance::default(),
+        }));
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#)
+            .unwrap(),
+        model: inputs.model.clone(),
+        control: ControlOptions::default(),
+    }));
+    let prepared = BedrockChat::Runtime
+        .prepare(&operation, inputs, &catalog())
+        .unwrap();
+    let (_, _, body) = signed_call(inputs, prepared).await;
+    body.get("max_tokens").cloned()
+}
+
+// AnthropicConfig.get_config reads get_max_tokens from the live map, so a reload moves the Claude Platform default
+#[tokio::test]
+async fn platform_max_tokens_follow_a_reload() {
+    let mut inputs = deployment();
+    inputs.api_key = Some(SecretString::from("trusted"));
+    inputs.model = "claude_platform/claude-live".to_owned();
+    let first = platform_max_tokens(&inputs, 1111).await;
+    assert_eq!(first, Some(ParamValue::Number(Number::from(1111_u32))));
+    let second = platform_max_tokens(&inputs, 2222).await;
+    assert_eq!(second, Some(ParamValue::Number(Number::from(2222_u32))));
 }
 
 // One Converse stream for a tool the request sanitized from 1lookup to a1lookup.

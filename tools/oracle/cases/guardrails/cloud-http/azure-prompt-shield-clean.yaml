@@ -1,0 +1,56 @@
+# a clean shieldPrompt answer lets the model answer on the unprefixed /chat/completions alias
+name: guardrails-cloud-http-azure-prompt-shield-clean
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: prompt-shield
+      litellm_params:
+        guardrail: azure/prompt_shield
+        mode: pre_call
+        api_key: oracle-azure-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-azure-prompt-shield-clean
+  body:
+    model: chat
+    guardrails: [prompt-shield]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      userPromptAnalysis: {attackDetected: false}
+      documentsAnalysis: []
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-azure-prompt-shield-clean
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try a classic novel., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, ocp-apim-subscription-key]
+  ignore: []

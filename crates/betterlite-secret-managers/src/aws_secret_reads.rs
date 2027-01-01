@@ -12,6 +12,7 @@ use crate::aws::AwsSecretsManager;
 use crate::aws::request_signing::{
     ActionRequest, AwsOptionalParams, AwsRequestError, AwsTransport, CredentialResolver, NoBody,
 };
+use crate::secret_contracts::SecretFuture;
 use crate::secret_contracts::options::SecretTimeout;
 use crate::secret_read_dispatch::protocols::{AwsSecretsManagerClient, AwsSecretsManagerError};
 
@@ -30,8 +31,6 @@ where
     Request(AwsRequestError<ResolverError, TransportFailure>),
     #[error(transparent)]
     Primary(PrimarySecretError),
-    #[error("AWS Secrets Manager reads need the async path, since its credential chain is async")]
-    SyncRead,
 }
 
 // Serde quotes the input it failed on, and that input is a secret
@@ -186,19 +185,20 @@ where
     }
 }
 
-// The dispatch protocol is sync and the chain is async, so a dispatch read answers the async-path error
 impl<Resolver, Transport> AwsSecretsManagerClient for AwsSecretsManager<Resolver, Transport>
 where
     Resolver: CredentialResolver + Sync,
     Transport: AwsTransport,
 {
-    fn sync_read_secret(
-        &self,
-        _secret_name: &str,
-        _primary_secret_name: Option<&str>,
-    ) -> Result<Option<SecretString>, AwsSecretsManagerError> {
-        Err(AwsSecretsManagerError::Transport(io::Error::other(
-            AwsReadError::<Resolver::Error, Transport::Error>::SyncRead,
-        )))
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        primary_secret_name: Option<&'borrowed str>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, AwsSecretsManagerError> {
+        Box::pin(async move {
+            self.async_read_secret(secret_name, None, None, primary_secret_name)
+                .await
+                .map_err(|error| AwsSecretsManagerError::Transport(io::Error::other(error)))
+        })
     }
 }

@@ -1,0 +1,25 @@
+name: mcp-catalog-server-list-regular-user-sanitized
+config: |
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    docs:
+      server_id: docs-id
+      url: http://127.0.0.1:9/docs
+      transport: http
+      allow_all_keys: true
+      access_groups: [support, billing]
+      static_headers: {x-private: server-only}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: reader}]
+    keys: [{token: sk-mcp-reader, user_id: reader, role: internal_user}]
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/server"
+      headers: {authorization: Bearer sk-mcp-reader}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /0/server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

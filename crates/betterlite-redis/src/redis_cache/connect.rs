@@ -1,17 +1,21 @@
+use std::io;
 use std::sync::Arc;
 
+use redis::{RedisError, cmd};
 use secrecy::ExposeSecret;
-use tokio::runtime::Handle;
+use tokio::time::timeout;
 
 use super::RedisCache;
 use super::error::RedisCacheError;
 use crate::cache_primitives::version::{RedisVersionValue, parse_major_version};
 use crate::list_operations::{RedisListOperations, RedisListOperationsSettings};
-use crate::redis_cache_admin::RedisCacheAdmin;
 use crate::redis_cache_admin::info_parse::InfoValue;
+use crate::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use crate::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::build_connection_pool;
 use crate::redis_client_reuse::breaker_gate::BreakerGate;
+use crate::redis_client_reuse::error::ClientReuseError;
 use crate::redis_client_reuse::service_hooks::ServiceHooks;
 use crate::redis_client_reuse::store::RedisClientStore;
 use crate::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
@@ -21,7 +25,8 @@ use crate::redis_connection_settings::model::settings::{ClientKind, RedisOverrid
 use crate::redis_connection_settings::resolve::resolve_redis_kwargs;
 use crate::redis_connection_settings::target::resolve_target;
 use crate::redis_counters::RedisCounters;
-use crate::redis_live_client::LiveClientFactory;
+use crate::redis_live_client::connection_info::timeouts;
+use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 
 // litellm's RedisCache.__init__ defaults socket_timeout to 5.0 seconds
 const SOCKET_TIMEOUT_SECONDS: f64 = 5.0;
@@ -46,7 +51,7 @@ where
 {
     let transport = resolve_transport(&options, env)?;
     let (values, counters, admin) = build_slices(&transport, &options);
-    let version = read_version(&admin).await;
+    let version = Box::pin(read_version(&transport)).await?;
     let redis_major_version = parse_major_version(&version, options.default_major_version);
     let lists = RedisListOperations::new(
         RedisListOperationsSettings {
@@ -58,7 +63,7 @@ where
         Arc::clone(&options.hooks),
         Arc::clone(&options.gate),
     );
-    admin.setup_health_pings().await;
+    Box::pin(admin.setup_health_pings()).await;
     Ok(RedisCache {
         transport,
         values,
@@ -136,17 +141,46 @@ fn with_default_socket_timeout(mut overrides: RedisOverrides) -> RedisOverrides 
     overrides
 }
 
-// litellm reads redis_version through the sync client and swallows every failure, so an unreachable Redis still yields a cache
-async fn read_version(admin: &Arc<RedisCacheAdmin>) -> RedisVersionValue {
-    let probing = Arc::clone(admin);
-    let reply = Handle::current()
-        .spawn_blocking(move || probing.info())
-        .await;
-    let Ok(Ok(info)) = reply else {
-        tracing::debug!("the redis version could not be read");
-        return RedisVersionValue::Text(UNKNOWN_VERSION.to_owned());
+// redis-rs wraps the last seed error as an I/O error with only its display text in the detail.
+fn handshake_timed_out(error: &LiveClientError) -> bool {
+    let LiveClientError::Redis(source) = error else {
+        return false;
     };
-    match info.get("redis_version") {
+    source.is_timeout()
+        || (source.is_io_error()
+            && source.detail().is_some_and(|detail| {
+                detail == RedisError::from(io::Error::from(io::ErrorKind::TimedOut)).to_string()
+            }))
+}
+
+async fn read_version(transport: &RedisTransport) -> Result<RedisVersionValue, RedisCacheError> {
+    let family = if let RedisClient::Cluster(record) = &transport.async_record {
+        timeouts(record.socket_timeout, record.socket_connect_timeout)?;
+        RedisCacheFamily::Cluster
+    } else {
+        RedisCacheFamily::Standalone
+    };
+    // A timed-out INFO can hold up later replies on a multiplexed connection.
+    let opened = transport
+        .factory
+        .open_async(&transport.async_record, transport.pool.as_ref())
+        .await;
+    let reply = match opened {
+        Ok(client) => client
+            .query(&cmd("INFO"))
+            .await
+            .map_err(RedisAdminError::from)
+            .and_then(|value| RedisCacheAdmin::decode_info(family, value)),
+        Err(error) if family == RedisCacheFamily::Cluster && handshake_timed_out(&error) => {
+            return Err(RedisCacheError::from(ClientReuseError::from(error)));
+        }
+        Err(error) => Err(RedisAdminError::from(error)),
+    };
+    let Ok(info) = reply else {
+        tracing::debug!("the redis version could not be read");
+        return Ok(RedisVersionValue::Text(UNKNOWN_VERSION.to_owned()));
+    };
+    Ok(match info.get("redis_version") {
         Some(InfoValue::Text(text)) => RedisVersionValue::Text(text.clone()),
         Some(InfoValue::Int(version)) => RedisVersionValue::Integer(*version),
         Some(InfoValue::Float(version)) => RedisVersionValue::Float(*version),
@@ -154,5 +188,41 @@ async fn read_version(admin: &Arc<RedisCacheAdmin>) -> RedisVersionValue {
             tracing::debug!("the redis info reply carries no usable redis_version");
             RedisVersionValue::Text(UNKNOWN_VERSION.to_owned())
         }
+    })
+}
+
+pub(crate) async fn startup_client(
+    transport: &RedisTransport,
+) -> Result<LiveAsyncClient, RedisAdminError> {
+    // A timed-out PING can still have a reply pending, so each probe owns its connection.
+    let opening = transport
+        .factory
+        .open_async(&transport.async_record, transport.pool.as_ref());
+    let opened = match transport.async_record {
+        RedisClient::Direct(_) | RedisClient::Url(_) => {
+            let settings = &transport.settings;
+            let limits = timeouts(settings.socket_timeout, settings.socket_connect_timeout)
+                .map_err(|_source| RedisAdminError::StartupConnection)?;
+            timeout(limits.connect, opening)
+                .await
+                .map_err(|_elapsed| RedisAdminError::StartupConnection)?
+        }
+        // Discovery can require several connections and commands, each with its own timeout.
+        RedisClient::Cluster(_) | RedisClient::Sentinel(_) => opening.await,
+    };
+    // Hooks can inspect the cause, so give both a source-free diagnostic.
+    opened.map_err(|source| {
+        if let LiveClientError::NoSentinelMaster { .. } = source {
+            RedisAdminError::SentinelDiscovery
+        } else {
+            RedisAdminError::StartupConnection
+        }
+    })
+}
+
+// A later PING can trigger discovery again on either a new or a reused client.
+pub(crate) fn redact_service_name(error: &mut LiveClientError) {
+    if let LiveClientError::NoSentinelMaster { service_name } = error {
+        "[REDACTED]".clone_into(service_name);
     }
 }

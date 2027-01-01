@@ -1,0 +1,8 @@
+# with no signer guardrail the JWKS is an empty key set cached for a minute, the contrast that shows the other two read the signer slot
+name: guardrails-tool-mcp-http-jwt-jwks-no-signer
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: jwt-jwks-no-signer}
+request: {method: GET, path: /.well-known/jwks.json, headers: {}, body: null}
+upstream: []
+compare: {headers: [content-type, cache-control], headers_present: [], upstream_headers: [], ignore: []}

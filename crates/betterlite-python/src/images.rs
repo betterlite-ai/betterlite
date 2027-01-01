@@ -1,9 +1,9 @@
-mod convert;
-mod edit;
-mod error;
+pub(crate) mod convert;
+pub(crate) mod edit;
+pub(crate) mod error;
 mod generate;
 mod native;
-mod session;
+pub(crate) mod session;
 mod variation;
 
 use self::error::NativeImageError;

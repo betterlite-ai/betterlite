@@ -1,0 +1,157 @@
+id: B10668
+title: "The shared OpenAI client's workload identity errors, HTTPS proxy routing and 401 refresh follow LiteLLM"
+description: >-
+  B10646's moderation review found gaps in the shared OpenAI client. LiteLLM
+  delegates workload identity to OpenAI Python 2.54.0. In workload_identity/exchange.rs:124-133
+  the OAuth error keeps the exchange status, error and description but loses
+  type, param and code. Preserve those fields and add OAuthError to _openai_base.py.
+  Keep an immediately expired credential on B10646's connection retry path.
+
+
+  The SDK uses a separate HTTPX 0.28.1 client for the token exchange.
+  betterlite-config/src/proxy.rs:231-242 rejects an HTTPS proxy URL and
+  betterlite-http/src/proxy/routing.rs builds every proxy URL with http://.
+  Carry the HTTPS scheme through resolve_httpx and the transport so the exchange
+  can use a verified TLS connection to the proxy even when moderation goes direct.
+
+
+  WorkloadIdentityCredentials in workload_identity/cache.rs:32 shares one
+  WorkloadIdentityAuth per configuration. Its get_token in auth.rs:55 can refresh
+  on expiry but has no way to invalidate a still-fresh token rejected by the
+  provider. Clear that token and its deadlines on a 401 while keeping the shared
+  auth object and its refresh lock. Replacing the cache can start a second
+  exchange while the first is still pending.
+scope:
+  paths:
+    - crates/betterlite-openai/src/workload_identity/**
+    - crates/betterlite-config/src/proxy.rs
+    - crates/betterlite-config/src/proxy/bypass.rs
+    - crates/betterlite-config/src/proxy/tests.rs
+    - crates/betterlite-http/src/proxy/routing.rs
+    - crates/betterlite-http/src/proxy/tests.rs
+    - crates/betterlite-python/python/betterlite/exceptions/_openai_base.py
+    - crates/betterlite-python/tests/test_exceptions_status.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L394-L414
+    why: LiteLLM reuses the cached OpenAI client across calls with the same settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414
+    why: AsyncOpenAI receives the SDK workload identity and the configured retry limit.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L272-L273
+    why: Exchange statuses 400, 401 and 403 raise OAuthError.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_exceptions.py#L67-L80
+    why: APIError reads code, param and type from the top level of the body.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_exceptions.py#L100-L104
+    why: The response supplies the exception's actual status code.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_exceptions.py#L125-L139
+    why: OAuthError inherits AuthenticationError and retains the OAuth error separately.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L214-L215
+    why: An already expired token raises a runtime error after refresh.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L1728-L1744
+    why: SDK errors propagate directly while runtime failures consume the ordinary retry budget.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
+    why: The exchange uses its own HTTPX client and a ten-second timeout.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L168-L185
+    why: HTTPX passes the HTTP or HTTPS proxy scheme and TLS settings to the transport.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_client.py#L1069-L1087
+    why: Only a request using workload identity gets one authentication replay on a provider 401.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229
+    why: Invalidation clears the cached token and both deadlines under the lock.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L193-L209
+    why: Callers with an unusable token wait for the refresh already in progress.
+dod:
+  - text: >-
+      Test exchange responses 400, 401 and 403 with distinct top-level error,
+      type, param and code values. Assert the Rust error and Python OAuthError
+      preserve each value and the actual status. Compare the Python exception
+      with openai.OAuthError, including a body missing the optional fields.
+      An exchange 401 raises OAuthError without a provider replay. See LiteLLM
+      [openai.py:405-414](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414)
+      and the SDK
+      [_workload.py:272-273](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L272-L273).
+    proof: [identity-tests, oauth-tests]
+  - text: >-
+      Test a successful exchange with expires_in=0 followed by a usable token.
+      With DEFAULT_MAX_RETRIES=1, TokenUnusable triggers a second exchange and
+      only the replacement reaches moderation. With zero retries assert one
+      exchange, no provider request and APIConnectionError. See LiteLLM
+      [openai.py:405-414](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414)
+      and the SDK
+      [_workload.py:214-215](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L214-L215) and
+      [_base_client.py:1731-1744](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L1731-L1744).
+    proof: [identity-tests, moderation-tests]
+  - text: >-
+      Resolve HTTPS_PROXY=https://proxy.example:8443 with NO_PROXY=api.openai.com.
+      Assert moderation goes direct and the exchange uses the HTTPS proxy.
+      With a loopback TLS proxy verify CONNECT auth.openai.com:443 arrives over
+      TLS, an untrusted proxy certificate fails before CONNECT and the exchange
+      retains its ten-second timeout. See LiteLLM
+      [openai.py:405-414](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414),
+      the SDK
+      [_workload.py:251-263](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263)
+      and HTTPX
+      [default.py:168-185](https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L168-L185).
+    proof: [config-tests, proxy-tests, identity-tests, moderation-tests]
+  - text: >-
+      Prime two identities with unexpired tokens. On a provider 401 invalidate
+      only the rejected identity through the shared credentials. Test that the
+      next lookup exchanges once, a later lookup reuses the replacement and
+      the other identity stays cached. With zero ordinary retries verify a
+      401 followed by 200 replays the same request once with the new bearer.
+      A second 401 ends the authentication replay. See LiteLLM
+      [openai.py:394-414](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L394-L414)
+      and the SDK
+      [_client.py:1069-1087](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_client.py#L1069-L1087) and
+      [_workload.py:225-229](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229).
+    proof: [identity-tests, moderation-tests]
+  - text: >-
+      Test two callers receiving 401 for the same cached credential. Block
+      the first replacement exchange, deliver the second 401 and let the
+      second caller join before releasing the exchange. Both callers get
+      the same replacement and a subsequent lookup reuses it. Assert exactly
+      two exchanges including the initial one. See LiteLLM
+      [openai.py:394-414](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L394-L414)
+      and the SDK
+      [_client.py:1082-1085](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_client.py#L1082-L1085) and
+      [_workload.py:193-209](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L193-L209).
+    proof: [identity-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::tests::/) | test(/^workload_identity::tests::/)'
+  commands:
+    - id: identity-tests
+      why: Exchange failures lose fields or a rejected credential survives or causes duplicate refreshes.
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^workload_identity::tests::/)'
+    - id: oauth-tests
+      why: Python callers lose the exchange status or the SDK error fields.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_exceptions_status.py
+    - id: config-tests
+      why: Proxy selection rejects HTTPS or applies the moderation bypass to the exchange host.
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^proxy::tests::/)'
+    - id: proxy-tests
+      why: The transport sends CONNECT over plaintext or accepts an untrusted proxy certificate.
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::tests::/)'
+    - id: moderation-tests
+      why: A credential failure consumes the wrong retry budget or replays moderation with the rejected token.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::endpoint_(identity_|exchange_|refresh_failure|shared_refresh|moderation_identity)/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Parsing and validating HTTP_PROXY, HTTPS_PROXY and ALL_PROXY values as HTTPX 0.28.1 does beyond main's current behavior (authority and length limits, IDNA and Unicode tables, IPv4 shorthand such as 127.1, scoped IPv6 literals, credentials in the authority): B10685. This task keeps main's proxy parsing in crates/betterlite-config/src/proxy and crates/betterlite-http/src/proxy and only routes the exchange URL through it."
+  - "Any difference between main's NO_PROXY parser and matcher in proxy/bypass.rs and HTTPX 0.28.1 (entry shapes, IDNA and Unicode hosts, IPv6 case and canonical forms, scheme-less entries): B10679. This task applies main's matcher unchanged to the exchange URL."
+  - B10646 owns the moderation adapter, ordinary retry loop and video list behavior. Exercise its existing endpoint tests unchanged.
+pitfalls:
+  - The exchange host is auth.openai.com. Apply NO_PROXY separately to each URL and preserve the existing aiohttp fallback and WebSocket rules.
+  - A cold cache test misses the race. Start both requests with the same fresh credential and hold the replacement exchange open with a barrier.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

@@ -122,10 +122,8 @@ fn config(root: &Path, base: &str, experimental: bool) -> Config {
 }
 
 fn runtime(root: &Path, base: &str, experimental: bool) -> Arc<SubscriptionRuntime> {
-    Arc::new(SubscriptionRuntime::new(
-        &config(root, base, experimental),
-        &client(),
-    ))
+    let loaded = config(root, base, experimental);
+    Arc::new(SubscriptionRuntime::new(&loaded, &client(), Arc::default()))
 }
 
 fn subscriber(root: &Path, base: &str, experimental: bool) -> Deployment {
@@ -993,3 +991,5 @@ async fn copilot_chat_reports_an_unusable_organization_header() {
     let message = err.to_string().to_ascii_lowercase();
     assert!(message.contains("openai-organization"), "{err:?}");
 }
+
+mod text_headers;

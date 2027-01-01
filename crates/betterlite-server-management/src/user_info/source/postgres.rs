@@ -6,13 +6,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::table_ops::access::{KEY_ATTRIBUTE, TEAM_ATTRIBUTE, USER_ATTRIBUTE};
 use betterlite_db::table_ops::reads::keys::KeyReads as _;
 use betterlite_db::table_ops::reads::users::UserReads as _;
@@ -38,7 +37,7 @@ const TEAMS_SQL: &str =
     r#"SELECT row_to_json(t)::text FROM "LiteLLM_TeamTable" t WHERE t."team_id" = ANY($1::text[])"#;
 
 pub struct PostgresUserInfoStore {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 impl PostgresUserInfoStore {
@@ -47,7 +46,7 @@ impl PostgresUserInfoStore {
         sql: &str,
         user_id: &str,
     ) -> Result<Option<String>, UserInfoStoreError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let row = session.query_opt(sql, &[&user_id]).await.map_err(backend)?;
         let Some(found) = row else {
             return Ok(None);
@@ -59,12 +58,12 @@ impl PostgresUserInfoStore {
 #[async_trait]
 impl UserInfoStore for PostgresUserInfoStore {
     async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE],
-        };
+        let routing =
+            self.stores
+                .client()
+                .routing(&[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE]);
         let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
             ports: TablePorts {
                 clock: &SystemWriteClock,
                 jitter: &NoJitter,
@@ -100,12 +99,12 @@ impl UserInfoStore for PostgresUserInfoStore {
         &self,
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UserInfoStoreError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE],
-        };
+        let routing =
+            self.stores
+                .client()
+                .routing(&[USER_ATTRIBUTE, KEY_ATTRIBUTE, TEAM_ATTRIBUTE]);
         let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
             ports: TablePorts {
                 clock: &SystemWriteClock,
                 jitter: &NoJitter,
@@ -122,7 +121,7 @@ impl UserInfoStore for PostgresUserInfoStore {
         &self,
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let rows = session
             .query(TEAMS_SQL, &[&team_ids])
             .await
@@ -136,7 +135,7 @@ impl UserInfoStore for PostgresUserInfoStore {
     }
 
     async fn admin_rows(&self) -> Result<AdminRows, UserInfoStoreError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let rows = session.query(ADMIN_SQL, &[]).await.map_err(backend)?;
         let Some(row) = rows.first() else {
             return Err(UserInfoStoreError::AdminRowsMissing);

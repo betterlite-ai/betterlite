@@ -488,9 +488,9 @@ rules:
     title: The config, router and wire-format crates run mutants
     statement: >-
       A task that changes the config crate, the router or a wire-format crate runs the mutants check, and every mutant in the code it changed is caught by a test.
-    why: Those crates decide what reaches a provider and what comes back, and a test suite that lets a mutant live there passes while the behavior is wrong.
+    why: Those crates decide what reaches a provider and what comes back, and a test suite that lets a mutant live there passes while the behavior is wrong. Pull requests start no mutants parts since pull request 4767 (Max asked on 12-27 to cut the hours of CI), so reviews leave this rule out until mutants run again.
     enforced_by: [mutants]
-    reviewed: true
+    reviewed: false
     example:
       instead_of: |
         checks:

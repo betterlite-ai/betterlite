@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_error::error::ErrorClass;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::search::records::SearchResponse;
@@ -83,11 +84,14 @@ async fn sent_token(secrets: &LiveSecrets) -> String {
         .await
         .unwrap();
     let head = served.finish().expect("the fixture answers").head;
+    subscription_token(&head).to_owned()
+}
+
+fn subscription_token(head: &str) -> &str {
     head.lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.eq_ignore_ascii_case("x-subscription-token"))
-        .map(|(_, value)| value.trim().to_owned())
-        .unwrap_or_default()
+        .map_or("", |(_, value)| value.trim())
 }
 
 #[tokio::test]
@@ -123,6 +127,42 @@ async fn live_search_never_takes_the_key_from_the_startup_copy() {
     assert!(matches!(failure.error, SearchCallError::Http(_)));
     assert!(failure.to_string().contains("BRAVE_API_KEY is not set"));
     assert_eq!(reads(&recording), [KEY_NAME]);
+}
+
+#[tokio::test]
+async fn live_search_checks_live_base() {
+    let served = serve(reply("200 OK", &[], BRAVE_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}", served.address);
+    let recording = reader(&[(KEY_NAME, "vault-brave"), (BASE_NAME, &base)]);
+    let secrets = live_with_reader(Arc::clone(&recording), None, Arc::default());
+    let mut search = brave_search(r#""rust""#);
+    search.api_base = Some(base);
+    search_live(&search, &secrets, &BTreeMap::new())
+        .await
+        .unwrap();
+    let sent = served.finish().unwrap();
+    assert_eq!(subscription_token(&sent.head), "vault-brave");
+    assert_eq!(reads(&recording), [KEY_NAME, BASE_NAME]);
+}
+
+#[tokio::test]
+async fn live_search_rejects_stale_base() {
+    let served = serve(reply("200 OK", &[], BRAVE_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}", served.address);
+    let startup = BTreeMap::from([(BASE_NAME.to_owned(), base.clone())]);
+    let recording = reader(&[(KEY_NAME, "vault-brave")]);
+    let secrets = live_with_reader(Arc::clone(&recording), None, Arc::default());
+    let mut search = brave_search(r#""rust""#);
+    search.api_base = Some(base);
+    let failure = search_live(&search, &secrets, &startup).await.unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("refusing to send the server-configured BRAVE_API_KEY")
+    );
+    assert!(!failure.to_string().contains("vault-brave"));
+    assert_eq!(reads(&recording), [KEY_NAME, BASE_NAME]);
+    assert!(matches!(served.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

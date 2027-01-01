@@ -141,7 +141,9 @@ impl SpeechProviderMappers {
             Some(AudioTranscriptionConfigTag::Deepgram) => Some(&self.deepgram),
             Some(AudioTranscriptionConfigTag::Soniox) => Some(&self.soniox),
             Some(AudioTranscriptionConfigTag::NvidiaRiva) => Some(&self.riva),
-            Some(AudioTranscriptionConfigTag::HostedVLLM) => Some(&self.hosted_vllm),
+            Some(AudioTranscriptionConfigTag::HostedVLLM | AudioTranscriptionConfigTag::EdenAI) => {
+                Some(&self.hosted_vllm)
+            }
             Some(
                 AudioTranscriptionConfigTag::AzureSpeech
                 | AudioTranscriptionConfigTag::XAI
@@ -153,8 +155,7 @@ impl SpeechProviderMappers {
                 | AudioTranscriptionConfigTag::Mistral
                 | AudioTranscriptionConfigTag::VertexGemini
                 | AudioTranscriptionConfigTag::VertexAI
-                | AudioTranscriptionConfigTag::Gemini
-                | AudioTranscriptionConfigTag::EdenAI,
+                | AudioTranscriptionConfigTag::Gemini,
             )
             | None => match provider {
                 "elevenlabs" => Some(&self.elevenlabs),

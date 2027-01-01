@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::automatic_router_pipeline::FORWARDED_PARAMS_KEY;
 use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
@@ -42,7 +43,8 @@ fn gate(router: Arc<ProxyRouter>, configured: &str) -> RoutingAdapter {
 #[case::listed_group(r#"[{"chat":["backup"]}]"#, BLOCKED, None, true)]
 #[case::not_a_list(r#"{"chat":"backup"}"#, BLOCKED, None, false)]
 #[case::wildcard(r#"[{"*":["backup"]}]"#, BLOCKED, None, true)]
-#[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, true)]
+#[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, false)]
+#[case::grouped_model(r#"[{"chat":[{"model":"backup"}]}]"#, BLOCKED, None, true)]
 #[case::other_group(r#"[{"other":["backup"]}]"#, BLOCKED, None, false)]
 #[case::no_chain("null", BLOCKED, None, false)]
 #[case::finished(
@@ -94,6 +96,26 @@ fn hidden_of(body: &Json) -> JsonObject {
         panic!("the router answer carries its deployment");
     };
     hidden.clone()
+}
+
+// _update_kwargs_with_deployment drops the marker defaults the deployment sets itself, with the key that tracked them
+#[test]
+fn forwarded_marker_defaults_yield_to_the_deployment() {
+    let router = two_deployments();
+    let mut deployment = first_deployment(&router);
+    let clients = clients_over(Arc::new(router), None);
+    let mut request = chat_request("chat");
+    request.insert(String::from("timeout"), json("1"));
+    request.insert(String::from("aws_region_name"), text("eu-west-1"));
+    let forwarded = json(r#"["timeout","aws_region_name"]"#);
+    request.insert(String::from(FORWARDED_PARAMS_KEY), forwarded);
+    deployment
+        .litellm_params
+        .insert(String::from("timeout"), json("30"));
+    clients.update(&deployment, &mut request).unwrap();
+    assert_eq!(request.get("timeout"), None);
+    assert_eq!(request.get("aws_region_name"), Some(&text("eu-west-1")));
+    assert!(!request.contains_key(FORWARDED_PARAMS_KEY));
 }
 
 #[test]
@@ -246,7 +268,11 @@ async fn acompletion_over_the_adapters(#[case] streaming: bool) {
     let hidden = match gateway.acompletion(request, None, None).await.unwrap() {
         AsyncAnswer::Response(body) => hidden_of(&body),
         AsyncAnswer::Stream(mut stream) => {
-            assert!(stream.next_chunk().await.unwrap().is_some());
+            let Some(Json::Object(item)) = stream.next_chunk().await.unwrap() else {
+                panic!("missing primary stream chunk");
+            };
+            assert_eq!(item.get("id"), Some(&text("chunk-1")));
+            assert!(!item.contains_key("_hidden_params"));
             assert_eq!(stream.next_chunk().await.unwrap(), None);
             stream.hidden_params()
         }

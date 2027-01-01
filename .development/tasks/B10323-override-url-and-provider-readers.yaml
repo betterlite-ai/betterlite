@@ -60,6 +60,8 @@ description: >-
   runtime_overrides/url_policy tests named `live_policy_` the per-field fallback.
 scope:
   paths:
+    - "crates/betterlite-server/src/utility_routes/local_count.rs"
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway/parts.rs"
     - crates/betterlite-http/src/user_url/validate.rs
     - crates/betterlite-http/src/user_url/fetch.rs
     - crates/betterlite-http/src/user_url/tests.rs

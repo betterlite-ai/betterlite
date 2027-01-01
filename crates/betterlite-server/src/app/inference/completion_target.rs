@@ -1,6 +1,7 @@
 pub mod targets;
 mod tests;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -14,7 +15,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenA
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseError;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -32,9 +33,11 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use thiserror::Error;
 
+use crate::app::mcp::llm_tools::{McpLlmTools, chat::AttemptRunner};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use betterlite_models::decisions::Json;
 
 #[derive(Debug, Error)]
 pub(crate) enum SetupError {
@@ -42,8 +45,6 @@ pub(crate) enum SetupError {
     Transport(#[from] Box<ChatCallsError>),
     #[error("could not initialize the random source")]
     Random(#[from] SysError),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
 }
 
 #[derive(Debug, Error)]
@@ -93,9 +94,15 @@ impl From<CompletionError> for CallError {
     }
 }
 
+type AttemptPorts<'call> = (
+    ModelBridgeFacts<'call, NoFoundryRules>,
+    OnceCell<AttemptRunner<'call>>,
+);
+
 pub(crate) struct Client {
+    mcp: McpLlmTools<Json>,
     pub(crate) calls: Arc<ChatCalls>,
-    metadata: SdkSuggestModel,
+    pub(crate) metadata: SdkSuggestModel,
     tables: CatalogTables,
     credentials: Credentials,
     defaults: OpenAiDefaults,
@@ -107,6 +114,11 @@ impl Client {
     pub(crate) fn from_server(state: &ServerState) -> Result<Self, SetupError> {
         let executor = direct_executor(&state.executor)?;
         let calls = ChatCalls::new(&state.config, Arc::new(executor), state).map_err(Box::new)?;
+        Ok(Self::over_calls(state, Arc::new(calls)))
+    }
+
+    // the router's chat target dispatches through the process's one ChatCalls, which holds the startup deployments
+    pub(crate) fn over_calls(state: &ServerState, calls: Arc<ChatCalls>) -> Self {
         let credentials = state.config.sections.openai_credentials.clone();
         let settings = &state.config.sections.resource_sdk_settings;
         let defaults = OpenAiDefaults {
@@ -119,18 +131,20 @@ impl Client {
         let metadata = SdkSuggestModel::new(
             state.shared.client.clone(),
             state.shared.environment.clone(),
+            &state.shared.model_cost,
         );
-        Ok(Self {
-            calls: Arc::new(calls),
+        Self {
+            calls,
+            mcp: McpLlmTools::from_state(state),
             metadata,
-            tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        })
+            redactor: Redactor::clone(&state.redactor),
+        }
     }
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
@@ -144,16 +158,15 @@ impl Client {
         }
     }
 
-    pub(crate) fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
-        let resolved = self.metadata.resolve_provider(&ProviderLookup {
-            model,
-            api_base: None,
-            api_key: None,
-            custom_llm_provider: None,
-        })?;
+    pub(crate) fn deployment(
+        &self,
+        lookup: &ProviderLookup<'_>,
+    ) -> Result<ChatDeployment, CompletionError> {
+        let resolved = self.metadata.resolve_provider(lookup)?;
         let params = LiteLlmParams {
-            model: Some(model.to_owned()),
-            api_key: resolved.api_key,
+            model: Some(lookup.model.to_owned()),
+            // litellm.acompletion takes an explicit api_key over the key get_llm_provider resolves
+            api_key: lookup.api_key.cloned().or(resolved.api_key),
             api_base: resolved.api_base,
             api_version: None,
             timeout: None,
@@ -166,28 +179,30 @@ impl Client {
         };
         // B5656 dispatches by the SDK's resolved name, which may have lost a provider prefix.
         let entry = ModelDeployment {
-            model_name: model.to_owned(),
+            model_name: lookup.model.to_owned(),
             model_info: ModelInfo {
                 id: Some(resolved.model),
                 access_groups: Vec::new(),
             },
             litellm_params: params,
         };
+        let snapshot = self.tables.model_cost.load();
         Ok(ChatDeployment::resolve_with(
             &entry,
             &self.defaults,
             None,
-            &self.tables.context(),
+            &self.tables.context(&snapshot),
         )?)
     }
 
-    pub(crate) fn bridge(&self) -> ModelBridgeFacts<'_, NoFoundryRules> {
-        ModelBridgeFacts {
+    pub(crate) fn bridge(&self) -> AttemptPorts<'_> {
+        let bridge = ModelBridgeFacts {
             facts: &self.metadata,
             foundry: &NoFoundryRules,
             openai: self.credentials.clone(),
             litellm_api_base: None,
-        }
+        };
+        (bridge, OnceCell::new())
     }
 
     pub(crate) async fn invoke(
@@ -196,7 +211,23 @@ impl Client {
         args: RequestMap,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CallOutcome, CompletionError> {
-        let deployment = self.deployment(model)?;
+        let lookup = ProviderLookup {
+            model,
+            api_base: None,
+            api_key: None,
+            custom_llm_provider: None,
+        };
+        Box::pin(self.invoke_with(&lookup, args, calls)).await
+    }
+
+    // The A2A bridge passes the agent's own api_base, api_key and provider, the kwargs litellm.acompletion takes
+    pub(crate) async fn invoke_with(
+        &self,
+        lookup: &ProviderLookup<'_>,
+        args: RequestMap,
+        calls: Arc<dyn ChatCall>,
+    ) -> Result<CallOutcome, CompletionError> {
+        let deployment = self.deployment(lookup)?;
         let bridge = self.bridge();
         let deadline = Deadline(deployment.timeout);
         let inner = self.target(deployment, &bridge, &deadline, calls)?;
@@ -211,19 +242,21 @@ impl Client {
     pub(crate) fn target<'call>(
         &'call self,
         deployment: ChatDeployment,
-        bridge: &'call ModelBridgeFacts<'call, NoFoundryRules>,
+        (bridge, mcp): &'call AttemptPorts<'call>,
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
-        build(TargetSpec {
+        let runner = mcp.get_or_init(|| AttemptRunner(&self.mcp, deployment.timeout));
+        let mut target = build(TargetSpec {
             metadata: &self.metadata,
             deployment,
             bridge,
             calls,
             deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
-        })
-        .map_err(CompletionError::from)
+        })?;
+        target.mcp = runner;
+        Ok(target)
     }
 }
 
@@ -239,11 +272,11 @@ fn direct_executor(server: &ChatExecutor) -> Result<ChatExecutor, SetupError> {
         mock_embedding: server.mock_embedding,
         vertex_dispatch_settings: server.vertex_dispatch_settings.clone(),
         vertex_chat: server.vertex_chat.as_ref().map(Arc::clone),
-        bundled_catalog: Arc::clone(&server.bundled_catalog),
+        model_cost: Arc::clone(&server.model_cost),
         catalog: server.catalog.clone(),
         random: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
         clock: server.clock,
         next_id: server.next_id,
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        redactor: Redactor::clone(&server.redactor),
     })
 }

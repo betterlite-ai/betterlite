@@ -1,0 +1,107 @@
+id: B10702
+title: Preserve Bedrock PTU runtimes and honor wildcard provider overrides when chat deployments share an ID
+description: |-
+  B10670 leaves two cases where chat dispatch loses part of the selected
+  deployment when rows share model_info.id. Including both fixes would
+  have raised B10670's change from its 640-line limit to 701 lines.
+
+  In router_completion/identity.rs near line 53, startup_ids hashes the
+  loaded parameters without the pricing that deployment_identity/construct.rs:108
+  merges before parsing litellm_params. With LITELLM_ENABLE_PTU_COST_ATTRIBUTION
+  enabled (default false), an accepted config reservation gains zeroed prices
+  and no longer matches its startup row. Use the same effective PTU pricing
+  for the fingerprint so the selected Bedrock row keeps its startup client
+  and runtime. Reuse the existing pricing logic. Preserve the full match on
+  group, ID, db_model and normalized parameters. Leave disabled attribution,
+  non-reservations, database rows and public ID generation unchanged.
+
+  In router_completion/chat_target.rs near line 185, for_attempt expands
+  the wildcard model but keeps the startup provider when the request overrides
+  custom_llm_provider. Keep the inferred provider for wildcard lookup.
+  Resolve the provider for this attempt from the expanded model and merged
+  request so the override determines the upstream protocol. Keep the
+  selected row's configured api_base and public ID. A caller-supplied
+  destination must stay unused. Leave the startup wildcard and calls
+  without an override unchanged.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/override.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/tests/**
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9538-L9543
+    why: Only explicitly declared IDs count toward duplicate validation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9571-L9576
+    why: A row without an ID gets one from its group and original parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/ptu_pricing.py#L19-L26
+    why: PTU cost attribution defaults to false.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/ptu_pricing.py#L211-L239
+    why: Enabled reservations zero the standard pricing fields and any additional rates the row declares.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8981-L8995
+    why: Config deployments merge zeroed pricing before constructing the typed parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9050-L9055
+    why: The router initializes and indexes the same normalized deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12667-L12669
+    why: Pattern lookup receives the requested model without the caller's provider override.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L221-L222
+    why: A bare model can match a wildcard under its inferred provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L113-L123
+    why: Expansion replaces the model on a copy of the matched deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3750-L3756
+    why: Request kwargs override the selected deployment's provider in the completion arguments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L207-L210
+    why: An explicit provider takes precedence over a different model prefix.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2912-L2922
+    why: Anthropic chat appends /v1/messages to a bare API base by default.
+dod:
+  - text: >-
+      ptu_keeps_startup_runtime enables LITELLM_ENABLE_PTU_COST_ATTRIBUTION=true
+      and declares another group's generated ID on a Bedrock config row with
+      team_id, ptu_count 2, cost_per_ptu_per_hour 3.5 and ptu_effective_from
+      "2026-01-01T00:00:00Z". Verify both rows survive and the reservation
+      has zeroed pricing. Resolve it with the owning team's authority,
+      then run the assembled router's client update and chat target.
+      Assert the picked deployment keeps the shared ID and the reservation's
+      startup index. Verify it reuses that row's client and Bedrock runtime
+      and only its upstream receives the request.
+    proof: [ptu-runtime, regressions]
+  - text: >-
+      wildcard_provider_override configures openai/* targeting openai/*
+      at a mock origin and a second group declaring the wildcard's generated
+      ID at another origin. Pass bare gpt-4o, custom_llm_provider=anthropic
+      and a third api_base to the assembled router's acompletion. Assert
+      the wildcard upstream receives one POST to /v1/messages with the
+      expanded model, both other origins stay idle and _hidden_params.model_id
+      carries the shared ID. Verify the startup model remains openai/*.
+    proof: [wildcard-provider, regressions]
+checks:
+  optional: []
+  commands:
+    - id: ptu-runtime
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::provenance::ptu_keeps_startup_runtime$/)'
+      why: Matching on the public ID alone can hide a lost startup client behind a successful response.
+    - id: wildcard-provider
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::provenance::wildcard_provider_override$/)'
+      why: Logging can report Anthropic while dispatch still sends an OpenAI chat request.
+    - id: regressions
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^routes::chat::/)'
+      why: Preserve B10670's startup selection, direct calls and wildcard dispatch without an override.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10719 sends the provider-specific extra_body that the SDK already computes into call.non_default_params (completion_request/steps/assemble.rs:231) in chat_body (completion_call/request.rs:79-89), so a router call keeps top-level provider kwargs such as top_k over extra_body as utils.py add_provider_specific_params does. Finding 5 waits for it; add no override code for it here.
+  - B10718 fills ProviderPolicies.models from the catalog for every resolver, so azure_ai on an Azure OpenAI base and ai21 jamba-1.5-mini resolve as in get_llm_provider_logic.py 687-690 and 738-745 (chat target, entry.rs and chat_setup.rs).
+  - B10670 owns row selection and public ID propagation. Leave catalog indexing, PTU validation, pricing rules, routing weights, SDK and HTTP routes unchanged.
+  - B10696 owns streaming signing credentials. Leave trusted Bedrock runtime and STS endpoint handling unchanged.
+pitfalls:
+  - Two explicitly declared copies of the ID fail PTU validation. Generate the other row's ID from its actual parameters.
+  - In provenance.rs clone the override-bearing request before clients.update so acompletion sees both overrides.
+  - Move the existing override_provider case into wildcard_provider_override, keeping its destination and logging assertions and replacing its OpenAI wire expectations.
+budget: {max_changed_lines: 750, max_new_expects: 0}
+review_level: standard

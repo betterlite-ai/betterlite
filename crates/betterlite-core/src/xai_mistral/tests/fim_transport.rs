@@ -1,4 +1,5 @@
 #![cfg(test)]
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::dispatch::tests::support::deployment;
 use crate::operation::text_completion::TextCompletionCallInput;
 use crate::xai_mistral::fim as codestral_fim;
@@ -29,13 +30,14 @@ async fn fim_ignores_request_extra_headers_and_uses_the_configured_key() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     codestral_fim(
         &call,
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap();
@@ -58,13 +60,14 @@ async fn fim_uses_the_request_timeout_over_the_deployment() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let Err(error) = codestral_fim(
         &call,
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {
@@ -87,13 +90,14 @@ async fn fim_request_timeout_can_extend_the_deployment_timeout() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     codestral_fim(
         &call,
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap();
@@ -110,13 +114,14 @@ async fn fim_rejects_timeouts_outside_duration_range(#[case] timeout: &str) {
     let call = TextCompletionCallInput {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
+        logging: None,
     };
     let Err(error) = codestral_fim(
         &call,
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {

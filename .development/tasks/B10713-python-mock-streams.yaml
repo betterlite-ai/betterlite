@@ -1,0 +1,277 @@
+id: B10713
+title: "Python mock streams honor Router defaults and retain registered prices"
+description: >-
+  B10663 handles a supplied ModelResponseStream. The Python callers in
+  _completion/completion.py and _router/calls.py still omit stream when calling
+  mock_response_value. Pass the effective flag for completion and acompletion,
+  including Router calls. Convert a ModelResponse to a chunk only for stream=True.
+  In _router/settings.py, defer encoding the default mock until the call selects
+  it so the encoder can enforce its limits before JSON validation.
+
+
+  Each direct call creates a NativeSession. The Python target installs NoPricing
+  and bill_usage starts over with CatalogStore::bundled(). Inject shared pricing
+  through SessionCore and the PricingRegistration port. Reuse request_pricing to
+  retain eligible rates across sessions in the same Python interpreter. Pass the
+  effective prices through CompletionTarget to chunk_mock, request::price and
+  stream_cost. Keep Router overrides local to the selected deployment ID and
+  direct registrations on the shared provider/model key.
+  Select the billing model before applying eligible overrides. Use its
+  effective rates for tokens, multipliers, web search and Maps grounding.
+scope:
+  paths:
+    - "crates/betterlite-python/src/router_call/assembly.rs"
+    - "crates/betterlite-python/src/completion.rs"
+    - "crates/betterlite-python/src/router_call/**"
+    - "crates/betterlite-python/python/betterlite/_native_router_call.pyi"
+    - "crates/betterlite-config/src/sections/mock_response.rs"
+    - "crates/betterlite-sdk/src/completion_call/mock_pricing.rs"
+    - crates/betterlite-python/python/betterlite/_completion/completion.py
+    - crates/betterlite-python/python/betterlite/_native_completion.pyi
+    - crates/betterlite-python/tests/test_mock_pricing.py
+    - crates/betterlite-sdk/src/completion_request/error.rs
+    - crates/betterlite-sdk/src/completion_request/steps/provider.rs
+    - crates/betterlite-python/python/betterlite/_router/calls.py
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/src/completion/native.rs
+    - crates/betterlite-python/src/completion/session.rs
+    - crates/betterlite-python/src/completion/ports.rs
+    - crates/betterlite-python/src/completion/targets.rs
+    - crates/betterlite-sdk/src/completion_request/ports.rs
+    - crates/betterlite-sdk/src/completion_call/target.rs
+    - crates/betterlite-sdk/src/completion_call/target_async.rs
+    - crates/betterlite-sdk/src/completion_call/request.rs
+    - crates/betterlite-sdk/src/completion_call/tests/target_calls.rs
+    - crates/betterlite-core/src/mock/chat.rs
+    - crates/betterlite-core/src/mock/chat/tests.rs
+    - crates/betterlite-python/tests/test_completion.py
+    - crates/betterlite-python/tests/test_router_calls.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758
+    why: The completion entry point forwards stream, mock_response and acompletion together.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L964-L997
+    why: mock_completion returns dictionaries as responses and wraps streamed ModelResponse mocks for either iterator.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L37-L61
+    why: Each message becomes a delta with its choice index and finish reason, and the chunk carries the response ID and usage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932
+    why: The sync wrapper finishes the stream and emits requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159
+    why: The async wrapper also returns requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1126-L1130
+    why: Router retains default_litellm_params at construction.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3924-L3932
+    why: At call time a supplied mock takes precedence over the default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
+    why: Custom token rates register as a pair before mock dispatch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1300-L1317
+    why: Direct calls register shared rates and Router calls strip deployment prices from the shared entry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858
+    why: Custom pricing uses the registered Router ID when it carries prices and falls back to the model otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
+    why: Final stream usage keeps a supplied cost or receives the positive calculated cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1257-L1265
+    why: Request pricing comes from kwargs. Direct model_info supplies only mode, cache support and max_tokens.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9016-L9028
+    why: Router registers deployment prices by ID independently of request registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L803-L812
+    why: A tier table or a single token rate qualifies a deployment as priced.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5578-L5582
+    why: Any non-null request pricing field selects custom pricing, even a lone token rate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L861
+    why: Custom pricing selects a priced deployment or the requested model ahead of the provider response model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724
+    why: Each tiered_pricing entry is an open dictionary.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L350-L398
+    why: Prompt tokens select the tier whose rates apply to the whole request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1257-L1260
+    why: Eligible requests register all supplied custom pricing fields, including tool rates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3824-L3825
+    why: Search rates are nested by context size and Maps has its own rate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L47-L49
+    why: Gemini uses the medium search rate and defaults to 0.035.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L65-L74
+    why: Gemini caps per-prompt searches at one and defines separate Maps defaults for queries and prompts.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L100-L109
+    why: The Maps billing unit determines both the default rate and how many requests to charge.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/__init__.py#L49-L58
+    why: Vertex AI routes Claude searches to the Anthropic calculator.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/cost_calculation.py#L117-L131
+    why: Anthropic multiplies the medium search rate by the reported request count.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L177-L185
+    why: A provider-specific search charge takes precedence over the generic calculation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L186-L205
+    why: The generic fallback charges once when a chat response shows evidence of a search.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L419-L440
+    why: A URL citation or reported search usage can trigger chat search billing.
+dod:
+  - text: >-
+      In test_router_calls.py, parameterize test_streams_mock_response over direct
+      and Router calls, both sync and async. Pass a ModelResponse with a known ID
+      and message content as mock_response. With stream=True and
+      stream_options.include_usage=True, exhaust the iterator and compare the
+      ID, delta content, finish reason and single final usage chunk with
+      LiteLLM. With stream=False the result still has the original message.
+      A plain dictionary with model_response_stream={} still returns a
+      ModelResponse even with stream=True. See LiteLLM
+      [main.py:5748-5758](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758),
+      [main.py:964-997](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L964-L997),
+      [base_model_iterator.py:37-61](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L37-L61),
+      [streaming_handler.py:1925-1932](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932) and
+      [streaming_handler.py:2157-2159](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159).
+    proof: [router-streams, completion-mock, mock-target]
+  - text: >-
+      In test_router_calls.py, test_streams_mock_default constructs a Router with
+      default_litellm_params.mock_response set to a dictionary containing
+      model_response_stream={} and a 16 MiB sibling string. Verify the default
+      bypasses generic JSON validation at construction. A valid per-call override
+      streams successfully. Without the override, sync and async streamed calls
+      raise ValueError matching 'mock_response exceeds byte limit' before JSON
+      validation or serialization. Use a guard that fails if validation sees the
+      oversized mapping first. See LiteLLM
+      [router.py:1126-1130](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1126-L1130) and
+      [router.py:3924-3932](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3924-L3932).
+    proof: [router-streams]
+  - text: >-
+      In test_completion.py, extend test_mock_token_rates. Stream a fresh
+      openai/gpt-4o mock with eight prompt tokens, one completion token and
+      stream_options.include_usage=True. Check the initial catalog cost of 0.00003, then set
+      input_cost_per_token=0.1 and output_cost_per_token=0.2 on one call only.
+      Exhaust a new mock in a fresh session without rates using the other
+      iterator. Both final usage costs must be 1.0. Check that a lone token
+      rate cannot replace the pair and that a Router deployment's model_info
+      rates stay isolated from the direct call. See LiteLLM
+      [main.py:5529-5541](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541),
+      [main.py:1300-1317](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1300-L1317),
+      [cost_calculator.py:850-858](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858) and
+      [main.py:8961-8968](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968).
+    proof: [completion-mock, router-streams, mock-target, mock-chat]
+  - text: >-
+      In admission_count_prices_the_supplied_delta, keep the corrected info case
+      at the catalog cost of 0.000175 for 42 prompt and seven completion tokens
+      on both SDK targets. In test_router_calls.py, add test_streams_direct_info
+      alongside test_streams_deployment_rates. With eight prompt tokens and one
+      completion token on gpt-4o, pass input_cost_per_token=0.1 and
+      output_cost_per_token=0.2 only in model_info. For completion and acompletion,
+      assert a final usage cost of 0.00003 on a fresh direct call and 1.0 through
+      the Router deployment. See LiteLLM
+      [main.py:1257-1265](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1257-L1265) and
+      [main.py:5529-5541](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541).
+    proof: [mock-target, router-streams]
+  - text: >-
+      In test_router_calls.py, parameterize test_streams_deployment_rates over
+      tier-only, input-only and output-only gpt-4o deployments. Resolve prices
+      by deployment ID independently of the direct request registration rule.
+      With eight prompt tokens and one completion token, a sole [0, 100] tier
+      with input and output rates of 0.5 and 0.7 costs 4.7. Compare each
+      single-direction cost with LiteLLM for both Router iterators. See LiteLLM
+      [router.py:9016-9028](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9016-L9028),
+      [cost_calculator.py:803-812](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L803-L812) and
+      [cost_calculator.py:850-858](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858).
+    proof: [router-streams, mock-chat]
+  - text: >-
+      In mock/chat/tests.rs, extend request_rates_select_the_requested_model
+      to check the selected price key as well as the cost. Request gpt-4o and
+      report gpt-4o-mini for eight prompt tokens and one completion token.
+      Without overrides, use the reported model at 0.0000018. With only
+      input_cost_per_token=0.1, select gpt-4o at 0.00003. Adding
+      output_cost_per_token=0.2 makes the pair eligible and costs 1.0.
+      Resolve multipliers from the selected model. See LiteLLM
+      [litellm_logging.py:5578-5582](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5578-L5582),
+      [cost_calculator.py:850-861](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L861) and
+      [main.py:5529-5541](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541).
+    proof: [mock-chat, mock-target]
+  - text: >-
+      In test_router_calls.py, extend test_streams_custom_tier with
+      name='standard' on the [0, 100] tier. Decode supported fields and ignore
+      unrelated dictionary keys. With base rates of 0.1 and 0.2, the tier's
+      0.5 and 0.7 rates still charge 4.7 for eight prompt tokens and one
+      completion token. See LiteLLM
+      [utils.py:3724](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724) and
+      [utils.py:350-398](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L350-L398).
+    proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, add test_streams_custom_grounding for
+      gemini/gemini-2.5-flash. Carry eligible tool overrides through pricing
+      resolution, including search_context_cost_per_query.search_context_size_medium=0.4
+      and google_maps_grounding_cost_per_query=0.3. With token rates of 0.1 and
+      0.2, eight prompt tokens, one completion token and both grounding tools,
+      assert a final cost of 1.7. See LiteLLM
+      [main.py:1257-1260](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1257-L1260),
+      [utils.py:3824-3825](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3824-L3825),
+      [cost_calculator.py:47-49](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L47-L49) and
+      [cost_calculator.py:100-109](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L100-L109).
+    proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, extend test_streams_grounding_cost with
+      gemini/gemini-2.5-computer-use-preview-10-2025, whose catalog entry
+      lacks both tool rates. Default search to 0.035 and Maps to 0.025 per
+      prompt or 0.014 per query according to web_search_billing_unit.
+      With both tools, eight prompt tokens and one completion token, assert
+      a total of 0.06002. See LiteLLM
+      [cost_calculator.py:47-49](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L47-L49),
+      [cost_calculator.py:65-74](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L65-L74) and
+      [cost_calculator.py:100-109](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L100-L109).
+    proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, extend test_streams_claude_search to cover a
+      Router deployment of vertex_ai/claude-opus-4-5 alongside the direct call.
+      Route Claude on Vertex AI through Anthropic's per-request billing.
+      With zero token costs and server_tool_use.web_search_requests=2, assert
+      two charges of 0.01 for a total of 0.02. See LiteLLM
+      [__init__.py:49-58](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/__init__.py#L49-L58) and
+      [cost_calculation.py:117-131](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/cost_calculation.py#L117-L131).
+    proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, add test_streams_search_preview for
+      gpt-4o-search-preview. Dispatch to the provider's search calculator first.
+      For the generic chat fallback, charge 0.025 once when
+      server_tool_use.web_search_requests=2 and once in a separate case with
+      a url_citation annotation and no count. With neither signal the search
+      fee is zero. Compare fees separately from token costs. See LiteLLM
+      [tool_call_cost_tracking.py:177-185](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L177-L185),
+      [tool_call_cost_tracking.py:186-205](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L186-L205) and
+      [tool_call_cost_tracking.py:419-440](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L419-L440).
+    proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, parameterize test_streams_tier_limits over direct
+      and Router calls, both sync and async. With a small streamed mock, preflight
+      per-call tiered_pricing at the top level and in model_info before Python
+      validates or serializes either collection. Match the SDK limits of 128 tiers
+      and 64 KiB of serialized JSON. Test 129 small tiers and a single tier that
+      exceeds the byte limit. Expect ValueError and guard JSON.validate_python
+      and json.dumps so the test fails if either sees the oversized collection.
+      See LiteLLM [utils.py:3724](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724).
+    proof: [router-streams, mock-target]
+checks:
+  optional: []
+  commands:
+    - id: mock-chat
+      why: partial rates can select the wrong billing model or suppress deployment prices
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^mock::chat::tests::/)'
+    - id: mock-target
+      why: the target can reject a converted chunk or lose eligible tier and tool rates
+      run: >-
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::target_calls::/)'
+    - id: completion-mock
+      why: a fresh session can revert to bundled prices
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_completion.py -k mock
+    - id: router-streams
+      why: streamed mocks can lose Router defaults or misprice deployment and tool usage
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k streams
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10663 owns supplied chunk shaping and usage assembly. Preserve provider calls and non-streaming mock behavior.
+  - B8356 owns other Router defaults. Catalog reloads and persistence across processes are outside this task.
+pitfalls:
+  - B10663's mock.py encoder takes three arguments. Put the stream-aware mock_response_value in completion.py and reuse that encoder from both paths.
+  - B8356's check_stream_mock intercepts the three-argument call in _router/calls.py for an existing ModelResponseStream.
+  - Keep pricing state independent of the client and environment snapshot. Isolate registrations in tests so later catalog assertions stay deterministic.
+review_level: standard
+budget:
+  max_changed_lines: 1250
+  max_new_expects: 0

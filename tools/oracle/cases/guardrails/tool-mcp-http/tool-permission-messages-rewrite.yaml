@@ -1,0 +1,43 @@
+# on /v1/messages a denied tool_use block is replaced by one text block with the denial, and stop_reason becomes end_turn
+name: guardrails-tool-mcp-http-tool-permission-messages-rewrite
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: claude
+      litellm_params: {model: anthropic/claude-oracle, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: tool-permission
+      litellm_params:
+        guardrail: tool_permission
+        mode: post_call
+        default_on: true
+        default_action: allow
+        on_disallowed_action: rewrite
+        rules: [{id: deny-bash, tool_name: Bash, decision: deny}]
+env: {ORACLE_CASE_GROUP: tool-permission-messages-rewrite}
+request:
+  method: POST
+  path: /v1/messages
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body:
+    model: claude
+    max_tokens: 256
+    messages: [{role: user, content: List the workspace.}]
+    tools:
+      - {name: Bash, description: Run a shell command., input_schema: {type: object, properties: {command: {type: string}}, required: [command]}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, request-id: upstream-tool-permission-messages-rewrite}
+    body:
+      id: msg_tool_permission_rewrite
+      type: message
+      role: assistant
+      model: claude-oracle
+      content:
+        - {type: text, text: I will list the workspace.}
+        - {type: tool_use, id: toolu_bash, name: Bash, input: {command: ls}}
+      stop_reason: tool_use
+      stop_sequence: null
+      usage: {input_tokens: 25, output_tokens: 12}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [x-api-key, content-type], ignore: []}

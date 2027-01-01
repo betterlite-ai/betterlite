@@ -10,7 +10,6 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{
     AgentKillSwitchConfig, AgentKillSwitchMethod, AgentKillSwitchResult,
 };
@@ -22,8 +21,8 @@ use thiserror::Error;
 use tower::ServiceExt as _;
 
 use crate::agent_endpoints::admin_actions::ports::{
-    AgentRegistryLookup, AgentRowLookup, KillSwitchAuditWriter, KillSwitchTrigger, KnownAgent,
-    PortFailure, PublicGroupConfigWriter, PublicGroupStore,
+    AgentRegistryLookup, AgentRowLookup, GroupAppend, KillSwitchAuditWriter, KillSwitchTrigger,
+    KnownAgent, PortFailure, PublicGroupConfigWriter, PublicGroupStore,
 };
 use crate::agent_endpoints::admin_actions::{AgentAdminState, agent_admin_routes};
 use betterlite_server_base::audit_events::record::AuditLogRecord;
@@ -72,11 +71,11 @@ pub(super) fn known_with_switch(agent_id: &str, agent_name: &str, url: &str) -> 
     KnownAgent {
         agent_id: String::from(agent_id),
         agent_name: String::from(agent_name),
-        kill_switch: Some(switch_json(url)),
+        kill_switch: Some(switch_config(url)),
     }
 }
 
-pub(super) fn switch_json(url: &str) -> AgentJson {
+pub(super) fn switch_config(url: &str) -> AgentKillSwitchConfig {
     serde_json::from_str(&format!(r#"{{"url":"{url}"}}"#)).unwrap()
 }
 
@@ -231,6 +230,7 @@ impl PublicGroupStore for FakeGroups {
 pub(super) struct FakeConfig {
     saved: Arc<Mutex<Option<Vec<String>>>>,
     failure: Arc<Mutex<Option<String>>>,
+    refreshed: Arc<Mutex<Option<Vec<String>>>>,
     steps: Trace,
 }
 
@@ -239,8 +239,14 @@ impl FakeConfig {
         Self {
             saved: Arc::new(Mutex::new(None)),
             failure: Arc::new(Mutex::new(None)),
+            refreshed: Arc::new(Mutex::new(None)),
             steps: Arc::clone(steps),
         }
+    }
+
+    // the list get_config finds after another replica saved it
+    pub(super) fn reload_with(&self, groups: &[&str]) {
+        *lock(&self.refreshed) = Some(groups.iter().map(|group| (*group).to_owned()).collect());
     }
 
     pub(super) fn fail_with(&self, message: &str) {
@@ -250,11 +256,8 @@ impl FakeConfig {
     pub(super) fn saved(&self) -> Option<Vec<String>> {
         lock(&self.saved).clone()
     }
-}
 
-#[async_trait]
-impl PublicGroupConfigWriter for FakeConfig {
-    async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
+    fn save(&self, groups: &[String]) -> Result<(), PortFailure> {
         log_step(&self.steps, "config");
         let failure = lock(&self.failure).clone();
         if let Some(message) = failure {
@@ -264,6 +267,37 @@ impl PublicGroupConfigWriter for FakeConfig {
         }
         *lock(&self.saved) = Some(groups.to_vec());
         Ok(())
+    }
+}
+
+#[async_trait]
+impl PublicGroupConfigWriter for FakeConfig {
+    async fn append_public_group(
+        &self,
+        append: GroupAppend,
+        groups: Arc<dyn PublicGroupStore>,
+    ) -> Result<Option<Vec<String>>, PortFailure> {
+        let refreshed = lock(&self.refreshed).clone();
+        if let Some(listed) = refreshed {
+            groups.set_groups(listed);
+        }
+        let mut updated = groups.groups().unwrap_or_default();
+        if !append.append_to(&mut updated) {
+            return Ok(None);
+        }
+        self.save(&updated)?;
+        groups.set_groups(updated.clone());
+        Ok(Some(updated))
+    }
+
+    async fn save_public_groups(
+        &self,
+        groups: Vec<String>,
+        running: Arc<dyn PublicGroupStore>,
+    ) -> Result<Vec<String>, PortFailure> {
+        running.set_groups(groups.clone());
+        self.save(&groups)?;
+        Ok(groups)
     }
 }
 

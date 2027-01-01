@@ -9,8 +9,8 @@ use super::support::{
 
 const RESOURCE_NAME: &str = "projects/project/locations/global/keyRings/ring/cryptoKeys/key";
 
-#[test]
-fn google_kms_decrypts_the_environment_ciphertext() {
+#[tokio::test]
+async fn google_kms_decrypts_the_environment_ciphertext() {
     let fake = google_kms_fake(RESOURCE_NAME, Some(b"plain-text"));
     let client = google_kms_client(&fake);
     let result = get_secret_from_manager(
@@ -19,7 +19,8 @@ fn google_kms_decrypts_the_environment_ciphertext() {
         "encrypted",
         None,
         &environment("encrypted", &base64_of("plain-text")),
-    );
+    )
+    .await;
     assert_secret(result, "plain-text");
     assert_eq!(
         fake.requests(),
@@ -27,8 +28,8 @@ fn google_kms_decrypts_the_environment_ciphertext() {
     );
 }
 
-#[test]
-fn google_kms_requires_the_environment_value() {
+#[tokio::test]
+async fn google_kms_requires_the_environment_value() {
     let client = google_kms_client(&google_kms_fake(RESOURCE_NAME, Some(b"plain")));
     let result = get_secret_from_manager(
         &client,
@@ -36,15 +37,16 @@ fn google_kms_requires_the_environment_value() {
         "missing",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::GoogleKmsMissingSecret)
     ));
 }
 
-#[test]
-fn google_kms_checks_the_environment_before_the_client_type() {
+#[tokio::test]
+async fn google_kms_checks_the_environment_before_the_client_type() {
     let client = aws_kms_client(&aws_kms_fake(Some(b"plain")));
     let result = get_secret_from_manager(
         &client,
@@ -52,15 +54,16 @@ fn google_kms_checks_the_environment_before_the_client_type() {
         "missing",
         None,
         &empty_environment(),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::GoogleKmsMissingSecret)
     ));
 }
 
-#[test]
-fn google_kms_rejects_non_canonical_base64() {
+#[tokio::test]
+async fn google_kms_rejects_non_canonical_base64() {
     let fake = google_kms_fake(RESOURCE_NAME, Some(b"plain"));
     let client = google_kms_client(&fake);
     let result = get_secret_from_manager(
@@ -69,7 +72,8 @@ fn google_kms_rejects_non_canonical_base64() {
         "encrypted",
         None,
         &environment("encrypted", "YQ"),
-    );
+    )
+    .await;
     assert!(matches!(
         result,
         Err(SecretDispatchError::GoogleKmsInvalidBase64)
@@ -77,8 +81,8 @@ fn google_kms_rejects_non_canonical_base64() {
     assert!(fake.requests().is_empty());
 }
 
-#[test]
-fn google_kms_plaintext_must_be_utf8() {
+#[tokio::test]
+async fn google_kms_plaintext_must_be_utf8() {
     let client = google_kms_client(&google_kms_fake(RESOURCE_NAME, Some(&[0xff])));
     let result = get_secret_from_manager(
         &client,
@@ -86,12 +90,13 @@ fn google_kms_plaintext_must_be_utf8() {
         "encrypted",
         None,
         &environment("encrypted", &base64_of("whatever")),
-    );
+    )
+    .await;
     assert!(matches!(result, Err(SecretDispatchError::GoogleKmsUtf8(_))));
 }
 
-#[test]
-fn google_kms_client_failure_propagates() {
+#[tokio::test]
+async fn google_kms_client_failure_propagates() {
     let client = google_kms_client(&google_kms_fake(RESOURCE_NAME, None));
     let result = get_secret_from_manager(
         &client,
@@ -99,6 +104,7 @@ fn google_kms_client_failure_propagates() {
         "encrypted",
         None,
         &environment("encrypted", &base64_of("plain")),
-    );
+    )
+    .await;
     assert!(matches!(result, Err(SecretDispatchError::GoogleKms(_))));
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
@@ -6,9 +6,9 @@ use betterlite_core::agents::AgentMakePublicResponse;
 
 use super::AgentAdminState;
 use super::caller::AdminCaller;
-use super::error::{missing_agent, unexpected_failure};
-use super::ports::{AgentRowLookup, KnownAgent};
-use crate::agent_endpoints::identity_admin::error::{Detail, IdentityAdminError};
+use super::error::{already_public, missing_agent, save_failure, unexpected_failure};
+use super::ports::{AgentRowLookup, GroupAppend, KnownAgent};
+use crate::agent_endpoints::identity_admin::error::IdentityAdminError;
 
 const SUCCESS_MESSAGE: &str = "Successfully updated public agent groups";
 
@@ -20,51 +20,41 @@ pub(super) async fn make_single(
     caller: &AdminCaller,
 ) -> Response {
     let agent = match known_agent(state, database, agent_id).await {
-        Ok(agent) => agent,
-        Err(error) => return error.into_response(),
+        Ok(found) => found,
+        Err(missing) => return missing.into_response(),
     };
-    let current = state.public_groups.groups().unwrap_or_default();
-    let listed: BTreeSet<String> = current.iter().cloned().collect();
-    if !state
-        .registry
-        .ids_for_agent(&agent.agent_id)
-        .is_disjoint(&listed)
-    {
-        let detail = format!(
-            "Agent with name {} already in public agent groups",
-            agent.agent_name
-        );
-        let error = IdentityAdminError {
-            status: 400,
-            detail: Detail::Text(detail),
-        };
-        return error.into_response();
+    // the writer checks and extends the list it saves, and publishes it once saved
+    let append = GroupAppend {
+        known_ids: state.registry.ids_for_agent(&agent.agent_id),
+        agent_id: agent.agent_id,
+    };
+    let appended = state
+        .config
+        .append_public_group(append, Arc::clone(&state.public_groups))
+        .await;
+    match appended {
+        Ok(Some(updated)) => make_public_response(updated, caller),
+        Ok(None) => already_public(&agent.agent_name).into_response(),
+        Err(error) => save_failure(error),
     }
-    let mut updated = current;
-    updated.push(agent.agent_id);
-    if let Err(error) = state.config.save_public_groups(&updated).await {
-        return unexpected_failure(error).into_response();
-    }
-    state.public_groups.set_groups(updated.clone());
-    Json(make_public_response(updated, caller)).into_response()
 }
 
-// make_agents_public: check every supplied id exists, then replace the list in memory before saving the config
+// make_agents_public: check every supplied id exists, then save the whole list
 pub(super) async fn make_bulk(
     state: &AgentAdminState,
-    database: &dyn AgentRowLookup,
+    rows: &dyn AgentRowLookup,
     agent_ids: &[String],
-    caller: &AdminCaller,
+    admin: &AdminCaller,
 ) -> Response {
-    if let Some(error) = missing_listed_agent(state, database, agent_ids).await {
-        return error.into_response();
+    for agent_id in agent_ids {
+        if let Err(missing) = known_agent(state, rows, agent_id).await {
+            return missing.into_response();
+        }
     }
-    let groups = agent_ids.to_vec();
-    state.public_groups.set_groups(groups.clone());
-    if let Err(error) = state.config.save_public_groups(&groups).await {
-        return unexpected_failure(error).into_response();
-    }
-    Json(make_public_response(groups, caller)).into_response()
+    let running = Arc::clone(&state.public_groups);
+    let saving = state.config.save_public_groups(agent_ids.to_vec(), running);
+    let saved = saving.await;
+    saved.map_or_else(save_failure, |groups| make_public_response(groups, admin))
 }
 
 // AGENT_REGISTRY.get_agent_by_id first, then the row the agents table holds for an id the registry does not know
@@ -83,24 +73,12 @@ async fn known_agent(
         .ok_or_else(|| missing_agent(agent_id))
 }
 
-async fn missing_listed_agent(
-    state: &AgentAdminState,
-    database: &dyn AgentRowLookup,
-    agent_ids: &[String],
-) -> Option<IdentityAdminError> {
-    for agent_id in agent_ids {
-        if let Err(error) = known_agent(state, database, agent_id).await {
-            return Some(error);
-        }
-    }
-    None
-}
-
-fn make_public_response(groups: Vec<String>, caller: &AdminCaller) -> AgentMakePublicResponse {
-    AgentMakePublicResponse {
+fn make_public_response(groups: Vec<String>, caller: &AdminCaller) -> Response {
+    Json(AgentMakePublicResponse {
         message: String::from(SUCCESS_MESSAGE),
         public_agent_groups: groups,
         // LiteLLM declares updated_by as a str, so a caller with no user_id gets an empty one instead of a 500
         updated_by: caller.user_id.clone().unwrap_or_default(),
-    }
+    })
+    .into_response()
 }

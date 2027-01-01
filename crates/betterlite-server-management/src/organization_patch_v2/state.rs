@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -65,7 +66,7 @@ impl Clock for SystemClock {
 }
 
 pub struct OrganizationPatchState {
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
     pub access: Arc<dyn OrganizationAccess>,
     pub writes: Arc<dyn PatchWrites>,
     pub budget_reset: BudgetResetSettings,

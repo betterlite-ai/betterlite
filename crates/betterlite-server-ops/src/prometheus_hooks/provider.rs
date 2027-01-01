@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogStore;
 
-// the model cost catalog and registry get_llm_provider reads when only a model name names the provider
+// the model cost store and registry get_llm_provider reads when only a model name names the provider; each event loads once
 pub(crate) struct ProviderResolution {
-    pub(crate) catalog: Arc<ModelCatalog>,
+    pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) known_model_names: BTreeSet<String>,
     pub(crate) custom_providers: BTreeSet<String>,
     pub(crate) environment: BTreeMap<String, String>,
@@ -19,9 +19,9 @@ pub(crate) struct ProviderResolution {
 }
 
 impl ProviderResolution {
-    pub(crate) fn bundled() -> Self {
+    pub(crate) fn new(model_cost: Arc<CatalogStore>) -> Self {
         Self {
-            catalog: BundledCatalog::default().get(),
+            model_cost,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),

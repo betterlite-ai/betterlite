@@ -5,6 +5,7 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{resolve_number, resolve_string};
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 #[path = "request_intake/tests.rs"]
 mod tests;
@@ -124,6 +125,19 @@ impl Section for Raw {
             use_x_forwarded_for: forwarded_for,
         })
     }
+}
+
+// a stored litellm_settings row holds the bool or os.environ text the config file does, so it goes through the same flag convert, and a null reads as unset
+pub fn parse_turn_off_message_logging<L>(value: &JsonValue, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let raw =
+        Option::<RawFlag>::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+            path: TURN_OFF_LOGGING_PATH.to_owned(),
+            value: false,
+        })?;
+    flag(raw, TURN_OFF_LOGGING_PATH, lookup)
 }
 
 fn flags<L>(

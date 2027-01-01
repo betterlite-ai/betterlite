@@ -3,9 +3,14 @@ deviations:
   - what: >-
       The old usage page's tag filter lists every tag under its own name and lets any admin pick it,
       instead of greying the tags out with an "Enterprise only Feature" label for users without a
-      premium claim; the admin role check and the DISABLE_EXPENSIVE_DB_QUERIES branch stay as they are.
+      premium claim. The admin role check and the DISABLE_EXPENSIVE_DB_QUERIES branch stay as they are.
     why: >-
-      README decision of 2026-10-24 has no paid tier, and the tag spend report behind the filter is MIT
-      code (B1723), not a paid feature.
+      The project has no paid tier and the tag spend report behind the filter is MIT code (B1723).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx#L139-L148
+  - what: The entity spend panel links to the cost tracking guide used by the legacy page.
+    why: The Enterprise overview would suggest a paid subscription is required to track spend.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.tsx#L516
+  - what: The usage toggle and both top model charts label individual models as provider models.
+    why: The label distinguishes the underlying model from the public name without upstream branding.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/usage/_components/components/ModelViewToggle.tsx#L5
 kept_bugs: []

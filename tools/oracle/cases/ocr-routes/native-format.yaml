@@ -1,0 +1,57 @@
+kind: http_scenario
+name: ocr-native-format
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scan
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: oracle-mistral}
+env: {}
+steps:
+  - name: body-native-overrides-header
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-req-format: litellm, x-litellm-call-id: body-native}
+      body:
+        model: scan
+        document: &document {type: document_url, document_url: "https://example.org/report.pdf"}
+        req_format: native
+    upstream: &answer
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          pages: [{index: 0, markdown: Report}]
+          provider_id: scan-123
+    capture: [{name: body_page, pointer: /body/pages/0/markdown}]
+    compare: &success
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: header-native-with-null-body-format
+    request:
+      method: POST
+      path: /ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-req-format: Native, x-litellm-call-id: header-native}
+      body: {model: scan, document: *document, req_format: null}
+    upstream: *answer
+    capture: [{name: header_page, pointer: /body/pages/0/markdown}]
+    compare: *success
+  - name: body-normalized-overrides-header
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-req-format: native, x-litellm-call-id: body-normalized}
+      body: {model: scan, document: *document, req_format: litellm}
+    upstream: *answer
+    capture: [{name: normalized_object, pointer: /body/object}]
+    compare: *success
+  - name: default-normalized
+    request:
+      method: POST
+      path: /ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: default-normalized}
+      body: {model: scan, document: *document}
+    upstream: *answer
+    capture: [{name: default_object, pointer: /body/object}]
+    compare: *success

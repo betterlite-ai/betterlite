@@ -1,0 +1,29 @@
+# message/send params that neither the 0.3 model nor the 1.0 protobuf accepts are a 400 JSON-RPC error -32602.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L854-L859
+name: a2a-invoke-send-invalid-params
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: oracle-agent
+      agent_card_params:
+        name: oracle-agent
+        url: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /a2a/oracle-agent
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    jsonrpc: "2.0"
+    id: oracle-send
+    method: message/send
+    params: {message: 5}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the text carries pydantic's and protobuf's parse errors, which B6950 words its own way

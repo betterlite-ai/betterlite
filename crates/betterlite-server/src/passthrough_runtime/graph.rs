@@ -42,24 +42,21 @@ use betterlite_logging::passthrough_stream_logging::types::{
 };
 use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
-pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
+pub(super) fn assemble(
+    inputs: RuntimeInputs,
+    costs: &Arc<B068Costs>,
+    rates: Arc<CatalogSpeechRates>,
+) -> super::PassThroughRuntime {
     let logger = Arc::new(PassThroughEndpointLogging {
         injected_log_dispatch: None,
     });
-    let costs = Arc::new(B068Costs {
-        service: Arc::clone(&inputs.cost_service),
-        counter: Arc::clone(&inputs.billing_counter),
-    });
-    let rates_prices = Arc::clone(&inputs.prices);
-    let rates = Arc::new(CatalogSpeechRates {
-        prices: rates_prices,
-    });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
-    let payload = passthrough_payload(&inputs, &costs);
-    let parts = provider_leaves(&inputs, &costs, &payload, Arc::clone(&tinyfish));
-    let stream = stream_parts(&inputs, &costs, &parts);
-    let services = log_services(&inputs, &costs, &payload, parts);
+    let payload = passthrough_payload(&inputs, costs);
+    let parts = provider_leaves(&inputs, costs, &payload, Arc::clone(&tinyfish));
+    let stream = stream_parts(&inputs, costs, &parts);
+    let services = log_services(&inputs, costs, &payload, parts);
     let dispatcher = Arc::new(ProviderLogDispatcher::new(ProviderLogHandlers::production(
         services,
     )));
@@ -82,6 +79,11 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         logging_objects: stream.objects,
         assembly_calls,
         tasks: inputs.tasks,
+        success: inputs.success,
+        clock: inputs.clock,
+        worker: inputs.worker,
+        messages_worker: inputs.messages_worker,
+        workers_stopped: OnceCell::new(),
     }
 }
 
@@ -150,7 +152,7 @@ fn provider_leaves(
     let collector_cost = Arc::clone(costs);
     let vertex = Arc::new(VertexLeaf {
         handler: VertexPassthroughHandler::new(
-            VertexPredictLogger::new(predict_cost),
+            VertexPredictLogger::new(predict_cost, Arc::clone(&inputs.model_cost)),
             vertex_batch,
             handler_cost,
         ),
@@ -203,7 +205,7 @@ fn log_services(
         tinyfish: parts.tinyfish,
         vertex_ai_live: Arc::new(VertexAiLiveLogger::from(inputs)),
         payload_builder: Arc::clone(&inputs.payload_builder),
-        catalog: Arc::clone(&inputs.catalog),
+        model_cost: Arc::clone(&inputs.model_cost),
         azure_lookup: azure_prices,
         deepgram,
         fal_lookup: fal_prices,

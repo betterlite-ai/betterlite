@@ -1,0 +1,130 @@
+id: B10707
+title: Resolve Bedrock AWS settings from the selected chat deployment before signing or streaming
+description: |-
+  B10670 selects the deployment for each chat attempt. Carry that row's
+  AWS settings through Bedrock credential staging and request preparation.
+  Converse resolves the region before checking for bearer authentication.
+  With no explicit endpoint, a bearer stream must use the selected row's
+  aws_region_name even when AWS_REGION_NAME names another region.
+
+  In router_completion/identity.rs use the deployment's additional_drop_params
+  unless the request supplies its own list, which can be empty. Apply the
+  effective list to all AUTHENTICATION_PARAMS before resolving credentials
+  for buffered and streaming calls. A dropped field must stay absent even
+  when the startup AwsSettings or request contains a value. Preserve normal
+  environment fallbacks and leave shared settings intact for the next call.
+
+  In bedrock_dispatch/credentials.rs keep AwsRead::RuntimeEndpoint in the
+  ordinary Runtime read sequence. Read AWS_BEDROCK_RUNTIME_ENDPOINT from
+  the live secret manager before choosing the trusted deployment's
+  aws_bedrock_runtime_endpoint over the returned value.
+scope:
+  paths:
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call/inputs.rs"
+    - "crates/betterlite-bedrock/src/aws_endpoints/live_reads.rs"
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/sdk.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
+    - crates/betterlite-provider/src/bedrock_dispatch/credentials.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/converse.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/request.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/wire.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/**
+    - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/aws.rs
+    - crates/betterlite-config/src/sections/bedrock_settings.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/tests/**
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3721-L3724
+    why: The router takes the selected deployment's litellm_params for this attempt.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3750-L3756
+    why: Request kwargs override the selected row's defaults, including the drop list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5081-L5086
+    why: A dropped AWS parameter never enters optional_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/converse_handler.py#L322-L349
+    why: Converse resolves the region before the bearer check and builds the stream URL from that region.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/converse_handler.py#L366-L370
+    why: The async stream uses the resolved proxy endpoint.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L192-L194
+    why: Without an API key the bearer check reads AWS_BEARER_TOKEN_BEDROCK.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L749-L766
+    why: Only an absent aws_region_name sends region resolution to the model and AWS_REGION_NAME.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L512-L525
+    why: The remaining authentication fields, including aws_session_token, feed credential resolution.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1478-L1499
+    why: The runtime secret lookup precedes both endpoint choices, including the proxy URL used for Converse.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1516-L1517
+    why: The default Runtime host includes the resolved region.
+dod:
+  - text: >-
+      In bearer_stream_uses_row_region prepare a streaming bedrock/converse/test
+      call with a live row's routed aws_region_name=eu-west-1 and bearer
+      API key. Leave the startup region, api_base and both runtime endpoint
+      sources unset. Supply AWS_REGION_NAME=us-east-1. Inspect the prepared
+      outbound request without contacting AWS. Assert bearer authorization
+      and the exact URL https://bedrock-runtime.eu-west-1.amazonaws.com/model/test/converse-stream.
+    proof: [bearer-region, regressions]
+  - text: >-
+      In drops_session_before_signing use the assembled router and a mock
+      Converse upstream with static keys, a region, aws_session_token and
+      no AWS_SESSION_TOKEN or bearer. Use named rstest cases live_buffered,
+      startup_buffered and startup_stream. Drop aws_session_token through
+      the live row's additional_drop_params and through the request on the
+      startup row. Assert each POST uses the selected access key and that
+      X-Amz-Security-Token is absent from both the headers and SigV4
+      SignedHeaders. Repeat with an explicit empty request list and verify
+      the row's token reaches the mock. Consume the stream.
+    proof: [drop-auth, regressions]
+  - text: >-
+      In reads_before_endpoint_choice stage a routed bedrock/converse/test
+      call with a named region, a trusted aws_bedrock_runtime_endpoint
+      and no api_key or api_base.
+      Have RecordingReader return a bearer and a different runtime URL.
+      Assert the recorded AWS reads are AWS_BEARER_TOKEN_BEDROCK followed
+      by AWS_BEDROCK_RUNTIME_ENDPOINT, then verify the outbound URL uses
+      the configured destination and /model/test/converse.
+    proof: [runtime-lookup, regressions]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^bedrock_dispatch::/) | test(/^app::inference::router_completion::/) | test(/^routes::chat::/)'
+  commands:
+    - id: bearer-region
+      why: A stream can authenticate successfully against the wrong regional host.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::live_environment::bearer_stream_uses_row_region$/)'
+    - id: drop-auth
+      why: Filtering only the request body or falling back to startup credentials leaves the token in signed headers.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::bedrock_settings::drops_session_before_signing::case_1_live_buffered$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::bedrock_settings::drops_session_before_signing::case_2_startup_buffered$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::bedrock_settings::drops_session_before_signing::case_3_startup_stream$/)'
+    - id: runtime-lookup
+      why: The configured URL can be correct even when dispatch skips the live lookup.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::live_environment::reads_before_endpoint_choice$/)'
+    - id: regressions
+      why: Preserve the other Bedrock routes, startup selection and buffered and streaming chat dispatch.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^routes::chat::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10670 owns row selection and public IDs. Keep routing, TLS and mock selection unchanged.
+  - B10696 owns the typed credential carrier and selecting new SigV4 signing keys for streams. This task filters the credentials already available to each call.
+  - Preserve Mantle and Nova lookup rules and the restriction on caller-supplied runtime and STS endpoints.
+pitfalls:
+  - A startup region in the bearer test can hide the loss of the live row's region during stream preparation.
+  - Distinguish an explicit drop from a missing override wherever dispatch falls back to startup settings.
+  - Keep the routed settings in effect through both prepare_with_secrets and signed_call in the live_environment tests.
+review_level: security
+budget:
+  max_changed_lines: 450
+  max_new_expects: 0

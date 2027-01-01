@@ -1,0 +1,15 @@
+task: B7326
+deviations:
+  - what: The routes read the authenticated caller once from the request.
+    why: FastAPI caches the shared dependency used in both the decorator and the handler. The gateway middleware provides the same caller and 401 behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/endpoints.py#L31-L44
+  - what: Create rejects api_base, base_url, extra_headers and mock_response with a 400 before dispatch.
+    why: A client could redirect a configured provider credential or forge the upstream container ID used to record ownership. These fields are reserved for server configuration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/endpoints.py#L92-L113
+  - what: A client argument error such as a missing required container name returns 400 with the field name.
+    why: The SDK requires a name. Allowing a missing argument to surface as an internal error hides how the client can correct it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/containers/main.py#L58-L59
+kept_bugs:
+  - what: An ordinary storage error after creation leaves an untracked container and returns the successful upstream response.
+    why: The container already exists. Clients rely on receiving its ID and would risk creating duplicates if they retried a failed request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/endpoints.py#L146-L158

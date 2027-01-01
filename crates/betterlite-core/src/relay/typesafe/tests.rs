@@ -28,6 +28,7 @@ use betterlite_logging::payload::builder::{PayloadBuilder, PayloadBuilderConfig}
 use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -127,7 +128,7 @@ fn payload_builder() -> Arc<dyn StandardPayloadBuilder> {
         redactor: Arc::new(Redactor::new(16).expect("a valid redactor")),
         normalizer: Arc::new(Normalizer::new().expect("a valid normalizer")),
         truncator: Base64Truncator::new(0).expect("a valid truncator"),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
     }))
 }
 
@@ -135,13 +136,15 @@ fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("a JSON literal")
 }
 
-fn catalog(entries: &[(&str, &str)]) -> Arc<ModelCatalog> {
+fn catalog(entries: &[(&str, &str)]) -> Arc<CatalogStore> {
     let mut cost_entries: BTreeMap<String, Json> = BTreeMap::new();
     for (key, body) in entries {
         cost_entries.insert((*key).to_owned(), json(body));
     }
     let bytes = serde_json::to_vec(&cost_entries).expect("the catalog serializes");
-    Arc::new(ModelCatalog::parse(&bytes, UnknownFields::Reject).expect("the catalog parses"))
+    let parsed = ModelCatalog::parse(&bytes, UnknownFields::Reject).expect("the catalog parses");
+    let snapshot = CatalogSnapshot::from(Arc::new(parsed));
+    Arc::new(CatalogStore::from(Arc::new(snapshot)))
 }
 
 struct Fixture {

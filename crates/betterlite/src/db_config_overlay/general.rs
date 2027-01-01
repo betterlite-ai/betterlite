@@ -35,9 +35,15 @@ const COERCED_FLAGS: [&str; 3] = [
 
 type DbOwnedEffect = (&'static str, fn(JsonValue) -> RuntimeEffect);
 
+// Pending until start hands the scheduler over, which LiteLLM's hook sees as a scheduler that has not started
+pub enum CleanupTarget<'run> {
+    Pending,
+    Live(&'run mut (dyn CleanupScheduler + Send)),
+}
+
 // What the spend log cleanup hook needs: the live scheduler, its trigger context and cleanup_old_spend_logs as the job
 pub struct CleanupInputs<'run> {
-    pub scheduler: Option<&'run mut (dyn CleanupScheduler + Send)>,
+    pub scheduler: CleanupTarget<'run>,
     pub context: &'run ScheduleContext<'run>,
     pub job: JobFn,
 }
@@ -64,13 +70,13 @@ pub async fn apply_general_settings_row(
         let previous = cleanup_schedule_of(current);
         held.general_settings
             .apply_db_row(DbRow::GeneralSettings, values.clone());
+        state.policy.publish(&held);
         apply_alerting(
             &held.general_settings,
             &values,
             state.runtime.as_ref(),
             ports.plugins,
         )?;
-        drop(held);
         (cache_size_was_db, previous)
     };
     apply_pass_through_setting(state, &values, installer).await?;
@@ -83,6 +89,7 @@ pub async fn apply_general_settings_row(
         ports.cache,
     )?;
     apply_store_model_in_db(&mut config, &values)?;
+    state.policy.publish(&config);
     apply_retention(
         &config.general_settings,
         cleanup,
@@ -122,14 +129,15 @@ fn apply_retention(
     previous: &CleanupSchedule,
     memory: &mut CleanupScheduleState,
 ) {
+    // _apply_retention_settings returns at once while the scheduler is stopped, so nothing is recorded
+    let CleanupTarget::Live(live) = cleanup.scheduler else {
+        return;
+    };
     let change = ScheduleChange {
         previous,
         context: cleanup.context,
     };
-    match cleanup.scheduler {
-        Some(live) => on_settings_changed(Some(live), &change, settings, cleanup.job, memory),
-        None => on_settings_changed(None, &change, settings, cleanup.job, memory),
-    }
+    on_settings_changed(Some(live), &change, settings, cleanup.job, memory);
 }
 
 // _apply_alerting_settings: the alerting list follows any row that has it, the rest only when the database owns the key

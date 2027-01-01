@@ -128,6 +128,8 @@ description: >-
   token's claims stay with B3816's and B3817's tests.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/guardrail_params/**"
+    - "crates/betterlite-config/tests/config_tests/mod.rs"
     - tools/oracle/cases/guardrails/tool-mcp-http/**
   lint_tables: false
 references:

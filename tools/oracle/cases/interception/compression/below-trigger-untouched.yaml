@@ -1,0 +1,56 @@
+kind: http_scenario
+name: interception-compression-below-trigger-untouched
+# A history under the trigger goes upstream as the client sent it, with no tool added.
+config: |-
+  model_list:
+    - model_name: claude-compress
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["compression_interception"]
+    compression_interception_params:
+      compression_trigger: 60
+      compression_target: 1
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: "short-history-goes-upstream-unchanged"
+    request:
+      method: "POST"
+      path: "/v1/messages"
+      headers:
+        authorization: "Bearer oracle-master"
+        content-type: "application/json"
+        anthropic-version: "2023-06-01"
+      body:
+        model: "claude-compress"
+        max_tokens: 256
+        messages:
+          - role: "user"
+            content: "Say hello in five words."
+    upstream:
+      - status: 200
+        headers:
+          content-type: "application/json"
+        body:
+          id: "msg_compress_short"
+          type: "message"
+          role: "assistant"
+          model: "claude-sonnet-4-20250514"
+          content:
+            - type: "text"
+              text: "Hello there, nice to meet."
+          stop_reason: "end_turn"
+          stop_sequence: null
+          usage:
+            input_tokens: 40
+            output_tokens: 12
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [content-type]
+      ignore: []

@@ -307,12 +307,9 @@ fn inject_failure(harness: &Harness, source: FailureSource, message: &str) {
     let members = harness.sources.members.as_ref().unwrap();
     match source {
         FailureSource::Counter => {
-            harness
-                .budgets
-                .spend
-                .script_error(CurrentSpendError::Cache(SpendReadFailure {
-                    message: message.to_owned(),
-                }));
+            harness.budgets.spend.script_error(CurrentSpendError::Cache(
+                SpendReadFailure::Message(message.to_owned()),
+            ));
         }
         FailureSource::Unverifiable => {
             harness

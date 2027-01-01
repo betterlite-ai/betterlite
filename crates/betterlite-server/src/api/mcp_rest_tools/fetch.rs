@@ -48,6 +48,7 @@ where
     )
     .await;
     let request = ServerToolsRequest {
+        root: context.facts.root.as_deref(),
         server,
         server_auth_header: server_auth,
         extra_headers,

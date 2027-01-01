@@ -12,12 +12,12 @@ use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::identity::spend_proxy::ProxySelection;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -311,7 +311,7 @@ pub(super) fn deployment_spec(id: &str, entries: &[(&str, Json)]) -> DeploymentS
 
 pub(super) fn provider_resolution() -> ProviderResolution {
     ProviderResolution {
-        catalog: BundledCatalog::default().get(),
+        model_cost: Arc::new(CatalogStore::bundled()),
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),

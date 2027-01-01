@@ -1,0 +1,20 @@
+kind: helper
+name: batch-output-stream
+call:
+  vertex_batch_download:
+    operation: stream
+    chunks:
+      - 'eyJyZXF1ZXN0Ijp7fSwic3RhdHVzIjoiIiwicHJvY2Vzc2VkX3RpbWUiOiIiLCJyZXNwb25zZSI6eyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ijp7InJvbGUiOiJtb2RlbCIsInBhcnRzIjo='
+      - 'W3sidGV4dCI6ImhpIn1dfSwiZmluaXNoUmVhc29uIjoiU1RPUCJ9XSwibW9kZWxWZXJzaW9uIjoiZ2VtaW5pLTIuNS1wcm9AMDAxIiwicmVzcG9uc2VJZCI6InJlc3AtMSIsInVzYWdlTWV0YWRhdGEiOnsicHJvbXB0VG9rZW5Db3VudCI6MSwiY2FuZGlkYXRlc1Rva2VuQ291bnQiOjEsInRvdGFsVG9rZW5Db3VudCI6Mn19fQ=='
+      - 'Cg=='
+    url: https://storage.googleapis.com/storage/v1/b/docs/o/litellm-vertex-files%2Fpublishers%2Fgoogle%2Fmodels%2Fgemini-2.5-flash%2Fpredictions.jsonl?alt=media
+    headers:
+      Content-Type: application/jsonl
+      Content-Length: "292"
+      x-goog-generation: "42"
+    disabled: false
+    now: 1700000000
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/content, why: Compare decoded rows across JSON serialization styles and retain the content_length comparison.}

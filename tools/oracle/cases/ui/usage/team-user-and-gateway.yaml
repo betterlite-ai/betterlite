@@ -1,4 +1,4 @@
-# The team view's spend-per-user card and the admin's gateway request counts for 2026-01-14 to 2026-01-16. The card sends the picked teams as one comma-joined team_ids value and reads the spend logs: the admin and a view-only admin see every user of both teams, while tara, a plain member of team-north, sees only her own row. The spend logs from 2026-01-13 and 2026-01-17 stay out. The gateway table has no seeded rows, so both admins read empty day counts.
+# Spend logs populate the team card. The separate gateway counter table starts empty.
 name: ui-usage-team-user-and-gateway
 config: |
   general_settings: {master_key: sk-test}
@@ -27,7 +27,9 @@ database:
         - {user_id: tara, teams: [team-north], user_role: internal_user}
       teams:
         - {team_id: team-north, members_with_roles: [{user_id: tara, role: user}, {user_id: nora, role: user}]}
-    # the dashboard seed applies the pinned migrations, the only schema with LiteLLM_DailyGatewayRequests
+    daily_usage:
+      - {table: tag, id: tag-before, entity_id: staging, date: "2026-01-13", key_index: 1, model: gpt-4o-mini, spend: "6", prompt_tokens: 60, completion_tokens: 6, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: tag-prod, entity_id: prod, date: "2026-01-14", key_index: 1, model: gpt-4o-mini, spend: "2", prompt_tokens: 20, completion_tokens: 5, api_requests: 1, successful_requests: 1}
     dashboard:
       logs:
         - {request_id: req-north-before, call_type: acompletion, start_time: "2026-01-13 12:00:00", end_time: "2026-01-13 12:00:01", key_index: 1, user: tara, team_id: team-north, status: success, spend: 6.0, prompt_tokens: 60, completion_tokens: 6, total_tokens: 66}
@@ -38,7 +40,8 @@ database:
 steps:
   - request: {method: GET, path: "/team/spend/by_user?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south",
       headers: {authorization: Bearer sk-usage-admin}, body: null}
-    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    captures: [{name: member-email, source: {body: {pointer: /results/0/user_email}}}]
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/team/spend/by_user?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south",
       headers: {authorization: Bearer sk-usage-viewer}, body: null}
     compare: *json
@@ -50,4 +53,8 @@ steps:
     compare: *json
   - request: {method: GET, path: "/gateway/daily/activity?start_date=2026-01-14&end_date=2026-01-16",
       headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/list?start_date=2026-01-14&end_date=2026-01-16",
+      headers: {authorization: Bearer sk-usage-admin}, body: null}
+    captures: [{name: tag-name, source: {body: {pointer: /0/name}}}]
     compare: *json

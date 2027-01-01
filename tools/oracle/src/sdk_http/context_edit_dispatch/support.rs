@@ -73,7 +73,7 @@ pub(super) fn executor() -> Result<ChatExecutor, SdkHttpError> {
         mock_chat,
         mock_embedding,
         redactor,
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     })
 }
 
@@ -111,6 +111,7 @@ pub(super) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError>
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
         request_params: DeploymentRequestParams::default(),
+        use_xai_oauth: false,
     })
 }
 

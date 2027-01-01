@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::Failure;
 use super::result::kinds::SdkResult;
 use dispatch::HttpDispatch;
@@ -171,6 +172,7 @@ async fn run_once(
             client: client.clone(),
         },
         settings: environment_settings(&run_env)?,
+        secrets: case_secrets(&run_env),
     };
     let request = FineTuningCancelCall {
         fine_tuning_job_id: run.fine_tuning_job_id.clone(),

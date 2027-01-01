@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
 
-use super::refresh::{MaterializedViewRefresh, PostgresViewRefresh};
+use super::refresh::{MaterializedViewRefresh, PostgresViewRefresh, RefreshError};
 use super::store::{DiagnosticsStore, PostgresDiagnosticsStore};
 
 // the handler's wall clock, so the end-user window's defaults are testable
@@ -43,14 +44,35 @@ pub fn production_state(
             Arc::new(PostgresDiagnosticsStore { store: database });
         handle
     });
-    let refresh: Option<Arc<dyn MaterializedViewRefresh>> =
-        PostgresViewRefresh::from_settings(database_urls, environment, secrets).map(|refresher| {
-            let handle: Arc<dyn MaterializedViewRefresh> = Arc::new(refresher);
-            handle
+    let refresh = diagnostics
+        .as_ref()
+        .map(|_| -> Arc<dyn MaterializedViewRefresh> {
+            Arc::new(ConfiguredRefresh {
+                settings: database_urls.clone(),
+                environment: environment.clone(),
+                secrets: secrets.clone(),
+            })
         });
     DiagnosticsState {
         store: diagnostics,
         refresh,
         clock: Arc::new(SystemClock),
+    }
+}
+
+struct ConfiguredRefresh {
+    settings: DatabaseUrlSettings,
+    environment: BTreeMap<String, String>,
+    secrets: SecretLookup,
+}
+
+#[async_trait]
+impl MaterializedViewRefresh for ConfiguredRefresh {
+    async fn refresh_monthly_global_spend(&self) -> Result<(), RefreshError> {
+        let connection =
+            PostgresViewRefresh::from_settings(&self.settings, &self.environment, &self.secrets)
+                .await
+                .ok_or(RefreshError::Unavailable)?;
+        connection.refresh_monthly_global_spend().await
     }
 }

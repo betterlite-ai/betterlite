@@ -13,19 +13,21 @@ pub(super) struct Selection {
     pub(super) timeout: RdsTimeout,
 }
 
-pub(super) fn prepare(
+pub(super) async fn prepare(
     inputs: RdsCredentialInputs,
     secrets: &dyn RdsSecrets,
 ) -> Result<Selection, RdsCredentialsError> {
     // LiteLLM reads both region names before it resolves any os.environ/ parameter reference
     let custom_region = secrets
         .get_secret("AWS_REGION_NAME")
+        .await
         .map_err(|source| RdsCredentialsError::Secret { source })?;
     let standard_region = secrets
         .get_secret("AWS_REGION")
+        .await
         .map_err(|source| RdsCredentialsError::Secret { source })?;
     let timeout = inputs.timeout;
-    let resolved = resolve_references(inputs, secrets)?;
+    let resolved = resolve_references(inputs, secrets).await?;
     let region = select_region(&resolved, custom_region, standard_region)?;
     Ok(Selection {
         inputs: resolved,
@@ -95,7 +97,7 @@ async fn sts_credentials(
     Ok(None)
 }
 
-fn resolve_references(
+async fn resolve_references(
     inputs: RdsCredentialInputs,
     secrets: &dyn RdsSecrets,
 ) -> Result<RdsCredentialInputs, RdsCredentialsError> {
@@ -106,7 +108,8 @@ fn resolve_references(
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned()),
             secrets,
-        )?
+        )
+        .await?
         .map(SecretString::from),
         secret_access_key: resolve_text_reference(
             inputs
@@ -114,25 +117,27 @@ fn resolve_references(
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned()),
             secrets,
-        )?
+        )
+        .await?
         .map(SecretString::from),
-        region_name: resolve_text_reference(inputs.region_name, secrets)?,
-        session_name: resolve_text_reference(inputs.session_name, secrets)?,
-        profile_name: resolve_text_reference(inputs.profile_name, secrets)?,
-        role_name: resolve_text_reference(inputs.role_name, secrets)?,
+        region_name: resolve_text_reference(inputs.region_name, secrets).await?,
+        session_name: resolve_text_reference(inputs.session_name, secrets).await?,
+        profile_name: resolve_text_reference(inputs.profile_name, secrets).await?,
+        role_name: resolve_text_reference(inputs.role_name, secrets).await?,
         web_identity_token: resolve_text_reference(
             inputs
                 .web_identity_token
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned()),
             secrets,
-        )?
+        )
+        .await?
         .map(SecretString::from),
         timeout: inputs.timeout,
     })
 }
 
-fn resolve_text_reference(
+async fn resolve_text_reference(
     value: Option<String>,
     secrets: &dyn RdsSecrets,
 ) -> Result<Option<String>, RdsCredentialsError> {
@@ -144,6 +149,7 @@ fn resolve_text_reference(
     };
     let resolved = secrets
         .get_secret(name)
+        .await
         .map_err(|source| RdsCredentialsError::Secret { source })?;
     secret_text(resolved)
 }
@@ -208,6 +214,7 @@ async fn read_oidc_token(
     let resolved = sources
         .secrets
         .get_secret(path)
+        .await
         .map_err(|source| RdsCredentialsError::Secret { source })?;
     secret_text(resolved)?
         .map(SecretString::from)

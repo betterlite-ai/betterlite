@@ -34,6 +34,7 @@ use super::super::router_relay::{
 };
 use super::super::routes::PassThroughRoutes;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::{SseByteStream, SseKeepalive};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 
@@ -99,12 +100,12 @@ pub(super) fn bytes(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
-pub(super) fn credentials(pairs: &[(&str, &str)]) -> PassthroughEndpointRouter {
+pub(super) fn credentials(pairs: &[(&str, &str)]) -> SharedEndpointRouter {
     let environment: BTreeMap<String, String> = pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    PassthroughEndpointRouter {
+    SharedEndpointRouter::from(PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model, _provider| None),
         credentials: CredentialSnapshot::new(Vec::new()),
@@ -114,7 +115,7 @@ pub(super) fn credentials(pairs: &[(&str, &str)]) -> PassthroughEndpointRouter {
         },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
-    }
+    })
 }
 
 pub(super) struct FakeInfo {

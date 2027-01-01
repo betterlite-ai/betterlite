@@ -31,6 +31,8 @@ description: >-
   - upstream-error-relayed: the same env; GET `/langfuse/api/public/traces/trace-404` with a 404 JSON upstream answer `{message: "Trace not found"}`. Compare what the pass-through relay returns (status, body, content-type).
 scope:
   paths:
+    - "crates/betterlite-server/src/app/pass_through/routes/deps/writes.rs"
+    - "crates/betterlite-server/src/app/pass_through/routes/deps/tests/held_socket.rs"
     - crates/betterlite-server/src/app/pass_through/routes/langfuse.rs
     - crates/betterlite-server/src/app/pass_through/routes/langfuse/**
     - tools/oracle/cases/server/langfuse-passthrough/**

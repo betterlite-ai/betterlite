@@ -1,6 +1,10 @@
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
+use betterlite_config::sections::callback_settings::Settings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::EXPORT_JOB_NAME;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
@@ -17,11 +21,18 @@ use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
+use super::super::setup::{VantageEvents, bind};
 use super::support::{
     FakeFocusFactory, FakeTransport, FixedClock, NameList, RecordingLease, TestExports,
-    base_exports, environment_from, fixed_now, handle_without_database,
+    TestResolver, TransferLogger, base_exports, environment_from, fixed_now,
+    handle_without_database,
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
+use crate::deployment_sync::callbacks::{
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
+};
+use crate::deployment_sync::error::DeploymentSyncError;
 
 fn focus_deps(factory: FakeFocusFactory) -> FocusLoggerDeps<FakeFocusFactory> {
     FocusLoggerDeps {
@@ -41,15 +52,203 @@ fn focus_logger(factory: FakeFocusFactory) -> Arc<FocusLogger<FakeFocusFactory>>
     }
 }
 
-fn vantage_logger(factory: FakeFocusFactory) -> Arc<dyn VantageExportLogger> {
-    VantageLogger::new(
-        &environment_from(&[]),
-        VantageLoggerParams::default(),
-        focus_deps(factory),
+pub(super) fn events(exports: &TestExports, registry: CallbackRegistry) -> VantageEvents {
+    let factory = exports.focus_factory.clone();
+    VantageEvents {
+        registry: Arc::new(RwLock::new(registry)),
+        loggers: Arc::clone(&exports.vantage_loggers),
+        build: Box::new(move |environment| {
+            let deps = focus_deps(factory.clone());
+            let logger =
+                VantageLogger::new(environment, VantageLoggerParams::default(), deps).ok()?;
+            Some(Arc::new(logger))
+        }),
+    }
+}
+
+async fn bind_yaml(exports: &TestExports) {
+    let mut settings = Settings::default();
+    settings.max_callbacks = 100;
+    settings.callbacks.extend((exports.names)().await.names);
+    let source = events(exports, CallbackRegistry::new(100));
+    let _registration = bind(source, &settings, &exports.environment);
+}
+
+fn shared_state(
+    exports: &TestExports,
+    settings: &Settings,
+) -> (CallbackState, Arc<dyn CallbackLists>) {
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let source = events(exports, registry);
+    let original: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(Arc::clone(&original));
+    let mut limited = settings.clone();
+    limited.max_callbacks = 100;
+    state.vantage = Some(bind(source, &limited, &exports.environment));
+    (state, original)
+}
+
+#[test]
+fn exports_during_event_transfers() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut source = events(&exports, CallbackRegistry::new(100));
+    let env = &exports.environment;
+    let loggers = &exports.vantage_loggers;
+    let probe = Arc::new(TransferLogger {
+        inner: (source.build)(env).unwrap(),
+        loggers: Arc::downgrade(loggers),
+        pending: AtomicBool::new(false),
+    });
+    let logger: Arc<dyn VantageExportLogger> = Arc::<TransferLogger>::clone(&probe);
+    source.build = Box::new(move |_| Some(Arc::clone(&logger)));
+    let mut settings = Settings::default();
+    settings.max_callbacks = 1;
+    let mut registration = bind(source, &settings, env);
+    let success = BTreeSet::from([CallbackEvent::Success]);
+    let failure = BTreeSet::from([CallbackEvent::Failure]);
+    // A full asynchronous list still leaves the synchronous slot.
+    assert!(registration.admit(CallbackEvent::Success, [true, false], env));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let initial = loggers.snapshot();
+    probe.pending.store(true, Ordering::SeqCst);
+    assert!(registration.admit(CallbackEvent::Failure, [false, true], env));
+    registration.retain(&failure);
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    probe.pending.store(true, Ordering::SeqCst);
+    assert!(registration.admit(CallbackEvent::Success, [true, true], env));
+    registration.retain(&success);
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(Arc::ptr_eq(&initial[0], &loggers.snapshot()[0]));
+    let counts = &exports.focus_factory.counts;
+    assert_eq!(counts.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.exports.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn shared_logger_removal_keeps_vantage() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let loggers = &exports.vantage_loggers;
+    let env = &exports.environment;
+    let (mut state, original) = shared_state(&exports, &Settings::default());
+    let both = serde_json::from_str(r#"{"success_callback":["focus","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&both), env).unwrap();
+    let has_focus = || {
+        original.entries().iter().any(
+            |(_, entry)| matches!(entry, CallbackEntry::Logger(id) if id.class_name == "focus"),
+        )
+    };
+    assert!(has_focus());
+    let first = loggers.snapshot();
+    assert_eq!(first.len(), 1);
+    let only = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&only), env).unwrap();
+    assert!(!has_focus());
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
+    state.sync_with_environment(None, env).unwrap();
+    assert!(original.entries().is_empty());
+    assert!(loggers.snapshot().is_empty());
+}
+
+#[test]
+fn shared_registration_preserves_yaml_events() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    let loggers = &exports.vantage_loggers;
+    let env = &exports.environment;
+    let (mut state, original) = shared_state(&exports, &settings);
+    let yaml = loggers.snapshot();
+    assert_eq!(yaml.len(), 1);
+    let general = serde_json::from_str(r#"{"callbacks":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&general), env).unwrap();
+    assert!(!original.entries().is_empty());
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    let invalid = JsonValue::Array(Vec::new());
+    assert!(matches!(
+        state.sync_with_environment(Some(&invalid), env),
+        Err(DeploymentSyncError::NotAMapping {
+            field: "litellm_settings"
+        })
+    ));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    state.sync_with_environment(None, env).unwrap();
+    assert!(original.entries().is_empty());
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(Arc::ptr_eq(&yaml[0], &loggers.snapshot()[0]));
+}
+
+#[test]
+fn failed_vantage_keeps_handler() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let (mut state, original) = shared_state(&exports, &Settings::default());
+    let config = serde_json::from_str(
+        r#"{"success_callback":["my_handler","vantage"],"failure_callback":["vantage"],"callbacks":["vantage"]}"#,
     )
-    .map(Arc::new)
-    .ok()
-    .unwrap()
+    .unwrap();
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state
+        .sync_with_environment(Some(&config), &invalid)
+        .unwrap();
+    assert!(exports.vantage_loggers.snapshot().is_empty());
+    assert_eq!(
+        original.entries(),
+        [(
+            CallbackList::SuccessCallback,
+            CallbackEntry::Name("my_handler".to_owned())
+        )]
+    );
+    state.sync_with_environment(None, &invalid).unwrap();
+    assert!(original.entries().is_empty());
+}
+
+#[test]
+fn failed_yaml_logger_can_retry_on_sync() {
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 100;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let loggers = &exports.vantage_loggers;
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    assert!(loggers.snapshot().is_empty());
+    let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&config), &invalid)
+        .unwrap();
+    assert!(loggers.snapshot().is_empty());
+    assert!(lists.entries().is_empty());
+    let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let identity = loggers.snapshot()[0].registration_identity();
+    assert!(matches!(
+        lists.entries().as_slice(),
+        [
+            (CallbackList::SuccessCallback, CallbackEntry::Logger(first)),
+            (CallbackList::AsyncSuccessCallback, CallbackEntry::Logger(second))
+        ] if first == second && first.class_name == "vantage" && first.attributes == identity.attributes
+    ));
+    state.sync_with_environment(None, &corrected).unwrap();
+    assert!(loggers.snapshot().is_empty());
+    assert!(lists.entries().is_empty());
 }
 
 fn single_focus_logger(exports: &TestExports) -> Arc<FocusLogger<FakeFocusFactory>> {
@@ -109,31 +308,32 @@ fn assert_cloudzero_logger(
 async fn finops_names_are_read_per_call() {
     let names = NameList::holding(&["vantage"]);
     let exports = base_exports(handle_without_database(), names.reader());
+    bind_yaml(&exports).await;
     let initial = exports.setup().await;
     assert_eq!(initial.vantage, VantageSetup::InConfig);
     assert!(!initial.cloudzero);
     names.set(&["cloudzero"]);
     let changed = exports.setup().await;
     assert!(changed.cloudzero);
-    assert_eq!(changed.vantage, VantageSetup::Absent);
+    assert_eq!(changed.vantage, VantageSetup::InConfig);
     let cloudzero = exports.job(SpendExportKind::CloudZero).await.unwrap();
     assert_eq!(cloudzero.id, EXPORT_JOB_NAME);
     assert!(exports.job(SpendExportKind::Focus).await.is_none());
-    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    assert!(exports.job(SpendExportKind::Vantage).await.is_some());
     assert!(exports.job(SpendExportKind::Mavvrik).await.is_none());
     names.set(&["focus"]);
     assert!(exports.job(SpendExportKind::CloudZero).await.is_none());
     let focus = exports.job(SpendExportKind::Focus).await.unwrap();
     assert_eq!(focus.id, FOCUS_USAGE_DATA_JOB_NAME);
     names.set(&["mavvrik"]);
-    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    assert!(exports.job(SpendExportKind::Vantage).await.is_some());
     assert!(exports.job(SpendExportKind::CloudZero).await.is_none());
     let mavvrik = exports.job(SpendExportKind::Mavvrik).await.unwrap();
     assert_eq!(mavvrik.id, "mavvrik_focus_export_usage_data");
     assert!(mavvrik.replace_existing);
     let final_setup = exports.setup().await;
     assert!(!final_setup.cloudzero);
-    assert_eq!(final_setup.vantage, VantageSetup::Absent);
+    assert_eq!(final_setup.vantage, VantageSetup::InConfig);
 }
 
 #[tokio::test]
@@ -163,9 +363,15 @@ async fn finops_focus_name_schedules_one_focus_job() {
 
 #[tokio::test]
 async fn finops_vantage_name_registers_one_logger() {
-    let names = NameList::holding(&["vantage"]);
+    let names = NameList::holding(&[]);
     let exports = base_exports(handle_without_database(), names.reader());
+    bind_yaml(&exports).await;
+    assert!(exports.vantage_loggers.snapshot().is_empty());
+    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    names.set(&["vantage"]);
+    bind_yaml(&exports).await;
     let counts = Arc::clone(&exports.focus_factory.counts);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::InConfig);
     let job = exports.job(SpendExportKind::Vantage).await.unwrap();
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
@@ -251,6 +457,8 @@ async fn finops_vantage_constructor_failure_skips_the_job() {
     let names = NameList::holding(&["vantage"]);
     let mut exports = base_exports(handle_without_database(), names.reader());
     exports.environment = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    bind_yaml(&exports).await;
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
     assert!(exports.job(SpendExportKind::Vantage).await.is_none());
     assert!(exports.vantage_loggers.snapshot().is_empty());
 }
@@ -284,15 +492,18 @@ async fn finops_vantage_name_reuses_a_registered_logger() {
     let names = NameList::holding(&["vantage"]);
     let exports = base_exports(handle_without_database(), names.reader());
     let counts = Arc::clone(&exports.focus_factory.counts);
-    let existing = vantage_logger(exports.focus_factory.clone());
-    exports
-        .vantage_loggers
-        .register(Arc::clone(&existing), VantageCallbackList::Callbacks);
+    bind_yaml(&exports).await;
+    let existing = exports.vantage_loggers.snapshot();
+    assert_eq!(existing.len(), 1);
+    exports.ensure_vantage_logger(
+        VantageLoggerParams::default(),
+        &[VantageCallbackList::Callbacks],
+    );
     let job = exports.job(SpendExportKind::Vantage).await.unwrap();
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     let registered = exports.vantage_loggers.snapshot();
     assert_eq!(registered.len(), 1);
-    assert!(Arc::ptr_eq(&registered[0], &existing));
+    assert!(Arc::ptr_eq(&registered[0], &existing[0]));
     assert_eq!(counts.creates.load(Ordering::SeqCst), 0);
     (job.run)().await;
     assert_eq!(counts.creates.load(Ordering::SeqCst), 1);
@@ -306,7 +517,7 @@ async fn finops_exporters_need_their_callback_names() {
     let others = [String::from("other")];
     exports.ensure_focus_logger(&others);
     exports.ensure_cloudzero_logger(&others);
-    exports.ensure_vantage_logger(&others);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
     assert!(exports.focus_loggers.lock().unwrap().is_empty());
     assert!(exports.cloudzero_loggers.lock().unwrap().is_empty());
     assert!(exports.vantage_loggers.snapshot().is_empty());

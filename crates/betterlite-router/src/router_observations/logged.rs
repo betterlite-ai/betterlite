@@ -85,8 +85,16 @@ pub fn async_failure_event(state: &LoggingState) -> AsyncFailureEvent<'_> {
             deployment_id: None,
         },
     };
+    failure_event(&state.call_type, facts)
+}
+
+#[must_use]
+pub const fn failure_event<'call>(
+    call_type: &'call str,
+    facts: RequestFacts<'call>,
+) -> AsyncFailureEvent<'call> {
     AsyncFailureEvent {
-        call_type: Some(state.call_type.as_str()),
+        call_type: Some(call_type),
         model_group: facts.model_group,
         deployment_name: facts.deployment_name,
         deployment_id: facts.deployment_id,

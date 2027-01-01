@@ -103,6 +103,7 @@ fn hook(error: ProxyHookError) -> (ProxyHookError, ProxyException) {
         ProxyHookError::ModifyResponse(_)
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => http(500, &JsonValue::from("Eval hook failed")),
     };
     (error, exception)

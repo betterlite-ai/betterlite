@@ -1,0 +1,33 @@
+name: mcp-server-admin-create-reserved-id-400
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-reserved-id-400}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: all-team-mcpservers
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: team, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: all-proxy-mcpservers
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: proxy, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

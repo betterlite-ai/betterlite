@@ -15,6 +15,7 @@ use betterlite_auth::sso_mappings::repository::SSO_CONFIG_ROW_ID;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -151,8 +152,11 @@ async fn sso_settings_writer_upserts_and_replaces_the_sso_row() {
 async fn database_environment_variables_reads_and_writes_the_config_row() {
     let database = TestDatabase::start().await;
     let variables = DatabaseEnvironmentVariables {
-        store: Arc::clone(&database.store),
-        availability: Arc::clone(&database.availability),
+        stores: RoutedStores {
+            writer: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
+            availability: Arc::clone(&database.availability),
+        },
         invalidator: Arc::new(RecordingInvalidator::default()),
     };
 
@@ -192,8 +196,11 @@ async fn database_environment_variables_invalidates_the_config_row() {
     let invalidator = Arc::new(RecordingInvalidator::default());
     let handle = Arc::clone(&invalidator);
     let variables = DatabaseEnvironmentVariables {
-        store: Arc::clone(&database.store),
-        availability: Arc::clone(&database.availability),
+        stores: RoutedStores {
+            writer: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
+            availability: Arc::clone(&database.availability),
+        },
         invalidator: handle,
     };
 

@@ -47,7 +47,7 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 
 #[derive(Debug)]
 struct ScriptedCache {
@@ -520,15 +520,13 @@ async fn production_validation_drops_an_unknown_id() {
 }
 
 fn inference_request() -> Request<Body> {
-    let mut request = stage_request(
+    stage_request(
         &[
             ("authorization", "Bearer secret-master-key"),
             ("x-litellm-end-user-id", "ghost"),
         ],
         r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}"#,
-    );
-    *request.uri_mut() = "/v1/chat/completions".parse().unwrap();
-    request
+    )
 }
 
 #[tokio::test]
@@ -720,7 +718,7 @@ async fn the_end_user_budget_stage_reads_the_validated_id() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(seen.as_deref(), Some("alice"));
     assert_eq!(lookup.lookups(), vec!["alice".to_owned()]);
-    assert_eq!(lookup.checks(), vec!["alice /v1/files".to_owned()]);
+    assert_eq!(lookup.checks(), ["alice /v1/chat/completions"]);
 }
 
 #[tokio::test]
@@ -768,7 +766,7 @@ async fn absent_request_id_keeps_the_carried_budget_id() {
     };
     assert_eq!(budget.rule.end_user_id.as_deref(), Some("carried-user"));
     assert_eq!(lookup.lookups(), vec!["carried-user".to_owned()]);
-    assert_eq!(lookup.checks(), vec!["alice /v1/files".to_owned()]);
+    assert_eq!(lookup.checks(), ["alice /v1/chat/completions"]);
 }
 
 #[tokio::test]

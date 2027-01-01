@@ -1,0 +1,14 @@
+kind: helper
+name: upstream-url-global
+call:
+  b3629:
+    function: upstream
+    vertex_project: oracle-project
+    vertex_location: global
+    token: ya29.oracle-live-token
+    headers:
+      - {name: x-goog-api-client, value: genai-py/1.0}
+      - {name: x-goog-user-project, value: caller-project}
+      - {name: x-other, value: dropped}
+env: {}
+compare: {ignore: []}

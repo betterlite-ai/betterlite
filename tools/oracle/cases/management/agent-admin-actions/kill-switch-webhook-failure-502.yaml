@@ -1,0 +1,36 @@
+# A webhook answering outside 2xx turns the result into a 502 whose detail is the same result body.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1096-L1106
+name: agent-admin-kill-switch-webhook-failure-502
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+      kill_switch:
+        url: "{{upstream}}/stop"
+env: {}
+request:
+  method: POST
+  path: /v1/agents/66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 503
+    headers: {content-type: text/plain}
+    body: agent busy
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail/url, why: the reported URL names the mock upstream address each peer reaches}

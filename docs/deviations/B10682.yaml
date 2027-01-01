@@ -1,0 +1,18 @@
+task: B10682
+deviations:
+  - what: After the first gateway chunk an SSE error event's explicit status_code, or failing that a numeric or decimal-string code in 400-599, is passed to the error mapper as the provider's status, so a code of 429 ends the stream on throttling_error and "429". LiteLLM hands an OpenAI SDK error raised inside the stream through without remapping it, and that error carries the event's code only as its code attribute, not as a status.
+    why: The task asks for one mapping shared by a failed follow-up read and an in-band error event, with the actual status preferred over a symbolic code. A symbolic or absent code passes no status, and the event's type and param still reach the mapper as its body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2273-L2274
+  - what: Before any chunk reaches the client, an SSE error event keeps its message-only classification and a typed provider failure (a Vertex refusal, a native text stream error) answers the route's plain 500, as every failed read did before. LiteLLM turns an error in the first chunk into a JSON response under that error's code.
+    why: The task keeps pre-stream HTTP errors unchanged; only a failure after content takes the new terminal SSE mapping.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1020-L1049
+  - what: A credential in the error frame's type or param text is replaced by the redactor's mask before the frame is written, for a raw failure the mapper classified and for one a mapper had already classified. LiteLLM's ProxyException.to_dict writes type and param as the exception holds them.
+    why: The stream already drops the provider's message; a key echoed into type or param would otherwise reach the client, so this is a leak fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4361-L4371
+  - what: Gemini dispatch keeps the embedded error status without logging the raw chunk or its message. LiteLLM logs the chunk at debug level before checking for errors.
+    why: A provider message can echo credentials. Only the error mapper needs that text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/gemini/vertex_and_google_ai_studio_gemini.py#L3237-L3241
+  - what: A native text stream whose body read breaks or times out after content ends as a broken transport, the same as a chat stream's, instead of an error frame. LiteLLM's handler wraps every exception the stream wrapper raises in OpenAIError with status 500 when it has none, so the proxy writes a mapped error frame for it.
+    why: A failed read is not a provider answer, so it keeps its typed transport cause on both routes rather than being classified as one; only the provider's own error reaches the mapper.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L314-L321
+kept_bugs: []

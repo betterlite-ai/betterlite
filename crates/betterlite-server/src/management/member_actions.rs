@@ -1,8 +1,8 @@
 use self::backend::Backend;
 use self::error::ActionError;
-use crate::app::spend::cli_writer_store;
 use crate::error_body::unauthenticated;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use axum::body::Bytes;
 use axum::extract::{Extension, MatchedPath, Path, State};
 use axum::http::{HeaderMap, Uri};
@@ -205,7 +205,7 @@ fn prepare(
 }
 
 async fn dispatch(call: &Call<'_>) -> Result<Reply, ManagementProblem> {
-    let store = cli_writer_store(call.state).ok_or_else(|| {
+    let stores = routed_stores(call.state).ok_or_else(|| {
         problem(
             503,
             "database-not-connected",
@@ -218,7 +218,7 @@ async fn dispatch(call: &Call<'_>) -> Result<Reply, ManagementProblem> {
         .ok_or_else(|| ActionError::Unavailable.response(call.input.failure()))?;
     let backend = Backend {
         state: call.state,
-        store: &store,
+        stores: &stores,
         tasks: tracker,
     };
     backend

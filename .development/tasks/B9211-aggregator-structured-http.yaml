@@ -5,8 +5,11 @@ description: >-
   B8310 and B8311 (with B5834 for Perplexity) construct their configs but list only chat and embedding HTTP cases;
   B8634 mounts search and decisions with authentication and invalid-body proofs only.
   Write eight HTTP fixtures in tools/oracle/cases/http/aggregator-structured, using these
-  already assigned transports and mounts. No native function, shared registry or Python
-  helper is changed. The referenced provider code is context for the cases, with zero
+  already assigned transports and mounts. No shared registry or Python helper is changed. One
+  native gap the cases found is fixed here: the Responses route sets response_cost to None
+  (api/responses_routes/processing.rs) and its handler copies only hidden_params, and the
+  decisions headers read only the top-level response_cost, so neither sends x-litellm-response-cost
+  as LiteLLM does; carry the call's cost into that header on both routes. The referenced provider code is context for the cases, with zero
   new implementation lines owned here; approximately 750 fixture lines are expected.
 
   The four Responses cases use a configured master key and model_list deployments with
@@ -63,7 +66,13 @@ description: >-
   oracle decoders handle every fixture; this work requires no parser fuzz target.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_calls/decisions/executors.rs"
     - tools/oracle/cases/http/aggregator-structured/**
+    - crates/betterlite-server/src/api/responses_routes/processing.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server-ops/src/decisions_routes/headers.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/responses/transformation.py#L37-L172
@@ -123,7 +132,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - Every method and helper in the referenced transforms stays with B5832, B5834, B5836, B6080 or B6100; B8310 and B8311 keep all provider construction and dispatch code, and B5834 fills the Perplexity Responses, search and decisions wiring into B8310's stubs.
-  - B080 owns Responses handlers, B8275 search handlers and B8276 decisions handlers; B8634 owns the search/decisions mounts and selectors, with B10082's one area aggregator.
+  - B080 owns Responses handlers (except the response cost header fixed here), B8275 search handlers and B8276 decisions handlers (except their response cost header); B8634 owns the search/decisions mounts and selectors, with B10082's one area aggregator.
   - B3271 through B3276 own search registration, routing, pricing and transport; B3510 through B3515 own decisions records, translation, preparation and execution.
   - Responses retrieval, deletion, websocket transport and streaming regressions remain with B080 and their existing parts; Eden AI Messages already has B8580 HTTP proofs.
 pitfalls:

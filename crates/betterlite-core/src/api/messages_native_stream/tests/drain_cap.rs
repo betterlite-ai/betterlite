@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio_util::task::TaskTracker;
 
@@ -132,4 +132,17 @@ async fn a_later_stream_claims_the_released_slot(registry: &Arc<StreamRegistry>)
 async fn a_zero_cap_bills_every_disconnect(registry: &Arc<StreamRegistry>) {
     a_disconnect_beyond_the_cap(registry, 0).await;
     assert_eq!(registry.sizes().detached_drains, 0);
+}
+
+#[test]
+fn separate_dispatchers_can_share_one_route_drain_cap() {
+    let count = Arc::new(AtomicUsize::default());
+    let direct = StreamRegistry::from(Arc::clone(&count));
+    let routed = StreamRegistry::from(count);
+    let held = direct.claim_drain(1).unwrap();
+    assert!(routed.claim_drain(1).is_none());
+    assert_eq!(routed.sizes().detached_drains, 1);
+    drop(held);
+    drop(routed.claim_drain(1).unwrap());
+    assert_eq!(direct.sizes().detached_drains, 0);
 }

@@ -1,0 +1,47 @@
+name: batch-unified-cancel-router-errors
+# with a router, a unified id without model_id is a 400 HTTPException and one without a batch field keeps the extraction error; a full one cancels on its deployment, whose id names the answer
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-cancel
+      model_info:
+        id: deploy_a
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+steps:
+  - request:
+      method: POST
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM prints the dict detail with Python repr quoting, and betterlite does not port repr text"}
+  - request:
+      method: POST
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYQ/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM's split raises a bare IndexError, betterlite names the missing batch field"}
+  - request:
+      method: POST
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

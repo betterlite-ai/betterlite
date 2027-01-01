@@ -1,13 +1,8 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::bindings::CacheConfig;
-use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableError,
-};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use serde_json::{Map, Value};
@@ -36,20 +31,14 @@ pub trait CacheConfigStore: Send + Sync {
 }
 
 pub struct DatabaseCacheConfigStore {
-    pub store: Arc<PostgresStore>,
-    pub availability: Availability,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
 impl CacheConfigStore for DatabaseCacheConfigStore {
     async fn stored_cache_settings(&self) -> Result<Option<Value>, TableError> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
         let repository = PrismaTableRepository::new(
-            Some(client),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             CacheConfig,
         );

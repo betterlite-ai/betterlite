@@ -940,3 +940,58 @@ async fn success_cost_stream_merge_without_a_logged_cost_keeps_the_null() {
         Some(json(r#"{"response_cost": null}"#))
     );
 }
+
+#[test]
+fn success_cost_stream_sync_delegates_cache_hits_and_merges_before_the_payload() {
+    let response = assembled(r#"{"headers":{"x-id":"id"}}"#);
+    let harness = Harness::assembling(Some(response.clone()));
+    let recording = RecordingCost::answering(Decimal::ZERO);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
+    let mut state = streaming_state();
+    set_metadata(
+        &mut state,
+        json(r#"{"team":"one","hidden_params":{"old":true}}"#),
+    );
+    let mut call = request(chat(None));
+    call.cache_hit = Some(true);
+    success_handler(
+        &harness.handler(Some(port)),
+        &mut state,
+        &mut CorrelationContext::default(),
+        &call,
+    );
+    assert_eq!(recording.response_calls(), 1);
+    assert_eq!(
+        state.model_call_details.get("complete_streaming_response"),
+        Some(&response)
+    );
+    let merged =
+        json(r#"{"team":"one","hidden_params":{"headers":{"x-id":"id"},"response_cost":0.0}}"#);
+    assert_eq!(details_metadata(&state), Some(&merged));
+    assert_eq!(state.litellm_params.get("metadata"), Some(&merged));
+    let builds = harness.builder.calls();
+    let payload = builds.last().unwrap();
+    assert_eq!(payload.metadata, Some(merged));
+    assert_eq!(payload.response_headers, Some(json(r#"{"x-id":"id"}"#)));
+    assert_eq!(payload.response_cost, Some(json("0.0")));
+}
+
+#[tokio::test]
+async fn success_cost_stream_missing_litellm_params_skips_only_the_merge() {
+    let harness = Harness::assembling(Some(assembled(r#"{"model_id":"m"}"#)));
+    let mut state = streaming_state();
+    state
+        .model_call_details
+        .insert("litellm_params".to_owned(), Json::Null);
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::ONE);
+    run_async(&harness, &mut state, &request(chat(None)), Some(port)).await;
+    assert_eq!(
+        state.model_call_details.get("litellm_params"),
+        Some(&Json::Null)
+    );
+    assert_eq!(hidden_metadata(&state), None);
+    assert_eq!(
+        state.model_call_details.get("response_cost"),
+        Some(&json("1.0"))
+    );
+}

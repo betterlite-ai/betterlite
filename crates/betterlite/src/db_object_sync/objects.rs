@@ -38,7 +38,7 @@ pub(super) async fn sync_objects(
     run_gated(general, VECTOR_STORES, stores).await;
     let indexes = load_rows(db.vector_indexes_from_db(), &sync.vector_stores.indexes);
     run_gated(general, VECTOR_STORE_INDEXES, indexes).await;
-    run_gated(general, MCP, sync.init_mcp_servers_from_db()).await;
+    run_gated(general, MCP, DbObjectSync::init_mcp_servers(db)).await;
     run_gated(general, AGENTS, sync_agents(sync, db)).await;
     run_gated(general, PASS_THROUGH_ENDPOINTS, sync_pass_through(db)).await;
     run_gated(general, PROMPTS, load_prompts(sync, db)).await;

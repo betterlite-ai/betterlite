@@ -1,0 +1,17 @@
+name: mcp-server-admin-update-unknown-server-404
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-unknown-server-404}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {server_id: docs, description: changed}
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

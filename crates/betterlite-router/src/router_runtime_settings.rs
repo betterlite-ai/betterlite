@@ -103,14 +103,28 @@ impl RouterRuntimeSettings {
         let outcome = self.apply_pass(target, kwargs);
         // setattr already ran for every pair before a failing one, so the router reads those values either way
         let published = target.publish(&self.values);
-        outcome.and(published)
+        let rebuild = outcome?;
+        published?;
+        // A new group must be checked against aliases from this same update.
+        if rebuild {
+            let input = match kwargs.iter().find(|(name, _)| name == "routing_groups") {
+                Some((_, groups)) if !groups.is_null() => Some(groups.clone()),
+                Some(_) => None,
+                None => self.routing_groups_input.clone(),
+            };
+            target.init_routing_groups(input.as_ref())?;
+            self.routing_groups_input = input;
+        }
+        let values = &self.values;
+        tracing::debug!("Updated Router settings: {values:?}");
+        Ok(())
     }
 
     fn apply_pass(
         &mut self,
         target: &mut dyn RouterSettingsTarget,
         kwargs: &[(String, JsonValue)],
-    ) -> Result<(), RouterSettingsError> {
+    ) -> Result<bool, RouterSettingsError> {
         let mut pass = update::UpdatePass {
             previous_strategy: self.values.get("routing_strategy").cloned(),
             rebuild_routing_groups: false,
@@ -126,17 +140,6 @@ impl RouterRuntimeSettings {
         if pass.routing_args_updated {
             target.apply_updated_strategy_args()?;
         }
-        if pass.rebuild_routing_groups {
-            let input = match kwargs.iter().find(|(name, _)| name == "routing_groups") {
-                Some((_, groups)) if !groups.is_null() => Some(groups.clone()),
-                Some(_) => None,
-                None => self.routing_groups_input.clone(),
-            };
-            target.init_routing_groups(input.as_ref())?;
-            self.routing_groups_input = input;
-        }
-        let values = &self.values;
-        tracing::debug!("Updated Router settings: {values:?}");
-        Ok(())
+        Ok(pass.rebuild_routing_groups)
     }
 }

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -10,7 +11,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::DatabaseSetupInputs;
-use crate::startup_checks::database_steps::OpenDatabase;
+use crate::startup_checks::database_steps::{OpenDatabase, settings::StartupMasterKey};
 
 pub(super) async fn stop_tracked(tasks: &TaskTracker, cancel: &CancellationToken) {
     cancel.cancel();
@@ -57,6 +58,7 @@ pub(super) async fn open(
         config: &inputs.config,
         env: &inputs.environment,
         lookup: shared.secrets.as_ref(),
+        master_key: StartupMasterKey::Resolved(inputs.config.general_settings.master_key.as_ref()),
         reporter,
         state: Arc::clone(&first.proxy_state),
         availability: Arc::clone(&first.availability),
@@ -88,6 +90,6 @@ fn share_store(
     fill_slots(first, &database.handle);
     non_llm
         .mcp
-        .attach_database(Arc::clone(&database.handle.store))
+        .attach_database(RoutedStores::from(&database.handle))
         .map_err(|error| StepError::new("mcp_registry", error))
 }

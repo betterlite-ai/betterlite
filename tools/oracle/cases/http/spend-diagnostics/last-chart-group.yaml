@@ -1,0 +1,37 @@
+name: b8662-last-chart-group
+config: |
+  general_settings:
+    master_key: oracle-b8662-last-chart-group
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b8662-last-chart-group, user_id: u1, role: internal_user}
+    dashboard:
+      logs: []
+      error_logs:
+        - {request_id: busy, start_time: "2026-07-20 23:59:59", end_time: "2026-07-21 00:00:00", api_base: "https://east.example/v1", model_group: group-a, status_code: "429"}
+steps:
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?start_date=2026-07-20&end_date=2026-07-20&model_group=empty&model_group=group-a
+      headers: {authorization: Bearer oracle-b8662-last-chart-group}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions?start_date=2026-07-20&end_date=2026-07-20&model_group=group-a&model_group=empty
+      headers: {authorization: Bearer oracle-b8662-last-chart-group}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

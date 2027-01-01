@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
@@ -12,12 +13,12 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
-use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest as _, Sha256};
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use url::Url;
 
-use provider::resolved_provider;
+use generated_id::model_id;
+use openai_chain::DeploymentContext;
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const API_BASE_KEY: &str = "litellm_params.api_base";
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
@@ -67,7 +68,7 @@ pub struct OpenAiDefaults {
     pub global_drop_params: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[rustfmt::skip]
 pub struct ChatDeployment {
     pub model_group: String,
@@ -96,6 +97,18 @@ pub struct ChatDeployment {
     pub drop_policy: DeploymentDropPolicy,
     // the model_list entry's own request params, which a call takes when the request leaves them out
     pub request_params: DeploymentRequestParams,
+    // litellm_params.use_xai_oauth, kept only on an xAI or Mistral deployment so no other provider body carries it
+    pub use_xai_oauth: bool,
+}
+
+// Managed bases can carry URL credentials in either the authority or the query.
+impl Debug for ChatDeployment {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("ChatDeployment")
+            .field("model_group", &self.model_group)
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChatDeployment {
@@ -120,20 +133,21 @@ impl ChatDeployment {
     }
 
     #[rustfmt::skip]
-    pub fn resolve_with(
+    pub fn resolve_with<C>(
         deployment: &ModelDeployment,
         defaults: &OpenAiDefaults,
         custom_llm_provider: Option<&str>,
-        context: &ResolutionContext<'_>,
-    ) -> Result<Self, DeploymentError> {
+        context: &C,
+    ) -> Result<Self, DeploymentError>
+    where
+        C: DeploymentContext,
+    {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
-        let resolved = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
-        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps the values get_llm_provider resolves
-        let chain = resolved.openai_chain.then_some(defaults);
-        let written = written_base(resolved.api_base.as_deref(), chain);
-        let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
+        let mut resolved = context.provider(&litellm_model, custom_llm_provider, params)?.0;
+        let organization = openai_chain::apply(&mut resolved, defaults, context.environment());
+        let written = resolved.api_base.as_deref().filter(|base| !base.is_empty());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
         // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads
         let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
@@ -147,8 +161,8 @@ impl ChatDeployment {
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: resolved.api_key.or(openai_key),
-            organization: chain.and_then(|openai| openai.organization.clone()),
+            api_key: resolved.api_key,
+            organization,
             timeout_seconds: seconds,
             model_id: model_id(deployment),
             weight: params.weight.unwrap_or_default(),
@@ -157,6 +171,7 @@ impl ChatDeployment {
             global_drop_params: defaults.global_drop_params,
             drop_policy: DeploymentDropPolicy::default(),
             request_params: DeploymentRequestParams::default(),
+            use_xai_oauth: false,
             litellm_model,
             provider: resolved.provider,
         })
@@ -191,23 +206,6 @@ impl ChatDeployment {
         url.set_path(&path);
         Ok(url)
     }
-}
-
-// an OpenAI-chain provider falls back to the OpenAI bases and then api.openai.com; any other keeps only its own base
-fn written_base<'base>(
-    own: Option<&'base str>,
-    chain: Option<&'base OpenAiDefaults>,
-) -> Option<&'base str> {
-    let given = own.filter(|base| !base.is_empty());
-    let Some(openai) = chain else {
-        return given;
-    };
-    let fallback = openai
-        .api_bases
-        .iter()
-        .map(String::as_str)
-        .find(|base| !base.is_empty());
-    Some(given.or(fallback).unwrap_or(OPENAI_API_BASE))
 }
 
 // the base as written without its query, or rebuilt from the parsed URL when userinfo had to come out
@@ -255,49 +253,8 @@ fn endpoint(mut url: Url) -> Url {
     url
 }
 
-// LiteLLM's generate_model_id hashes the model group and each litellm_params key and value in order
-fn model_id(deployment: &ModelDeployment) -> String {
-    if let Some(id) = &deployment.model_info.id {
-        return id.clone();
-    }
-    let params = &deployment.litellm_params;
-    let numbers = [
-        ("timeout", params.timeout.map(|value| value.to_string())),
-        (
-            "stream_timeout",
-            params.stream_timeout.map(|value| value.to_string()),
-        ),
-        (
-            "max_retries",
-            params.max_retries.map(|value| value.to_string()),
-        ),
-        ("rpm", params.rpm.map(|value| value.to_string())),
-        ("tpm", params.tpm.map(|value| value.to_string())),
-        ("weight", params.weight.map(|value| value.to_string())),
-    ];
-    let mut hasher = Sha256::new();
-    hasher.update(deployment.model_name.as_bytes());
-    let texts = [
-        ("model", params.model.as_deref()),
-        ("api_base", params.api_base.as_deref()),
-        (
-            "api_key",
-            params.api_key.as_ref().map(ExposeSecret::expose_secret),
-        ),
-        ("api_version", params.api_version.as_deref()),
-    ];
-    let numbered = numbers
-        .iter()
-        .map(|(name, value)| (*name, value.as_deref()));
-    for (name, value) in texts.into_iter().chain(numbered) {
-        if let Some(text) = value {
-            hasher.update(name.as_bytes());
-            hasher.update(text.as_bytes());
-        }
-    }
-    hex::encode(hasher.finalize())
-}
-
+mod generated_id;
+pub mod openai_chain;
 mod provider;
 pub mod request_params;
 mod tests;

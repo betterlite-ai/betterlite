@@ -35,8 +35,9 @@ pub async fn legacy_model_hub(State(state): State<ModelHubState>) -> Response {
 }
 
 async fn legacy_answer(state: &ModelHubState) -> Result<Vec<ModelGroupInfoProxy>, ModelHubError> {
+    let catalog = state.catalog.current();
     let groups = state.public_model_groups.groups();
-    let mut rows = published_rows(state.catalog.as_deref(), groups.as_deref())?;
+    let mut rows = published_rows(catalog.as_deref(), groups.as_deref())?;
     if let Some(health) = state.health.as_deref() {
         let checks = health.latest().await;
         attach_legacy_health(&mut rows, &checks);

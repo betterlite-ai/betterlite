@@ -15,6 +15,7 @@ betterlite-error = { path = "../betterlite-error" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-paths = { path = "../betterlite-paths" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
@@ -29,6 +30,7 @@ hex.workspace = true
 hound = "3.5.1"
 http = "1.5.0"
 httparse = "1.10.1"
+hyper = { version = "1.12.0", features = ["client", "http1"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 lru = "0.18.5"
@@ -41,7 +43,7 @@ secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 serde_path_to_error = "0.1.20"
-serde_with = { version = "3.24.0", default-features = false, features = ["macros"] }
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 sha2.workspace = true
 speedate = "0.18.0"
 subtle.workspace = true
@@ -63,9 +65,11 @@ betterlite-secret-managers = { path = "../betterlite-secret-managers", features 
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 chrono.workspace = true
 mutants = "0.0.4"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing-subscriber.workspace = true
 
 [lints]

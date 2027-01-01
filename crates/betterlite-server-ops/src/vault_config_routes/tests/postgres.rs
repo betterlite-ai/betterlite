@@ -5,7 +5,7 @@ use super::fixtures::{Fixture, request};
 use axum::Router;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::{
-    database_replica::availability::Availability, postgres_store::session::PostgresStore,
+    database_replica::stores::RoutedStores, postgres_store::session::PostgresStore,
 };
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_management::config_override_support::persist::DatabaseConfigOverrideStore;
@@ -33,10 +33,9 @@ async fn database() -> (PostgresFixture, Pool, Arc<DatabaseConfigOverrideStore>)
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(2).build().unwrap();
     let store = Arc::new(DatabaseConfigOverrideStore {
-        store: Arc::new(PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
-        availability: Availability::default(),
+        })),
     });
     (fixture, pool, store)
 }

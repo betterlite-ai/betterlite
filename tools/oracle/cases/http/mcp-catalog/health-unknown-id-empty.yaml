@@ -1,0 +1,18 @@
+name: mcp-catalog-health-unknown-id-empty
+config: |
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    docs:
+      server_id: docs-id
+      url: http://127.0.0.1:9/docs
+      transport: http
+      allow_all_keys: true
+      access_groups: [support, billing]
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/v1/mcp/server/health?server_ids=missing"
+  headers: {authorization: Bearer sk-mcp-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

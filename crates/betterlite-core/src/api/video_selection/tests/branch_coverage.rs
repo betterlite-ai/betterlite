@@ -3,7 +3,6 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
 
-use super::error::VideoSelectionError;
 use super::{VideoConfigTag, get_provider_video_config};
 
 #[rstest]
@@ -13,6 +12,7 @@ use super::{VideoConfigTag, get_provider_video_config};
 #[case::vertex_ai(ProviderId::VertexAi, VideoConfigTag::VertexAi)]
 #[case::runwayml(ProviderId::Runwayml, VideoConfigTag::RunwayMl)]
 #[case::fal_ai(ProviderId::FalAi, VideoConfigTag::FalAi)]
+#[case::edenai(ProviderId::Edenai, VideoConfigTag::EdenAi)]
 fn every_argument_free_branch_selects_its_config(
     #[case] provider: ProviderId,
     #[case] expected: VideoConfigTag,
@@ -37,15 +37,11 @@ fn providers_without_a_video_config_select_none(#[case] provider: ProviderId) {
 }
 
 #[test]
-fn hosted_vllm_takes_the_model_and_edenai_errors() {
+fn hosted_vllm_takes_the_model() {
     assert_eq!(
         get_provider_video_config(Some("Qwen/Qwen2.5-VL"), ProviderId::HostedVllm).unwrap(),
         Some(VideoConfigTag::HostedVllm(Some(
             "Qwen/Qwen2.5-VL".to_owned()
         )))
     );
-    assert!(matches!(
-        get_provider_video_config(None, ProviderId::Edenai),
-        Err(VideoSelectionError::Unavailable { provider }) if provider == "edenai"
-    ));
 }

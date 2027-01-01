@@ -8,11 +8,8 @@ use crate::prompt_cache_routes::fixtures::{Mode, routes as prompt_cache_routes};
 use super::{ParentRoutes, SettingsState};
 use crate::cyberark_config_routes::tests::fixtures::Fixture as CyberArkFixture;
 use crate::search_settings_routes::state::SearchState;
+use crate::signup_defaults_routes::testing::{Fixture, support::state};
 use crate::vault_config_routes::tests::fixtures::Fixture as VaultFixture;
-use crate::{
-    coordination_redis_routes::state::CoordinationRedisRoutesState,
-    signup_defaults_routes::testing::{Fixture, support::state},
-};
 use axum::{
     Router,
     routing::{get, post},
@@ -32,7 +29,6 @@ use betterlite_server_management::{
     user_banner_routes::BannerState,
 };
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
 };
@@ -47,16 +43,6 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
         prompt_cache: prompt_cache_routes(Mode::Ready),
         parent: parent_routes(),
         cost: Arc::<Ports>::clone(&ports),
-        coordination: CoordinationRedisRoutesState {
-            settings: Arc::<Ports>::clone(&ports),
-            database: None,
-            invalidation: Arc::<Ports>::clone(&ports),
-            probe: Arc::<Ports>::clone(&ports),
-            audit: Arc::<Ports>::clone(&ports),
-            config: Arc::clone(&signup.config),
-            cache_is_redis: false,
-            environment: Arc::new(BTreeMap::new()),
-        },
         search: SearchState {
             config: Arc::clone(&signup.config),
             database: signup.database.clone(),
@@ -65,6 +51,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             callbacks: Arc::new(RwLock::new(CallbackRegistry::new(10))),
             reinitialize: Arc::<Ports>::clone(&ports),
         },
+        coordination: redis::offline_routes(ports, Arc::default()),
         signup,
         allowed_ips,
         ui,

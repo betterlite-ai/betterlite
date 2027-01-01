@@ -4,7 +4,7 @@ description: >-
   Finish the alerting umbrella with HTTP parity and composition tests over the runtime B8890
   constructs and B8891 binds. The alert producers already belong to B4020-B4030. B8540 owns
   GET /health/services, B8675 owns GET /alerting/settings, and B8742 invokes the alert binding
-  from its callback startup. No route, alias, callback registry entry or report job is registered
+  from its callback startup. No route, alias or report job is registered
   here. Put the native composition tests in crates/betterlite-server/src/alerting/parity/tests.rs,
   declared by alerting/parity.rs; fixtures beneath parity/tests/ keep implementation modules free
   of test code. Use the production area mounts and startup over the same Shared values.
@@ -82,11 +82,19 @@ description: >-
   config parsing with B4020, and oracle parsing with the existing harness. The private email
   templates and PagerDuty payload classes retained in B116's coverage are accounted for below;
   they do not justify recreating enterprise delivery code.
+
+  Three production gaps are fixed here because their owning tasks merged without them. Register the runtime's AlertMetricsLogger and AlertLatencyLogger into the live callback registry in server/logging_start.rs, so B250/B251 dispatch reaches them. Give SpendSender.send_webhook_alert in alerting/bindings/ports.rs a real send through the runtime's structured webhook encoder in alerting/runtime/webhook.rs. Pass the runtime's management alert transport instead of NoEffects in routes/team_state.rs and routes/key_block/handlers.rs.
 scope:
   paths:
     - crates/betterlite-server/src/alerting/parity.rs
     - crates/betterlite-server/src/alerting/parity/**
     - tools/oracle/cases/alerting/composed/**
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/proxy_logging/state/alerts.rs
+    - crates/betterlite-server/src/alerting/bindings/ports.rs
+    - crates/betterlite-server/src/alerting/runtime/webhook.rs
+    - crates/betterlite-server/src/routes/team_state.rs
+    - crates/betterlite-server/src/routes/key_block/handlers.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L264-L612
@@ -167,5 +175,5 @@ pitfalls:
   - "Configuring email alone does not create the enterprise budget-email logger; legacy budget mail is reachable through send_alert when its Slack/Teams/webhook caller runs."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0

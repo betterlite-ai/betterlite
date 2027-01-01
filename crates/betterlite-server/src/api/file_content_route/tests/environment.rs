@@ -74,13 +74,4 @@ fn yaml_environment_overrides_only_the_openai_names() {
     ]
     .map(Option::unwrap);
     assert_eq!(strings, ["base-url", "api-base", "org", "global-base"]);
-    // the call reads the moved names through Shared.live_secrets, so the section keeps the startup values
-    assert_eq!(
-        settings
-            .azure_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("process-azure-key")
-    );
-    assert_eq!(settings.azure_api_base, None);
 }

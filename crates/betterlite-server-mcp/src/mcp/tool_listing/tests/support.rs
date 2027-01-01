@@ -117,9 +117,9 @@ use super::super::{
     error::Failure,
     fetch::{FetchedTools, ToolFetcher},
 };
+use crate::mcp::tool_listing::OwnerStore;
 use crate::mcp::upstream_client::PreparedClient;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
@@ -182,7 +182,9 @@ impl ToolFetcher for Fetch {
     }
 }
 
-pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instructions> {
+pub(super) fn listing(
+    servers: Vec<MCPServer>,
+) -> ToolListing<Fetch, Instructions, UpstreamClients> {
     let registry = ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
@@ -197,8 +199,8 @@ pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instruction
         fetcher: Fetch::default(),
         instructions: Instructions::default(),
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
-        owners: Mutex::new(ToolOwners::default()),
+        local_tools: Arc::new(ToolRegistry::default()),
+        owners: OwnerStore::default(),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
         clock: Arc::new(FixedClock),
@@ -218,7 +220,7 @@ pub(super) fn upstream_tools(names: &[&str]) -> Vec<McpTool> {
         .collect()
 }
 
-pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
+pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions, UpstreamClients> {
     let mut slow = record("");
     slow.fields.url = Some("https://upstream.test/slow".to_owned());
     slow.fields.alias = Some("first".to_owned());
@@ -231,7 +233,7 @@ pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
     listing(vec![slow, failed, fast])
 }
 
-pub(super) fn assert_listing_headers(service: &ToolListing<Fetch, Instructions>) {
+pub(super) fn assert_listing_headers(service: &ToolListing<Fetch, Instructions, UpstreamClients>) {
     let calls = service.fetcher.calls.lock().unwrap().clone();
     assert_eq!(calls.first().unwrap()["X-Specific"], "per-server");
     assert_eq!(calls.last().unwrap()["Authorization"], "Bearer global");

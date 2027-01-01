@@ -1,0 +1,20 @@
+name: bedrock-comprehend-unsupported-operation
+# An operation outside the tariff table answers 400 with the supported names sorted, before the region is read.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /comprehendmedical/DetectNothing
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    Text: no operation
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

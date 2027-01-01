@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::reload::{ReloadOutcome, RetryOutcome, StartupOutcome};
+use crate::reload::{ReloadOutcome, RetryOutcome};
 use crate::source::{CatalogProvenance, SourceKind};
 
 use super::support::{
     RecordingSleeper, Reply, ScriptedClient, ScriptedJitter, TestService, URL, blob,
     body_with_entry, bundled_service, catalog_body, fixed_moment, limits, local_service,
 };
-use super::{adopted, decimal, reload_once, start};
+use super::{TestStartup as Startup, adopted, decimal, reload_once, start};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Plan {
@@ -73,8 +73,6 @@ async fn plan_startup_local() {
     assert!(outcome.retry.is_none());
     assert_eq!(client.requests(), 0);
 }
-
-type Startup = StartupOutcome<ScriptedClient, RecordingSleeper, ScriptedJitter>;
 
 fn assert_published(service: &TestService, outcome: &Startup) {
     assert_eq!(outcome.snapshot.catalog.entries.len(), 60);

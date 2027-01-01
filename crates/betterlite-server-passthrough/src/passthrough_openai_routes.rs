@@ -27,7 +27,7 @@ use self::helpers::{
 };
 use self::ports::{PassThroughRoutePort, RouteCall, RouteParams};
 use self::socket::{AllowlistError, ModelAllowlistPort, RouteSocket};
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 
 pub const ALL_ACCESS_MODELS: [&str; 3] = ["all-proxy-models", "all-team-models", "*"];
 
@@ -152,7 +152,7 @@ pub struct OpenAiProxyRouteArgs<'args> {
     pub response: Response,
     pub key: &'args UserAPIKeyAuth,
     pub handler: Arc<dyn PassThroughRoutePort>,
-    pub credentials: &'args PassthroughEndpointRouter,
+    pub credentials: &'args SharedEndpointRouter,
 }
 
 pub async fn openai_proxy_route(args: OpenAiProxyRouteArgs<'_>) -> Response {

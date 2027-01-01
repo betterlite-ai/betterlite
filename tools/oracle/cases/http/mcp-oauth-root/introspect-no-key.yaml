@@ -1,0 +1,28 @@
+name: mcp-oauth-root-introspect-no-key
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+  mcp_servers:
+    docs:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      oauth2_flow: authorization_code
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+      scopes: [read, write]
+env: {}
+request:
+  method: POST
+  path: /introspect
+  headers: {host: proxy.example.test, content-type: application/x-www-form-urlencoded}
+  body: "&token=opaque&"
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own authentication message}

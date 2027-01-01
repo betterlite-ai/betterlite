@@ -6,7 +6,6 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::Config;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -20,6 +19,7 @@ use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use serde::Deserialize;
 
 use super::{SpecOfRowError, spec_of_row};
+use crate::proxy_router::tests::router_over;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -37,13 +37,6 @@ pub(crate) const STORED_SECRET: &str = "sk-stored-secret";
 struct FileModels {
     #[serde(default)]
     model_list: Vec<ModelEntry>,
-}
-
-// A router over a config's settings and the given deployments, every raw key kept, as startup and the database sync build one.
-pub(crate) fn router_over(config: &Config, entries: Vec<ModelEntry>) -> ProxyRouter {
-    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
-    parts.entries = entries;
-    ProxyRouter::build(parts).expect("the fixture router builds")
 }
 
 // The router a database sync installs over the state's config, holding STORED_DEPLOYMENT only; answers the id that router generated.

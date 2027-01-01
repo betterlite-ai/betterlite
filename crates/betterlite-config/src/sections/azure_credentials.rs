@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
+
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::resolve::{SecretText, resolve_string};
+use crate::resolve::{SecretText, resolve_secret, resolve_string};
 use crate::sections::Section;
 
 mod tests;
@@ -57,6 +59,8 @@ pub struct DeploymentSettings {
 pub struct Settings {
     pub enable_azure_ad_token_refresh: bool,
     pub deployments: Vec<DeploymentSettings>,
+    // Live callers must distinguish a resolved deployment token from a startup fallback.
+    pub explicit_token_rows: BTreeSet<usize>,
 }
 
 impl Settings {
@@ -109,6 +113,34 @@ where
         .map(T::from))
 }
 
+fn resolve_deployment<L>(
+    params: DeploymentParams,
+    lookup: &L,
+) -> Result<(DeploymentSettings, bool), ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let explicit = resolve_secret(
+        params.azure_ad_token,
+        &format!("{PARAMS_PATH}.azure_ad_token"),
+        lookup,
+    )?
+    .filter(|token| !token.expose_secret().is_empty());
+    let has_explicit_token = explicit.is_some();
+    let settings = DeploymentSettings {
+        azure_ad_token: explicit
+            .or_else(|| lookup.lookup("AZURE_AD_TOKEN").map(SecretString::from)),
+        tenant_id: value_or_environment(params.tenant_id, "tenant_id", lookup)?,
+        client_id: value_or_environment(params.client_id, "client_id", lookup)?,
+        client_secret: value_or_environment(params.client_secret, "client_secret", lookup)?,
+        azure_scope: value_or_environment(params.azure_scope, "azure_scope", lookup)?
+            .unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
+        azure_username: value_or_environment(params.azure_username, "azure_username", lookup)?,
+        azure_password: value_or_environment(params.azure_password, "azure_password", lookup)?,
+    };
+    Ok((settings, has_explicit_token))
+}
+
 impl Section for Raw {
     type Settings = Settings;
 
@@ -116,45 +148,23 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let deployments = self
-            .model_list
-            .into_iter()
-            .map(|deployment| {
-                let params = deployment.litellm_params;
-                Ok(DeploymentSettings {
-                    azure_ad_token: value_or_environment(
-                        params.azure_ad_token,
-                        "azure_ad_token",
-                        lookup,
-                    )?,
-                    tenant_id: value_or_environment(params.tenant_id, "tenant_id", lookup)?,
-                    client_id: value_or_environment(params.client_id, "client_id", lookup)?,
-                    client_secret: value_or_environment(
-                        params.client_secret,
-                        "client_secret",
-                        lookup,
-                    )?,
-                    azure_scope: value_or_environment(params.azure_scope, "azure_scope", lookup)?
-                        .unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
-                    azure_username: value_or_environment(
-                        params.azure_username,
-                        "azure_username",
-                        lookup,
-                    )?,
-                    azure_password: value_or_environment(
-                        params.azure_password,
-                        "azure_password",
-                        lookup,
-                    )?,
-                })
-            })
-            .collect::<Result<Vec<_>, ConfigError>>()?;
+        let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut explicit_token_rows = BTreeSet::new();
+        for (index, deployment) in self.model_list.into_iter().enumerate() {
+            let (settings, has_explicit_token) =
+                resolve_deployment(deployment.litellm_params, lookup)?;
+            if has_explicit_token {
+                explicit_token_rows.insert(index);
+            }
+            deployments.push(settings);
+        }
         Ok(Settings {
             enable_azure_ad_token_refresh: self
                 .litellm_settings
                 .enable_azure_ad_token_refresh
                 .unwrap_or(false),
             deployments,
+            explicit_token_rows,
         })
     }
 }

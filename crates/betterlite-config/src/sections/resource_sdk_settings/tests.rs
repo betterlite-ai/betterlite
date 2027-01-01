@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::super::super::loader::{ConfigLoader, parse_view};
+use crate::loader::{ConfigLoader, EnvironmentLookup, parse_view};
+use crate::sections::Section as _;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 
@@ -18,7 +19,6 @@ fn raw_settings_debug_hides_keys() {
 fn loads_resource_sdk_settings() {
     let mut environment = BTreeMap::new();
     environment.insert("OPENAI_API_KEY".to_owned(), "env-key".to_owned());
-    environment.insert("AZURE_AD_TOKEN".to_owned(), "azure-token".to_owned());
     let config = ConfigLoader { lookup: environment }
         .load(
             "litellm_settings:\n  api_base: https://global.example\n  api_key: os.environ/OPENAI_API_KEY\n  vertex_project: project\n",
@@ -31,12 +31,52 @@ fn loads_resource_sdk_settings() {
         settings.api_key.expect("configured key").expose_secret(),
         "env-key"
     );
+}
+
+struct ResourceLookup(BTreeMap<String, String>);
+
+impl EnvironmentLookup for ResourceLookup {
+    fn lookup(&self, name: &str) -> Option<String> {
+        assert!(!name.starts_with("AZURE_"), "unexpected lookup of {name}");
+        self.0.lookup(name)
+    }
+}
+
+#[test]
+fn resource_sdk_settings_reads_no_azure_environment() {
+    let lookup = BTreeMap::from([
+        (
+            "AZURE_API_BASE".to_owned(),
+            "https://azure.example".to_owned(),
+        ),
+        ("AZURE_API_VERSION".to_owned(), "2024-06-01".to_owned()),
+        (
+            "AZURE_OPENAI_API_KEY".to_owned(),
+            "azure-openai-key".to_owned(),
+        ),
+        ("AZURE_API_KEY".to_owned(), "azure-key".to_owned()),
+        ("AZURE_AD_TOKEN".to_owned(), "azure-token".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+    ]);
+    let loader = ConfigLoader { lookup };
+    let config = loader.load("litellm_settings: {}\n").unwrap();
+    let settings = config.sections.resource_sdk_settings;
+    assert!(settings.api_base.is_none());
+    assert!(settings.api_version.is_none());
+    assert!(settings.api_key.is_none());
+    assert!(settings.azure_key.is_none());
     assert_eq!(
-        settings
-            .azure_ad_token
-            .expect("azure token")
-            .expose_secret(),
-        "azure-token"
+        settings.openai_api_key.unwrap().expose_secret(),
+        "openai-key"
+    );
+
+    // Other sections still read Azure names during a full load.
+    let isolated = super::Raw::default()
+        .convert(&ResourceLookup(loader.lookup))
+        .unwrap();
+    assert_eq!(
+        isolated.openai_api_key.unwrap().expose_secret(),
+        "openai-key"
     );
 }
 
@@ -63,8 +103,6 @@ fn loads_all_resource_sdk_environment_overrides() {
     assert_eq!(settings.openai_base_url.as_deref(), Some("openai-base"));
     assert_eq!(settings.openai_api_base.as_deref(), Some("legacy-base"));
     assert_eq!(settings.openai_organization.as_deref(), Some("openai-org"));
-    assert_eq!(settings.azure_api_base.as_deref(), Some("azure-base"));
-    assert_eq!(settings.azure_api_version.as_deref(), Some("azure-version"));
     assert_eq!(settings.vertexai_project.as_deref(), Some("vertex-project"));
     assert_eq!(
         settings.vertexai_location.as_deref(),
@@ -81,17 +119,6 @@ fn loads_all_resource_sdk_environment_secrets() {
     );
     assert_eq!(
         settings
-            .azure_openai_api_key
-            .expect("Azure OpenAI key")
-            .expose_secret(),
-        "azure-openai-key"
-    );
-    assert_eq!(
-        settings.azure_api_key.expect("Azure key").expose_secret(),
-        "azure-key"
-    );
-    assert_eq!(
-        settings
             .vertexai_credentials
             .expect("Vertex credentials")
             .expose_secret(),
@@ -105,13 +132,6 @@ fn environment_settings() -> super::Settings {
         ("OPENAI_API_BASE".to_owned(), "legacy-base".to_owned()),
         ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
         ("OPENAI_ORGANIZATION".to_owned(), "openai-org".to_owned()),
-        ("AZURE_API_BASE".to_owned(), "azure-base".to_owned()),
-        ("AZURE_API_VERSION".to_owned(), "azure-version".to_owned()),
-        (
-            "AZURE_OPENAI_API_KEY".to_owned(),
-            "azure-openai-key".to_owned(),
-        ),
-        ("AZURE_API_KEY".to_owned(), "azure-key".to_owned()),
         ("VERTEXAI_PROJECT".to_owned(), "vertex-project".to_owned()),
         ("VERTEXAI_LOCATION".to_owned(), "vertex-location".to_owned()),
         (

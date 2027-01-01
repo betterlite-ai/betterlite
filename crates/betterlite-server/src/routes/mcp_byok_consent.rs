@@ -33,20 +33,19 @@ const REQUIRED_FIELDS: [&str; 3] = ["redirect_uri", "code_challenge", "api_key"]
 const INTERNAL_ERROR: &str = "Internal Server Error";
 
 struct ConsentState {
-    codes: AuthCodeStore,
+    codes: Arc<AuthCodeStore>,
     master_key: Option<SecretString>,
     authenticator: Option<Arc<dyn KeyAuthenticator>>,
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+pub(crate) fn routes(state: &Arc<ServerState>, codes: Arc<AuthCodeStore>) -> Router {
     let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
         state: Arc::clone(state),
     });
     let authenticator: Option<Arc<dyn KeyAuthenticator>> =
         state.auth_resource_grants.database.then_some(installed);
     router_with(Arc::new(ConsentState {
-        codes: AuthCodeStore::new(),
+        codes,
         master_key: state.config.general_settings.master_key.clone(),
         authenticator,
     }))

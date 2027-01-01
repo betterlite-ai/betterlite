@@ -5,6 +5,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_vertex::vertex_relay_metadata::types::{
     CompletionCost, CompletionCostRequest, CustomLlmProvider,
@@ -156,7 +157,7 @@ pub(crate) fn handler_with_predict(
 ) -> (VertexPassthroughHandler, Arc<PredictCost>) {
     let predict_cost = PredictCost::new(predict_price);
     let relay: Arc<dyn CompletionCost> = Arc::<PredictCost>::clone(&predict_cost);
-    let predict = VertexPredictLogger::new(relay);
+    let predict = VertexPredictLogger::new(relay, Arc::new(CatalogStore::bundled()));
     let batch = VertexBatchLogging::new(
         None,
         None,
@@ -200,7 +201,7 @@ pub(crate) fn handler_with_batch(
 ) -> VertexPassthroughHandler {
     let predict_cost = PredictCost::new(Some(Decimal::ONE));
     let relay: Arc<dyn CompletionCost> = predict_cost;
-    let predict = VertexPredictLogger::new(relay);
+    let predict = VertexPredictLogger::new(relay, Arc::new(CatalogStore::bundled()));
     let shared: Arc<dyn ManagedBatchRegistry> = Arc::<RecordingRegistry>::clone(registry);
     let batch = VertexBatchLogging::new(
         None,

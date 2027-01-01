@@ -1,0 +1,13 @@
+id: B10649
+milestone: R2 bug fixes
+title: "Text completion parameters are prepared once for the gateway and the Python router"
+status: done
+depends_on: [B8355]
+file: tasks/B10649-text-completion-parameter-preparation.yaml
+covers: []
+parent: null
+split_from: B8355
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4844

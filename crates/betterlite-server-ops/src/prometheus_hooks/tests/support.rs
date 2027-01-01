@@ -22,6 +22,7 @@ use betterlite_logging::prometheus_helpers::bounded_series_tracker::SeriesLimits
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_logging::prometheus_rate_limits::{RemainingModelGroupUsage, RemainingUsageError};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prometheus::collector_factory::collector::MetricValue;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::collector_registry::metric::sample::Sample;
@@ -339,8 +340,17 @@ pub(crate) fn labelled_settings() -> PrometheusHookSettings {
     }
 }
 
+// no router, and the bundled cost map behind the provider of a bare model name
+pub(crate) fn bundled_ports() -> PrometheusHookPorts {
+    PrometheusHookPorts {
+        router_usage: None,
+        requested_models: None,
+        model_cost: Arc::new(CatalogStore::bundled()),
+    }
+}
+
 pub(crate) fn fixture_with_settings(settings: PrometheusHookSettings) -> Fixture {
-    fixture_with_ports(settings, PrometheusHookPorts::default())
+    fixture_with_ports(settings, bundled_ports())
 }
 
 pub(crate) fn fixture_with_ports(
@@ -359,6 +369,7 @@ pub(crate) fn router_hooks() -> (Fixture, Arc<RecordingRouterUsage>) {
         PrometheusHookPorts {
             router_usage: Some(usage),
             requested_models: None,
+            model_cost: Arc::new(CatalogStore::bundled()),
         },
     );
     (fixture, router)
@@ -396,7 +407,7 @@ pub(crate) fn fixture_with_input_sequence_length() -> Fixture {
         prometheus_latency_buckets: None,
         prometheus_emit_input_sequence_length_label: true,
     };
-    build_fixture(settings, PrometheusHookPorts::default(), &exporter)
+    build_fixture(settings, bundled_ports(), &exporter)
 }
 
 fn build_fixture(

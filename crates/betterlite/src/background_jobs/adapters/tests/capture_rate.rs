@@ -1,10 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -20,7 +17,8 @@ use betterlite_secret_managers::custom_interface::CustomParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ManagerSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::ReaderFuture;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::spend::capture_rate::{CaptureRateAlert, CaptureRatePublisher};
@@ -29,14 +27,12 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::{Handle, Runtime};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::runtime::Handle;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
-use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::super::capture_rate::{CaptureRate, CaptureRateParts};
-use super::super::worker::run_off_runtime;
 use super::support::{LockCall, RecordingSpendLock, environment, fixed_clock, lock, utc, workers};
 use crate::background_jobs::ports::{CaptureRateJobs, SpendLockManager};
 use crate::config_boot::test_support::{capture_logs, secret_lookup};
@@ -495,18 +491,23 @@ impl Clock for RuntimeProbe {
     }
 }
 
-impl SyncSecretReader for RuntimeProbe {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if Handle::try_current().is_ok() {
-            self.inside_runtime.store(true, Ordering::SeqCst);
-        }
-        lock(&self.reads).push(secret_name.to_owned());
-        Some(SecretString::from("sk-admin"))
+impl ManagerSecretReader for RuntimeProbe {
+    fn read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+    ) -> ReaderFuture<'borrowed> {
+        Box::pin(async move {
+            if Handle::try_current().is_ok() {
+                self.inside_runtime.store(true, Ordering::SeqCst);
+            }
+            lock(&self.reads).push(secret_name.to_owned());
+            Some(SecretString::from("sk-admin"))
+        })
     }
 }
 
 fn vault_manager(probe: Arc<RuntimeProbe>) -> ManagerState {
-    let reader: Arc<dyn SyncSecretReader> = probe;
+    let reader: Arc<dyn ManagerSecretReader> = probe;
     ManagerState {
         client: SecretManagerClient::Vault(reader),
         settings: Some(SecretManagerSettings {
@@ -521,7 +522,7 @@ fn vault_manager(probe: Arc<RuntimeProbe>) -> ManagerState {
 }
 
 #[tokio::test]
-async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
+async fn a_cold_secret_manager_key_is_read_through_the_async_lookup() {
     let database = Database::new().await;
     database.seed(SEED_ROWS_SQL).await;
     let probe = Arc::new(RuntimeProbe {
@@ -537,7 +538,7 @@ async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
         secret_lookup(Some(manager)),
     );
     CaptureRateJobs::run(&capture, Some(settings(3)), fakes.lock_manager()).await;
-    assert!(!probe.inside_runtime.load(Ordering::SeqCst));
+    assert!(probe.inside_runtime.load(Ordering::SeqCst));
     assert_eq!(probe.now(), utc("2026-11-19T00:00:01Z"));
     let requests = fakes.http.take_requests();
     assert!(requests[0].query.iter().any(|(name, value)| {
@@ -556,67 +557,4 @@ async fn a_cold_secret_manager_key_is_read_outside_the_tokio_runtime() {
         vec![String::from(BELOW_THRESHOLD_ALERT)]
     );
     database.close().await;
-}
-
-#[tokio::test]
-async fn a_running_worker_is_joined_by_shared_shutdown() {
-    let workers = workers();
-    let (started_tx, started_rx) = oneshot::channel();
-    let (release_tx, release_rx) = oneshot::channel::<()>();
-    let first_workers = Arc::clone(&workers);
-    let first = async move {
-        run_off_runtime(&first_workers, move || {
-            let _sent = started_tx.send(());
-            let _released = release_rx.blocking_recv();
-            1_u32
-        })
-        .await
-    };
-    let second_workers = Arc::clone(&workers);
-    let second = async move {
-        let _started = started_rx.await;
-        let finished = run_off_runtime(&second_workers, || 2_u32).await;
-        assert_eq!(finished.expect("the second worker finishes"), 2_u32);
-        let waiting = timeout(Duration::from_millis(10), second_workers.shutdown()).await;
-        assert!(
-            waiting.is_err(),
-            "shared shutdown must wait for the blocked worker"
-        );
-        let _released = release_tx.send(());
-        second_workers
-            .shutdown()
-            .await
-            .expect("the shared worker drain completes");
-    };
-    let joined = tokio::join!(first, second);
-    assert_eq!(joined.0.expect("the first worker finishes"), 1_u32);
-}
-
-#[test]
-fn shutdown_cannot_miss_a_worker_during_registration() {
-    let runtime = Runtime::new().unwrap();
-    let workers = workers();
-    let (started, observed) = sync_channel(1);
-    let (release, released) = sync_channel::<()>(1);
-    let wait = Duration::from_secs(5);
-    thread::scope(|scope| {
-        let held = lock(&workers.live);
-        let task = scope.spawn(|| {
-            runtime.block_on(run_off_runtime(&workers, move || {
-                started.send(()).unwrap();
-                released.recv_timeout(wait).unwrap();
-            }))
-        });
-        let early = observed.recv_timeout(Duration::from_millis(100));
-        drop(held);
-        assert_eq!(early, Err(RecvTimeoutError::Timeout));
-        observed.recv_timeout(wait).unwrap();
-        runtime.block_on(async {
-            let draining = timeout(Duration::from_millis(50), workers.shutdown()).await;
-            draining.unwrap_err();
-            release.send(()).unwrap();
-            timeout(wait, workers.shutdown()).await.unwrap().unwrap();
-        });
-        task.join().unwrap().unwrap();
-    });
 }

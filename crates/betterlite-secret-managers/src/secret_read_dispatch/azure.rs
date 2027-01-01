@@ -3,7 +3,7 @@ use secrecy::SecretString;
 use super::SecretManagerClient;
 use super::error::SecretDispatchError;
 
-pub(super) fn read(
+pub(super) async fn read(
     client: &SecretManagerClient,
     secret_name: &str,
 ) -> Result<Option<SecretString>, SecretDispatchError> {
@@ -16,6 +16,7 @@ pub(super) fn read(
     };
     let secret = handle
         .get_secret(secret_name)
+        .await
         .map_err(SecretDispatchError::AzureKeyVault)?;
     Ok(secret.value)
 }

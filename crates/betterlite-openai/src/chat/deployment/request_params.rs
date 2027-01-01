@@ -9,6 +9,8 @@ use crate::chat::ChatRequest;
 use super::ChatDeployment;
 
 const REASONING_EFFORT: &str = "reasoning_effort";
+// a LiteLLM param the xAI config reads from the merged kwargs, so it rides the passthrough and never reaches a provider body
+const XAI_OAUTH: &str = "use_xai_oauth";
 // the deployment keys ChatRequest keeps as JSON, so the merge writes them into the passthrough as the client's own value would be
 const PASSTHROUGH_KEYS: [&str; 21] = [
     "stop",
@@ -51,6 +53,11 @@ pub fn merged_request(deployment: &ChatDeployment, request: &ChatRequest) -> Cha
         merged
             .passthrough
             .insert(name.to_owned(), wire_value(value));
+    }
+    if deployment.use_xai_oauth && !request_sets(request, XAI_OAUTH) {
+        merged
+            .passthrough
+            .insert(XAI_OAUTH.to_owned(), Value::Bool(true));
     }
     merged
 }

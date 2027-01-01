@@ -53,6 +53,12 @@ description: >-
   cases, the first answering 429 on /v1/messages, the next ten anthropic_messages calls after the first never reach it.
 scope:
   paths:
+    - "crates/betterlite-openai/src/text_completion_execution/http.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/stream.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/attempts.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/blocking.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/support.rs"
+    - "crates/betterlite-python/src/moderation/text.rs"
     - crates/betterlite-router-ports/src/router_caches.rs
     - crates/betterlite-router-ports/src/router_caches/generic_attempts.rs
     - crates/betterlite-router-ports/src/router_caches/attempts.rs
@@ -101,6 +107,7 @@ out_of_scope:
   - "The decorator over RouterCompletion's targets, FailedCall::from_attempt and the settings keys: B10617. The router caches: B10616."
   - "The adapters the decorators wrap: B10552. The executors themselves: B6022, B6460 and B8355."
   - "The server's generic attempts, which log on the request's state and reach the cooldown through request logging: B10434 and B10404."
+  - "B10662 owns atext_completion stream parity with LiteLLM's streaming handler: a 429 when opening returns the generator and fails on first read, a cut after finish_reason finalizes as success, the usage estimate when the usage frame is unterminated, and an all-unterminated response counts no success."
 pitfalls:
   - "RouterGeneric::new builds the anthropic_messages executor from parts.messages itself, so decorating parts.messages covers it; decorating that executor again would cool a failure twice."
   - "GenericFallbacks.run keeps a bytes, stream or http answer whole, so the decorators hand every GenericOutcome back unchanged."
@@ -108,5 +115,5 @@ pitfalls:
   - "Take the catalog snapshot's Arc before any await and never hold its lock across one."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0

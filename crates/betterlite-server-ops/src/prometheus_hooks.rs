@@ -11,6 +11,7 @@ mod latency;
 mod metrics;
 mod provider;
 mod proxy_hooks;
+mod router_events;
 pub mod settings;
 mod shared;
 mod success;

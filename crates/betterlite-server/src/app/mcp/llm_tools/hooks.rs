@@ -1,0 +1,87 @@
+use super::execution::transport;
+use crate::guardrails::callback_caps::errors::ProxyHookError as Hook;
+use betterlite_core::api::responses_mcp_execute::error::ExecuteError as Failure;
+use betterlite_mcp::{
+    outbound_credentials::adapter::errors::raise_public, rest_access::error::RestAccessError,
+};
+use betterlite_server_mcp::mcp::{
+    managed_openapi::ManagedOpenApiError,
+    ops_execution::logging::LogError,
+    tool_call::error::{CallError, DispatchError},
+    tool_precheck::error::{CheckError, PreCheckError},
+    upstream_auth::AuthError,
+};
+use std::sync::{Mutex, PoisonError};
+
+pub(super) type Rejection = Mutex<Option<Hook>>;
+
+pub(super) fn log_error(error: LogError) -> Failure {
+    match error {
+        LogError::Guardrail(cause) => rejected(cause),
+        LogError::Failed(_) | LogError::Cancelled => Failure::Logging,
+    }
+}
+pub(super) fn rejected(error: Hook) -> Failure {
+    let name = |value: Option<String>| value.unwrap_or_else(|| "MCP".to_owned());
+    match error {
+        Hook::Http { status, .. } | Hook::Provider { status, .. } => Failure::Http { status },
+        Hook::Proxy(exception) => Failure::Http {
+            status: exception.code.parse().unwrap_or(500),
+        },
+        Hook::GuardrailRaised { guardrail_name, .. } => Failure::Guardrail {
+            guardrail: name(guardrail_name),
+        },
+        Hook::SensitiveDataRoute(route) => Failure::Pii {
+            guardrail: name(route.guardrail_name),
+            entity: route
+                .detection_info
+                .get("entity_type")
+                .and_then(|value| value.as_str())
+                .unwrap_or("PII")
+                .to_owned(),
+        },
+        Hook::ModifyResponse(response) => Failure::Guardrail {
+            guardrail: name(response.guardrail_name),
+        },
+        Hook::RejectedRequest { .. } => Failure::Guardrail {
+            guardrail: name(None),
+        },
+        Hook::Other(_) => transport(error),
+    }
+}
+pub(super) fn dispatch_error(
+    error: DispatchError<RestAccessError>,
+    rejection: &Rejection,
+) -> Failure {
+    let http = |status| Failure::Http { status };
+    match error {
+        DispatchError::Call(CallError::Hook(hook) | CallError::Check(CheckError::Hooks(hook)))
+        | DispatchError::Precheck(PreCheckError::Check(CheckError::Hooks(hook))) => {
+            capture(hook, rejection)
+        }
+        DispatchError::Call(
+            CallError::UpstreamAuth { status, .. }
+            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth { status, .. }),
+        ) => http(status),
+        DispatchError::Call(CallError::Client(client)) => http(client.response().status_code),
+        DispatchError::Call(CallError::Spec(source) | CallError::Auth(AuthError::Spec(source))) => {
+            http(raise_public(&source).status_code)
+        }
+        DispatchError::Precheck(check) => check
+            .denial()
+            .map(|denied| denied.status)
+            .map_or_else(|| transport(check), http),
+        DispatchError::Call(CallError::Check(CheckError::Denied(denied))) => http(denied.status),
+        DispatchError::Call(source) => match source.http_response() {
+            Ok(Some(reply)) => http(reply.status),
+            Ok(None) | Err(_) => transport(source),
+        },
+    }
+}
+
+// B950 carries the category for the model. The failure callback needs the original exception.
+pub(super) fn capture(error: Hook, rejection: &Rejection) -> Failure {
+    let category = rejected(error.clone());
+    *rejection.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+    category
+}

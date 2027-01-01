@@ -13,11 +13,11 @@ use serde::Serialize;
 
 use super::error::WriteError;
 use crate::app::inference::router_calls::embedder::{RouterEmbedder, router_embedder};
-use crate::app::spend::cli_writer_store;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub type SearchAnswer = Result<Json<SearchPage>, WriteError>;
 
@@ -32,7 +32,7 @@ impl SkillSearch {
     #[must_use]
     pub fn new(state: &Arc<ServerState>) -> Self {
         let next_id = state.executor.next_id;
-        let repository = OwnedSkillRepository::new(cli_writer_store(state));
+        let repository = OwnedSkillRepository::new(routed_stores(state));
         let store = HostedSkillStore::new(
             repository,
             Arc::new(move || next_id().to_string()),

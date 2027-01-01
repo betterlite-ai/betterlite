@@ -1,0 +1,15 @@
+task: B087
+deviations:
+  - what: An unrouted legacy managed ID returns 500 internal_server_error with "Managed files hook not found" and leaves stored metadata and content untouched.
+    why: The MIT proxy has no managed-files hook. The route preserves its failure without adding an enterprise dependency or a license check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1561-L1569
+  - what: Gemini file bytes are sent only to a same-origin resumable session URL without user information.
+    why: A compromised start response could otherwise send the uploaded file to another origin.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L158-L174
+  - what: Gemini file listing returns 400 instead of an unhandled NotImplementedError and 500.
+    why: The provider does not support listing. A client can correct the request by choosing a supported operation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L386-L392
+  - what: Upload, list, retrieve, content and delete return 400 invalid_request_error only for an unknown provider selected from the path. A model-supplied provider overrides the path and retains 500 internal_server_error if unknown.
+    why: LiteLLM lets the LlmProviders conversion fail with a 500. The caller can correct the provider name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L589
+kept_bugs: []

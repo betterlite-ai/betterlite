@@ -1,13 +1,14 @@
 #![cfg(test)]
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use rstest::rstest;
 mod edges;
 mod fim_prompts;
 mod fim_transport;
+mod live_fim;
 mod native_writes;
 mod stream_usage;
 use super::fim::fim_target;
 use super::native::hooks::{xai_connection, xai_session};
-use super::oauth::xai_chat_target;
 use super::resources::{xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
@@ -65,20 +66,18 @@ fn into_dispatch(action: native::Action<'_>) -> dispatch::Action {
 fn fim_consumes_only_aliases_it_checks() {
     let settings = Settings {
         global_base: Some("global".to_owned()),
-        fim_key: Some(SecretString::from("global-key")),
-        chat_base: String::new(),
-        chat_key: None,
+        api_key: Some(SecretString::from("global-key")),
     };
     let mut options: Object =
         serde_json::from_str(r#"{"api_base":"first","base_url":"second"}"#).unwrap();
     let explicit = SecretString::from("explicit-key");
-    let (base, key) = fim_target(Some("explicit"), Some(&explicit), &mut options, &settings);
+    let (base, key) = fim_target(Some("explicit"), Some(explicit), &mut options, &settings);
     assert_eq!(base, "explicit");
     assert_eq!(key.unwrap().expose_secret(), "explicit-key");
     assert_eq!(options.len(), 2);
     let mut next = || {
         let (url, token) = fim_target(None, None, &mut options, &settings);
-        assert_eq!(token.unwrap().expose_secret(), "global-key");
+        assert!(token.is_none());
         (url, options.len())
     };
     assert_eq!(next(), ("first".to_owned(), 1));
@@ -155,6 +154,7 @@ fn shared_adapter_keeps_the_qualified_model(#[case] slug: &str) {
     assert_eq!(call.litellm_model, format!("{slug}/org/m"));
 }
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
 use crate::api::responses_create_http::config::{CreateConfig, CreateParams, Headers};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
@@ -208,9 +208,9 @@ fn responses_provider<'env>(
 #[tokio::test]
 async fn native_responses_use_xai_settings() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -251,9 +251,9 @@ async fn native_responses_use_xai_settings() {
 #[tokio::test]
 async fn native_responses_use_the_xai_base_and_key() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -297,9 +297,9 @@ async fn xai_responses_require_an_api_key() {
     .load("{}")
     .unwrap();
     let client = proxied_client();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -315,9 +315,9 @@ async fn xai_responses_require_an_api_key() {
 #[test]
 fn xai_responses_map_search_tools() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
@@ -568,13 +568,14 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let answer = fim(
         &call,
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap()
@@ -611,13 +612,14 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let stream = fim(
         &call,
         "codestral",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap()
@@ -647,13 +649,14 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let Err(error) = fim(
         &call,
         "codestral",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {
@@ -804,63 +807,22 @@ fn fim_keeps_rejecting_unknown_completion_fields() {
 #[case::direct("direct", "explicit.test")]
 #[tokio::test]
 async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[case] base: &str) {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, env) = edges::oauth_env();
     let path = dir.path().join("auth.json");
     fs::write(
         &path,
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    entry.api_key = None;
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "https://oauth.example/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "cached");
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client(), Arc::default());
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &live_environment(env),
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
     };
-    let provider = lookup
-        .create_config(&ConfigRequest {
-            model: "up",
-            provider: "xai",
-            api_base: None,
-            model_info: &JsonValue::Null,
-        })
-        .unwrap();
+    let provider = responses_provider(&lookup, "up", "xai");
     let mut params = CreateParams {
         api_base: Some("https://explicit.test/v1".to_owned()),
         api_key: None,
@@ -882,46 +844,6 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         .await
         .unwrap();
     assert_eq!(headers.get("Authorization"), Some(&format!("Bearer {key}")));
-}
-
-#[tokio::test]
-async fn oauth_keeps_a_configured_key_over_the_login() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
-    let config=ConfigLoader{lookup:env}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "http://127.0.0.1:9/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "configured-key");
 }
 
 use betterlite_config::tls::Verification;

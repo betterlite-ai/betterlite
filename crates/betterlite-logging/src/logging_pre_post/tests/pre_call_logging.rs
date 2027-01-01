@@ -2,10 +2,10 @@ use rstest::rstest;
 
 use super::support::{CALL, Knob, Look, look, run_pre};
 
-const CURL: &str = "\n\nPOST Request Sent from LiteLLM:\ncurl -X POST \\\nhttps://host/v1?REDACTED \\\n-H 'Authorization: Be****56' -H 'x-trace: t1' \\\n-d '{\"model\": \"gpt-4o\"}'\n";
+const CURL: &str = "\n\nPOST Request Sent from LiteLLM:\ncurl -X POST \\\nhttps://host/v1?key=***** \\\n-H 'Authorization: Be****56' -H 'x-trace: t1' \\\n-d '{\"model\": \"gpt-4o\"}'\n";
 const MANUAL: &str = r#"{"input":"x","additional_args":{"request_str":"manual request"}}"#;
 const JSON_FIELDS: &str =
-    r#"{"api_base": "https://host/v1?REDACTED", "Authorization": "Be****56", "x-trace": "t1"}"#;
+    r#"{"api_base": "https://host/v1?key=*****", "Authorization": "Be****56", "x-trace": "t1"}"#;
 
 #[rstest]
 #[case::quiet_by_default(CALL, &[], "none")]

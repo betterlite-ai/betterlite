@@ -205,6 +205,7 @@ fn log_blocked(error: &ProxyHookError) {
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => {}
     }
 }

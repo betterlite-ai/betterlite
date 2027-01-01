@@ -15,6 +15,7 @@ use super::sources::{
     HeaderSource, OrderedHeaders, insert_sources, mark_sensitive, merged_sources, supplied_error,
     validated_sources,
 };
+use super::text_sources;
 
 pub(crate) fn url_authorization(
     headers: &mut HeaderMap,
@@ -41,7 +42,9 @@ pub(crate) fn openai_headers(
             .is_some_and(|runtime| runtime.hosted.experimental_handler);
     deployment_source_headers(
         deployment,
-        merged_sources(Headers::new(), &entries),
+        request
+            .and_then(|chat| chat.text_headers.as_deref())
+            .map_or_else(|| merged_sources(Headers::new(), &entries), text_sources),
         experimental,
     )
 }
@@ -153,7 +156,7 @@ fn self_hosted_finish(
     Ok(())
 }
 
-fn sources_map(sources: OrderedHeaders<'_>) -> Result<HeaderMap, OperationError> {
+pub(crate) fn sources_map(sources: OrderedHeaders<'_>) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
     insert_sources(&mut headers, sources)?;
     Ok(headers)

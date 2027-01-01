@@ -1,0 +1,17 @@
+# a signer without a configured key generates its own, so the JWKS shape and the five-minute max age are what both sides share
+name: guardrails-tool-mcp-http-jwt-jwks-generated-key
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: jwt-signer
+      litellm_params: {guardrail: mcp_jwt_signer, mode: pre_mcp_call, default_on: true}
+env: {ORACLE_CASE_GROUP: jwt-jwks-generated-key}
+request: {method: GET, path: /.well-known/jwks.json, headers: {}, body: null}
+upstream: []
+compare:
+  headers: [content-type, cache-control]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /keys/0/kid, why: the kid is a thumbprint of the key each gateway generates at startup}
+    - {pointer: /keys/0/n, why: the modulus belongs to the key each gateway generates at startup}

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
@@ -76,7 +77,7 @@ impl Harness {
 
     pub(super) fn tables(&self) -> PostgresMemberBudgetTables {
         PostgresMemberBudgetTables {
-            store: Arc::new(self.store.clone()),
+            stores: RoutedStores::writer_only(Arc::new(self.store.clone())),
         }
     }
 

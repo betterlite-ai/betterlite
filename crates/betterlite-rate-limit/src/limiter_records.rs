@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 use serde::{Deserialize, Serialize};
 
@@ -278,6 +279,11 @@ pub trait TagRateLimitResolver: Send + Sync {
 
 pub trait ModelGroupResolver: Send + Sync {
     fn resolve(&self, model: &str) -> Option<String>;
+
+    // Only a resolver backed by the router can look up the group's per-key defaults.
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        None
+    }
 }
 
 pub trait LimiterClock: Send + Sync {

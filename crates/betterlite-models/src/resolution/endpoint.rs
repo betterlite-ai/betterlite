@@ -1,9 +1,7 @@
-use std::collections::BTreeMap;
-
 use secrecy::SecretString;
 
 use crate::identity::endpoint::endpoint_matches_api_base;
-use crate::provider_defaults_a::environment::first_set;
+use crate::provider_defaults_a::environment::EnvironmentLookup;
 
 use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest};
 use table::{ENDPOINTS, ENV_BRANCHES, EXPLICIT_BRANCHES, EndpointProvider, HTTPS_ONLY_BRANCHES};
@@ -16,11 +14,14 @@ pub(super) struct EndpointMatch {
 }
 
 // Ports get_llm_provider lines 260-409: the first matching registered endpoint decides the provider.
-pub(super) fn resolve(
+pub(super) fn resolve<E>(
     api_base: &str,
     request: &ResolutionRequest<'_>,
-    context: &ResolutionContext<'_>,
-) -> Result<Option<EndpointMatch>, ResolutionError> {
+    context: &ResolutionContext<'_, E>,
+) -> Result<Option<EndpointMatch>, ResolutionError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let Some(endpoint) = ENDPOINTS
         .iter()
         .copied()
@@ -37,10 +38,10 @@ pub(super) fn resolve(
         return Ok(Some(EndpointMatch { provider, api_key }));
     }
     if let Some(descriptor) = context.registry.get_by_base_url(endpoint) {
-        let api_key = request.api_key.cloned().or_else(|| {
-            first_set(environment, &[descriptor.config.api_key_env.as_str()])
-                .map(SecretString::from)
-        });
+        let api_key = request
+            .api_key
+            .cloned()
+            .or_else(|| environment.first_secret(&[descriptor.config.api_key_env.as_str()]));
         let provider = ProviderIdentity::Known(descriptor.provider);
         return Ok(Some(EndpointMatch { provider, api_key }));
     }
@@ -50,14 +51,17 @@ pub(super) fn resolve(
     })
 }
 
-fn known_branch(
+fn known_branch<E>(
     endpoint: &str,
     api_base: &str,
     request: &ResolutionRequest<'_>,
-    environment: &BTreeMap<String, String>,
-) -> Option<(EndpointProvider, Option<SecretString>)> {
+    environment: &E,
+) -> Option<(EndpointProvider, Option<SecretString>)>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     if let Some((_, provider, names)) = ENV_BRANCHES.iter().find(|(name, ..)| *name == endpoint) {
-        let api_key = first_set(environment, names).map(SecretString::from);
+        let api_key = environment.endpoint_key(request.api_key, names);
         return Some((*provider, api_key));
     }
     if let Some((_, provider, names)) = HTTPS_ONLY_BRANCHES
@@ -67,9 +71,8 @@ fn known_branch(
         let api_key = api_base
             .to_lowercase()
             .starts_with("https://")
-            .then(|| first_set(environment, names))
-            .flatten()
-            .map(SecretString::from);
+            .then(|| environment.endpoint_key(request.api_key, names))
+            .flatten();
         return Some((*provider, api_key));
     }
     let (_, provider, names) = EXPLICIT_BRANCHES
@@ -78,6 +81,6 @@ fn known_branch(
     let api_key = request
         .api_key
         .cloned()
-        .or_else(|| first_set(environment, names).map(SecretString::from));
+        .or_else(|| environment.first_secret(names));
     Some((*provider, api_key))
 }

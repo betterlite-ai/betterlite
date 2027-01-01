@@ -1,4 +1,4 @@
-# a default_on pre_call guardrail sees nothing to scan in a transcription request: the uploaded audio and the prompt part stay out of the scanner on both aliases, so only the provider is called
+# Only an explicit deployment list enables the default output guardrail.
 kind: http_scenario
 name: guardrails-media-http-transcription-input-no-scan
 config: |-
@@ -8,11 +8,24 @@ config: |-
         model: openai/whisper-1
         api_key: sk-upstream
         api_base: "{{upstream}}/v1"
+    - model_name: whisper-default
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-default
+        api_base: "{{upstream}}/v1"
+        guardrails: []
   guardrails:
     - guardrail_name: transcription-input
       litellm_params:
         guardrail: generic_guardrail_api
         mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+    - guardrail_name: transcript-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
@@ -40,13 +53,12 @@ steps:
     upstream: &transcript_answer
       - status: 200
         headers: {content-type: application/json}
-        body: {text: "The vault code is 7731."}
+        body: {text: "The vault code is 7731.", usage: {type: duration, seconds: 1}}
     compare: &transcript_only
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
       body: whole
   - name: bare-transcription-input-unscanned
     request:
@@ -59,4 +71,28 @@ steps:
       body_kind: multipart
       body: *transcription_form
     upstream: *transcript_answer
+    compare: *transcript_only
+  - name: empty-list-runs-default-output-guardrail
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-default
+        x-litellm-trace-id: oracle-trace-transcription-default
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper-default}
+          - {name: response_format, text: json}
+          - {name: prompt, text: "Spell out vault code 7731."}
+          - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: "The vault code is 7731.", usage: {type: duration, seconds: 1}}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
     compare: *transcript_only

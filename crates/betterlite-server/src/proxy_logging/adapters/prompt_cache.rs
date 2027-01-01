@@ -45,8 +45,8 @@ pub struct PromptCacheHook {
     logger: PromptCacheLogger,
 }
 
-struct UsageObservationCache {
-    cache: Arc<DualCache<LocalMemoryOps>>,
+pub(crate) struct UsageObservationCache {
+    pub(crate) cache: Arc<DualCache<LocalMemoryOps>>,
 }
 
 #[async_trait]

@@ -1,13 +1,11 @@
-use betterlite_http::proxy::{StreamResponse, limits::TransportLimits};
-use std::str::from_utf8;
+use betterlite_http::proxy::outbound::OutboundRequest;
 use std::sync::Arc;
 
 use super::super::host::GatewayHost;
-use super::{GatewayMessagesConfig, PortResult};
+use super::{GatewayMessagesConfig, PortError};
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
-use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapabilities;
 use betterlite_core::api::vertex_messages::VertexMessagesOverrides;
 use betterlite_core::api::vertex_partner_bindings::NativeMessagesBinding;
@@ -16,12 +14,8 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
-use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
-    FailureContext, MessagesFailure,
-};
-use betterlite_provider::api::messages_native_prepare::anthropic_send::request::{
-    deadline, outbound,
-};
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::request::outbound;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -37,10 +31,10 @@ use serde::de::DeserializeOwned;
 
 mod request;
 
-pub(super) async fn execute(
+pub(super) async fn prepare(
     host: &GatewayHost,
-    call: NativeMessagesCall<GatewayMessagesConfig>,
-) -> PortResult<MessagesEntryResult> {
+    call: &NativeMessagesCall<GatewayMessagesConfig>,
+) -> Result<OutboundRequest, PortError> {
     let model = host.vertex_models.get(&call.model).map_or_else(
         || {
             call.model
@@ -49,67 +43,12 @@ pub(super) async fn execute(
         },
         String::as_str,
     );
-    let selected = request::select(host, &call, model)?;
+    let selected = request::select(host, call, model)?;
     let body = body(host, model, &selected.messages, &selected.params).await?;
     let prepared = selected.environment(host, &call.kwargs).await?;
     let encoded = convert(&body)?;
-    let mut request = outbound(&prepared.api_base, &prepared.headers.values, &encoded)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-    request.deadline = deadline(&call.kwargs, call.stream)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-    let context = FailureContext {
-        model: &call.model,
-        provider: Some(VERTEX_PROVIDER),
-        redactor: &host.anthropic.redactor,
-    };
-    let response = host
-        .anthropic
-        .client
-        .send_following(request)
-        .await
-        .map_err(|error| context.transport(&error).into_native())?;
-    answer(
-        response,
-        &host.anthropic.client.limits,
-        &context,
-        call.stream,
-    )
-    .await
-}
-
-async fn answer(
-    response: StreamResponse,
-    limits: &TransportLimits,
-    context: &FailureContext<'_>,
-    stream: bool,
-) -> PortResult<MessagesEntryResult> {
-    if stream {
-        return super::stream::answer(response, limits, context, |status, text| {
-            context.status(status, text).into_native()
-        })
-        .await;
-    }
-    let upstream = response
-        .buffered(limits.body_bytes)
-        .await
-        .map_err(|error| context.transport(&error).into_native())?;
-    if upstream.status >= 400_u16 {
-        return Err(Box::new(
-            context
-                .status(upstream.status, from_utf8(&upstream.body).unwrap_or(""))
-                .into_native(),
-        ));
-    }
-    serde_json::from_slice(&upstream.body)
-        .map(MessagesEntryResult::Response)
-        .map_err(|error| {
-            Box::new(
-                MessagesFailure::plain(format!(
-                    "the Vertex Messages response is not JSON: {error}"
-                ))
-                .into_native(),
-            )
-        })
+    outbound(&prepared.api_base, &prepared.headers.values, &encoded)
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))
 }
 
 struct VertexBodyOverrides<'environment, 'resources> {
@@ -133,7 +72,7 @@ impl VertexMessagesOverrides for VertexBodyOverrides<'_, '_> {
     }
 }
 
-fn convert<Source, Target>(source: &Source) -> PortResult<Target>
+fn convert<Source, Target>(source: &Source) -> Result<Target, PortError>
 where
     Source: serde::Serialize + ?Sized,
     Target: DeserializeOwned,
@@ -149,13 +88,13 @@ async fn body(
     model: &str,
     messages: &[PromptJson],
     params: &PromptObject,
-) -> PortResult<PromptObject> {
+) -> Result<PromptObject, PortError> {
     let mut parent_keys = ModelCostKeys::default();
     let resolution = super::super::host::resolution(&host.anthropic);
     let catalogs = CatalogSources {
         patterns: &host.anthropic.patterns,
         runtime: &host.anthropic.source,
-        packaged: &host.anthropic.source,
+        packaged: &host.anthropic.packaged,
     };
     let mut parent_environment =
         super::super::host::capabilities(&host.anthropic, &mut parent_keys, &resolution);
@@ -193,13 +132,13 @@ async fn body(
 async fn authenticate(
     host: &GatewayHost,
     request: &EnvironmentRequest<'_>,
-) -> PortResult<Environment> {
+) -> Result<Environment, PortError> {
     let files = StdFiles;
     let aws = Arc::clone(&host.aws);
     let dependencies = LoadDeps {
         environment: &host.vertex.adc,
         files: &files,
-        http: &host.vertex_google,
+        http: host.vertex_google.as_ref(),
         aws,
         clock: Arc::clone(&host.vertex_credential_clock),
     };

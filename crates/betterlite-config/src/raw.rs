@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -50,6 +51,11 @@ pub(super) struct RawParams {
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct RawInfo {
     pub(super) id: Option<String>,
+    // Router boot keeps the original scalars from the document for token limit coercion.
+    #[serde(rename = "max_input_tokens")]
+    _max_input_tokens: Option<RawNumber>,
+    #[serde(rename = "max_output_tokens")]
+    _max_output_tokens: Option<RawNumber>,
     #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
     pub(super) access_groups: Vec<String>,
 }
@@ -58,6 +64,9 @@ pub(super) struct RawInfo {
 pub(super) struct RawGeneral {
     pub(super) master_key: Option<SecretString>,
     pub(super) encryption_algorithm: Option<RawAlgorithm>,
+    // Startup resolves the original block from the config document once live secrets are available.
+    #[serde(rename = "coordination_redis")]
+    _coordination_redis: Option<RedisOverrides>,
 }
 
 #[derive(Debug, Deserialize)]

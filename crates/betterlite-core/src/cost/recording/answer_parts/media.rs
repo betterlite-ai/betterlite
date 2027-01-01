@@ -1,5 +1,5 @@
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::image_cost::usage::ImageUsageDetails;
 use betterlite_models::image_cost::{ImageBilling, ImageUsageView};
 use betterlite_openai::api::rerank_contracts::records::RerankResponseMeta;
@@ -9,14 +9,14 @@ use selfie::refs::RefType;
 
 use super::{AnswerParts, AnswerPartsError, field_as, object, tools};
 use crate::cost::prepare::{RerankUnits, ResponseView, TypedResponse};
-use crate::cost::recording::identity::amount;
+use crate::cost::recording::identity::{amount, object_value};
 use crate::cost::special::request::{HiddenDuration, TranscriptionDuration};
 use crate::cost::usage::{BillingUsage, ResponseKind};
 
 pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, AnswerPartsError> {
-    let image_count = match fields.get("data") {
-        None | Some(Json::Null) => 0,
-        Some(Json::List(items)) => i64::try_from(items.len())?,
+    let images: &[Json] = match fields.get("data") {
+        None | Some(Json::Null) => &[],
+        Some(Json::List(items)) => items.as_slice(),
         Some(Json::Text(_) | Json::Number(_) | Json::Bool(_) | Json::Object(_)) => {
             return Err(AnswerPartsError::Field { field: "data" });
         }
@@ -41,13 +41,19 @@ pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, Ans
         })),
     };
     Ok(ImageBilling {
-        image_count,
+        image_count: i64::try_from(images.len())?,
+        provider_specific_fields: images.iter().map(image_fields).collect(),
         size: field_as(fields, "size")?,
         quality: field_as(fields, "quality")?,
         usage,
     })
 }
 
+fn image_fields(item: &Json) -> Option<Extra> {
+    let image = object_value(item)?;
+    let fields = image.get("provider_specific_fields")?;
+    object_value(fields).cloned()
+}
 // CompletionArgs borrows a view which itself borrows the decoded transcription usage.
 pub(super) struct Transcript;
 

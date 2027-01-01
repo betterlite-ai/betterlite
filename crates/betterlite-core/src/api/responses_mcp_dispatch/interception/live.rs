@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::api_boundaries::ApiLimits;
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
 use crate::api::responses_create::interception::DispatchArgs;
 use crate::api::responses_create_http::config::Params;
 use crate::api::responses_create_http::service::{CreateLive, StreamSetup};
@@ -60,6 +60,7 @@ pub(super) fn answer(
     })
     .map_err(|error| InterceptionError {
         message: error.to_string(),
+        source: Some(Box::new(InterceptionCause::from(error))),
     })?;
     Ok(CreateLive {
         setup: deps.setup,

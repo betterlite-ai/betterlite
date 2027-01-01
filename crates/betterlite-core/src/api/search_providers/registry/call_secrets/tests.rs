@@ -2,14 +2,30 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup as _;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::search::credentials::live::CallCredential;
+use betterlite_secret_managers::cyberark::CyberArkSecretManager;
+use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyWriter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
+use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
+use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_secret_managers::vault::HashicorpSecretManager;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Instant;
 
 use super::CallSecrets;
 
@@ -42,6 +58,102 @@ fn live(recording: &Arc<RecordingReader>) -> LiveSecrets {
         None,
         Arc::new(AsyncMutex::new(BTreeMap::new())),
     )
+}
+
+fn managed(
+    system: KeyManagementSystem,
+    client: SecretManagerClient,
+    writer: Arc<dyn StoredKeyWriter>,
+    hosted: &str,
+) -> LiveSecrets {
+    let lookup = SecretLookup::environment_only();
+    *lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        system: Some(system),
+        client,
+        writer: Some(writer),
+        settings: Some(SecretManagerSettings::default()),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: Some(vec![hosted.to_owned()]),
+    }));
+    LiveSecrets {
+        lookup: Arc::new(lookup),
+        environment: Arc::new(AsyncMutex::new(map(&[
+            ("TAVILY_API_KEY", "map-key"),
+            ("TAVILY_API_BASE", "https://map.example"),
+        ]))),
+    }
+}
+
+#[tokio::test]
+async fn call_secrets_cold_vault_key() {
+    let body = r#"{"data":{"data":{"key":"vault-key"}}}"#;
+    let server = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
+    let config = map(&[
+        ("HCP_VAULT_ADDR", &format!("http://{}", server.address)),
+        ("HCP_VAULT_TOKEN", "test-token"),
+    ]);
+    let transport = VaultHttpTransport {
+        exchange: Arc::new(ReqwestExchange::default()),
+        tls: TlsVerification::Enabled,
+    };
+    let vault =
+        Arc::new(HashicorpSecretManager::new(&config, transport, Arc::new(Instant::now)).unwrap());
+    let secrets = managed(
+        KeyManagementSystem::HashicorpVault,
+        SecretManagerClient::Vault(Arc::<HashicorpSecretManager<_>>::clone(&vault)),
+        vault,
+        "TAVILY_API_KEY",
+    );
+    let original = secrets.lookup.manager.read().unwrap().clone().unwrap();
+    let startup = BTreeMap::new();
+    let read = CallSecrets::read("tavily", &NO_CALL, &secrets, &startup)
+        .await
+        .unwrap();
+    assert_eq!(read.lookup("TAVILY_API_KEY").as_deref(), Some("vault-key"));
+    assert_eq!(
+        read.lookup("TAVILY_API_BASE").as_deref(),
+        Some("https://map.example")
+    );
+    let head = server.finish().unwrap().head;
+    assert!(head.starts_with("GET /v1/secret/data/TAVILY_API_KEY "));
+    let current = secrets.lookup.manager.read().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(&original, &current));
+}
+
+#[tokio::test]
+async fn call_secrets_cold_conjur_base() {
+    let server = serve_each(vec![
+        reply("200 OK", &[], "token"),
+        reply("200 OK", &[], "https://conjur.example"),
+    ])
+    .unwrap();
+    let config = map(&[
+        ("CYBERARK_API_BASE", &format!("http://{}", server.address)),
+        ("CYBERARK_API_KEY", "test-key"),
+    ]);
+    let transport = ConjurHttpTransport {
+        exchange: Arc::new(ReqwestExchange::default()),
+    };
+    let conjur =
+        Arc::new(CyberArkSecretManager::new(&config, transport, Arc::new(Instant::now)).unwrap());
+    let secrets = managed(
+        KeyManagementSystem::Cyberark,
+        SecretManagerClient::CyberArk(Arc::<CyberArkSecretManager<_>>::clone(&conjur)),
+        conjur,
+        "TAVILY_API_BASE",
+    );
+    let startup = BTreeMap::new();
+    let read = CallSecrets::read("tavily", &NO_CALL, &secrets, &startup)
+        .await
+        .unwrap();
+    assert_eq!(read.lookup("TAVILY_API_KEY").as_deref(), Some("map-key"));
+    assert_eq!(
+        read.lookup("TAVILY_API_BASE").as_deref(),
+        Some("https://conjur.example")
+    );
+    let requests = server.finish().unwrap();
+    let head = &requests.last().unwrap().head;
+    assert!(head.starts_with("GET /secrets/default/variable/TAVILY_API_BASE "));
 }
 
 async fn asked(

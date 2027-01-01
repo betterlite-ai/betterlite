@@ -143,9 +143,9 @@ const fn failure_status(failure: &GuardrailFailure) -> u16 {
 
 fn hook_status(error: &ProxyHookError) -> u16 {
     match error {
-        ProxyHookError::Http { status, .. } | ProxyHookError::GuardrailRaised { status, .. } => {
-            *status
-        }
+        ProxyHookError::Http { status, .. }
+        | ProxyHookError::GuardrailRaised { status, .. }
+        | ProxyHookError::Provider { status, .. } => *status,
         ProxyHookError::Proxy(exception) => proxy_code_status(&exception.code),
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
@@ -194,6 +194,7 @@ fn hook_response(error: &ProxyHookError) -> Response {
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => error.to_string(),
     };
     proxy_error(status, &message, INTERNAL_TYPE, None, &status.to_string())

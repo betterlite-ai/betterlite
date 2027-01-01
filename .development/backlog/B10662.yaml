@@ -1,0 +1,13 @@
+id: B10662
+milestone: R2 bug fixes
+title: "Routed atext_completion streams follow LiteLLM's streaming handler"
+status: done
+depends_on: [B10618]
+file: tasks/B10662-text-stream-handler-parity.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4840

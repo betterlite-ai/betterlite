@@ -255,9 +255,9 @@ async fn unsuccessful_saves_never_reload(#[case] fail_save: bool) {
     });
     let reload = Arc::new(ReloadSpy::default());
     let mut configured = state(&fake, &reload, false);
-    Arc::get_mut(&mut configured.config)
-        .unwrap()
-        .store_model_in_db = fail_save;
+    let mut snapshot = configured.config.settings_snapshot().await;
+    snapshot.store_model_in_db = fail_save;
+    configured.config = Arc::new(snapshot);
     let (status, _) = send(
         &fake,
         configured,
@@ -279,9 +279,9 @@ async fn file_save_without_database_skips_reinitialization() {
     let reload = Arc::new(ReloadSpy::default());
     let mut configured = state(&fake, &reload, false);
     configured.database = None;
-    Arc::get_mut(&mut configured.config)
-        .unwrap()
-        .config_file_path = path.clone();
+    let mut snapshot = configured.config.settings_snapshot().await;
+    snapshot.config_file_path = path.clone();
+    configured.config = Arc::new(snapshot);
     let (status, _) = send(
         &fake,
         configured,

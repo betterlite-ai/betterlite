@@ -33,19 +33,42 @@ pub struct AgentSecrets {
 }
 
 impl AgentSecrets {
-    pub fn resolve(request: &AgentTokenRequest<'_>) -> Result<Self, CredentialsError> {
+    pub async fn resolve(
+        params: &Object,
+        environment: &BTreeMap<String, String>,
+        secrets: &SecretLookup,
+    ) -> Result<Self, CredentialsError> {
         Ok(Self {
-            azure_ad_token: resolve_config_secret(request, request.params.get("azure_ad_token"))?,
-            tenant_id: resolve_config_secret(request, request.params.get("tenant_id"))?
+            azure_ad_token: resolve_config_secret(
+                secrets,
+                environment,
+                params.get("azure_ad_token"),
+            )
+            .await?,
+            tenant_id: resolve_config_secret(secrets, environment, params.get("tenant_id"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            client_id: resolve_config_secret(request, request.params.get("client_id"))?
+            client_id: resolve_config_secret(secrets, environment, params.get("client_id"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            client_secret: resolve_config_secret(request, request.params.get("client_secret"))?,
-            azure_scope: resolve_config_secret(request, request.params.get("azure_scope"))?
+            client_secret: resolve_config_secret(secrets, environment, params.get("client_secret"))
+                .await?,
+            azure_scope: resolve_config_secret(secrets, environment, params.get("azure_scope"))
+                .await?
                 .map(|secret| secret.expose_secret().to_owned()),
-            azure_username: resolve_config_secret(request, request.params.get("azure_username"))?
-                .map(|secret| secret.expose_secret().to_owned()),
-            azure_password: resolve_config_secret(request, request.params.get("azure_password"))?,
+            azure_username: resolve_config_secret(
+                secrets,
+                environment,
+                params.get("azure_username"),
+            )
+            .await?
+            .map(|secret| secret.expose_secret().to_owned()),
+            azure_password: resolve_config_secret(
+                secrets,
+                environment,
+                params.get("azure_password"),
+            )
+            .await?,
         })
     }
 
@@ -164,8 +187,9 @@ pub fn has_azure_entra_params(params: Option<&Object>) -> bool {
     })
 }
 
-fn resolve_config_secret(
-    request: &AgentTokenRequest<'_>,
+async fn resolve_config_secret(
+    secrets: &SecretLookup,
+    environment: &BTreeMap<String, String>,
     value: Option<&Json>,
 ) -> Result<Option<SecretString>, CredentialsError> {
     let Some(Json::Text(text)) = value else {
@@ -177,9 +201,7 @@ fn resolve_config_secret(
     if !text.starts_with(OS_ENVIRON_PREFIX) {
         return Ok(Some(SecretString::from(text.to_owned())));
     }
-    Ok(request
-        .secrets
-        .get_secret_str(request.environment, text, None)?)
+    Ok(secrets.get_secret_str(environment, text, None).await?)
 }
 
 fn invoke(provider: &dyn CallableTokenProvider) -> Result<SecretString, CredentialsError> {

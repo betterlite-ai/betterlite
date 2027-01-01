@@ -1,0 +1,21 @@
+name: bedrock-comprehend-agent-runtime-disabled-bool
+# disable_bedrock_agent_runtime_passthrough set to true answers an agent-runtime endpoint with 403 before any signing or upstream call.
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_bedrock_agent_runtime_passthrough: true
+env: {}
+request:
+  method: POST
+  path: /bedrock/agents/oracle-agent/agentAliases/oracle-alias/sessions/oracle-session/text
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    inputText: hello
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

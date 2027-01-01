@@ -24,7 +24,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 
 const RESTRICTED_KEY: &str = r#"{"token":"key-1","object_permission_id":"perm-key","object_permission":{"object_permission_id":"perm-key","search_tools":["allowed-tool"]}}"#;
 

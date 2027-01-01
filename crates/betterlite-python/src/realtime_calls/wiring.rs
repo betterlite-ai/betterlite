@@ -1,11 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
-use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::api::realtime_connect::{
     RealtimeConnectionSettings, load_settings as load_connection_settings,
@@ -15,8 +12,6 @@ use betterlite_config::api::realtime_http_calls::{
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -25,7 +20,6 @@ use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
 use betterlite_error::normalize::Normalizer;
-use betterlite_http::aws_sources::SourceError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::logging_failure::blocking_executor::BlockingFailureExecutor;
@@ -46,6 +40,7 @@ use betterlite_provider::api::realtime_provider_configs::{
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
@@ -61,11 +56,13 @@ use super::session::SessionTransport;
 use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
+use crate::user_secret_manager::{ptu_cost_flag, session_secrets};
 
-// Every section one session reads, from the single document its settings wire builds
+// Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
     pub(crate) http: RealtimeHttpCallSettings,
     pub(crate) connection: RealtimeConnectionSettings,
+    pub(crate) secrets: LiveSecrets,
     pub(crate) max_message_size_bytes: usize,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) refresh_enabled: bool,
@@ -99,9 +96,13 @@ impl SessionSections {
         }
         .load(document)
         .map_err(SessionError::Config)?;
+        // the provider names and the PTU flag read through the secret manager the user set
+        let secrets = session_secrets(environment);
+        let cost = cost_sections(&config, environment, &secrets.lookup);
         Ok(Self {
             http,
             connection,
+            secrets,
             max_message_size_bytes: config.sections.openai_realtime.max_message_size_bytes,
             logged_event_types: (*config
                 .sections
@@ -117,14 +118,18 @@ impl SessionSections {
             schema: config.sections.vertex_schema_shaping.clone(),
             base64_limit: config.sections.prompt_affinity.maximum_base64_length,
             defer_setup: config.litellm_settings.gemini_live_defer_setup,
-            cost: cost_sections(&config, environment),
+            cost,
             config: Arc::new(config),
         })
     }
 }
 
 // ProxySuccessCost's provider inputs from the session's config, and the PTU flag LiteLLM reads from the environment
-fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> CostSections {
+fn cost_sections(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    lookup: &SecretLookup,
+) -> CostSections {
     let endpoints = &config.sections.bedrock_aws_endpoints;
     let regions = RegionInputs {
         environment_region_name: endpoints.aws_region_name.as_deref(),
@@ -134,7 +139,7 @@ fn cost_sections(config: &Config, environment: &BTreeMap<String, String>) -> Cos
     let print = environment.get(PRINT_PAYLOAD_ENV).map(String::as_str);
     CostSections {
         mantle: mantle_globals(&config.sections.bedrock_mantle_inputs, regions),
-        ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), environment),
+        ptu_cost_attribution: ptu_cost_flag(lookup, environment),
         emit: EmitSettings::from_env(print),
     }
 }
@@ -185,7 +190,7 @@ fn lifecycle(
         normalizer: Arc::new(Normalizer::new().map_err(SessionError::Normalizer)?),
         truncator: Base64Truncator::new(usize::try_from(sections.base64_limit).unwrap_or_default())
             .map_err(SessionError::Truncator)?,
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
     });
     Ok(Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry,
@@ -273,22 +278,4 @@ pub(crate) fn callbacks(
         aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
     });
     Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)
-}
-
-// B10213 resolves Bedrock credentials through this trait, and the chain's missing provider is a session without credentials
-pub(crate) struct ChainCredentials(pub(crate) Arc<AwsCredentialChain>);
-
-impl RealtimeCredentials for ChainCredentials {
-    #[cfg_attr(test, mutants::skip)]
-    async fn resolve(
-        &self,
-        settings: &AwsSettings,
-        region: &str,
-    ) -> Result<Option<Credentials>, CredentialError> {
-        match self.0.resolve_with_region(settings, Some(region)).await {
-            Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
 }

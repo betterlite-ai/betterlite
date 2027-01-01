@@ -11,7 +11,6 @@ use thiserror::Error;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
 use crate::api::mcp_rest_tools::reply::ToolListReply;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::ops_execution::logging::LogError;
 use crate::mcp::ops_execution::types::CallFailure;
 use crate::pre_call::failure::PreCallFailure;
@@ -19,6 +18,7 @@ use crate::pre_call::failure::PreCallFailure;
 use super::relay::relay_auth_exception;
 
 mod details;
+mod hook;
 
 use self::details::{detail_message, header_map};
 
@@ -122,10 +122,15 @@ impl ToolCallFailure {
         )
     }
 
-    const fn http_failure(status: u16, detail: JsonValue) -> Self {
+    fn http_failure(status: u16, detail: JsonValue) -> Self {
+        // HTTP hooks carry object details as serialized JSON alongside ordinary text.
+        let object = detail
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .filter(JsonValue::is_object);
         Self::Http {
             status,
-            detail,
+            detail: object.unwrap_or(detail),
             headers: BTreeMap::new(),
         }
     }
@@ -149,40 +154,6 @@ impl ToolCallFailure {
             missing: error.missing,
             setup_url: error.setup_url,
         }))
-    }
-
-    // A ProxyHookError keeps the LiteLLM exception it was raised as; SensitiveDataRoute falls through to the generic 500
-    #[must_use]
-    pub fn from_hook(error: ProxyHookError) -> Self {
-        match error {
-            ProxyHookError::Http { status, detail } => {
-                Self::http_failure(status, JsonValue::String(detail))
-            }
-            ProxyHookError::Proxy(exception) => {
-                Self::internal(&exception.error_type, &exception.message)
-            }
-            ProxyHookError::GuardrailRaised {
-                message,
-                guardrail_name,
-                ..
-            } => Self::GuardrailRaised(GuardrailBlock {
-                error: "guardrail_violation",
-                message,
-                guardrail_name,
-            }),
-            ProxyHookError::SensitiveDataRoute(route) => {
-                Self::internal("SensitiveDataRouteException", &route.to_string())
-            }
-            ProxyHookError::ModifyResponse(response) => Self::ModifyResponse(GuardrailBlock {
-                error: "guardrail_violation",
-                message: response.message.clone(),
-                guardrail_name: response.guardrail_name.clone(),
-            }),
-            ProxyHookError::RejectedRequest { message, .. } => {
-                Self::internal("RejectedRequest", &message)
-            }
-            ProxyHookError::Other(message) => Self::internal("Exception", &message),
-        }
     }
 
     // A pre-call guardrail rejection arrives as the hook's three failure kinds; a ProxyException is not an HTTPException
@@ -217,7 +188,7 @@ impl ToolCallFailure {
     #[must_use]
     pub fn from_log(error: LogError) -> Self {
         match error {
-            LogError::Guardrail(hook) => Self::from_hook(hook),
+            LogError::Guardrail(hook) => Self::from(hook),
             LogError::Cancelled => Self::internal("CancelledError", CANCELLED_MESSAGE),
             LogError::Failed(message) => Self::internal("MCPLoggingError", &message),
         }

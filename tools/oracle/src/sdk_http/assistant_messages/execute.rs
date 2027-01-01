@@ -18,6 +18,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 
 use crate::sdk_http::error::SdkHttpError;
+use crate::sdk_http::file_provider_read::case_secrets;
 use crate::sdk_http::result::kinds::SdkResult;
 use crate::sdk_http::vector_query_embedding::outbound_client;
 
@@ -49,9 +50,11 @@ async fn run_once(
     let data = message_data(run)?;
     let azure = AzureSettings::default();
     let sources = NoSources;
+    let secrets = case_secrets(env);
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
     let context = MessageContext {
         settings: &settings,
+        secrets: &secrets,
         azure: &azure,
         environment: env,
         sources: &sources,

@@ -17,9 +17,9 @@ use betterlite_core::api::claude_plugin_policy::{
     ClaudePluginPolicyError, DB_NOT_CONNECTED, require_database,
 };
 
-use crate::app::spend::cli_writer_store;
 use crate::mcp::outbound_credentials::WallClock;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::lifecycle::PluginToggle;
 use self::store::{ClaudePluginStore, PostgresPluginStore};
@@ -65,7 +65,8 @@ pub(crate) fn mount(state: ClaudePluginWriteState) -> Router {
 }
 
 pub(crate) fn database_store(state: &Arc<ServerState>) -> Option<Arc<dyn ClaudePluginStore>> {
-    let store: Arc<dyn ClaudePluginStore> =
-        Arc::new(PostgresPluginStore::new(cli_writer_store(state)?));
+    let store: Arc<dyn ClaudePluginStore> = Arc::new(PostgresPluginStore {
+        stores: routed_stores(state)?,
+    });
     Some(store)
 }

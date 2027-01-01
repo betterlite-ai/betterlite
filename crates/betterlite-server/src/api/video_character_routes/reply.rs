@@ -36,6 +36,7 @@ pub(super) fn hook_error(error: ProxyHookError) -> ProxyException {
         other @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => (500, other.to_string()),
     };
     Failure::http(status, message).proxy_exception()

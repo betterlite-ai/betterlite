@@ -16,9 +16,13 @@ use secrecy::SecretString;
 
 use super::error::ThreadError;
 use super::params::{
-    ThreadParams, ThreadParamsError, ThreadTimeout, forwarded_azure_timeout, resolve_timeout,
+    ThreadParams, ThreadParamsError, ThreadTimeout, facade_azure_token, forwarded_azure_timeout,
+    resolve_timeout,
 };
 use super::{AssistantThreads, SuppliedClient, ThreadOperation};
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::{
+    AssistantCredentials, AssistantReads, AzureOrder,
+};
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
@@ -126,7 +130,7 @@ impl<'deps, T> AssistantThreads<'deps, T>
 where
     T: AssistantsTransport,
 {
-    pub(super) fn prepare<'call>(
+    pub(super) async fn prepare<'call>(
         &self,
         request: PrepareRequest<'call, T>,
     ) -> Result<PreparedThread<'call, T>, ThreadError>
@@ -151,7 +155,10 @@ where
         };
         let target = match request.provider.as_str() {
             "openai" => self.openai_target(&resolved, request.client, request.flag)?,
-            "azure" => self.azure_target(&resolved, request.client, request.flag)?,
+            "azure" => {
+                self.azure_target(&resolved, request.client, request.flag, request.facade)
+                    .await?
+            }
             other => {
                 return Err(ThreadError::Unsupported {
                     provider: other.to_owned(),
@@ -178,7 +185,9 @@ where
         match client {
             Some(SuppliedClient::Openai(supplied)) => Ok(Target::Openai(supplied)),
             Some(SuppliedClient::Azure(supplied)) => {
-                let request = Box::new(self.azure_request(resolved, None)?);
+                // a supplied client never reads the request, and the openai arm reads no Azure name
+                let unread = AssistantCredentials::default();
+                let request = Box::new(self.azure_request(resolved, unread, None)?);
                 Ok(Target::Azure {
                     request,
                     client: supplied,
@@ -190,22 +199,23 @@ where
     }
 
     // AzureAssistantsAPI.create_thread and get_thread: isinstance(client, OpenAI) drops the sync classes only
-    fn azure_target<'call>(
+    async fn azure_target<'call>(
         &self,
         resolved: &Resolved,
         client: Option<SuppliedClient<'call, T>>,
         flag: Option<bool>,
+        facade: ThreadOperation,
     ) -> Result<Target<'call, T>, ThreadError>
     where
         'deps: 'call,
     {
-        let token = super::params::facade_azure_token(self.resources, &resolved.params);
+        let (credentials, token) = self.azure_reads(resolved, facade).await?;
         match client {
             Some(SuppliedClient::Openai(supplied)) if supplied.kind == ClientKind::Asynchronous => {
                 return Ok(Target::Openai(supplied));
             }
             Some(SuppliedClient::Azure(supplied)) if supplied.kind == ClientKind::Asynchronous => {
-                let request = Box::new(self.azure_request(resolved, token)?);
+                let request = Box::new(self.azure_request(resolved, credentials, token)?);
                 return Ok(Target::Azure {
                     request,
                     client: supplied,
@@ -214,7 +224,7 @@ where
             }
             Some(SuppliedClient::Openai(_) | SuppliedClient::Azure(_)) | None => {}
         }
-        let request = Box::new(self.azure_request(resolved, token)?);
+        let request = Box::new(self.azure_request(resolved, credentials, token)?);
         let transport = Arc::clone(&self.transport);
         let azure_client =
             AssistantsApi { transport }.azure_client(&request, None, client_kind(flag))?;
@@ -225,9 +235,30 @@ where
         })
     }
 
+    // the azure arm's get_secret reads; create_thread alone reads the key chain before AZURE_API_VERSION
+    async fn azure_reads(
+        &self,
+        resolved: &Resolved,
+        facade: ThreadOperation,
+    ) -> Result<(AssistantCredentials, Option<SecretString>), ThreadError> {
+        let (ad_token, body_token) = facade_azure_token(&resolved.params);
+        let order = match facade {
+            ThreadOperation::Create => AzureOrder::KeyThenVersion,
+            ThreadOperation::Get => AzureOrder::VersionThenKey,
+        };
+        let reads = AssistantReads { order, ad_token };
+        let credentials = self
+            .resources
+            .azure_assistant_credentials(&resolved.options, self.secrets, reads)
+            .await?;
+        let token = body_token.or_else(|| credentials.env_ad_token.clone());
+        Ok((credentials, token))
+    }
+
     fn azure_request<'call>(
         &self,
         resolved: &Resolved,
+        credentials: AssistantCredentials,
         token: Option<SecretString>,
     ) -> Result<ClientRequest<'call>, ThreadError>
     where
@@ -249,15 +280,9 @@ where
                 timeout: forwarded_azure_timeout(params)?,
             },
             provider: None,
-            api_key: self.resources.azure_api_key(&resolved.options).cloned(),
-            api_base: self
-                .resources
-                .azure_base(&resolved.options)
-                .map(str::to_owned),
-            api_version: self
-                .resources
-                .azure_version(&resolved.options)
-                .map(str::to_owned),
+            api_key: credentials.api_key,
+            api_base: credentials.api_base,
+            api_version: credentials.api_version,
             // the facade's own azure_ad_token: accepted for signature parity, never forwarded
             azure_ad_token: token,
             timeout: resolved.timeout.deadline_seconds(),

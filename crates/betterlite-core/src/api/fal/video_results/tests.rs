@@ -8,13 +8,13 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::videos::reply::VideoObjectType;
 use betterlite_test_ports::refused_port::RefusedPort;
-use http::header::HeaderMap;
+use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use url::Url;
 
-use super::content::{content_response, extract_video_url};
+use super::content::{content_response, extract_video_url, joined_headers};
 use super::error::VideoResultsError;
 use super::status::{
     StatusCall, StatusRequest, result_request, status_response, status_video_object,
@@ -31,6 +31,8 @@ use crate::api::fal::video_results::tests::support::{
     outbound_client, run_content, run_status, serve_artifact, status_reply, status_request,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::limits::body_text::DecodeError;
 
 #[test]
 fn a_completed_job_probe_error_fails_the_video() {
@@ -511,9 +513,105 @@ fn an_unsuccessful_artifact_status_is_an_error() {
     let error = run_content(&transport, ClientKind::Sync, &reply).expect_err("a failed download");
     assert!(matches!(
         error,
-        VideoResultsError::ArtifactStatus { status: 404 }
+        VideoResultsError::ArtifactStatus { status: 404, headers: fields, text }
+            if fields.is_empty() && text == "gone"
     ));
     assert_eq!(transport.recorded().len(), 1);
+}
+
+const UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const UTF16_UNDERSCORE_LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf_16le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_UNDERSCORE_BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf_16be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const UTF16_DOTTED_LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf.16le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_DOTTED_BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf.16be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const NON_ASCII_CHARSET_LABEL_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf\xe2\x80\x9116le\"\r\ncontent-length: 17\r\nconnection: close\r\n\r\nRequest timed out";
+const UTF16_NON_ASCII_PARAMETER_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le; name=\"\xc3\xa9.txt\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; name=\"\xc3\xa9; charset=utf-16-be\"; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF32_UNMARKED_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-32\r\nx-request-id: fal-artifact\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody";
+const QUOTED_UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16le\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const QUOTED_UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-be\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const QUOTED_DOTTED_UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf.16le\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const QUOTED_DOTTED_UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf.16be\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const UTF16_OUTER_NBSP_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-le\"\xc2\xa0\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_INNER_NBSP_FALLBACK_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-le\xc2\xa0\"\r\ncontent-length: 17\r\nconnection: close\r\n\r\nRequest timed out";
+const UTF16_ALIAS_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=unicodelittleunmarked\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UNKNOWN_CODEC_FALLBACK_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=unicode\r\ncontent-length: 17\r\nconnection: close\r\n\r\nRequest timed out";
+
+#[rstest]
+#[case::hyphenated_le(UTF16LE_TIMEOUT_ANSWER)]
+#[case::hyphenated_be(UTF16BE_TIMEOUT_ANSWER)]
+#[case::underscored_le(UTF16_UNDERSCORE_LE_TIMEOUT_ANSWER)]
+#[case::underscored_be(UTF16_UNDERSCORE_BE_TIMEOUT_ANSWER)]
+#[case::dotted_le(UTF16_DOTTED_LE_TIMEOUT_ANSWER)]
+#[case::dotted_be(UTF16_DOTTED_BE_TIMEOUT_ANSWER)]
+#[case::non_ascii_charset_label(NON_ASCII_CHARSET_LABEL_ANSWER)]
+#[case::non_ascii_parameter(UTF16_NON_ASCII_PARAMETER_ANSWER)]
+#[case::quoted_semicolon_before_charset(UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER)]
+#[case::quoted_le(QUOTED_UTF16LE_TIMEOUT_ANSWER)]
+#[case::quoted_be(QUOTED_UTF16BE_TIMEOUT_ANSWER)]
+#[case::quoted_dotted_le(QUOTED_DOTTED_UTF16LE_TIMEOUT_ANSWER)]
+#[case::quoted_dotted_be(QUOTED_DOTTED_UTF16BE_TIMEOUT_ANSWER)]
+#[case::outer_nbsp(UTF16_OUTER_NBSP_TIMEOUT_ANSWER)]
+#[case::inner_nbsp(UTF16_INNER_NBSP_FALLBACK_ANSWER)]
+#[case::alias_unicode_little(UTF16_ALIAS_TIMEOUT_ANSWER)]
+#[case::unknown_codec_fallback(UNKNOWN_CODEC_FALLBACK_ANSWER)]
+#[tokio::test]
+async fn utf16_charset_aliases_decode_the_timeout(#[case] answer: &'static [u8]) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    let client = outbound_client(TransportLimits::DEFAULT);
+    let clients = VideoClients {
+        sync: &client,
+        asynchronous: &client,
+    };
+    let body = format!(r#"{{"video": {{"url": "http://{address}/out.mp4"}}}}"#);
+    let reply = content_reply(200, VideoHeaders::new(), body.as_bytes());
+    let (result, ()) = tokio::join!(
+        content_response(&clients, ClientKind::Sync, &reply),
+        serve_artifact(listener, answer)
+    );
+    let error = result.expect_err("a failed download");
+    assert!(matches!(
+        error,
+        VideoResultsError::ArtifactStatus { status: 504, text, .. }
+            if text == "Request timed out"
+    ));
+}
+
+#[tokio::test]
+async fn an_unmarked_utf32_artifact_error_is_a_decode_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    let client = outbound_client(TransportLimits::DEFAULT);
+    let clients = VideoClients {
+        sync: &client,
+        asynchronous: &client,
+    };
+    let body = format!(r#"{{"video": {{"url": "http://{address}/out.mp4"}}}}"#);
+    let reply = content_reply(200, VideoHeaders::new(), body.as_bytes());
+    let (result, ()) = tokio::join!(
+        content_response(&clients, ClientKind::Sync, &reply),
+        serve_artifact(listener, UTF32_UNMARKED_ANSWER)
+    );
+    let error = result.expect_err("a failed download");
+    assert!(matches!(
+        error,
+        VideoResultsError::ArtifactDecode(DecodeError::MissingUtf32Bom)
+    ));
+}
+
+#[test]
+fn repeated_headers_join_with_comma_space() {
+    let mut headers = HeaderMap::new();
+    headers.append("x-info", HeaderValue::from_static("a"));
+    headers.append("x-info", HeaderValue::from_static("b"));
+    let joined = joined_headers(&headers);
+    assert_eq!(joined.get("x-info").expect("the header"), "a, b");
 }
 
 #[test]

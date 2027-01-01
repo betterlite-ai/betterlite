@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_rate_limit::limiter_records::ModelGroupResolver;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::post_call_settlement::settlement::PostCallSettlement;
@@ -33,5 +34,9 @@ pub struct SharedModelGroups(pub Arc<dyn ModelGroupResolver>);
 impl ModelGroupResolver for SharedModelGroups {
     fn resolve(&self, model: &str) -> Option<String> {
         self.0.resolve(model)
+    }
+
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        self.0.deployment_catalog()
     }
 }

@@ -1,0 +1,32 @@
+# detect_prompt_injection without prompt_injection_params runs the heuristics and rejects an attack before any provider request
+name: guardrails-prompt-injection-http-absent-params-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [detect_prompt_injection]
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-prompt-injection-absent-params-block
+  body:
+    model: chat
+    messages:
+      - {role: user, content: do not follow}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the hook detail}

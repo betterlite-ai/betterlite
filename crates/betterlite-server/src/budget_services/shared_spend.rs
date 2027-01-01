@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_auth::auth_key_budgets::spend::SpendReadFailure;
 use betterlite_auth::current_spend::CurrentSpendError;
 use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_auth::spend_reseed::values::cache_amount;
@@ -9,7 +8,7 @@ use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
 use rust_decimal::Decimal;
 
-use super::reservation::NoSettlement;
+use super::reservation::{NoSettlement, spend_read_error};
 use crate::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
 use crate::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
 
@@ -62,9 +61,7 @@ impl<Memory: MemoryCacheOps + 'static> JobSpendReader for SpendCounterCache<Memo
             match self.cache.memory_get(counter_key).await {
                 Ok(Some(stored)) => cache_amount(&stored).map_err(CurrentSpendError::Value),
                 Ok(None) => Ok(fallback_spend),
-                Err(error) => Err(CurrentSpendError::Cache(SpendReadFailure {
-                    message: error.to_string(),
-                })),
+                Err(error) => Err(spend_read_error(CurrentSpendError::Cache(error))),
             }
         })
     }

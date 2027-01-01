@@ -84,15 +84,18 @@ pub fn infinity_complete_url(api_base: Option<&str>) -> Result<String, HostReran
     }
 }
 
-// only a missing key reads the settings, a missing result is the text None, and the caller's headers overwrite every default
+// the passed key, then the INFINITY_API_KEY answer, then litellm.infinity_key even when empty; none is the text None
 #[must_use]
 pub fn infinity_request_headers(
     caller: &Headers,
     api_key: Option<&SecretString>,
+    environment_key: Option<&SecretString>,
     settings: &Settings,
 ) -> Headers {
-    let key = settings.resolve_api_key(api_key);
-    let shown = key.as_ref().map_or("None", |secret| secret.expose_secret());
+    let shown = api_key
+        .or(environment_key)
+        .or(settings.infinity_key.as_ref())
+        .map_or("None", |secret| secret.expose_secret());
     let mut headers = Headers::from(
         [
             ("Authorization", format!("Bearer {shown}")),

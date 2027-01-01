@@ -17,7 +17,6 @@ use betterlite_server_management::user_bulk_delete::audit::{
 };
 
 use crate::state::ServerState;
-use crate::state::audit_sink;
 
 pub(super) struct Audits {
     pub users: Users,
@@ -27,7 +26,7 @@ pub(super) struct Audits {
 pub(super) struct Users(Arc<AuditEventSink>);
 
 pub(super) fn build(state: &Arc<ServerState>) -> Audits {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     Audits {
         users: Users(Arc::clone(&parts.sink)),
         keys: parts.key_audit(),

@@ -19,15 +19,15 @@ use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_completion::RouterCompletion;
-use crate::router_completion::types::{AsyncAnswer, SyncAnswer};
+use crate::router_completion::types::{AsyncAnswer, AttemptScope, RouterError, SyncAnswer};
 
 use self::arguments::priority_argument;
 use self::attempts::run_async_call;
 use self::batch::{MessageLists, batch_calls, message_lists, regroup};
 use self::blocking::{bind_and_run, text_completion};
-use self::calls::schedule_text;
+use self::calls::{ScheduledTextCompletion, schedule_text};
 use self::ports::{BlockingFallbacks, PreCallChecks};
-use self::support::{bind_arguments, generic_from_router};
+use self::support::bind_arguments;
 use self::types::{CallType, CallValues};
 
 // What each async call answers, and what each blocking call answers.
@@ -79,21 +79,28 @@ impl RouterSingleCalls {
         })
     }
 
-    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first.
+    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first; every attempt hands its executor the scope's handle and picks with its caller.
     pub async fn async_call(
         &self,
         model: &str,
         call: AsyncCall<'_>,
         mut request: RequestMap,
+        scope: &AttemptScope,
     ) -> CallResult {
         if let AsyncCall::TextCompletion(prompt) = &call
             && let Some(priority) = priority_argument(&request)?
         {
-            return schedule_text(self, model, prompt, priority, request).await;
+            let queued = ScheduledTextCompletion {
+                calls: self.clone(),
+                model: model.to_owned(),
+                prompt: String::from(*prompt),
+                scope: scope.clone(),
+            };
+            return schedule_text(queued, priority, request).await;
         }
         let (kind, values) = call.parts();
         bind_arguments(&mut request, model, values, kind);
-        run_async_call(self, kind, model, request).await
+        run_async_call(self, kind, model, request, scope).await
     }
 
     // Router's blocking calls beside chat: B306's fallback executor around B016's sync selection; text completion runs once, without the fallback executor.
@@ -118,35 +125,24 @@ impl RouterSingleCalls {
         }
     }
 
-    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair.
+    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair, each with the call's logging object and key.
     pub async fn abatch_completion(
         &self,
         models: &[String],
         messages: Json,
         request: &RequestMap,
+        scope: &AttemptScope,
     ) -> Result<BatchAnswers, GenericError> {
         match message_lists(messages)? {
             MessageLists::Single(items) => {
                 let lists = [Json::List(items)];
-                let answers = batch_calls(self, models, &lists, request).await;
-                let mapped = answers
-                    .into_iter()
-                    .map(|(answer, _)| answer.map_err(|error| generic_from_router(error, None)))
-                    .collect();
-                Ok(BatchAnswers::Single(mapped))
+                let answers = batch_calls(self, models, &lists, request, scope).await;
+                let kept = answers.into_iter().map(|(answer, _)| answer).collect();
+                Ok(BatchAnswers::Single(kept))
             }
             MessageLists::Grouped(lists) => {
-                let answers = batch_calls(self, models, &lists, request).await;
-                let mapped = answers
-                    .into_iter()
-                    .map(|(answer, index)| {
-                        (
-                            answer.map_err(|error| generic_from_router(error, None)),
-                            index,
-                        )
-                    })
-                    .collect();
-                Ok(BatchAnswers::Grouped(regroup(lists.len(), mapped)))
+                let answers = batch_calls(self, models, &lists, request, scope).await;
+                Ok(BatchAnswers::Grouped(regroup(lists.len(), answers)))
             }
         }
     }
@@ -173,8 +169,8 @@ pub enum BlockingCall<'call> {
     TextCompletion(&'call str),
 }
 
-// Router.abatch_completion's two return shapes: one answer per model, or one list per message list.
+// Router.abatch_completion's two return shapes: one answer per model, or one list per message list; a failed item keeps the router's whole exception.
 pub enum BatchAnswers {
-    Single(Vec<Result<AsyncAnswer, GenericError>>),
-    Grouped(Vec<Vec<Result<AsyncAnswer, GenericError>>>),
+    Single(Vec<Result<AsyncAnswer, RouterError>>),
+    Grouped(Vec<Vec<Result<AsyncAnswer, RouterError>>>),
 }

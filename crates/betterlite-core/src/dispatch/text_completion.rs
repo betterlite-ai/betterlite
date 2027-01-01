@@ -61,6 +61,7 @@ async fn endpoint_call(
     let call = TextCompletionCallInput {
         deployment,
         request: &request.request,
+        logging: request.logging.as_deref(),
     };
     match endpoint {
         CompletionEndpoint::Text => request.calls.complete(call).await.map_err(rejected),

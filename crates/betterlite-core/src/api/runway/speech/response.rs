@@ -1,6 +1,8 @@
-use std::time::Duration;
+use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::files::stream::flatten_headers;
@@ -20,6 +22,20 @@ use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
 
 const POLL_API_BASE: &str = "https://api.dev.runwayml.com";
 const VERSION_HEADER: &str = "x-runway-version";
+
+// The cached GET client uses a different fallback from both the submission and the polling budget.
+pub fn task_limits(global: RequestTimeout) -> Result<TransportLimits, TryFromFloatSecsError> {
+    let read_timeout = if global.explicitly_set {
+        Duration::try_from_secs_f64(global.seconds)?
+    } else {
+        Duration::from_secs(600)
+    };
+    Ok(TransportLimits {
+        connect_timeout: Duration::from_secs(5),
+        read_timeout,
+        ..TransportLimits::DEFAULT
+    })
+}
 
 pub struct RunwaySpeechTransform<'client, T, C> {
     pub transport: &'client T,

@@ -1,7 +1,6 @@
 mod convert;
 pub(crate) mod error;
 mod native;
-mod seams;
 mod session;
 mod source;
 use std::collections::BTreeMap;

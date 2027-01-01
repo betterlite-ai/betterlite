@@ -8,7 +8,11 @@ use rust_decimal::Decimal;
 use crate::spend::capture_route::query::decode_capture_query;
 
 #[rstest]
-fn replays_the_capture_query_corpus(#[files("fuzz/corpus/capture_query/*")] path: PathBuf) {
+fn replays_the_capture_query_corpus(
+    #[files("fuzz/corpus/capture_query/*")]
+    #[files("src/spend/capture_route/tests/fixtures/*.txt")]
+    path: PathBuf,
+) {
     let bytes = fs::read(path).expect("corpus seed is readable");
     let decoded = decode_capture_query(&bytes);
     let again = decode_capture_query(&bytes);

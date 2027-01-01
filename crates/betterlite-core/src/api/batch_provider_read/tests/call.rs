@@ -104,9 +104,8 @@ fn missing_arguments_take_their_defaults() {
 // the else arm that reads AZURE_AD_TOKEN is unreachable, so a token alone does not authenticate
 #[tokio::test]
 async fn azure_ad_token_setting_does_not_become_the_api_key() {
-    let mut resources = bare_resources();
-    resources.azure_ad_token = Some(SecretString::from("ad-token".to_owned()));
-    let (_, calls) = answered(configured(resources), &input("azure")).await;
+    let environment = environment_only(&[("AZURE_AD_TOKEN", "ad-token")]);
+    let (_, calls) = answered_with(base_settings(), &input("azure"), environment).await;
     let Recorded::Azure { api_key, .. } = &calls[0] else {
         panic!("expected an Azure call");
     };

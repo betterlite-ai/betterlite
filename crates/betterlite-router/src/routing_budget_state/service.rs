@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use arc_swap::ArcSwap;
 use rust_decimal::Decimal;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
@@ -12,7 +13,7 @@ use crate::budget_increment::dual::DualWindowCache;
 use crate::budget_increment::increment::BudgetIncrement;
 use crate::budget_increment::queue::IncrementQueue;
 use crate::budget_increment::window::{BudgetConfig, WindowRedis};
-use crate::budget_windows::budget::BudgetPeriod;
+use crate::budget_windows::budget::{BudgetPeriod, DeploymentLimits};
 use crate::budget_windows::keys::{WindowKeys, deployment_keys, provider_keys, tag_keys};
 use crate::budget_windows::service::BudgetWindows;
 
@@ -29,7 +30,7 @@ where
     R: WindowRedis + SpendRedis + 'static,
 {
     pub increments: BudgetIncrement<DualWindowCache<R>>,
-    pub windows: BudgetWindows,
+    pub windows: ArcSwap<BudgetWindows>,
     pub sync: Mutex<JoinSet<()>>,
     pub flushes: TaskTracker,
 }
@@ -38,6 +39,22 @@ impl<R> RoutingBudgetState<R>
 where
     R: WindowRedis + SpendRedis + 'static,
 {
+    pub fn sync_deployment(&self, limits: &DeploymentLimits) {
+        self.windows.rcu(|current| {
+            let mut windows = current.as_ref().clone();
+            windows.sync_deployment_budget(limits);
+            windows
+        });
+    }
+
+    pub fn unregister_deployment(&self, model_id: &str) {
+        self.windows.rcu(|current| {
+            let mut windows = current.as_ref().clone();
+            windows.unregister_deployment_budget(model_id);
+            windows
+        });
+    }
+
     // async_log_success_event: the websocket wrappers spend through their inner calls, then each tier spends once
     pub async fn log_success(&self, event: &SuccessEvent<'_>) -> Result<(), BudgetStateError> {
         match event.call_type {
@@ -45,10 +62,10 @@ where
             CallType::Absent | CallType::Other(_) => {}
         }
         let cost = event.response_cost;
+        let windows = self.windows.load_full();
         // only a provider in the configuration opens a window
         if let Some(provider) = event.custom_llm_provider
-            && let Some(budget) = self
-                .windows
+            && let Some(budget) = windows
                 .provider
                 .as_ref()
                 .and_then(|configs| configs.get(provider))
@@ -59,8 +76,7 @@ where
         }
         // str(standard_logging_payload.get("model_id", "")): an absent id names no deployment
         let model_id = event.model_id.unwrap_or_default();
-        if let Some(budget) = self
-            .windows
+        if let Some(budget) = windows
             .deployment
             .as_ref()
             .and_then(|configs| configs.get(model_id))
@@ -69,7 +85,7 @@ where
             self.increment(keys, Some(budget.max_budget), Some(&budget.period), cost)
                 .await?;
         }
-        self.increment_tags(event.tags, cost).await
+        self.increment_tags(&windows, event.tags, cost).await
     }
 
     // _sync_in_memory_spend_with_redis: flush first, so the read already holds everything this instance spent
@@ -84,7 +100,7 @@ where
         }
         // the flush lock keeps another flush from writing between the read and the copy
         let _flushing = self.increments.flush_lock.lock().await;
-        let keys = spend_keys(&self.windows);
+        let keys = spend_keys(&self.windows.load());
         self.copy_redis_spend(redis, &keys).await;
         true
     }
@@ -137,8 +153,13 @@ where
     }
 
     // the tag tier spends once per entry of the request's tags, so a tag named twice is counted twice
-    async fn increment_tags(&self, tags: &[String], cost: Decimal) -> Result<(), BudgetStateError> {
-        let Some(configs) = self.windows.tag.as_ref() else {
+    async fn increment_tags(
+        &self,
+        windows: &BudgetWindows,
+        tags: &[String],
+        cost: Decimal,
+    ) -> Result<(), BudgetStateError> {
+        let Some(configs) = windows.tag.as_ref() else {
             return Ok(());
         };
         for tag in tags {

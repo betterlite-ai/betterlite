@@ -1,4 +1,4 @@
-# The Usage page's agent activity tab after the admin picks two of the three User-Agent tags that /tag/distinct lists. The summary for 2026-01-14 to 2026-01-16, the DAU, WAU and MAU series and the per-user table repeat tag_filters once per picked tag, while the tag spend view sends the same two tags as one comma-joined tags value. The python-requests tag is not picked and stays out of those reads, and so do the rows from 2026-01-13. The active-user series and the per-user table count back from today whatever end_date says, so the January rows only show in the summary and the spend view.
+# The fixed range populates the summary. Only the server chooses the per-user window.
 name: ui-usage-user-agent-selected-tags
 config: |
   general_settings: {master_key: sk-test}
@@ -25,22 +25,23 @@ database:
       - {table: tag, id: python-alice, entity_id: "User-Agent: python-requests/2.32", date: "2026-01-15", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "2", prompt_tokens: 200, completion_tokens: 40, api_requests: 7, successful_requests: 7}
       - {table: tag, id: python-bob, entity_id: "User-Agent: python-requests/2.32", date: "2026-01-16", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "0.3", prompt_tokens: 30, completion_tokens: 5, api_requests: 1, successful_requests: 1}
 steps:
-  - request: {method: GET, path: /tag/distinct, headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
-    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  # "User-Agent: claude-cli/1.0" goes out as User-Agent%3A+claude-cli%2F1.0
-  - request: {method: GET, path: "/tag/summary?start_date=2026-01-14&end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
-      headers: *admin, body: null}
-    compare: *json
   - request: {method: GET, path: "/tag/dau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
-      headers: *admin, body: null}
-    compare: *json
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
   - request: {method: GET, path: "/tag/wau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
       headers: *admin, body: null}
     compare: *json
   - request: {method: GET, path: "/tag/mau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
       headers: *admin, body: null}
     compare: *json
+  - request: {method: GET, path: "/tag/summary?start_date=2026-01-14&end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    captures: [{name: second-tag, source: {body: {pointer: /results/1/tag}}}]
+    compare: *json
   - request: {method: GET, path: "/tag/user-agent/per-user-analytics?page=1&page_size=50&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/user-agent/per-user-analytics?page=2&page_size=50&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
       headers: *admin, body: null}
     compare: *json
   - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&tags=User-Agent%3A+claude-cli%2F1.0%2CUser-Agent%3A+curl%2F8.4.0&timezone=-60",

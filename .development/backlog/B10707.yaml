@@ -1,0 +1,13 @@
+id: B10707
+milestone: R2 bug fixes
+title: Resolve Bedrock AWS settings from the selected chat deployment before signing or streaming
+status: done
+depends_on: [B10670]
+file: tasks/B10707-bedrock-selected-row-settings.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 5079

@@ -1,0 +1,13 @@
+task: B10491
+deviations:
+  - what: >-
+      Model retrieval returns HTTP 400 with a detail string when the deployment's
+      model name cannot identify its provider. LiteLLM lets the provider lookup
+      error reach its generic handler, which returns HTTP 500 with type internal_server_error.
+    why: >-
+      The provider lookup rejects the model with BadRequestError. Reporting that
+      failure as a bad request avoids treating an unresolvable model as a server
+      outage. LiteLLM's fallback handler is at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2049-L2080
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11902
+kept_bugs: []

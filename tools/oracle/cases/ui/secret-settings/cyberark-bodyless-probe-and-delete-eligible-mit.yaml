@@ -1,0 +1,98 @@
+name: cyberark-bodyless-probe-and-delete-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-conjur-probe
+env:
+  CYBERARK_API_BASE: "{{upstream}}/boot"
+  CYBERARK_ACCOUNT: boot-account
+  CYBERARK_USERNAME: boot-user
+  CYBERARK_API_KEY: boot-demo-0001
+database:
+  seed:
+    users: []
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {protected: abc}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+steps:
+  - request: &read
+      method: GET
+      path: /config_overrides/cyberark
+      headers: &admin {authorization: Bearer oracle-conjur-probe, content-type: application/json}
+      body: null
+    captures:
+      - name: base
+        source: {body: {pointer: /values/cyberark_api_base}}
+    compare: &boot
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/cyberark_account
+          reference: boot-account
+          rust: boot-account
+          why: CyberArk restores the deployment configuration even after a second edit.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L862
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body:
+        cyberark_api_base: "{{capture:base:raw}}/first"
+        cyberark_account: initial-account
+        cyberark_username: initial-user
+        # The mock records the authentication body verbatim, so use a public test marker.
+        cyberark_api_key: conjur-probe-marker
+        client_cert: ""
+        ssl_verify: "true"
+        refresh_interval: "120"
+    compare: &exact
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+  - request: *read
+    captures:
+      - name: saved-base
+        source: {body: {pointer: /values/cyberark_api_base}}
+    compare: *exact
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body:
+        cyberark_api_base: "{{capture:saved-base:raw}}/edited"
+        cyberark_account: payments
+        cyberark_username: operator
+        client_cert: ""
+        ssl_verify: "false"
+        refresh_interval: "300"
+    compare: *exact
+  - request: *read
+    compare: *exact
+  - request:
+      method: POST
+      path: /config_overrides/cyberark/test_connection
+      headers: *admin
+      body: null
+    captures:
+      - name: toast
+        source: {body: {pointer: /message}}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: [authorization, x-api-key]
+      ignore: []
+  - request:
+      method: DELETE
+      path: /config_overrides/cyberark
+      headers: *admin
+      body: null
+    compare: *exact
+  - request: *read
+    compare: *boot

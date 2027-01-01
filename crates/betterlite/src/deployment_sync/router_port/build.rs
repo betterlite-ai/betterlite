@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{RouterMetadata, SelfHostedLookups};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -18,7 +18,7 @@ use crate::deployment_sync::ports::RouterBuild;
 
 // _update_llm_router's first load: Router(...) over the database deployments and search tools, installed while the handle is empty.
 #[rustfmt::skip]
-pub(super) fn build_router(
+pub(super) async fn build_router(
     handle: &RouterHandle,
     build: RouterBuild,
     environment: &BTreeMap<String, String>,
@@ -36,7 +36,7 @@ pub(super) fn build_router(
         })
         .collect();
     let tools = build.search_tools.unwrap_or_default();
-    let construction = RouterConstruction::read(secrets, environment);
+    let construction = RouterConstruction::read(secrets, environment).await;
     let parts = RouterParts {
         entries,
         generated_ids: Vec::new(),
@@ -49,7 +49,7 @@ pub(super) fn build_router(
         construction,
         timezones: TimeZoneDatabase::from_env(),
     };
-    match ProxyRouter::build_live(parts, lookups.clone()) {
+    match ProxyRouter::build_over(parts, handle.cost_store(), RouterMetadata::SelfHosted(Box::new(lookups.clone()))) {
         Ok(router) => {
             if !handle.install(router) {
                 tracing::debug!("another load installed the router first");

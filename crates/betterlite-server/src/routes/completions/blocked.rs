@@ -42,7 +42,7 @@ struct BlockedChoice {
 pub(super) async fn hook_answer(
     error: ProxyHookError,
     stream: bool,
-    deployment: &ChatDeployment,
+    deployment: Option<&ChatDeployment>,
     call: RouteCall<'_>,
 ) -> Response {
     let (body, stream_status) = match error {
@@ -63,6 +63,7 @@ pub(super) async fn hook_answer(
         | ProxyHookError::Proxy(_)
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => {
             let raised = FailureAnswer::from(&hook_exception(other, RaisedAt::Clause));
             return render(&raised, Some(call.id), call.include_call_id);
@@ -79,7 +80,7 @@ pub(super) async fn hook_answer(
 // the stream branches wrap the one blocked answer in a single-chunk stream the relay frames and ends with [DONE]
 async fn streamed(
     body: &BlockedCompletion,
-    deployment: &ChatDeployment,
+    deployment: Option<&ChatDeployment>,
     call: &RouteCall<'_>,
 ) -> Response {
     let chunk = match serde_json::to_value(body).and_then(serde_json::from_value::<Json>) {
@@ -97,8 +98,12 @@ async fn streamed(
         started: call.started,
         include_call_id: call.include_call_id,
         stepped: None,
+        exit: None,
     };
-    streaming::render(answer, deployment, &quiet).await
+    match deployment {
+        Some(row) => streaming::render(answer, row, &quiet, None).await,
+        None => streaming::frames(answer, HeaderMap::new(), quiet.include_call_id, None).await,
+    }
 }
 
 fn blocked(text: String, model: Option<String>, usage: JsonValue) -> BlockedCompletion {

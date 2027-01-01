@@ -1,3 +1,5 @@
+use betterlite_env::number;
+use redis::ProtocolVersion::{self, RESP3};
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
 use redis::cluster_read_routing::RandomReplicaStrategy;
@@ -17,6 +19,7 @@ use crate::redis_connection_settings::model::scalars::PassthroughValue;
 
 // redis-py retries no connection attempt; the manager keeps its retry budget at one attempt.
 const NO_RETRIES: usize = 0;
+const RETRY_ATTEMPTS: &str = "cluster_error_retry_attempts";
 
 pub(crate) struct StandalonePlan {
     info: ConnectionInfo,
@@ -90,6 +93,8 @@ pub(crate) struct ClusterPlan {
     password: Option<SecretString>,
     socket_keepalive: bool,
     read_from_replicas: bool,
+    protocol: ProtocolVersion,
+    retries: Option<u32>,
 }
 
 impl ConnectionPlan for ClusterPlan {
@@ -112,9 +117,13 @@ impl ConnectionPlan for ClusterPlan {
         credentials: Option<&RedisCredentials>,
     ) -> Result<ClusterClient, LiveClientError> {
         let mut builder = ClusterClient::builder(self.nodes.clone())
+            .use_protocol(self.protocol)
             .connection_timeout(self.timeouts.connect)
             .response_timeout(self.timeouts.response)
             .connection_concurrency_limit(self.limit);
+        if let Some(retries) = self.retries {
+            builder = builder.retries(retries);
+        }
         if self.socket_keepalive {
             builder =
                 builder.tcp_settings(TcpSettings::default().set_keepalive(TcpKeepalive::new()));
@@ -145,12 +154,25 @@ impl ConnectionPlan for ClusterPlan {
     }
 }
 
+fn protocol(value: Option<&PassthroughValue>) -> ProtocolVersion {
+    let version = match value {
+        Some(PassthroughValue::Text(text)) => number::<u64>("protocol", text).ok().flatten(),
+        Some(PassthroughValue::Number(numeric)) => numeric.as_u64(),
+        _ => None,
+    };
+    if version == Some(3) {
+        RESP3
+    } else {
+        ProtocolVersion::default()
+    }
+}
+
 pub(crate) fn plan_standalone(
     fields: &ConnectionFields,
     source: Option<SourceProvider>,
     limit: usize,
 ) -> Result<StandalonePlan, LiveClientError> {
-    tls::warn_unmapped(&fields.passthrough, &[]);
+    tls::warn_unmapped(&fields.passthrough, &["url_resp"]);
     let mut tls_settings = tls::from_passthrough(&fields.passthrough)?;
     if fields.ssl == Some(true) {
         tls_settings.state = TlsState::Enabled;
@@ -166,7 +188,10 @@ pub(crate) fn plan_standalone(
         None => (fields.username.as_deref(), fields.password.as_ref()),
     };
     let base = connection_info::info(host, port, fields.db.unwrap_or(0), username, password)?;
-    let info = connection_info::with_keepalive(base, fields.socket_keepalive);
+    let version = protocol(fields.passthrough.get("url_resp"));
+    let redis = base.redis_settings().clone().set_protocol(version);
+    let info =
+        connection_info::with_keepalive(base.set_redis_settings(redis), fields.socket_keepalive);
     Ok(StandalonePlan {
         info,
         tls: tls_settings,
@@ -205,12 +230,21 @@ pub(crate) fn plan_url(
     })
 }
 
+fn retry_attempts(value: Option<&PassthroughValue>) -> Option<u32> {
+    let PassthroughValue::Number(count) = value? else {
+        return None;
+    };
+    u32::try_from(count.as_u64()?).ok()
+}
+
 pub(crate) fn plan_cluster(
     record: &ClusterRecord,
     source: Option<SourceProvider>,
     limit: usize,
 ) -> Result<ClusterPlan, LiveClientError> {
-    tls::warn_unmapped(&record.passthrough, &["read_from_replicas"]);
+    let options = &record.passthrough;
+    let keys = ["read_from_replicas", "url_resp", "protocol", RETRY_ATTEMPTS];
+    tls::warn_unmapped(options, &keys);
     let mut tls_settings = tls::from_passthrough(&record.passthrough)?;
     if record.ssl == Some(true) {
         tls_settings.state = TlsState::Enabled;
@@ -228,6 +262,8 @@ pub(crate) fn plan_cluster(
     };
     Ok(ClusterPlan {
         nodes,
+        protocol: protocol(options.get("url_resp").or_else(|| options.get("protocol"))),
+        retries: retry_attempts(options.get(RETRY_ATTEMPTS)),
         tls: tls_settings,
         timeouts,
         limit,

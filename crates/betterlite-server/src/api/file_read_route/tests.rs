@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod grants;
+mod live_catalog;
 mod live_secrets;
 mod support;
 

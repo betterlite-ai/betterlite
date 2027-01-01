@@ -1,0 +1,15 @@
+task: B10386
+deviations:
+  - what: LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED is read by betterlite-env's shared flag parser, so "1", "yes" and "on" turn the cleanup on and text it does not know stops startup with an error naming the variable. LiteLLM's str_to_bool turns the job on only for a trimmed "true" in any case and leaves any other text off.
+    why: docs/compatibility.md reads every env bool through one parser and does not port each call site's spelling, the same way LITELLM_KEY_ROTATION_ENABLED is read. "true", "false", unset and padded or upper-case forms behave as in LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11130-L11135
+  - what: An empty LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS counts as unset and keeps the 86400 second default. LiteLLM runs int("") at import and stops startup.
+    why: docs/compatibility.md counts an empty env var as unset, and the batch size variable of the same section already reads that way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1727-L1729
+  - what: An interval of 0 or less logs "Failed to setup expired UI session key cleanup job" and schedules nothing. LiteLLM hands it to APScheduler, which runs a 0 second interval every second.
+    why: The server's interval loop needs a positive period, as B779's key rotation loop already requires; a cleanup every second is not a setup anyone runs on purpose.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11152-L11157
+  - what: The expired UI session key cleanup takes no scheduled_job_stagger offset; its first run comes one interval after start on every replica.
+    why: Planner decision for B10386, the same as B779's key rotation loop; the server's interval loop takes no offset yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10976-L10982
+kept_bugs: []

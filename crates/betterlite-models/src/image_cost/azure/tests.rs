@@ -108,6 +108,7 @@ fn image_usage_with_input_tokens_prefers_the_token_based_cost_over_a_truthy_outp
     });
     let billing = ImageBilling {
         image_count: 1,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: Some(usage),
@@ -134,6 +135,7 @@ fn a_zero_output_cost_per_image_falls_through_to_the_pixel_gate_instead_of_winni
     let model_info = record(&[("output_cost_per_image", "0")]);
     let billing = ImageBilling {
         image_count: 4,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -160,6 +162,7 @@ fn a_nonzero_pixel_price_delegates_to_the_default_calculator_with_the_original_m
     let model_info = record(&[("input_cost_per_pixel", "0.001")]);
     let billing = ImageBilling {
         image_count: 0,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -186,6 +189,7 @@ fn a_positive_exact_integer_width_and_height_overrides_the_requested_size() {
     let model_info = record(&[("input_cost_per_pixel", "0.001")]);
     let billing = ImageBilling {
         image_count: 0,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -214,6 +218,7 @@ fn a_boolean_width_does_not_count_as_an_exact_integer_override() {
     let model_info = record(&[("input_cost_per_pixel", "0.001")]);
     let billing = ImageBilling {
         image_count: 0,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -242,6 +247,7 @@ fn a_width_too_large_for_i64_is_a_dimension_overflow_error() {
     let model_info = record(&[("input_cost_per_pixel", "0.001")]);
     let billing = ImageBilling {
         image_count: 0,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,
@@ -272,6 +278,7 @@ fn an_absent_n_falls_back_to_the_responses_own_returned_image_count() {
     let model_info = record(&[("output_cost_per_image", "2")]);
     let billing = ImageBilling {
         image_count: 3,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,

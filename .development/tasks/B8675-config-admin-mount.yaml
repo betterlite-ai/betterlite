@@ -82,6 +82,12 @@ description: >-
   worker writes them from those tasks' texts. B10396 registers the config file's general_settings.plugins at start, so add plugin-routes/list-configured.yaml: a config whose general_settings.plugins holds `{name: docs, url: "http://plugin.test", plugin_key: os.environ/PLUGIN_KEY}` with PLUGIN_KEY set, and GET /api/plugins with the master key lists docs as LiteLLM lists it.
 scope:
   paths:
+    - "crates/betterlite/**"
+    - "crates/betterlite/src/lifespan/sync_wiring/port.rs"
+    - "crates/betterlite/src/lifespan/startup/sync.rs"
+    - "crates/betterlite/src/deployment_sync.rs"
+    - "crates/betterlite/src/db_object_sync.rs"
+    - "crates/betterlite-server-ops/src/deployment_sync_port.rs"
     - tools/oracle/cases/management/vault-config/**
     - tools/postgres-fixture/src/seed.rs
     - tools/postgres-fixture/src/seed_sql.rs
@@ -99,6 +105,24 @@ scope:
     - tools/oracle/cases/management/user-banner/**
     - tools/oracle/fuzz/corpus/http_case/user-banner-*
     - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/state/auth_request_policy.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/virtual_key_auth.rs
+    - crates/betterlite-server/src/auth/auth_request_policy.rs
+    - crates/betterlite-server/src/mcp_live_gates.rs
+    - crates/betterlite-server/src/server/inputs/offline.rs
+    - crates/betterlite-server-management/src/allowed_ip_routes/**
+    - crates/betterlite-server-ops/src/signup_defaults_routes/**
+    - crates/betterlite-server-ops/src/search_settings_routes/**
+    - crates/betterlite-server-ops/src/coordination_redis_routes/**
+    - crates/betterlite-server-ops/src/settings_api/fixtures.rs
+    - crates/betterlite/src/lifespan/startup/sync/objects.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite-secret-managers/src/secret_read_dispatch/protocols.rs
+    - crates/betterlite-secret-managers/src/secret_read_dispatch/manager_readers.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19309-L19320
@@ -181,5 +205,5 @@ pitfalls:
   - The plugin proxy route takes GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD; merging it twice or under a second path panics at boot.
 review_level: security
 budget:
-  max_changed_lines: 2500
+  max_changed_lines: 3000
   max_new_expects: 0

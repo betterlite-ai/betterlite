@@ -577,7 +577,7 @@ pub(super) fn failure_payload(
         redactor: Arc::new(redactor),
         normalizer: Arc::new(Normalizer::new().expect("the normalizer compiles")),
         truncator: Base64Truncator::new(0).expect("the truncator builds"),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
     });
     let moment = fixture_moment();
     let error_str = exception.message.as_deref().unwrap_or_default();

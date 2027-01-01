@@ -1,0 +1,135 @@
+name: mcp-management-storage-server-lifecycle
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-lifecycle
+    enable_mcp_registry: true
+    store_model_in_db: true
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin_json {authorization: Bearer sk-mcp-lifecycle, content-type: application/json}
+      body:
+        server_id: storage-alpha
+        server_name: storage_alpha
+        description: Read storage objects
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: api_key
+        credentials:
+          auth_value: storage-alpha-secret
+          upstream_resource: https://api.example.test
+        mcp_access_groups: [storage-readers]
+    captures: [{name: resource, source: {body: {pointer: /credentials/upstream_resource}}}]
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps its own insert}
+        - {pointer: /updated_at, why: Each database timestamps its own write}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-alpha
+      headers: &admin {authorization: Bearer sk-mcp-lifecycle}
+      body: null
+    captures: [{name: id_health, source: {body: {pointer: /status}}}]
+    compare: &detail
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: The row carries the local insert time}
+        - {pointer: /updated_at, why: The row carries the local write time}
+        - {pointer: /last_health_check, why: The proxies probe port 9 at different times}
+        - {pointer: /health_check_error, why: The clients describe a refused connection differently}
+
+  # Health uses the path argument as an ID even when the catalog resolved a name.
+  - request: {method: GET, path: "/v1/mcp/server/storage_alpha", headers: *admin, body: null}
+    captures: [{name: name_health, source: {body: {pointer: /status}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: The registry carries the local insert time}
+        - {pointer: /updated_at, why: The registry carries the local write time}
+        - {pointer: /last_health_check, why: Each proxy timestamps its own failed ID lookup}
+
+  - request: {method: GET, path: "/v1/mcp/server", headers: *admin, body: null}
+    captures: [{name: listed, source: {body: {pointer: /0/server_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: The listed server carries the local insert time}
+        - {pointer: /0/updated_at, why: The listed server carries the local write time}
+
+  - request: {method: GET, path: "/v1/mcp/server/health?server_ids=storage-alpha", headers: *admin, body: null}
+    captures: [{name: probe, source: {body: {pointer: /0/status}}}]
+    compare: &full {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+
+  - request: {method: GET, path: "/v1/mcp/access_groups", headers: *admin, body: null}
+    captures: [{name: readers, source: {body: {pointer: /access_groups/0}}}]
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/registry.json", headers: {}, body: null}
+    captures:
+      - {name: gateway, source: {body: {pointer: /servers/0/server/remotes/0/url}}}
+      - {name: remote, source: {body: {pointer: /servers/1/server/remotes/0/url}}}
+    compare: *full
+
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: *admin_json
+      body: {mcp_server_ids: [storage-alpha]}
+    captures: [{name: published, source: {body: {pointer: /public_mcp_servers/0}}}]
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-alpha", headers: *admin, body: null}
+    compare: *detail
+
+  - request: {method: DELETE, path: "/v1/mcp/server/storage-alpha/pin", headers: *admin, body: null}
+    captures: [{name: unpinned, source: {body: {pointer: /status}}}]
+    compare: *full
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin_json
+      body:
+        server_id: storage-alpha
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        description: Edit storage objects
+        mcp_access_groups: [storage-editors]
+    captures: [{name: updated, source: {body: {pointer: /description}}}]
+    compare: *written
+
+  - request: {method: GET, path: "/v1/mcp/access_groups", headers: *admin, body: null}
+    captures: [{name: editors, source: {body: {pointer: /access_groups/0}}}]
+    compare: *full
+
+  - request: {method: DELETE, path: "/v1/mcp/server/storage-alpha", headers: *admin, body: null}
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-alpha", headers: *admin, body: null}
+    captures: [{name: missing, source: {body: {pointer: /detail/error}}}]
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/server", headers: *admin, body: null}
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/registry.json", headers: {}, body: null}
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/access_groups", headers: *admin, body: null}
+    compare: *full

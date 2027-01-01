@@ -70,6 +70,7 @@ description: >-
   HTTP case: no route hands a state yet; B10419's router-single-call-cooldowns cases prove it end to end.
 scope:
   paths:
+  - "crates/betterlite-router-ports/src/call_ports/call_types/responses.rs"
   - crates/betterlite-sdk/src/router_call_contract.rs
   - crates/betterlite-sdk/src/router_call_contract/**
   - crates/betterlite-sdk/src/router_single_calls.rs

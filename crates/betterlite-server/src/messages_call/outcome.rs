@@ -1,10 +1,14 @@
+use std::sync::{Arc, Mutex};
+
 use async_trait::async_trait;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::keepalive_interval::DeploymentLookup;
 use crate::shared_stream::call::SharedSource;
 
 use super::MessagesCallError;
+use super::agents::AgentRoute;
 
 pub enum MessagesOutcome {
     Message {
@@ -30,7 +34,12 @@ impl MessagesOutcome {
 // litellm.anthropic_messages(**data): the provider call behind the direct branch
 #[async_trait]
 pub trait MessagesDispatch: Send + Sync {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError>;
+    // logging is the route's pre-call state, which an xAI call posts its failure on
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError>;
 }
 
 // The router facts route_llm_request reads for the messages route
@@ -56,7 +65,20 @@ pub trait MessagesRouting: DeploymentLookup + Send + Sync {
         &self,
         data: JsonMap,
         specific_deployment: bool,
+        logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError>;
+
+    async fn route_agent(
+        &self,
+        data: JsonMap,
+        route: Option<&AgentRoute>,
+        is_proxy_admin: bool,
+    ) -> Option<Result<MessagesOutcome, MessagesCallError>> {
+        match route {
+            Some(agents) => agents.invoke(data, is_proxy_admin).await,
+            None => self.a2a_agent(data).await,
+        }
+    }
 
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>>;
 }

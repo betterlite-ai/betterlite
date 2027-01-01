@@ -19,8 +19,6 @@ use tokio::time::timeout;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 
-use crate::database_startup::heartbeat::PooledHeartbeat;
-
 const TEST_TIMEOUT: Duration = Duration::from_secs(240);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -240,14 +238,14 @@ async fn session_backend_pid(pool: &NativePool) -> i32 {
     pid
 }
 
-fn heartbeat_pool(database: &SchemaDatabase) -> PooledHeartbeat {
+fn heartbeat_pool(database: &SchemaDatabase) -> NativePool {
     let url = native_url(database.url.expose_secret());
     NativePoolProvider
         .build(&url, Some(&PoolTransport { max_size: Some(1) }))
         .expect("the native pool builds")
 }
 
-async fn heartbeat_pid(heartbeat: &PooledHeartbeat, worker_id: &str, hostname: &str) -> i32 {
+async fn heartbeat_pid(heartbeat: &NativePool, worker_id: &str, hostname: &str) -> i32 {
     heartbeat
         .upsert(worker_id, hostname)
         .await
@@ -298,7 +296,7 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
     .await;
 }
 
-async fn blocked_heartbeat_times_out(database: &SchemaDatabase, heartbeat: &PooledHeartbeat) {
+async fn blocked_heartbeat_times_out(database: &SchemaDatabase, heartbeat: &NativePool) {
     let mut blocker = database.pool.get().await.expect("a blocking connection");
     let tx = blocker
         .transaction()

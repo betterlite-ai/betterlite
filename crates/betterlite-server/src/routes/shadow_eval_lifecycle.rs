@@ -12,12 +12,12 @@ use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_error::envelope::DetailBody;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
@@ -52,6 +52,8 @@ struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
     globals: GlobalCredentials,
     anthropic: AnthropicSettings,
+    // each start resolves its judge models over the map this store holds when the start runs
+    model_cost: Arc<CatalogStore>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -89,6 +91,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
             use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
             anthropic_version: AnthropicSettings::default().anthropic_version,
         },
+        model_cost: Arc::clone(&state.shared.model_cost),
     }
 }
 
@@ -195,18 +198,7 @@ async fn start_job(
     request: &StartShadowEvalRequest,
     caller: Option<&str>,
 ) -> Result<ShadowJobResponse, LifecycleError> {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let environment = process_environment();
-    let resolution = JudgeResolution {
-        catalog,
-        known_model_names: BTreeSet::new(),
-        custom_providers: BTreeSet::new(),
-        environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: state.globals.clone(),
-    };
+    let resolution = judge_resolution(state);
     let context = resolution.context();
     let cache = ProviderCache::default();
     let deps = start_deps(state, &context, &cache);
@@ -217,6 +209,20 @@ async fn start_job(
         ids: &mut ids,
     };
     start_shadow_eval(store, deps, request, &mut call).await
+}
+
+// get_llm_provider's inputs for one start, over the map the store holds when it begins
+fn judge_resolution(state: &LifecycleState) -> JudgeResolution {
+    let model_cost = state.model_cost.load();
+    JudgeResolution {
+        catalog: Arc::clone(&model_cost.catalog),
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: process_environment(),
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: state.globals.clone(),
+    }
 }
 
 // the provider inference a wildcard lookup tries after a bare name, which start validation never needs

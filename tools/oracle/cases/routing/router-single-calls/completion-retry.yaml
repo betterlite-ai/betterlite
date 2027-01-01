@@ -1,0 +1,33 @@
+name: completion-retry
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 1, retry_after: 0}
+  model_list:
+    - model_name: primary
+      litellm_params: {model: text-completion-openai/gpt-3.5-turbo-instruct, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /v1/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: primary, prompt: hello}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {message: try again, type: server_error, code: internal_error}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: cmpl-retry
+      created: 1700000000
+      object: text_completion
+      model: gpt-3.5-turbo-instruct
+      choices: [{text: success, index: 0, logprobs: null, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+compare:
+  headers: [x-litellm-attempted-retries]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /id, why: The completion adapter may generate a fresh response id on each run.}
+    - {pointer: /created, why: The completion adapter can timestamp the response when it converts the answer.}

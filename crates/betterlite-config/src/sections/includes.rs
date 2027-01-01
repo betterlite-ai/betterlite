@@ -1,17 +1,32 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 use crate::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::settings::settings_rules::JsonValue as Value;
 use crate::types::Config;
-use serde::de::Deserialize;
 use thiserror::Error;
 
+pub const MAX_CONFIG_BYTES: u64 = 10 * 1024 * 1024;
+
 pub type ConfigMap = BTreeMap<String, Value>;
+
+pub struct Document {
+    pub values: ConfigMap,
+    pub remaining: u64,
+}
+
+impl From<ConfigMap> for Document {
+    fn from(values: ConfigMap) -> Self {
+        Self {
+            values,
+            remaining: MAX_CONFIG_BYTES,
+        }
+    }
+}
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Raw {
@@ -76,19 +91,23 @@ pub enum LoadError {
     },
 }
 
-pub fn resolve_includes(config: ConfigMap, path: &Path) -> Result<ConfigMap, IncludeError> {
+pub fn resolve_includes<C>(config: C, path: &Path) -> Result<ConfigMap, IncludeError>
+where
+    Document: From<C>,
+{
+    let mut document = Document::from(config);
     let root = absolute_path(path)?;
     let mut loaded = BTreeSet::from([root.clone()]);
     let mut pending = VecDeque::new();
-    queue_includes(&config, &root, &mut pending)?;
-    let mut merged = without_include(config);
+    queue_includes(&document.values, &root, &mut pending)?;
+    let mut merged = without_include(document.values);
 
     while let Some((entry, declared_in)) = pending.pop_front() {
         let location = resolve_include_file_path(&entry, &declared_in, &root);
         if !loaded.insert(location.clone()) {
             continue;
         }
-        let included = read_config(&location)?;
+        let included = read_mapping(&location, &mut document.remaining)?;
         queue_includes(&included, &location, &mut pending)?;
         merged = merge(merged, without_include(included));
     }
@@ -158,17 +177,43 @@ fn resolve_include_file_path(entry: &str, declared_in: &Path, root: &Path) -> Pa
     declared_relative
 }
 
-pub fn read_config(path: &Path) -> Result<ConfigMap, IncludeError> {
-    let source = fs::read_to_string(path).map_err(|source| IncludeError::Read {
+pub fn read_config_bytes(path: &Path, remaining: &mut u64) -> io::Result<Vec<u8>> {
+    let limit = MAX_CONFIG_BYTES.min(*remaining);
+    let mut reader = File::open(path)?.take(limit.saturating_add(1));
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    *remaining = reader
+        .limit()
+        .checked_sub(1)
+        .ok_or(ErrorKind::FileTooLarge)?;
+    Ok(bytes)
+}
+
+pub fn read_source(path: &Path, remaining: &mut u64) -> io::Result<String> {
+    String::from_utf8(read_config_bytes(path, remaining)?)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.utf8_error()))
+}
+
+pub fn parse_document(text: &str) -> Result<Value, Box<serde_saphyr::Error>> {
+    // YAML diagnostics can otherwise expose secrets from neighboring lines.
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { with_snippet: false })
+        .map_err(Box::new)
+}
+
+pub fn read_config(path: &Path) -> Result<Document, IncludeError> {
+    let mut remaining = MAX_CONFIG_BYTES;
+    let values = read_mapping(path, &mut remaining)?;
+    Ok(Document { values, remaining })
+}
+
+fn read_mapping(path: &Path, remaining: &mut u64) -> Result<ConfigMap, IncludeError> {
+    let source = read_source(path, remaining).map_err(|source| IncludeError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let value = serde_saphyr::with_deserializer_from_str(&source, |deserializer| {
-        Deserialize::deserialize(deserializer)
-    })
-    .map_err(|yaml_error| IncludeError::Yaml {
+    let value = parse_document(&source).map_err(|yaml_error| IncludeError::Yaml {
         path: path.to_path_buf(),
-        source: Box::new(yaml_error),
+        source: yaml_error,
     })?;
     value_to_map(value, path)
 }

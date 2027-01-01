@@ -7,7 +7,6 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{RawQuery, State};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use rstest::rstest;
 use serde::Deserialize;
@@ -48,8 +47,7 @@ struct ValidationIssue {
 fn state() -> TeamInfoState {
     TeamInfoState {
         server: state_for(&empty_config()),
-        store: None,
-        availability: Availability::default(),
+        stores: None,
         general_settings: GeneralSettingsMap {
             entries: BTreeMap::new(),
         },

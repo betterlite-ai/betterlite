@@ -1,0 +1,57 @@
+name: guardrails-third-party-a-l-http-generic-unreachable-fail-open
+# a 503 from the vendor counts as unreachable, so unreachable_fallback fail_open lets the request reach the model
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: generic-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        api_key: oracle-generic-key
+        api_base: "{{upstream}}"
+        unreachable_fallback: fail_open
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-generic-unreachable-fail-open
+  body:
+    model: gpt-4o
+    guardrails: [generic-guard]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {error: overloaded}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-generic-unreachable-fail-open
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try Dune., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 3, total_tokens: 10}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, x-api-key]
+  ignore:
+    - {pointer: /upstream/0/body/litellm_trace_id, why: each gateway generates the trace id of the call}
+    - {pointer: /upstream/0/body/request_headers/host, why: the forwarded host header names each gateway's own listening port}

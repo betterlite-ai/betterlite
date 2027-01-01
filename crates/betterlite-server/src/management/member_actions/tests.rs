@@ -8,6 +8,7 @@ mod transactions;
 use super::routes;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
@@ -33,6 +34,8 @@ async fn authorized(
     caller: AuthContext,
 ) -> (StatusCode, String) {
     let tasks = TaskTracker::new();
+    // the shared pipeline spawns the key audit rows, so they finish on the tracker the test drains
+    AuditSinkSlot::parts_with_tracker(state, &tasks);
     let app = routes(state)
         .layer(Extension(caller))
         .layer(Extension(tasks.clone()));

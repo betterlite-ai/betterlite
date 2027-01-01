@@ -1,0 +1,5 @@
+mcp_servers:
+  docs:
+    url: https://docs.example.org/mcp
+    transport: http
+    auth_type: oauth2_id_jag

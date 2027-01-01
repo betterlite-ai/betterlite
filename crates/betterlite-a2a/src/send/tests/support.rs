@@ -33,8 +33,8 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_test_ports::refused_port::RefusedPort;
 use betterlite_tokenizer::count::Counter;
@@ -466,19 +466,15 @@ pub(crate) fn counter() -> Counter {
         resolver(&hub, &client),
         Arc::new(Instant::now),
     ));
-    let catalog = catalog();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         downloader,
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, settings)
-}
-
-fn catalog() -> Arc<ModelCatalog> {
-    BundledCatalog::default().get()
+    Counter::new(selector, service, model_cost, settings)
 }
 
 fn hub_settings(directory: &Path) -> HubSettings {

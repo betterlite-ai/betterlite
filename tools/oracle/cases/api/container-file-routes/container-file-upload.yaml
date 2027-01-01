@@ -1,0 +1,19 @@
+name: container-file-upload
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream:
+  - &file {status: 200, headers: {content-type: application/json}, body: {id: cfile_doc, object: container.file, container_id: cntr_box, bytes: 3, created_at: 1700000000, path: /data.txt, source: user}}
+  - *file
+steps:
+  - request:
+      method: POST
+      path: /v1/containers/cntr_box/files
+      headers: &auth {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: &upload {parts: [{name: file, filename: data.txt, content_type: text/plain, text: abc}]}
+    compare: &ok {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - {request: {method: POST, path: /containers/cntr_box/files, headers: *auth, body_kind: multipart, body: *upload}, compare: *ok}

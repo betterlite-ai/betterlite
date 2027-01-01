@@ -11,14 +11,23 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 [dependencies]
+betterlite-azure = { path = "../../betterlite-azure" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-server-ops = { path = "..", features = ["testing"] }
+http = "1.5.0"
 libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
 
 [[bin]]
 name = "autorouter_presets"
 path = "fuzz_targets/autorouter_presets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_grant_retry"
+path = "fuzz_targets/azure_grant_retry.rs"
 test = false
 doc = false
 bench = false

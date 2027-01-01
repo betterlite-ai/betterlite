@@ -1,0 +1,1 @@
+{"server_id":"docs","args":["one"],"env_vars":[{"name":"REGION"}],"credentials":{"scopes":["read"]},"mcp_info":{"fields":[[1,2]]}}

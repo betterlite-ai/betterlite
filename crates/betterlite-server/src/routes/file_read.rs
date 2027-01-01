@@ -11,6 +11,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         Some(Arc::new(file_read_route_production::state(
             &state.config,
             &state.shared,
+            Arc::clone(&state.redactor),
         ))),
         super::file_content::state(state),
     )

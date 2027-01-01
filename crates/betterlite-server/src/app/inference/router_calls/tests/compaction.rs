@@ -26,13 +26,19 @@ fn config(compactor: SocketAddr, parent: SocketAddr) -> String {
 fn compacting_state(compactor: SocketAddr, parent: SocketAddr) -> Arc<ServerState> {
     let state = state_from(&config(compactor, parent));
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    let Some(marker) = parts
+    let Some((marker, provider)) = parts
         .entries
         .iter_mut()
-        .find(|row| row.model_name == "auto-compact")
+        .zip(&state.config.sections.provider_resolution.deployments)
+        .find(|(row, _provider)| row.model_name == "auto-compact")
     else {
         panic!("the config has no marker row");
     };
+    // As in the startup catalog, the marker has its declared provider even though its model names a strategy.
+    marker.litellm_params.insert(
+        String::from("custom_llm_provider"),
+        Json::Text(provider.clone().unwrap()),
+    );
     marker.model_info.extend([
         (
             String::from("max_input_tokens"),

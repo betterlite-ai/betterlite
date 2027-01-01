@@ -13,13 +13,37 @@ description: >-
   Tests: `cargo nextest` covers the JSON conversion in `router_call/endpoints/tests.rs` (names start with `endpoint_`), and `tests/test_router_endpoints.py` checks against a local mock server that `aembedding`, `image_generation`, `aretrieve_batch`, `amoderation` and `avector_store_search` reach the server through the router, and that the set of public method names on a betterlite `Router` mixin equals the set of factory-built attribute names on a LiteLLM `Router(model_list=[])` instance.
 scope:
   paths:
+  - "crates/betterlite-openai/src/text_completion_execution/http.rs"
+  - "crates/betterlite-python/src/embeddings/request.rs"
+  - "crates/betterlite-python/src/embeddings/response.rs"
+  - "crates/betterlite-python/python/betterlite/_completion/errors.py"
+  - "crates/betterlite-python/src/router_call/native.rs"
   - crates/betterlite-python/src/router_call.rs
   - crates/betterlite-python/src/router_call/endpoints.rs
   - crates/betterlite-python/src/router_call/endpoints/**
+  - crates/betterlite-python/src/router_call/assembly.rs
+  - crates/betterlite-python/src/router_call/assembly/ports/generic.rs
   - crates/betterlite-python/python/betterlite/_native_router_call.pyi
   - crates/betterlite-python/python/betterlite/_router/endpoints.py
   - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
   - crates/betterlite-python/tests/test_router_endpoints.py
+  - crates/betterlite-python/src/embeddings.rs
+  - crates/betterlite-python/src/moderation.rs
+  - crates/betterlite-python/src/moderation/convert.rs
+  - crates/betterlite-python/src/moderation/text.rs
+  - crates/betterlite-python/src/images.rs
+  - crates/betterlite-python/src/responses.rs
+  - crates/betterlite-python/src/file_calls.rs
+  - crates/betterlite-python/src/batch_calls.rs
+  - crates/betterlite-python/src/batch_listing.rs
+  - crates/betterlite-python/src/container_calls.rs
+  - crates/betterlite-python/src/router_call/convert.rs
+  - crates/betterlite-sdk/src/router_single_calls/attempts.rs
+  - crates/betterlite-sdk/src/router_single_calls/blocking.rs
+  - crates/betterlite-sdk/src/router_single_calls/support.rs
+  - crates/betterlite-openai/src/batches/http.rs
+  - crates/betterlite-error/src/openai.rs
+  - crates/betterlite-sdk/src/router_call_contract/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1899-L2239
@@ -61,6 +85,8 @@ deviations:
   - what: A call type that B014 does not dispatch yet raises `ValueError` naming it.
     why: LiteLLM would call its module function; betterlite only has the dispatched ones.
 out_of_scope:
+  - "B10649 owns text completion parameter preparation for the text method (supported parameters per provider, drop_params, allowed_openai_params, the n=1 and unvalidated-parameter exceptions, stream_options, extra_query, header order) and the test_calls_text cases that check it; B8355 keeps the text method binding and dispatch as built."
+  - "Follow-up parity for the Python router endpoints, B10646: blocking video_list returns the provider dictionary without synthesized _hidden_params (router.py:6742-6747); async video_list metadata carries the rate limit and remaining request and token headers (router.py:11353-11365, 11392-11394); model-free moderation sends OpenAI-Organization and OpenAI-Project from the environment (openai.py:415-422) and uses DEFAULT_MAX_RETRIES with x-should-retry (constants.py:81, openai.py:381)."
   - "B6022 owns `NativeRouter`, the family root and the chat and messages methods; B5078 owns the chat Python methods."
   - "B8352, B8353 (which forwards acreate_batch to B10143 and aretrieve_batch to B10142) and B8354 own the routing logic; B014 owns the provider dispatch behind each executor."
   - "B8356 builds the Router class that mixes this in."
@@ -73,5 +99,5 @@ pitfalls:
   - "Ruff flags LiteLLM's own signatures here (FBT001, FBT002, A002, ARG002). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 5200
   max_new_expects: 18

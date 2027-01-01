@@ -1,0 +1,34 @@
+kind: http
+name: image-generation-retry
+config: |-
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    retry_after: 0
+    num_retries: 1
+  model_list:
+    - model_name: pictures
+      litellm_params:
+        model: openai/dall-e-3
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+env: {}
+request:
+  method: POST
+  path: /v1/images/generations
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {model: pictures, prompt: a lighthouse, size: 1024x1024, quality: standard, n: 1}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {message: upstream failed, type: server_error}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {created: 1, data: [{b64_json: YQ==}]}
+compare:
+  body: whole
+  headers: [content-type, x-litellm-attempted-retries, x-litellm-response-cost, x-litellm-overhead-duration-ms]
+  # Each proxy generates its own call id and times the two attempts on its own clock.
+  headers_present: [x-litellm-call-id, x-litellm-response-duration-ms]
+  upstream_headers: [authorization, content-type]
+  ignore: []

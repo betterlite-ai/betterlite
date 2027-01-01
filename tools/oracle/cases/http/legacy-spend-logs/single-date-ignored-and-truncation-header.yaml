@@ -1,0 +1,70 @@
+name: b8663-single-date-ignored-and-truncation-header
+config: |
+  general_settings:
+    master_key: oracle-b8663-single
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: author}]
+    keys: [{token: sk-single-author, user_id: author, role: internal_user}]
+    dashboard:
+      logs:
+        - {request_id: older, call_type: acompletion, start_time: "2026-05-01 11:00:00", end_time: "2026-05-01 11:00:01", key_index: 0, user: author, model: older, spend: 0.125}
+        - {request_id: newer, call_type: acompletion, start_time: "2026-07-01 12:00:00", end_time: "2026-07-01 12:00:01", key_index: 0, user: author, model: newer, spend: 0.25}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-06-01&summarize=true
+      headers: &admin {authorization: Bearer oracle-b8663-single}
+      body: null
+    compare: &rows2
+      headers: [content-type, x-litellm-spend-logs-truncated]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /0/updated_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /1/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /1/updated_at, why: PostgreSQL timestamps each fixture insert independently}
+  - request:
+      method: GET
+      path: /spend/logs?end_date=2026-06-01
+      headers: *admin
+      body: null
+    compare: *rows2
+  - request:
+      method: GET
+      path: /spend/logs?start_date=invalid
+      headers: *admin
+      body: null
+    compare: *rows2
+  - request:
+      method: GET
+      path: /spend/logs?end_date=invalid&request_id=older
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type, x-litellm-spend-logs-truncated]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: PostgreSQL timestamps each fixture insert independently}
+        - {pointer: /0/updated_at, why: PostgreSQL timestamps each fixture insert independently}
+  - request:
+      method: GET
+      path: /spend/logs?start_date=invalid&end_date=2026-07-01
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: GET
+      path: /spend/logs?summarize=invalid
+      headers: *admin
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

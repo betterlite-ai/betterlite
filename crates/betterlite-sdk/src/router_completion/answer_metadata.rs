@@ -2,12 +2,12 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::RouterCompletionParts;
 use super::support::{AttemptContext, initial_hidden_params, with_identity};
+use super::types::AttemptScope;
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use crate::call_wrapper::ports::CallTimes;
-use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 
 // the call types litellm.acompletion's and litellm.completion's @client wrapper hands update_response_metadata
@@ -28,11 +28,12 @@ pub(super) async fn timed_call(
     target: &dyn CallTarget,
     call_type: &'static str,
     arguments: RequestMap,
-    logging: Option<&LoggingHandle>,
+    scope: &AttemptScope,
 ) -> Result<Answered, CallError> {
     let request = arguments.clone();
     let start = parts.clock.now();
-    let outcome = target.call(arguments, logging).await?;
+    let (logging, caller) = (scope.logging.as_ref(), scope.caller.as_deref());
+    let outcome = target.call_for(arguments, logging, caller).await?;
     let times = CallTimes {
         start,
         end: parts.clock.now(),

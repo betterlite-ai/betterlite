@@ -1,0 +1,65 @@
+# an INPUT scan that only anonymizes passes, and the model receives the guardrail's masked text
+name: guardrails-cloud-http-bedrock-input-anonymized
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: bedrock-check
+      litellm_params:
+        guardrail: bedrock
+        mode: pre_call
+        guardrailIdentifier: gr-oracle
+        guardrailVersion: "1"
+        aws_region_name: us-east-1
+        aws_access_key_id: oracle-access-key
+        aws_secret_access_key: oracle-secret-key
+        aws_bedrock_runtime_endpoint: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-bedrock-input-anonymized
+  body:
+    model: chat
+    guardrails: [bedrock-check]
+    messages:
+      - {role: user, content: My email is jane@example.com}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: GUARDRAIL_INTERVENED
+      outputs:
+        - {text: "My email is {EMAIL}"}
+      assessments:
+        - sensitiveInformationPolicy:
+            piiEntities:
+              - {match: jane@example.com, type: EMAIL, action: ANONYMIZED}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-bedrock-anonymized
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Thanks for sharing your address., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 5, total_tokens: 12}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

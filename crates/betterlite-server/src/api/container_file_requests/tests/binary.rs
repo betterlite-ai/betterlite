@@ -5,8 +5,8 @@ use betterlite_prompts::arguments::json::Json;
 
 use super::super::{ContainerFileRequestError, ContainerRequestData, RequestFailure};
 use super::support::{
-    FakeAccess, FakeProcessing, bytes_reply, caller, container_requests, json_reply,
-    mapped_exception, proxy_failure, request_parts,
+    FakeAccess, FakeProcessing, MAPPED_FAILURE, bytes_reply, caller, container_requests,
+    internal_exception, json_reply, proxy_failure, request_parts,
 };
 
 #[tokio::test]
@@ -90,7 +90,7 @@ async fn binary_returns_bytes_content_type_and_headers() {
 async fn binary_not_bytes_reply_fails_through_the_exception_handling() {
     let access = Arc::new(FakeAccess::granting());
     let fake_processing = FakeProcessing::replying(json_reply());
-    *fake_processing.mapped.lock().unwrap() = Some(mapped_exception());
+    *fake_processing.mapped.lock().unwrap() = Some(internal_exception(MAPPED_FAILURE));
     let processing = Arc::new(fake_processing);
     let requests = container_requests(Arc::clone(&access), Arc::clone(&processing));
     let parts = request_parts("/v1/containers/cntr/files/file-1/content", None);
@@ -101,7 +101,7 @@ async fn binary_not_bytes_reply_fails_through_the_exception_handling() {
     let ContainerFileRequestError::Processing(exception) = error else {
         panic!("the mapped error is Processing");
     };
-    assert_eq!(exception.message, "mapped failure");
+    assert_eq!(exception.message, MAPPED_FAILURE);
     assert_eq!(
         processing.failures(),
         [RequestFailure::NotBytes {

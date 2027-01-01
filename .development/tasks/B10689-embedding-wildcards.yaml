@@ -1,0 +1,120 @@
+id: B10689
+title: "Preserve embedding wildcard models and deployment identity through selection"
+description: |-
+  B10654's review found four wildcard failures on POST /v1/embeddings
+  with an installed catalog. The line numbers below refer to that review.
+
+  At stepped.rs:137 a catch-all with custom_llm_provider can qualify an
+  already qualified model twice. Strip exactly one matching provider
+  prefix on the way to Foundry. At stepped.rs:120 a check against the
+  literal backend prefix rejects LiteLLM's fallback to the requested
+  model when captures outnumber backend stars. Accept that result when
+  it retains the configured provider and origin. Keep fixed backends fixed.
+
+  At read_through.rs:290 a priority group's temporary order changes the
+  selected row. At read_through.rs:296 two templates can share one ID.
+  Keep the original deployment paired with its expansion through filtering
+  and selection. Apply group order to the candidate without changing the
+  catalog. Never reconstruct the template by ID or full-row equality.
+
+  Follow ProxyRouter::resolve_candidates and EmbeddingView in
+  proxy_router/build.rs. Reuse the catalog's get_pattern_rows pairing
+  and substitution rules. Make any necessary changes to shared candidate
+  resolution in proxy_router, without adding a matcher to the route.
+  Keep behavior already supplied by B10654 and cover it with the tests.
+
+  Register tests/wildcards.rs in embeddings/tests.rs for the three HTTP
+  tests. Capture the outgoing Foundry JSON at a loopback provider. Put
+  the fourth test beside the installed selector in read_through/tests.rs.
+  Reuse the installed fixture from embeddings/tests.rs for both modules.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/embeddings/stepped.rs
+    - crates/betterlite-server/src/routes/embeddings/read_through.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/wildcards.rs
+    - crates/betterlite-server/src/routes/embeddings/read_through/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/build.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/indexes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L207-L210
+    why: A separately declared provider is prefixed only when the first model component differs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L593-L594
+    why: Splitting at the first slash removes one provider prefix and preserves the remaining path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L202-L203
+    why: Excess captures return the entire matched request string.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1587-L1591
+    why: The router gathers deployments by group member name and applies the member's priority.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/routing_groups.py#L13-L17
+    why: Priority overrides order on a copy of the deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L113-L122
+    why: Each registered deployment expands its own backend template independently.
+dod:
+  - text: >-
+      catch_all_strips_provider sets model_name and litellm_params.model
+      to '*' with custom_llm_provider azure_ai. Request azure_ai/embed.
+      Assert HTTP 200 and outbound Foundry model "embed".
+    proof: [provider-prefix, gateway-embeddings]
+  - text: >-
+      excess_captures_use_request maps azure_ai/*/* to
+      azure_ai/deployments/*. Request azure_ai/org/embed. Assert HTTP 200
+      and outbound model "org/embed" at the configured Foundry origin.
+    proof: [excess-captures, gateway-embeddings, proxy-router]
+  - text: >-
+      priority_keeps_wildcard calls a priority group by name. Configure
+      emb-* with fixed backend huggingface/org/embed and a spare member
+      with a distinct ID and vector. Set litellm_params.order to 2 for
+      emb-* and 1 for the spare. Reverse those values in model_priorities.
+      Assert HTTP 200, the emb-* member's x-litellm-model-id and vector,
+      and unchanged orders in the catalog.
+    proof: [priority-member, gateway-embeddings, proxy-router]
+  - text: >-
+      shared_id_expands_each_row installs two emb-* rows with the same
+      explicit model_info.id and identical settings except for models
+      huggingface/org-a/* and huggingface/org-b/*. For emb-query, control
+      the draw to select each row from the same pool. Assert both picks
+      succeed with the shared ID and their respective resolved models
+      huggingface/org-a/query and huggingface/org-b/query.
+    proof: [shared-id, gateway-embeddings, proxy-router]
+checks:
+  optional: []
+  commands:
+    - id: provider-prefix
+      why: A second provider prefix leaves azure_ai/ in the Foundry request body.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::wildcards::catch_all_strips_provider$/)'
+    - id: excess-captures
+      why: Requiring the literal deployments/ prefix rejects a valid fallback.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::wildcards::excess_captures_use_request$/)'
+    - id: priority-member
+      why: Comparing the prioritized row to the stored row can discard the winning member.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::wildcards::priority_keeps_wildcard$/)'
+    - id: shared-id
+      why: Looking up a template by ID can reject both rows or silently reuse one template.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::read_through::tests::shared_id_expands_each_row$/)'
+    - id: gateway-embeddings
+      why: Keep installed catalog routing and embedding adapter dispatch covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+    - id: proxy-router
+      why: Keep the shared wildcard indexes and routing group lookup covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10681 owns team filtering, admin ID access, reservation and pause precedence, and Hugging Face and Bedrock deployment defaults.
+  - Leave provider adapters, URL encoding, endpoint precedence, auth and unrelated routing behavior unchanged.
+  - Add no dependencies.
+pitfalls:
+  - The response echoes the requested model, so only the outbound Foundry body proves which model was sent.
+  - A group member named emb-* can have a fixed backend even though its public name contains a star.
+  - Different weights or mock responses would distinguish the shared-ID rows and hide the ambiguity.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

@@ -1,0 +1,12 @@
+name: mcp-wiring-rest-tools-list-no-servers
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-wiring-rest-tools-list-no-servers}
+upstream: []
+request:
+  method: GET
+  path: /mcp-rest/tools/list
+  headers: {content-type: application/json, authorization: Bearer sk-mcp-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /message, why: the embedded access error uses standard JSON instead of Python dictionary formatting}]}

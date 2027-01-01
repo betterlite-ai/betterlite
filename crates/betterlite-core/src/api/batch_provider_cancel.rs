@@ -15,6 +15,7 @@ use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, TimeoutError
 
 pub mod async_invoke;
 pub mod connection;
+pub mod http;
 pub mod service;
 mod tests;
 

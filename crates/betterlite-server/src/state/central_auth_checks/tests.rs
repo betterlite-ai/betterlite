@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod aliases;
+mod model_cost;
 mod object_permissions;
 mod replica;
 

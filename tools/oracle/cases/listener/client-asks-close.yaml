@@ -1,0 +1,17 @@
+name: listener-client-asks-close
+# a client that asks to close gets connection close back from both servers
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/liveliness
+  headers:
+    connection: close
+  body: null
+upstream: []
+compare:
+  headers: [connection]
+  headers_present: [connection]
+  upstream_headers: []
+  ignore: []

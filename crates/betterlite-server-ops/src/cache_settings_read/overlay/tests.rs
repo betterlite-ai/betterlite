@@ -11,7 +11,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::overlay_environment;
 use crate::cache_settings_read::fields::catalog;
-use crate::cache_settings_read::test_support::{environment, obj, overlaid, parse};
+use crate::cache_settings_read::test_support::{
+    environment, obj, overlaid, parse, secrets as environment_only,
+};
 use crate::cache_settings_read::view::{effective_values, fill_field_values};
 
 fn overlay_with(stored: &Map<String, Value>, entries: &[(&str, &str)]) -> Value {
@@ -77,11 +79,26 @@ async fn live_overlay_keeps_get_secrets_bool_answers() {
     let secrets = live(
         &manager,
         Some(&["REDIS_PASSWORD"]),
-        &[("REDIS_SSL", "true"), ("REDIS_HOST", "true")],
+        &[("REDIS_SSL", "True"), ("REDIS_HOST", "True")],
     );
     assert_eq!(
         live_overlay(&Map::new(), &secrets).await,
         parse(r#"{"ssl": true, "host": true, "type": "redis"}"#)
+    );
+}
+
+#[tokio::test]
+async fn live_overlay_lowercase_host_depends_on_the_manager_branch() {
+    let entries = [("REDIS_SSL", "true"), ("REDIS_HOST", "true")];
+    let stored = Map::new();
+    assert_eq!(
+        live_overlay(&stored, &environment_only(&entries)).await,
+        parse(r#"{"ssl": true, "host": true, "type": "redis"}"#)
+    );
+    let secrets = live(&reader(&[]), Some(&["REDIS_PASSWORD"]), &entries);
+    assert_eq!(
+        live_overlay(&stored, &secrets).await,
+        parse(r#"{"ssl": true, "host": "true", "type": "redis"}"#)
     );
 }
 

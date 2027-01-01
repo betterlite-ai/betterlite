@@ -28,7 +28,9 @@ pub(super) fn vector(embedding: &EmbeddingVector) -> Vec<f64> {
             .iter()
             .map(|number| number.as_f64().expect("the vector holds finite numbers"))
             .collect(),
-        EmbeddingVector::Base64(_) => panic!("the fixture expects a float vector"),
+        EmbeddingVector::Base64(_) | EmbeddingVector::Score(_) => {
+            panic!("the fixture expects a float vector")
+        }
     }
 }
 

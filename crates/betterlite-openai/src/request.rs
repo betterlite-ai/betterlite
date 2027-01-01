@@ -1,13 +1,16 @@
 use std::fmt;
 use std::io::Error as IoError;
 
+use betterlite_models::decisions::{Extra, Json};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize as _;
+use serde::de::Error as _;
 use serde::ser::{SerializeMap as _, Serializer};
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
+use crate::embedding::{EmbeddingRequest, EncodingFormat};
 use crate::openai_base_config::Headers;
 
 mod tests;
@@ -29,6 +32,100 @@ struct HeaderFields {
     extra_headers: Option<HeaderEntries>,
 }
 
+// main.py types encoding_format as text, so a value other than float or base64 waits in the passthrough
+#[derive(serde::Deserialize)]
+#[serde(untagged, expecting = "encoding_format as text")]
+enum ClientFormat {
+    Typed(EncodingFormat),
+    Text(String),
+}
+
+#[derive(serde::Deserialize)]
+struct EmbeddingFields {
+    encoding_format: Option<ClientFormat>,
+    #[serde(flatten)]
+    request: EmbeddingRequest,
+}
+
+pub fn embedding_request(bytes: &[u8]) -> Result<EmbeddingRequest, serde_json::Error> {
+    let fields: EmbeddingFields = serde_json::from_slice(bytes)?;
+    let mut request = fields.request;
+    match fields.encoding_format {
+        Some(ClientFormat::Text(text)) => {
+            let name = String::from("encoding_format");
+            request.passthrough.insert(name, Value::String(text));
+        }
+        Some(ClientFormat::Typed(format)) => request.encoding_format = Some(format),
+        None => {}
+    }
+    Ok(request)
+}
+
+// The model_list entry's embedding options; router.py spreads them under the call's kwargs, so a key the call sent wins.
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct EmbeddingRow {
+    #[serde(skip_serializing)]
+    pub dimensions: Option<i64>,
+    #[serde(skip_serializing)]
+    pub encoding_format: Option<String>,
+    #[serde(skip_serializing)]
+    pub user: Option<String>,
+    pub allowed_openai_params: Option<Vec<String>>,
+    #[serde(skip_serializing)]
+    pub default_headers: Option<Headers>,
+    #[serde(skip_serializing)]
+    pub headers: Option<Headers>,
+    #[serde(skip_serializing)]
+    pub extra_headers: Option<Headers>,
+    pub api_version: Option<String>,
+    pub max_retries: Option<u32>,
+    pub extra_body: Option<Json>,
+    #[serde(skip)]
+    pub azure_ad_token: Option<SecretString>,
+    // The config section already typed the remaining provider defaults, including input_type and truncate.
+    #[serde(flatten)]
+    pub passthrough: Extra,
+}
+
+// The row's typed fields under the call's; a format text the typed field cannot hold, such as none, still reaches main.py's format resolution.
+impl EmbeddingRow {
+    pub fn fill_defaults(&self, merged: &mut EmbeddingRequest) -> Result<(), serde_json::Error> {
+        // router.py spreads the call over the row before anything reads it, so a row value the call replaced is never checked
+        if merged.dimensions.is_none()
+            && let Some(value) = self.dimensions
+        {
+            let sized = u32::try_from(value).map_err(|_error| {
+                serde_json::Error::custom(format!("invalid model_list dimensions {value}"))
+            })?;
+            merged.dimensions = Some(sized);
+        }
+        merged.user = merged.user.take().or_else(|| self.user.clone());
+        if merged.encoding_format.is_none()
+            && !merged.passthrough.contains_key("encoding_format")
+            && let Some(text) = self.encoding_format.as_deref()
+        {
+            merged.encoding_format = match text {
+                "float" => Some(EncodingFormat::Float),
+                "base64" => Some(EncodingFormat::Base64),
+                other => {
+                    let name = String::from("encoding_format");
+                    merged.passthrough.insert(name, Value::from(other));
+                    None
+                }
+            };
+        }
+        let defaults = IndexMap::<String, Value>::deserialize(serde_json::to_value(self)?)?;
+        for (name, value) in defaults {
+            let current = merged.passthrough.entry(name).or_default();
+            if current.is_null() {
+                *current = value;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl From<serde_json::Error> for RequestError {
     fn from(source: serde_json::Error) -> Self {
         Self::Body { source }
@@ -38,6 +135,15 @@ impl From<serde_json::Error> for RequestError {
 impl fmt::Debug for ChatRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChatRequest").finish_non_exhaustive()
+    }
+}
+
+// Incoming headers and Azure credentials are still in the passthrough before deployment selection.
+impl fmt::Debug for EmbeddingRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingRequest")
+            .field("passthrough", &self.passthrough.keys())
+            .finish_non_exhaustive()
     }
 }
 
@@ -168,6 +274,23 @@ impl ChatRequest {
         }
         Ok(())
     }
+}
+
+// A call replaces each map independently before extra_headers wins over headers and the client defaults.
+pub fn passthrough_headers(
+    passthrough: &IndexMap<String, Value>,
+    defaults: Option<Headers>,
+    maps: [Option<Headers>; 2],
+) -> Result<Headers, serde_json::Error> {
+    let mut merged: HeaderEntries = defaults.unwrap_or_default().into_iter().collect();
+    for (name, fallback) in ["headers", "extra_headers"].into_iter().zip(maps) {
+        match passthrough.get(name) {
+            None | Some(Value::Null) => merged.extend(fallback.unwrap_or_default()),
+            Some(value) => merged.extend(HeaderEntries::deserialize(value)?),
+        }
+    }
+    validate_supplied(&merged)?;
+    Ok(merged.into_iter().collect())
 }
 
 #[must_use]

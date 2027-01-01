@@ -1,3 +1,4 @@
+import { getUiConfig, setGlobalLitellmHeaderName } from "@/components/networking";
 import { vi } from "vitest";
 
 export interface SentRequest {
@@ -28,4 +29,19 @@ export const stubFetch = (answer: (request: SentRequest) => Response): SentReque
   });
   vi.stubGlobal("fetch", transport);
   return sent;
+};
+
+export const GATEWAY = "https://gateway.example";
+export const DISCOVERED_AUTH = { "Content-Type": "application/json", "x-litellm-api-key": "Bearer sk-cost-admin" };
+
+// The dashboard learns its API base and root path from the proxy's well-known UI config, as it does behind a reverse proxy.
+export const discoverGatewayBase = async () => {
+  stubFetch(() => jsonReply({ server_root_path: "/litellm", proxy_base_url: GATEWAY }));
+  await getUiConfig();
+  setGlobalLitellmHeaderName("x-litellm-api-key");
+};
+
+export const forgetGatewayBase = () => {
+  setGlobalLitellmHeaderName();
+  vi.unstubAllGlobals();
 };

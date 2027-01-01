@@ -3,8 +3,8 @@ use crate::config_overlay_port::ConfigOverlayPort;
 
 use async_trait::async_trait;
 use betterlite_server_management::{
-    allowed_ip_routes::overlay as ips, sso_settings_routes::state as sso,
-    ui_theme_routes::ports as theme,
+    allowed_ip_routes::overlay as ips, model_info_v2::overlay as model_info,
+    sso_settings_routes::state as sso, ui_theme_routes::ports as theme,
 };
 use betterlite_server_spend::cost_settings_routes::port as cost;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 pub(super) mod error;
 
-pub(super) struct ReloadOverlay(pub(super) Arc<dyn ConfigOverlayPort>);
+pub struct ReloadOverlay(pub Arc<dyn ConfigOverlayPort>);
 
 #[async_trait]
 impl sso::ConfigOverlayPort for ReloadOverlay {
@@ -31,6 +31,15 @@ impl theme::ConfigOverlayPort for ReloadOverlay {
             values: loaded.values,
             baseline: loaded.baseline,
         })
+    }
+}
+
+#[async_trait]
+impl model_info::ConfigOverlayPort for ReloadOverlay {
+    async fn reload_config(&self) -> Result<(), model_info::ConfigOverlayPortError> {
+        reload::<model_info::ConfigOverlayPortError>(self.0.as_ref())
+            .await
+            .map(|_| ())
     }
 }
 

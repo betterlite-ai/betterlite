@@ -3,10 +3,10 @@ mod dispatch;
 mod managed;
 pub(super) mod request;
 mod response;
-mod transport;
+pub(crate) mod transport;
 
-#[path = "batch_list_route/tests.rs"]
 mod tests;
+use crate::api::batch_create_route::provider::batch_transport;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
@@ -18,11 +18,16 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::batch_list_route::{
     BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteError, BatchListRouteInput, plan,
 };
+use betterlite_core::api::batch_provider_list::{
+    BatchListProvider, BatchProviderList, BatchProviderListInput,
+};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::sync::{Arc, PoisonError};
 pub const BATCHES_PATH: &str = "/batches";
 pub const V1_BATCHES_PATH: &str = "/v1/batches";
@@ -34,6 +39,7 @@ pub(crate) struct BatchListRouteState {
     limits: ApiLimits,
     provider_settings: ResourceSdkSettings,
     xai_settings: XaiSettings,
+    secrets: LiveSecrets,
 }
 
 impl BatchListRouteState {
@@ -51,6 +57,7 @@ impl BatchListRouteState {
                 server.config.sections.batch_provider_list.clone(),
             ),
             xai_settings: server.config.sections.xai_identity.clone(),
+            secrets: server.shared.live_secrets.clone(),
         }
     }
 }
@@ -77,7 +84,7 @@ pub(crate) async fn list(
         .limit
         .map_or_else(|| String::from("None"), |value| value.to_string());
     tracing::debug!("GET /v1/batches after={after} limit={limit}");
-    if state.server.executor.deployments.is_empty() {
+    if state.server.shared.router.get().is_none() {
         return response::no_router_failure();
     }
     Box::pin(prepare_authenticated_request(
@@ -184,6 +191,27 @@ async fn dispatch_plan(
             max_recurse_depth,
             kind,
         },
+    )
+    .await
+}
+
+pub(crate) async fn list_provider(
+    server: &ServerState,
+    request: BatchProviderListInput,
+) -> Result<BatchListRouteResult, transport::ProviderError> {
+    let sections = &server.config.sections;
+    let resolved = BatchProviderList {
+        settings: ResourceSdkSettings::from(sections.batch_provider_list.clone()),
+        secrets: server.shared.live_secrets.clone(),
+    };
+    let vertex = matches!(request.provider, BatchListProvider::VertexAi)
+        .then(|| batch_transport(server, ApiLimits::default()));
+    transport::dispatch(
+        &server.shared.client,
+        &sections.xai_identity,
+        &resolved,
+        &request,
+        vertex,
     )
     .await
 }

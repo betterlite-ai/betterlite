@@ -1,0 +1,9 @@
+task: B10706
+deviations:
+  - what: Match wildcard metadata by scanning literal segments in order, preserving pattern priority and prefix matches.
+    why: Backtracking through several wildcards can stall get_model_list on a long request before it reaches a valid fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L111-L151
+  - what: Remove retired wildcard IDs from provider_default_deployment_ids on edits and deletions and rebuild the list on reload.
+    why: Appending IDs without retiring old registrations causes unbounded growth even when only one deployment changes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9684
+kept_bugs: []

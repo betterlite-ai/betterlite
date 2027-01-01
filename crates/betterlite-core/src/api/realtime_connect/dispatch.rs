@@ -1,6 +1,5 @@
 use std::error::Error;
 
-use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
 use betterlite_context::resource_config_selection::realtime::select_realtime_config;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
@@ -16,8 +15,8 @@ use secrecy::SecretString;
 use super::branches;
 use super::branches::DirectProvider;
 use super::{
-    Branch, ConnectionArgs, ConnectionQuery, GUARDRAILS_KEY, QUERY_MODEL_KEY, RealtimeConnectCall,
-    RealtimeConnectDispatch, RealtimeConnectError, RealtimeConnection,
+    Branch, ConnectSources, ConnectionArgs, ConnectionQuery, GUARDRAILS_KEY, QUERY_MODEL_KEY,
+    RealtimeConnectCall, RealtimeConnectDispatch, RealtimeConnectError, RealtimeConnection,
 };
 use crate::api::realtime_contracts::error::HeaderMap;
 
@@ -42,7 +41,7 @@ pub(super) enum Forwarding {
 
 pub async fn arealtime<Dispatch>(
     dispatch: &Dispatch,
-    settings: &RealtimeConnectionSettings,
+    sources: ConnectSources<'_>,
     logging: &mut LoggingState,
     resolution: &ResolutionContext<'_>,
     call: &RealtimeConnectCall<'_>,
@@ -68,7 +67,7 @@ where
             branch: Branch::ProviderConfig { config, tag },
         });
     }
-    connect(dispatch, settings, call, &prepared).await
+    connect(dispatch, sources, call, &prepared).await
 }
 
 fn prepare<OperationError>(
@@ -197,7 +196,7 @@ pub(super) fn empty_json(value: &Json) -> bool {
 
 async fn connect<Dispatch>(
     dispatch: &Dispatch,
-    settings: &RealtimeConnectionSettings,
+    sources: ConnectSources<'_>,
     call: &RealtimeConnectCall<'_>,
     prepared: &Prepared,
 ) -> Result<RealtimeConnection<Dispatch::ProviderConfig>, RealtimeConnectError<Dispatch::Error>>
@@ -206,25 +205,22 @@ where
 {
     match &prepared.provider {
         ProviderIdentity::Known(ProviderId::Azure | ProviderId::AzureAi) => {
-            branches::azure_connection(dispatch, settings, call, prepared)
+            branches::azure_connection(dispatch, sources, call, prepared).await
         }
-        ProviderIdentity::Known(ProviderId::Openai) => Ok(branches::direct_connection(
-            DirectProvider::OpenAi,
-            settings,
-            call,
-            prepared,
-        )),
+        ProviderIdentity::Known(ProviderId::Openai) => {
+            Ok(branches::openai_connection(sources, call, prepared).await?)
+        }
         ProviderIdentity::Known(ProviderId::Bedrock) => {
             Ok(branches::bedrock_connection(call, prepared))
         }
         ProviderIdentity::Known(ProviderId::Xai) => Ok(branches::direct_connection(
             DirectProvider::Xai,
-            settings,
+            sources.settings,
             call,
             prepared,
         )),
         ProviderIdentity::Known(ProviderId::VertexAi) => {
-            branches::vertex::vertex_connection(settings, dispatch, call, prepared).await
+            branches::vertex::vertex_connection(sources.settings, dispatch, call, prepared).await
         }
         ProviderIdentity::Known(_) | ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => {
             Err(unsupported(prepared))

@@ -43,7 +43,7 @@ use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::shared::{CacheEvents, connect_redis};
+use crate::state::shared::redis::{CacheEvents, connect_redis};
 
 const MASTER: &str = "general_settings: {master_key: oracle-master}";
 const CREATE: &str = r#"{"prompt_id":"welcome","litellm_params":{"prompt_integration":"dotprompt","dotprompt_content":"Hello"}}"#;
@@ -167,7 +167,7 @@ async fn database(usage: Option<Arc<RedisCache>>) -> (PostgresFixture, Arc<Serve
     let loaded = config();
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

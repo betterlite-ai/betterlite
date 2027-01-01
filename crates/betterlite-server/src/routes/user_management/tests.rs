@@ -144,8 +144,10 @@ fn enrollment_failure_preserves_proxy_fields() {
 use rstest::rstest;
 
 mod database;
-use self::database::{DEFAULT_TEAMS, Database, MEMBERSHIP, TEAM, USER};
+use self::database::{DEFAULT_TEAMS, Database, MEMBERSHIP, TEAM, USER, post};
+use crate::routes::team_create::routes as team_routes;
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::team_rows::member::{Member, MemberRole};
 
@@ -470,5 +472,103 @@ async fn invitation_delivery_failure_is_background_only() {
     let messages = read_to_string(log.path()).unwrap();
     assert!(messages.contains("Error sending email alert: the email could not be sent"));
     drop(guard);
+    db.close().await;
+}
+
+const STORED_ALIAS: &str =
+    r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id=$1 AND user_alias='stored')"#;
+
+// a stored litellm_settings row, the value /config/update hands RuntimeOverrides
+fn store(db: &Database, key: &'static str, raw: &str) {
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    db.state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set(key, value);
+}
+
+// new_user reads litellm.default_internal_user_params per request, so a stored row reaches the next /user/new
+#[tokio::test]
+async fn db_override_default_internal_user_params_route() {
+    let db = Database::open(
+        "litellm_settings:\n  default_internal_user_params:\n    user_alias: configured\n",
+    )
+    .await;
+    store(
+        &db,
+        "default_internal_user_params",
+        r#"{"user_alias": "stored"}"#,
+    );
+    let (status, _) = db
+        .request(
+            r#"{"user_id":"stored-defaults","auto_create_key":false}"#,
+            "proxy_admin",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(db.flag(STORED_ALIAS, &[&"stored-defaults"]).await);
+    db.close().await;
+}
+
+// get_user_object and check_if_default_team_set read the stored row, so a key-auth user gets its defaults and teams
+#[tokio::test]
+async fn db_override_default_internal_user_params_lookup() {
+    let db = Database::open(
+        "litellm_settings:\n  default_internal_user_params:\n    user_alias: configured\n    teams: [configured-team]\n",
+    )
+    .await;
+    db.pool
+        .get()
+        .await
+        .unwrap()
+        .execute(TEAM, &[])
+        .await
+        .unwrap();
+    store(
+        &db,
+        "default_internal_user_params",
+        r#"{"user_alias": "stored", "teams": ["default-team"]}"#,
+    );
+    let lookup = db
+        .state
+        .auth_key_validation
+        .user_lookup(&db.state, None)
+        .unwrap();
+    let user = lookup
+        .get_user_object(UserLookupRequest {
+            user_id: Some("stored-upsert"),
+            user_email: Some("stored-upsert@example.com"),
+            user_id_upsert: true,
+            check_db_only: Some(true),
+            sso_user_id: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.user_id, "stored-upsert");
+    assert!(db.flag(STORED_ALIAS, &[&"stored-upsert"]).await);
+    assert!(db.flag(MEMBERSHIP, &[&"stored-upsert"]).await);
+    db.close().await;
+}
+
+// new_team reads litellm.default_team_params per call, so a stored row reaches the next /team/new; the switch keeps the admin caller off the roster
+#[tokio::test]
+async fn db_override_default_team_params() {
+    let db = Database::open(
+        "  disable_auto_add_proxy_admin_to_teams: true\nlitellm_settings:\n  default_team_params:\n    tpm_limit: 30\n",
+    )
+    .await;
+    store(&db, "default_team_params", r#"{"tpm_limit": 70}"#);
+    let router = team_routes(&db.state).layer(Extension(db.tasks.clone()));
+    let (status, _) = post(
+        router,
+        "/team/new",
+        r#"{"team_id":"stored-params"}"#,
+        "proxy_admin",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(db.flag(r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamTable" WHERE team_id='stored-params' AND tpm_limit=70)"#, &[]).await);
     db.close().await;
 }

@@ -1,0 +1,31 @@
+# Saving the same banner twice is two publishes: each PATCH answers the fixed success message and stamps a fresh
+# 32-hex revision, so a dashboard that dismissed the first shows the second. The revisions are random on both sides.
+name: user-banner-republish-changes-revision
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}]
+    keys: [{token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}]
+steps:
+  - request: &publish
+      method: PATCH
+      path: /update/user_banner
+      headers: &admin {authorization: Bearer sk-banner-admin, content-type: application/json}
+      body: {enabled: true, message: "Read-only window from 22:00 UTC.", severity: warning}
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /banner/revision, why: each gateway stamps its own random uuid hex on every save}]
+  - request: *publish
+    compare: *saved
+  - request: {method: GET, path: /get/user_banner, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /revision, why: the stored revision is the random value the second save stamped}]

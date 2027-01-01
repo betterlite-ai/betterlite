@@ -30,10 +30,18 @@ pub struct Dispatched {
     pub litellm_params: Object,
 }
 
+pub(crate) fn region_fields<'call>(
+    kwargs: &'call Object,
+    optional_params: &'call Object,
+) -> Result<(Option<&'call str>, Option<&'call str>), SpeechError> {
+    let kwargs_region = text_field(kwargs, "aws_region_name")?;
+    let optional_region = text_field(optional_params, "aws_region_name")?;
+    Ok((kwargs_region, optional_region))
+}
+
 // dispatch_text_to_speech: the region decides, then the effective litellm_params replace the given names
 pub fn dispatch(call: Dispatch<'_>) -> Result<Dispatched, SpeechError> {
-    let kwargs_region = text_field(call.kwargs, "aws_region_name")?;
-    let optional_region = text_field(&call.optional_params, "aws_region_name")?;
+    let (kwargs_region, optional_region) = region_fields(call.kwargs, &call.optional_params)?;
     let resolved = region::dispatch_region(kwargs_region, optional_region, call.environment)?;
     let mut litellm_params = call.litellm_params;
     litellm_params.insert(String::from("aws_region_name"), json!(resolved));

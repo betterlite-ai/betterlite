@@ -32,7 +32,7 @@ use betterlite_server_management::kill_switch_management::client::{
 };
 use betterlite_server_management::kill_switch_management::request::KillSwitchRequest;
 
-const POLICY_AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{},"kill_switch":{"url":"https://agent.example/stop","method":"PUT","headers":{"x-trace":"on"},"query_params":{},"body":null,"auth":{"type":"bearer","token":"sk-live"}}}"#;
+const POLICY_AGENT: &str = r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{},"kill_switch":{"url":"https://agent.example/stop","method":"PUT","headers":{"x-trace":"on","x-api-secret":"sk-header"},"query_params":{"key":"sk-query"},"body":{"note":"stop"},"auth":{"type":"bearer","token":"sk-live"}}}"#;
 
 #[tokio::test]
 async fn the_registry_adapter_keeps_the_stored_kill_switch() {
@@ -40,6 +40,13 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     let registry = AgentRegistry::default();
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     registry.register_agent(agent);
+    let known = AgentRegistryLookup::agent_by_id(&registry, "agent-1").unwrap();
+    let printed = format!("{known:?}");
+    assert!(!printed.contains("sk-live"));
+    assert!(!printed.contains("sk-header"));
+    assert!(!printed.contains("sk-query"));
+    assert!(printed.contains("agent-1"));
+    assert!(printed.contains("[redacted]"));
     let mut state = fixture.state();
     state.registry = Arc::new(registry);
     let reply = post(state, &kill_switch_path("agent-1"), &caller(ADMIN)).await;
@@ -48,8 +55,10 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     assert_eq!(fired[0].1.url, "https://agent.example/stop");
     assert_eq!(fired[0].1.method, AgentKillSwitchMethod::Put);
     assert_eq!(fired[0].1.headers["x-trace"], "on");
+    assert_eq!(fired[0].1.query_params["key"], "sk-query");
+    assert_eq!(fired[0].1.body.as_ref().unwrap()["note"], "stop");
     let Some(AgentKillSwitchAuth::Bearer { token }) = fired[0].1.auth.as_ref() else {
-        panic!("the bearer auth survives the serde round trip");
+        panic!("the bearer auth reaches the trigger");
     };
     assert_eq!(token.expose_secret(), "sk-live");
 }

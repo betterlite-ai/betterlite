@@ -1,0 +1,10 @@
+kind: helper
+name: edenai-media-transcription-form-fields
+call:
+  b5838:
+    steps:
+      - form: {language: en, model: ignored, extra_body: {language: fr, model: nested, extra_body: hidden, temperature: 0}}
+      - form: {extra_body: ignored}
+      - form: {response_format: text, prompt: hi}
+env: {}
+compare: {ignore: []}

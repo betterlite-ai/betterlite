@@ -31,6 +31,31 @@ fn timeout_config_cases(
     assert_eq!(settings.tool_listing_timeout.to_string(), expected.1);
 }
 
+#[rstest]
+#[case::absent("{}", None)]
+#[case::null("default_mcp_sampling_model: null", None)]
+#[case::literal("default_mcp_sampling_model: second", Some("second"))]
+#[case::empty("default_mcp_sampling_model: ''", Some(""))]
+#[case::reference("default_mcp_sampling_model: os.environ/MODEL", Some("alias"))]
+fn sampling_default(#[case] setting: &str, #[case] expected: Option<&str>) {
+    let yaml = format!("litellm_settings:\n  {setting}\n");
+    let settings = load(&yaml, &[("MODEL", "alias")]).unwrap();
+    assert_eq!(settings.default_sampling_model.as_deref(), expected);
+}
+
+#[test]
+fn missing_sampling_reference() {
+    let result = load(
+        "litellm_settings:\n  default_mcp_sampling_model: os.environ/MODEL\n",
+        &[],
+    );
+    assert!(matches!(
+        result,
+        Err(ConfigError::MissingEnvironment { variable, path })
+            if variable == "MODEL" && path == "litellm_settings.default_mcp_sampling_model"
+    ));
+}
+
 #[test]
 fn settings_defaults_match_loaded_defaults() {
     let defaults = Settings::default();

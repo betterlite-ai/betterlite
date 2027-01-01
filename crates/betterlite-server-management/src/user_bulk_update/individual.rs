@@ -1,7 +1,11 @@
 use crate::password_policy::bulk::Verdict;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::Payload;
+use betterlite_server_base::audit_events::record::timestamp_text;
 use secrecy::ExposeSecret as _;
+use serde::Deserialize as _;
+use serde::de::value::StrDeserializer;
+use serde_json::Error as JsonError;
 
 use crate::key_patch_fields::string_of;
 use crate::proxy_request_contracts::user::UpdateUserRequest;
@@ -51,9 +55,23 @@ pub(super) async fn update_users(
 }
 
 fn success(request: &UpdateUserRequest, response: JsonData) -> Result<UserUpdateResult, BulkError> {
-    let JsonData::Object(fields) = response else {
+    let JsonData::Object(mut fields) = response else {
         return Err(BulkError::ResponseShape);
     };
+    // The single-user write has already serialized the stored row inside data.
+    if let Some(JsonData::Object(data)) = fields.get_mut("data") {
+        for name in [
+            "created_at",
+            "updated_at",
+            "budget_reset_at",
+            "last_breach_check_at",
+        ] {
+            if let Some(JsonData::String(text)) = data.get_mut(name) {
+                let time = Timestamp::deserialize(StrDeserializer::<JsonError>::new(text))?;
+                *text = timestamp_text(time.utc().fixed_offset(), "Z");
+            }
+        }
+    }
     // The pinned helper tests the response, not the result of response.get("user_id").
     let user_id = if fields.is_empty() {
         request.user_id.clone()

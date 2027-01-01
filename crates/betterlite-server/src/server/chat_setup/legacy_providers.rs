@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::providers::is_declared_provider;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, LiteLlmParams};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
 use betterlite_provider::operation::OperationError;
@@ -22,6 +22,21 @@ const AFTER_CUSTOM_ARM: [&str; 2] = ["langgraph", "langflow"];
 pub struct Configured {
     pub base: bool,
     pub key: bool,
+}
+
+impl From<&LiteLlmParams> for Configured {
+    fn from(params: &LiteLlmParams) -> Self {
+        Self {
+            base: params
+                .api_base
+                .as_deref()
+                .is_some_and(|base| !base.is_empty()),
+            key: params
+                .api_key
+                .as_ref()
+                .is_some_and(|key| !key.expose_secret().is_empty()),
+        }
+    }
 }
 
 // the custom_provider_map handlers in config order, and the process settings and configured flags the legacy arms read
@@ -50,18 +65,10 @@ impl LegacyProviders {
             .iter()
             .zip(&config.model_list)
             .map(|(resolved, entry)| {
-                let params = &entry.litellm_params;
-                let flags = Configured {
-                    base: params
-                        .api_base
-                        .as_deref()
-                        .is_some_and(|base| !base.is_empty()),
-                    key: params
-                        .api_key
-                        .as_ref()
-                        .is_some_and(|key| !key.expose_secret().is_empty()),
-                };
-                (resolved.model_id.clone(), flags)
+                (
+                    resolved.model_id.clone(),
+                    Configured::from(&entry.litellm_params),
+                )
             })
             .collect();
         Ok(Self {
@@ -76,11 +83,15 @@ impl LegacyProviders {
     pub fn inputs(&self, deployment: &ChatDeployment) -> Option<LegacyInputs> {
         self.configured
             .get(&deployment.model_id)
-            .map(|flags| LegacyInputs {
-                settings: Arc::clone(&self.settings),
-                base_configured: flags.base,
-                key_configured: flags.key,
-            })
+            .map(|flags| self.inputs_for(*flags))
+    }
+
+    pub(crate) fn inputs_for(&self, flags: Configured) -> LegacyInputs {
+        LegacyInputs {
+            settings: Arc::clone(&self.settings),
+            base_configured: flags.base,
+            key_configured: flags.key,
+        }
     }
 
     // main.py's loop has no break, so the last entry that names the provider serves it

@@ -1,21 +1,22 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::latency_alerts::api_base::ApiBaseResolver;
 use betterlite_models::api_base_lookup::{
     ApiBaseContext, ApiBaseError, ApiBaseParams, get_api_base,
 };
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_models::source::CatalogStore;
 use betterlite_sdk::router_completion::ports::ApiBaseLookup;
 use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-// litellm.get_api_base for the hanging alert's api_base line, over the model catalog betterlite ships
+// litellm.get_api_base for the hanging alert's api_base line, over the cost map the tables load per call
 pub struct RuntimeApiBase {
-    tables: CatalogTables,
+    pub tables: CatalogTables,
 }
 
 impl ApiBaseResolver for RuntimeApiBase {
@@ -25,7 +26,8 @@ impl ApiBaseResolver for RuntimeApiBase {
         params: &IndexMap<String, Json>,
     ) -> Result<Option<String>, ApiBaseError> {
         let model_alias_map = BTreeMap::new();
-        let resolution = self.tables.context();
+        let snapshot = self.tables.model_cost.load();
+        let resolution = self.tables.context(&snapshot);
         let hooks = VertexApiBaseHooks;
         let context = ApiBaseContext {
             model_alias_map: &model_alias_map,
@@ -64,9 +66,8 @@ fn api_base_params(params: &IndexMap<String, Json>) -> ApiBaseParams {
 impl RuntimeApiBase {
     #[must_use]
     pub fn bundled() -> Self {
-        let mut catalog = BundledCatalog::default();
         Self {
-            tables: CatalogTables::new(catalog.get()),
+            tables: CatalogTables::new(Arc::new(CatalogStore::bundled())),
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -92,7 +93,9 @@ fn writer<'shared>(
 #[tokio::test]
 async fn create_keeps_the_tag_after_the_deployment_write_fails() {
     let database = Database::provision().await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let fake = Fake::new();
     fake.with_deployment("tag-model", &["deployment-1"]);
     let error = writer(&store, &fake)
@@ -125,7 +128,9 @@ async fn create_keeps_the_tag_after_the_deployment_write_fails() {
 async fn create_attaches_the_tag_to_the_stored_deployment() {
     let database = Database::provision().await;
     database.execute(SEED_MODEL).await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let fake = Fake::new();
     fake.with_deployment("tag-model", &["deployment-1"]);
     let response = writer(&store, &fake)
@@ -163,7 +168,9 @@ async fn delete_keeps_the_budget_and_the_deployment_tags() {
     database.execute(SEED_BUDGET).await;
     database.execute(SEED_TAG).await;
     database.execute(SEED_MODEL).await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let fake = Fake::new();
     let response = writer(&store, &fake).delete("alpha").await.unwrap();
     assert_eq!(response.message, "Tag alpha deleted successfully");
@@ -201,7 +208,9 @@ async fn update_replaces_fields_and_keeps_the_budget() {
     let database = Database::provision().await;
     database.execute(SEED_BUDGET).await;
     database.execute(SEED_TAG).await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let fake = Fake::new();
     fake.with_budget("tag-budget");
     let response = writer(&store, &fake)
@@ -226,7 +235,9 @@ async fn update_drops_a_budget_the_handoff_removed() {
     let database = Database::provision().await;
     database.execute(SEED_BUDGET).await;
     database.execute(SEED_TAG).await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let fake = Fake::new();
     writer(&store, &fake)
         .update(&request(r#"{"name":"alpha","budget_id":null}"#))
@@ -244,7 +255,9 @@ async fn update_drops_a_budget_the_handoff_removed() {
 async fn model_names_reads_the_stored_name() {
     let database = Database::provision().await;
     database.execute(SEED_MODEL).await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     let names = store
         .model_names(&[String::from("deployment-1")])
         .await
@@ -260,7 +273,9 @@ async fn model_names_reads_the_stored_name() {
 #[tokio::test]
 async fn delete_tag_answers_false_for_a_missing_name() {
     let database = Database::provision().await;
-    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let store = PostgresTagStore {
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+    };
     assert!(!store.delete_tag("missing-tag").await.unwrap());
     database.close().await;
 }

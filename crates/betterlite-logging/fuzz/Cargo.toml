@@ -164,3 +164,10 @@ path = "fuzz_targets/agentops_token_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mask_api_base"
+path = "fuzz_targets/mask_api_base.rs"
+test = false
+doc = false
+bench = false

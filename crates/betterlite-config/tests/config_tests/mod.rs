@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::str::from_utf8;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use rstest::rstest;
 
 // one empty file per unsupported key, so tasks that add different keys delete different files
@@ -138,15 +139,42 @@ fixture_test!(
     "test_pipeline_config_yaml"
 );
 fixture_test!(
-    tool_permission_example,
-    "tool_permission_example.yaml",
-    "tool_permission_example_yaml"
-);
-fixture_test!(
     websearch_interception_config,
     "websearch_interception_config.yaml",
     "websearch_interception_config_yaml"
 );
+
+#[test]
+fn tool_permission_example() {
+    let lookup = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), "test-provider".to_owned()),
+        ("LITELLM_MASTER_KEY".to_owned(), "test-master".to_owned()),
+    ]);
+    let config = ConfigLoader { lookup }
+        .load(include_str!(
+            "../fixtures/litellm/tool_permission_example.yaml"
+        ))
+        .unwrap();
+    let settings = &config.sections.guardrail_params;
+    assert!(settings.rejected.is_empty());
+    assert_eq!(settings.guardrails.len(), 1);
+    let params = &settings.guardrails[0].litellm_params;
+    assert_eq!(params.guardrail, "tool_permission");
+    let expected: OpaqueParams = serde_json::from_str(
+        r#"{
+            "rules": [
+                {"id": "allow_bash", "tool_name": "Bash", "decision": "allow"},
+                {"id": "allow_github_mcp", "tool_name": "mcp__github_*", "decision": "allow"},
+                {"id": "allow_aws_documentation", "tool_name": "mcp__aws-documentation_*_documentation", "decision": "allow"},
+                {"id": "deny_read_commands", "tool_name": "Read", "decision": "Deny"}
+            ],
+            "default_action": "deny",
+            "on_disallowed_action": "block"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(params.base.extra.0, expected.0);
+}
 
 #[rstest]
 fn replays_the_config_yaml_corpus(#[files("fuzz/corpus/config_yaml/*")] path: PathBuf) {

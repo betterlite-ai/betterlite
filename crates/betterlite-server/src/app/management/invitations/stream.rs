@@ -1,7 +1,7 @@
 mod tests;
 
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::{SseError, SseParser};
 use futures_util::StreamExt as _;
@@ -15,7 +15,7 @@ use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 #[derive(Debug, Error)]
 enum FrameError {
     #[error("the queued chat stream was interrupted")]
-    Interrupted(#[from] HttpError),
+    Interrupted(#[from] StreamReadError),
     #[error("the queued chat event exceeded the byte limit")]
     Oversized(#[from] SseError),
     #[error("invalid queued chat chunk")]
@@ -38,7 +38,7 @@ impl From<FrameError> for StreamFailure {
 
 fn events(
     parser: &mut SseParser,
-    part: Option<Result<Vec<u8>, HttpError>>,
+    part: Option<Result<Vec<u8>, StreamReadError>>,
 ) -> Result<Vec<Vec<u8>>, FrameError> {
     match part.transpose()? {
         Some(bytes) => Ok(parser.push(&bytes)?),

@@ -185,6 +185,16 @@ fn path_attributes_includes_inline_modules_and_mod_files_are_followed() {
 }
 
 #[test]
+fn a_raw_identifier_module_reaches_its_plain_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    write(root, "src/lib.rs", "mod r#override;\n");
+    write(root, "src/override.rs", "");
+    let walk = Walk::from_targets(&[root.join("src/lib.rs").as_path()]).unwrap();
+    assert!(walk.reaches(&root.join("src/override.rs")));
+}
+
+#[test]
 fn files_an_item_macro_may_declare_count_as_reached() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();

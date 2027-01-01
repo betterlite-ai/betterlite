@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_lookup::PriceLookup;
+use betterlite_models::source::CatalogStore;
 
 use super::adapters::Leaves;
 use super::adapters::call::Adapter;
@@ -29,7 +29,8 @@ pub struct ProviderLogServices {
     pub tinyfish: Arc<TinyfishRunBilling>,
     pub vertex_ai_live: Arc<VertexAiLiveLogger>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
-    pub catalog: Arc<ModelCatalog>,
+    // the one live cost map; each call loads it once
+    pub model_cost: Arc<CatalogStore>,
     pub azure_lookup: Arc<dyn PriceLookup + Send + Sync>,
     pub deepgram: Arc<dyn DeepgramListenLogger>,
     pub fal_lookup: Arc<dyn PriceLookup + Send + Sync>,

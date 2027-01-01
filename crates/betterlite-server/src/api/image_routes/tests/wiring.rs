@@ -57,7 +57,7 @@ async fn passthrough_hooks_schedule_success_and_keep_the_body() {
     assert_eq!(tracker.len(), 1);
     let body = Json::Bool(true);
     let kept = PassthroughHooks
-        .post_success(&JsonMap::new(), body.clone())
+        .post_success(&JsonMap::new(), body.clone(), None)
         .await
         .expect("the passthrough hook keeps the body");
     assert_eq!(kept, body);

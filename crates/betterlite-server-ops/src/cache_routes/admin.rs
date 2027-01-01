@@ -4,7 +4,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_cache::configuration::cache::CacheLifecycleError;
 use betterlite_cache::types::ping::HealthCheckCacheParams;
-use betterlite_redact::error::RedactionError;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use indexmap::IndexMap;
@@ -64,11 +63,6 @@ pub enum CacheAdminError {
     },
     #[error("a blocking cache call never ran")]
     BlockingMissing,
-    #[error("the cache test write could not be prepared")]
-    TestWrite {
-        #[source]
-        source: RedactionError,
-    },
     #[error("the cache redis flush size {size} does not fit the cache envelope")]
     FlushSize {
         size: usize,

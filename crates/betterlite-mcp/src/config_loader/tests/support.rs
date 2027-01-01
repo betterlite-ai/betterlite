@@ -1,3 +1,8 @@
+use std::pin::pin;
+
+use futures_util::FutureExt as _;
+use tokio::task::yield_now;
+
 #[derive(Default)]
 struct FakeDecryptor;
 
@@ -247,6 +252,7 @@ impl InstructionsCache for FakeInstructions {
 #[derive(Default)]
 struct FakeCaches {
     invalidated: Mutex<Vec<String>>,
+    revisions: Mutex<BTreeMap<String, Arc<()>>>,
 }
 
 impl FakeCaches {
@@ -256,7 +262,21 @@ impl FakeCaches {
 }
 
 impl ServerDefinitionCaches for FakeCaches {
-    fn invalidate(&self, server_id: &str) {
+    type Revision = ();
+
+    fn revision(&self, server_id: &str) -> Option<Arc<()>> {
+        self.revisions
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .map(Arc::clone)
+    }
+
+    fn invalidate(&self, _: &ServerRegistry, server_id: &str) {
+        self.revisions
+            .lock()
+            .unwrap()
+            .insert(server_id.to_owned(), Arc::default());
         self.invalidated.lock().unwrap().push(server_id.to_owned());
     }
 }
@@ -353,7 +373,7 @@ impl Fixture {
         }
     }
 
-    fn loader<'load>(
+    fn loader<'load, H>(
         &'load self,
         builder: &'load ServerBuilder<
             'load,
@@ -362,6 +382,7 @@ impl Fixture {
             FakeStdioPolicy,
             FakeSlots,
         >,
+        dcr: &'load H,
     ) -> ConfigLoader<
         'load,
         FakeDecryptor,
@@ -369,7 +390,7 @@ impl Fixture {
         FakeStdioPolicy,
         FakeSlots,
         TokioClock,
-        FakeDcrHydrator,
+        H,
         FakeToolSink,
         FakeInstructions,
         FakeCaches,
@@ -379,7 +400,7 @@ impl Fixture {
             builder,
             slots: &self.discovery,
             registry: Arc::clone(&self.registry),
-            dcr: &self.dcr,
+            dcr,
             tools: &self.tools,
             instructions: &self.instructions,
             caches: &self.caches,
@@ -398,11 +419,13 @@ impl Fixture {
         config: &IndexMap<String, McpServerConfig>,
         mcp_aliases: Option<&IndexMap<String, String>>,
     ) -> Result<(), ConfigError> {
-        self.loader(&self.builder()).load(config, mcp_aliases).await
+        self.loader(&self.builder(), &self.dcr)
+            .load(config, mcp_aliases)
+            .await
     }
 
     async fn maybe_register(&self, server: &MCPServer) -> Result<(), ConfigError> {
-        self.loader(&self.builder())
+        self.loader(&self.builder(), &self.dcr)
             .maybe_register_openapi_tools(server)
             .await
     }
@@ -440,6 +463,54 @@ impl Fixture {
             .into_iter()
             .find(|server| server.fields.server_name.as_deref() == Some(server_name))
     }
+}
+
+struct RotatingStore {
+    client_id: Mutex<Option<&'static str>>,
+}
+
+impl DcrClientStore for RotatingStore {
+    type Error = Infallible;
+
+    async fn client_credentials(
+        &self,
+        _: &str,
+    ) -> Result<Option<JsonValue>, StoreReadError<Self::Error>> {
+        let client_id = self.client_id.lock().unwrap().take().unwrap();
+        yield_now().await;
+        Ok(Some(JsonValue::Object(BTreeMap::from([(
+            "client_id".to_owned(),
+            JsonValue::String(client_id.to_owned()),
+        )]))))
+    }
+}
+
+#[tokio::test]
+async fn identical_reload_rotates_dcr() {
+    let fixture = Fixture::new();
+    let builder = fixture.builder();
+    let dcr = DcrHydration {
+        store: RotatingStore {
+            client_id: Mutex::new(Some("old-client")),
+        },
+        cipher: test_cipher(),
+    };
+    let loader = fixture.loader(&builder, &dcr);
+    let servers = config(r#"{"docs":{"server_id":"docs-id","url":"https://mcp.test"}}"#);
+    let mut older = pin!(loader.load(&servers, None));
+    assert!(older.as_mut().now_or_never().is_none());
+    let stored = &dcr.store.client_id;
+    assert!(stored.lock().unwrap().replace("new-client").is_none());
+    let mut newer = pin!(loader.load(&servers, None));
+    assert!(newer.as_mut().now_or_never().is_none());
+    assert!(stored.lock().unwrap().is_none());
+
+    older.await.unwrap();
+    let pending = fixture.server("docs-id").await.unwrap();
+    assert_eq!(pending.fields.client_id, None);
+    newer.await.unwrap();
+    let installed = fixture.server("docs-id").await.unwrap();
+    assert_eq!(installed.fields.client_id.as_deref(), Some("new-client"));
 }
 
 fn settings_with_startup(on_startup: bool) -> DiscoverySettings {

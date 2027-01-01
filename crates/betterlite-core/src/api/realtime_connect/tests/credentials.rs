@@ -1,18 +1,20 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::ProviderIdentity;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use tokio::time::timeout;
 
 use super::super::branches::{DirectProvider, direct_connection};
 use super::super::dispatch::Prepared;
 use super::super::{Branch, RealtimeConnectError, RealtimeConnection};
-use super::assert_api_key;
 use super::support::{
-    Recorder, ScriptedTokens, TestConfig, call, params, run, secret, settings, text,
+    Recorder, ScriptedTokens, TestConfig, call, environment_secrets, params, run, run_with_secrets,
+    secret, settings, text,
 };
 use crate::api::realtime_contracts::error::HeaderMap;
 use crate::api::vertex_chirp::target::AccessTokenError;
@@ -45,16 +47,27 @@ pub(super) async fn openai_credentials(
 
 pub(super) async fn openai_settings_key_fallbacks() {
     let dispatch = Recorder::default();
-    let mut environment_only = settings();
-    environment_only.openai_api_key = Some(secret("openai-only-key"));
-    assert_api_key(
-        &dispatch,
-        &environment_only,
-        "openai/gpt-realtime",
-        &params(),
-        "openai-only-key",
-    )
-    .await;
+    let environment_only = openai_secrets("openai-only-key");
+    let litellm_params = IndexMap::new();
+    let bare = params();
+    let request = call("openai/gpt-realtime", &bare, None, &litellm_params, false);
+    let (_, result) = run_with_secrets(&dispatch, &settings(), &request, &environment_only).await;
+    assert_eq!(
+        result
+            .unwrap()
+            .args
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("openai-only-key")
+    );
+}
+
+fn openai_secrets(key: &str) -> LiveSecrets {
+    environment_secrets(&BTreeMap::from([(
+        String::from("OPENAI_API_KEY"),
+        key.to_owned(),
+    )]))
 }
 
 pub(super) async fn openai_generic_base_and_global_key_win() {
@@ -63,7 +76,7 @@ pub(super) async fn openai_generic_base_and_global_key_win() {
     connection_settings.api_base = Some(String::from("https://global.example"));
     connection_settings.api_key = Some(secret("sk-global"));
     connection_settings.openai_key = Some(secret("sk-openai-global"));
-    connection_settings.openai_api_key = Some(secret("openai-key"));
+    let environment_key = openai_secrets("openai-key");
     let litellm_params = IndexMap::new();
     let mut generic = params();
     generic.generic_api_base = Some(String::from("https://generic.example"));
@@ -73,7 +86,8 @@ pub(super) async fn openai_generic_base_and_global_key_win() {
         (&bare, "https://global.example"),
     ] {
         let request = call("openai/gpt-realtime", connect, None, &litellm_params, false);
-        let (_, result) = run(&dispatch, &connection_settings, &request).await;
+        let (_, result) =
+            run_with_secrets(&dispatch, &connection_settings, &request, &environment_key).await;
         let connection = result.unwrap();
         assert!(matches!(connection.branch, Branch::OpenAi));
         assert_eq!(connection.args.api_base.as_deref(), Some(expected));

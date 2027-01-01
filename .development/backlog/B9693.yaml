@@ -1,7 +1,7 @@
 id: B9693
 milestone: M10 admin ui
 title: Model hub, public hub, make-public and skill toggle page requests
-status: todo
+status: done
 depends_on: [B860, B9942, B060, B8595, B8675, B839]
 file: tasks/B9693-dashboard-model-hub-requests.yaml
 covers:
@@ -12,7 +12,7 @@ covers:
   - "ui/litellm-dashboard/src/components/public_model_hub.test.*"
 parent: B146
 split_from: B146
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4931

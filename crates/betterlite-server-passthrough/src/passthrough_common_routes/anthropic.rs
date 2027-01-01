@@ -10,7 +10,6 @@ use betterlite_auth::passthrough::caller_headers::caller_filter::FilterSettings;
 use betterlite_auth::passthrough::caller_headers::upstream::anthropic_upstream_headers;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_secret_managers::secret_lookup::SecretValue;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -126,11 +125,13 @@ async fn anthropic_env_text(
     deps: &CommonRoutesDeps,
     name: &str,
 ) -> RouteResult<Option<SecretString>> {
-    match deps.credentials.secrets.secret(name).await {
-        Ok(Some(SecretValue::Text(text))) => Ok(Some(text)),
-        Ok(Some(SecretValue::Bool(_)) | None) => Ok(None),
-        Err(error) => Err(Box::new(internal_error(&error.to_string()))),
-    }
+    let secrets = &deps.credentials.secrets;
+    let environment = secrets.environment.lock().await.clone();
+    secrets
+        .lookup
+        .get_secret_str(&environment, name, None)
+        .await
+        .map_err(|error| Box::new(internal_error(&error.to_string())))
 }
 
 fn anthropic_caller_headers(

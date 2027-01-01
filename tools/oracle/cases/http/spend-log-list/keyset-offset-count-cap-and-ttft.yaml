@@ -1,0 +1,131 @@
+name: b8663-keyset-offset-count-cap-and-ttft
+config: |
+  general_settings:
+    master_key: oracle-b8663-pager
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: owner}]
+    keys:
+      - {token: sk-page-first, user_id: owner, role: internal_user}
+      - {token: sk-page-second, user_id: owner, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: outcome, call_type: asend_message, start_time: "2026-07-14 08:00:00", end_time: "2026-07-14 08:00:09", completion_start_time: "2026-07-14 08:00:02", key_index: 0, session_id: "trace|one", spend: 0.125}
+        - {request_id: activity, call_type: acompletion, start_time: "2026-07-14 12:00:00", end_time: "2026-07-14 12:00:07", completion_start_time: "2026-07-14 12:00:03", key_index: 0, session_id: "trace|one", spend: 0.5}
+        - {request_id: other-key, call_type: acompletion, start_time: "2026-07-14 12:00:00", end_time: "2026-07-14 12:00:04", completion_start_time: "2026-07-14 12:00:01", key_index: 1, session_id: "trace|one", spend: 0.25}
+        - {request_id: nonstream, call_type: acompletion, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:01", completion_start_time: "2026-07-14 09:00:01", key_index: 1, session_id: plain, spend: 0.25}
+        - {request_id: unknown, call_type: acompletion, start_time: "2026-07-14 10:00:00", end_time: "2026-07-14 10:00:01", key_index: 0, spend: 0.75}
+steps:
+  # Tied activity and session names force the cursor to distinguish API keys.
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=1
+      headers: &admin {authorization: Bearer oracle-b8663-pager}
+      body: null
+    captures:
+      - {name: newest, source: {body: {pointer: /next_session_cursor}}}
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # A valid cursor overrides the offset and preserves the pipe in the session name.
+  - request:
+      method: GET
+      path: "/spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=1&page=4&session_cursor={{capture:newest:query}}"
+      headers: *admin
+      body: null
+    captures:
+      - {name: next, source: {body: {pointer: /next_session_cursor}}}
+    compare: *exact
+  - request:
+      method: GET
+      path: "/spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=2&session_cursor={{capture:next:query}}"
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&sort_order=asc&page_size=2
+      headers: *admin
+      body: null
+    captures:
+      - {name: oldest, source: {body: {pointer: /next_session_cursor}}}
+    compare: *exact
+  - request:
+      method: GET
+      path: "/spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&sort_order=asc&page_size=2&session_cursor={{capture:oldest:query}}"
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=2&page=2&session_cursor=malformed
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=2&page=3
+      headers: *admin
+      body: null
+    compare: *exact
+  # Offset 10000 exhausts the grouped window even when a count is still required.
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=1000&page=11
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=1000&page=12
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: "/spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=1000&page=11&session_cursor={{capture:newest:query}}"
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&page_size=1000&page=11
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&group_by_session=true&page_size=2&page=2
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&sort_by=spend&page_size=2&page=2
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&sort_by=ttft_ms&sort_order=asc
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&group_by_session=true&sort_by=ttft_ms&sort_order=desc
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&sort_by=ttft_ms&sort_order=DESC&page_size=3
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&sort_by=ttft_ms&sort_order=asc&page_size=3
+      headers: *admin
+      body: null
+    compare: *exact

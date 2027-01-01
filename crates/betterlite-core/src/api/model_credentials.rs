@@ -3,6 +3,7 @@ use std::error::Error;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::controls::call_params::{TRUSTED_CREDENTIALS_KEY, TrustedCredentials};
 use betterlite_models::decisions::Json;
@@ -10,6 +11,7 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use thiserror::Error;
 
+use super::vertex_service_bindings::SLOT;
 use crate::api::file_credentials::catalog::CredentialCatalog;
 use crate::api::file_credentials::team::{TeamCredentialError, selected_provider_credentials};
 
@@ -20,6 +22,8 @@ pub const DEFAULT_OPERATION_CONTEXT: &str = "file operation";
 
 // The detail the router check answers with; it is an HTTPException and has no error type of its own
 pub const ROUTER_MISSING_DETAIL: &str = "Router not initialized. Cannot use model-based routing.";
+
+pub type MetadataPins = Result<TrustedCredentials, Box<ProxyException>>;
 
 // Router.get_deployment_credentials_with_provider, answered by whichever router the server hands the file and batch routes
 pub trait CredentialSource {
@@ -33,6 +37,26 @@ pub trait CredentialSource {
 
     fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
         None
+    }
+
+    // Metadata can pass private fields to storage. Provider listing copies its credentials into request data.
+    fn for_metadata(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    fn metadata_pins(self) -> Option<MetadataPins>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    // a source built before the router was installed answers as a missing router until one is
+    fn installed(&self) -> bool {
+        true
     }
 }
 
@@ -88,7 +112,7 @@ pub fn get_credentials_for_model<Source>(
 where
     Source: CredentialSource,
 {
-    let Some(router) = source else {
+    let Some(router) = source.filter(|installed| installed.installed()) else {
         return Err(CredentialLookupError::RouterMissing);
     };
     let found = router
@@ -116,6 +140,7 @@ pub fn prepare_data_with_credentials(
     for (name, value) in credentials {
         data.insert(name.clone(), value.clone());
     }
+    data.shift_remove(SLOT);
     let snapshot = include_internal_credentials.then(|| trusted_snapshot(credentials));
     if include_internal_credentials {
         // LiteLLM assigns its read-only mapping over whatever the caller's data carried under this key

@@ -86,7 +86,10 @@ fn oauth_fields(failure: &WorkloadIdentityError) -> Option<OAuthFields> {
         message,
     } = failure
     {
-        return Some((*status, error.clone(), message.clone()));
+        assert_eq!(error.error_type, None);
+        assert_eq!(error.param, None);
+        assert_eq!(error.code, None);
+        return Some((*status, error.name.clone(), message.clone()));
     }
     None
 }

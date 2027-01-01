@@ -123,15 +123,7 @@ fn compatible(input:&Inputs<'_>,raw:&UpstreamResponse,data:Fields,log:LogContext
         let result = buffered::transform_response(&raw.body, state, env, args, &request).map_err(malformed)?;
         (result.response, result.choices.into_iter().map(|choice| choice.reasoning_content).collect())
     };
-    let mut fields: Fields = convert(response.for_client(None))?;
-    if let Some(Json::List(choices)) = fields.get_mut("choices") {
-        for (choice, source) in choices.iter_mut().zip(thoughts) {
-            if let Some(text) = source && let Json::Object(item) = choice && let Some(Json::Object(message)) = item.get_mut("message") {
-                message.insert("reasoning_content".to_owned(),Json::Text(text));
-            }
-        }
-    }
-    Ok(fields)
+    convert(response.for_client(None).with_reasoning(thoughts))
 }
 
 #[derive(Deserialize)]

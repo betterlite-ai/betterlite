@@ -98,7 +98,7 @@ pub(super) fn build_checks<'deps>(
     context: &'deps UpdateContext<'deps>,
 ) -> Checks<'deps> {
     Checks {
-        store: state.database.as_ref().map(|stores| stores.writer.as_ref()),
+        stores: state.database.as_ref(),
         teams: &state.teams,
         access: state.access.as_ref(),
         reads: context.reads.as_ref(),

@@ -38,8 +38,8 @@ fn secrets_oidc_limits_carry_both_request_timeouts() {
     assert_eq!(limits.read_timeout, Duration::from_millis(11));
 }
 
-#[test]
-fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
+#[tokio::test]
+async fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -59,6 +59,7 @@ fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
                 read: Duration::from_secs(5),
             },
         })
+        .await
         .expect("the GET answers");
     assert_eq!(response.status, 200);
     assert_eq!(response.body, br#"{"access_token": "token-1"}"#.to_vec());
@@ -73,30 +74,32 @@ fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
     assert!(request.head.contains("x-ms-version: 2020-01-01"));
 }
 
-#[test]
-fn secrets_oidc_get_fails_past_the_read_timeout() {
+#[tokio::test]
+async fn secrets_oidc_get_fails_past_the_read_timeout() {
     let answer = reply("200 OK", &[], "{}");
     let serving = serve(answer, Duration::from_millis(400)).expect("the fixture serves");
     let client = OidcHttpClient {
         environment: environment(&[]),
     };
     let started = Instant::now();
-    let outcome = client.get(OidcRequest {
-        url: format!("http://{}/token", serving.address),
-        query: Vec::new(),
-        headers: Vec::new(),
-        timeouts: OidcHttpTimeouts {
-            connect: Duration::from_secs(1),
-            read: Duration::from_millis(50),
-        },
-    });
+    let outcome = client
+        .get(OidcRequest {
+            url: format!("http://{}/token", serving.address),
+            query: Vec::new(),
+            headers: Vec::new(),
+            timeouts: OidcHttpTimeouts {
+                connect: Duration::from_secs(1),
+                read: Duration::from_millis(50),
+            },
+        })
+        .await;
     assert!(matches!(outcome, Err(OidcHttpError::Request { .. })));
     assert!(started.elapsed() < Duration::from_secs(2));
     let _request = serving.finish().expect("the fixture request");
 }
 
-#[test]
-fn secrets_azure_token_reports_a_missing_environment() {
+#[tokio::test]
+async fn secrets_azure_token_reports_a_missing_environment() {
     let tokens = ProductionAzureTokens {
         environment: environment(&[
             ("AZURE_CREDENTIAL", "ClientSecretCredential"),
@@ -106,7 +109,21 @@ fn secrets_azure_token_reports_a_missing_environment() {
     };
     let error = tokens
         .token("https://management.azure.com/.default")
+        .await
         .expect_err("the client secret is absent");
-    let AzureOidcError::Provider { message } = error;
-    assert!(message.contains("AZURE_CLIENT_SECRET"), "{message}");
+    assert_eq!(error.to_string(), "Azure credentials unavailable");
+    let source = match error {
+        AzureOidcError::Credentials(source) => Some(source),
+        AzureOidcError::Provider { .. } | AzureOidcError::Task(_) | AzureOidcError::TaskMissing => {
+            None
+        }
+    };
+    let cause = source.unwrap();
+    assert!(
+        cause
+            .get_ref()
+            .unwrap()
+            .to_string()
+            .contains("AZURE_CLIENT_SECRET")
+    );
 }

@@ -1,0 +1,37 @@
+name: ui-users-roles-search-and-v2-detail
+config: |
+  general_settings: {master_key: oracle-master, litellm_key_header_name: X-Session}
+env: {ORACLE_CASE_GROUP: ui-users-roles-search-and-v2-detail}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: operator}, {user_id: ann, user_email: ann@example.org, models: [gpt-4o]}]
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+    teams: [{team_id: core, team_alias: Core}]
+    scim:
+      users:
+        - {user_id: ann, user_alias: Annie, user_role: internal_user, teams: [core], metadata: {office: London},
+            created_at: '2025-01-03T00:00:00', updated_at: '2025-01-04T00:00:00'}
+steps:
+  - request: {method: GET, path: /user/available_roles, headers: &custom {X-Session: Bearer sk-operator, content-type: application/json}, body: null}
+    captures:
+      - {name: label, source: {body: {pointer: /internal_user/ui_label}}}
+      - {name: description, source: {body: {pointer: /proxy_admin_viewer/description}}}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/filter/ui?team_id=core&search=Ann", headers: *custom, body: null}
+    captures: [{name: match, source: {body: {pointer: /0/user_id}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/filter/ui?user_email=ann%40", headers: *custom, body: null}
+    captures: [{name: email, source: {body: {pointer: /0/user_email}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/filter/ui?user_id={{capture:match:query}}", headers: *custom, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/filter/ui?search=missing", headers: *custom, body: null}
+    compare: *json
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:match:query}}", headers: *custom, body: null}
+    captures:
+      - {name: alias, source: {body: {pointer: /user_alias}}}
+      - {name: team, source: {body: {pointer: /teams/0}}}
+      - {name: model, source: {body: {pointer: /models/0}}}
+    compare: *json

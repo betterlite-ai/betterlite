@@ -5,7 +5,6 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::list_api::links::build_page_links;
 use betterlite_server_management::list_api::problem::problem_response;
 use betterlite_server_management::management_envelopes::{FacetListResponse, PageMeta};
@@ -16,6 +15,7 @@ use crate::error_body::unauthenticated;
 use crate::spend::visibility::postgres::PostgresVisibility;
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub mod problem;
 pub mod query;
@@ -49,17 +49,17 @@ pub fn routes(state: &Arc<ServerState>) -> Router {
             scope: None,
         });
     };
-    let scope = state.auth_key_validation.user_lookup(state, None).map(
-        |users| -> Arc<dyn scope::TeamScope> {
+    let scope = state
+        .auth_key_validation
+        .user_lookup(state, None)
+        .zip(routed_stores(state))
+        .map(|(users, stores)| -> Arc<dyn scope::TeamScope> {
             let visibility = SpendLogVisibility {
-                store: Arc::new(PostgresVisibility {
-                    store: PostgresStore::clone(store.as_ref()),
-                }),
+                store: Arc::new(PostgresVisibility { stores }),
                 users,
             };
             Arc::new(visibility)
-        },
-    );
+        });
     router(SpendFacetState {
         store: Some(Arc::new(store::PostgresFacetStore { store })),
         scope,

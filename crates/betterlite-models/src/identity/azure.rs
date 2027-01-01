@@ -15,7 +15,12 @@ pub fn is_non_openai_azure_model(model: &str, catalog: &ModelCatalog) -> bool {
         return true;
     }
     let mistral_key = format!("mistral/{model_name}");
-    provider_is(&mistral_key, "mistral")
+    // A router may also know this key as Cohere chat through the alias lookup.
+    catalog
+        .entries
+        .get(&mistral_key)
+        .is_some_and(|entry| entry.fields.metadata.litellm_provider == "mistral")
+        || provider_is(&mistral_key, "mistral")
 }
 
 #[must_use]

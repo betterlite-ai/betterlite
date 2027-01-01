@@ -12,6 +12,7 @@ use betterlite_models::model_metadata_resolution::{MetadataEnvironment, Metadata
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_metadata_factory::selection::MetadataQuery;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use indexmap::IndexMap;
 use serde_json::value::RawValue;
 
@@ -20,6 +21,7 @@ use super::tables::fireworks_catalog;
 
 // The tables one full record borrows: the cost map, the static entries its lookup reads, the resolver and the Hugging Face port.
 pub struct RecordTables<'call, 'resolution> {
+    pub openai: Option<&'call CatalogCapabilities>,
     pub cost_map: &'call ModelCostMap,
     pub model_cost: &'call IndexMap<String, Box<RawValue>>,
     pub resolution: &'call ResolutionContext<'resolution>,
@@ -50,8 +52,8 @@ where
         hf: tables.hf,
     };
     let fireworks = fireworks_catalog(tables.cost_map, request.custom_llm_provider, request.model);
-    let generation = keys.generation;
     let parameters = RouterParameters {
+        openai: tables.openai,
         resolution: tables.resolution,
         cost_map: tables.cost_map,
     };
@@ -59,7 +61,7 @@ where
         helper,
         provider_query: MetadataQuery {
             catalog: &fireworks,
-            generation,
+            generation: keys.generation,
         },
         parameters: &parameters,
     };

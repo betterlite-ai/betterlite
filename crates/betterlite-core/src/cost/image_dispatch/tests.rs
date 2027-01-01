@@ -190,6 +190,7 @@ fn text(value: &str) -> Json {
 fn billing(count: i64, size: Option<&str>, quality: Option<&str>) -> ImageBilling {
     ImageBilling {
         image_count: count,
+        provider_specific_fields: Vec::new(),
         size: size.map(str::to_owned),
         quality: quality.map(str::to_owned),
         usage: None,

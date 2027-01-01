@@ -14,7 +14,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
 use betterlite_tokenizer::count::settings::Settings as TokenizerSettings;
@@ -92,15 +92,15 @@ fn token_counter() -> Counter {
         None,
         Arc::clone(&service),
     ));
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let selector = Arc::new(Selector::new(
         Arc::clone(&fetcher),
         hub_downloader(&client),
-        Arc::clone(&catalog),
+        Arc::clone(&model_cost),
         Arc::clone(&service),
         false,
     ));
-    Counter::new(selector, service, catalog, TokenizerSettings::default())
+    Counter::new(selector, service, model_cost, TokenizerSettings::default())
 }
 
 async fn counted(call_type: &str, body: &str) -> i64 {

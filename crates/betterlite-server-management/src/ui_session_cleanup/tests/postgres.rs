@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -216,8 +217,9 @@ async fn run_cleanup(
 ) -> Result<i64, CleanupError> {
     let rows = PostgresExpiredSessionKeys { store };
     let archive_clock = SystemArchiveClock;
+    let stores = RoutedStores::writer_only(Arc::new(store.clone()));
     let tables = PostgresKeyDelete {
-        store,
+        stores: &stores,
         clock: &archive_clock,
     };
     let jwt = NoMappings;

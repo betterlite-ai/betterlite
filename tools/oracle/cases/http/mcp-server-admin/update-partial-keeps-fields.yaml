@@ -1,0 +1,39 @@
+name: mcp-server-admin-update-partial-keeps-fields
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-partial-keeps-fields}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+        alias: guide
+        description: before
+        allowed_tools: [read, search]
+        allow_all_keys: true
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database insert times}
+        - {pointer: /updated_at, why: independent database update times}
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {server_id: docs, description: after}
+    captures:
+      - {name: updated, source: {body: {pointer: /server_id}}}
+    compare: *row

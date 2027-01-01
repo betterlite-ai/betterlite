@@ -25,6 +25,10 @@ steps:
           results:
             - {url: "https://docs.example.test/editions"}
             - {title: The Rust Edition Guide, url: "https://docs.example.test/edition-guide", snippet: Editions are opt-in., date: "2025-02-20", last_updated: "2025-03-01"}
+    capture:
+      - {name: default_title, pointer: /body/results/0/title}
+      - {name: default_snippet, pointer: /body/results/0/snippet}
+      - {name: edition_title, pointer: /body/results/1/title}
     compare:
       body: whole
       headers: [content-type]
@@ -43,6 +47,8 @@ steps:
         body:
           results:
             - {title: Workspaces, url: "https://docs.example.test/workspaces", snippet: A workspace shares one lockfile.}
+    capture:
+      - {name: workspace_url, pointer: /body/results/0/url}
     compare:
       body: whole
       headers: [content-type]
@@ -61,12 +67,29 @@ steps:
         body:
           results:
             - {title: rustfmt options, url: "https://docs.example.test/rustfmt", snippet: Pass --edition to rustfmt., date: "2025-01-05"}
-    compare:
+    capture:
+      - {name: rustfmt_url, pointer: /body/results/0/url}
+    compare: &body_tool
       body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
+  - name: body-tool-alias
+    request:
+      method: POST
+      path: /search
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {search_tool_name: research, query: cargo lockfile, max_results: 1}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          results:
+            - {title: Cargo.lock, url: "https://docs.example.test/lockfile", snippet: Cargo records resolved versions.}
+    capture:
+      - {name: lockfile_url, pointer: /body/results/0/url}
+    compare: *body_tool
   - name: body-tool-rate-limited
     request:
       method: POST

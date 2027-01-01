@@ -1,7 +1,9 @@
+use crate::mcp::tool_precheck::records::RequestLogger;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock};
 use chrono::{DateTime, FixedOffset};
+use std::sync::Arc;
 
 use crate::mcp::ops_execution::types::{
     CallFailure, RequestData, StandardLoggingMcpToolCall, sanitized_request_data,
@@ -37,6 +39,10 @@ pub struct LogWindow {
 // LiteLLM's litellm_logging_obj as these functions use it; every method defaults to a no-op handle
 #[async_trait]
 pub trait ToolCallLog: Send + Sync {
+    fn request_logger(&self) -> Option<Arc<dyn RequestLogger>> {
+        None
+    }
+
     fn suppress_completed_success(&self) {}
 
     fn set_tool_metadata(&self, _metadata: &StandardLoggingMcpToolCall, _model: &str) {}

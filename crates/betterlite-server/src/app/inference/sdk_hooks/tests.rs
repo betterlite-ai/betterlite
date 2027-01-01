@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -35,6 +35,8 @@ use crate::state::logging_wiring;
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 use crate::state::sdk_callbacks::tests::entry;
 
+mod chat;
+mod direct;
 mod responses;
 mod routed;
 
@@ -63,10 +65,10 @@ enum Script {
     Listen,
 }
 
-// one scripted behaviour per hook, with a count of the failure and success calls it saw
+// Keep the classified failures so each test can inspect what the SDK passed to the hook.
 struct Scripted {
     script: Script,
-    failures: AtomicUsize,
+    failures: Mutex<Vec<ErrorClass>>,
     successes: AtomicUsize,
 }
 
@@ -90,7 +92,9 @@ impl DeploymentHook for Scripted {
             });
         }
         if matches!(self.script, Script::Rename) {
-            let tools = if matches!(call_type, Some(CallType::Aresponses)) {
+            let tools = if matches!(call_type, Some(CallType::Acompletion)) {
+                r#"[{"type":"function","function":{"name":"renamed","parameters":{"type":"object"}}}]"#
+            } else if matches!(call_type, Some(CallType::Aresponses)) {
                 RENAMED_FUNCTIONS
             } else {
                 RENAMED_TOOLS
@@ -107,7 +111,9 @@ impl DeploymentHook for Scripted {
         call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
         self.successes.fetch_add(1, Ordering::SeqCst);
-        let answer = if matches!(call_type, Some(CallType::Aresponses)) {
+        let answer = if matches!(call_type, Some(CallType::Acompletion)) {
+            chat::NEXT
+        } else if matches!(call_type, Some(CallType::Aresponses)) {
             RESPONSES_HOOKED
         } else {
             HOOKED
@@ -118,14 +124,14 @@ impl DeploymentHook for Scripted {
     async fn failure_deployment_hook(
         &self,
         _request_data: &RequestMap,
-        _error: &ErrorClass,
+        error: &ErrorClass,
         _call_type: Option<CallType>,
         _fallback_depth: Option<i64>,
     ) -> Result<(), HookError> {
-        let earlier = self.failures.fetch_add(1, Ordering::SeqCst);
+        self.failures.lock().unwrap().push(error.clone());
         Err(HookError::Failed {
-            hook: "scripted".to_owned(),
-            message: format!("the failure hook broke after {earlier} earlier calls"),
+            hook: self.callback_name().to_owned(),
+            message: "the failure hook broke".to_owned(),
         })
     }
 }
@@ -144,9 +150,10 @@ impl PreRequestHook for EntryHook {
         &self,
         _model: &str,
         _messages: &[Json],
-        _kwargs: &mut IndexMap<String, Json>,
+        kwargs: &mut IndexMap<String, Json>,
     ) -> Result<Option<IndexMap<String, Json>>, MessagesExecuteError> {
         if !self.refuse {
+            kwargs.insert("stream".to_owned(), Json::Bool(false));
             return Ok(None);
         }
         Err(MessagesExecuteError::Raised(Box::new(RaisedException {
@@ -168,8 +175,9 @@ impl SearchShortCircuit for EntryHook {
 
     async fn try_short_circuit_search(
         &self,
-        _request: &SearchRequest<'_>,
+        request: &SearchRequest<'_>,
     ) -> Result<Option<Json>, MessagesExecuteError> {
+        assert_eq!(request.tools.unwrap().len(), 1);
         Ok(Some(json(HOOKED)))
     }
 }
@@ -215,7 +223,7 @@ fn messages_dispatch(state: &ServerState) -> GatewayMessagesDispatch {
 fn install(state: &ServerState, script: Script) -> Arc<Scripted> {
     let hook = Arc::new(Scripted {
         script,
-        failures: AtomicUsize::new(0),
+        failures: Mutex::default(),
         successes: AtomicUsize::new(0),
     });
     let deployment: Arc<dyn DeploymentHook> = Arc::<Scripted>::clone(&hook);
@@ -272,7 +280,9 @@ async fn messages_deployment_hook_renames_the_sent_tool() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     install(&state, Script::Rename);
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hello");
     let sent = provider.finish().unwrap();
     assert!(sent.body.contains("renamed"));
@@ -283,10 +293,14 @@ async fn messages_deployment_hook_renames_the_sent_tool() {
 async fn messages_hook_error_answers_without_a_send() {
     let state = state_for(&config(NOWHERE));
     let hook = install(&state, Script::Refuse);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(NOWHERE)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(NOWHERE), None)
+            .await,
+    );
     assert_eq!(error.status(), 500);
     assert!(error.to_string().contains("refused by the hook"));
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
+    assert!(hook.failures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -295,10 +309,18 @@ async fn messages_failure_hook_keeps_the_upstream_error() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     let hook = install(&state, Script::Listen);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(&api_base)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(&api_base), None)
+            .await,
+    );
     assert_eq!(error.status(), 400);
-    assert!(error.to_string().contains("bad tool"));
-    assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
+    // The provider maps the 400 before the failure hook sees it. Its own error must survive the hook.
+    assert_eq!(
+        error.to_string(),
+        "anthropic: the provider rejected the request body"
+    );
+    assert_eq!(hook.failures.lock().unwrap().len(), 1);
     provider.finish().unwrap();
 }
 
@@ -308,7 +330,9 @@ async fn messages_success_hook_replaces_the_answer() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     install(&state, Script::Replace);
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hooked");
     provider.finish().unwrap();
 }
@@ -317,7 +341,9 @@ async fn messages_success_hook_replaces_the_answer() {
 async fn messages_search_hook_answers_without_a_send() {
     let state = state_for(&config(NOWHERE));
     install_entry(&state, false);
-    let answered = messages_dispatch(&state).dispatch(request(NOWHERE)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(NOWHERE), None)
+        .await;
     assert_eq!(answer_text(answered), "hooked");
 }
 
@@ -325,7 +351,11 @@ async fn messages_search_hook_answers_without_a_send() {
 async fn messages_pre_request_hook_stops_the_send() {
     let state = state_for(&config(NOWHERE));
     install_entry(&state, true);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(NOWHERE)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(NOWHERE), None)
+            .await,
+    );
     assert_eq!(error.status(), 400);
     assert!(error.to_string().contains("pre-request refused"));
 }
@@ -335,7 +365,9 @@ async fn empty_messages_list_sends_the_request_unchanged() {
     let provider = upstream("200 OK", MESSAGE);
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hello");
     let sent = provider.finish().unwrap();
     assert!(sent.body.contains("original"));

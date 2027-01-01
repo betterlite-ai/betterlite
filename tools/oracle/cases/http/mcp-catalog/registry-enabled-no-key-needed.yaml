@@ -1,0 +1,21 @@
+name: mcp-catalog-registry-enabled-no-key-needed
+config: |
+  general_settings: {master_key: sk-mcp-master, enable_mcp_registry: true}
+  mcp_servers:
+    docs:
+      server_id: docs-id
+      url: http://127.0.0.1:9/docs
+      transport: http
+      allow_all_keys: true
+      access_groups: [support, billing]
+      available_on_public_internet: true
+env: {PROXY_BASE_URL: "https://gateway.example.test"}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: "/v1/mcp/registry.json"
+      headers: {}
+      body: null
+    captures: [{name: observed, source: {body: {pointer: /servers/1/server/name}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

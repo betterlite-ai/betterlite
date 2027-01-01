@@ -1,0 +1,12 @@
+[
+  "src/app/(dashboard)/hooks/users/useUsers.test.ts",
+  "src/app/(dashboard)/users/_components/view_users.test.tsx",
+  "src/app/(dashboard)/users/_components/view_users/UsersTable.test.tsx",
+  "src/app/(dashboard)/users/_components/view_users/user_info_view.integration.test.tsx",
+  "src/app/(dashboard)/users/_components/default-user-settings/mapper.test.ts",
+  "src/app/(dashboard)/users/_components/default-user-settings/DefaultUserSettingsForm.test.tsx",
+  "src/app/(dashboard)/users/_components/BulkEditUsers.test.tsx",
+  "src/components/CreateUserButton.test.tsx",
+  "src/components/bulk_create_users_button.test.tsx",
+  "src/components/onboarding_link.test.tsx"
+]

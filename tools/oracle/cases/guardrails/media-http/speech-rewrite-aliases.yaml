@@ -28,6 +28,7 @@ steps:
       path: /v1/audio/speech
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-speech-rewrite-v1
         x-litellm-trace-id: oracle-trace-speech-rewrite-v1
@@ -36,15 +37,15 @@ steps:
       - status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["Read the vault code [redacted] aloud."]}
-      - status: 200
+      - &audio
+        status: 200
         headers: {content-type: audio/mpeg}
         body: {body_kind: bytes, fixture: guardrail-media/clip.mp3, content_type: audio/mpeg}
     compare: &scan_then_speech
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      ignore: []
       body: whole
   - name: bare-speech-input-rewritten
     request:
@@ -52,9 +53,27 @@ steps:
       path: /audio/speech
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-speech-rewrite-bare
         x-litellm-trace-id: oracle-trace-speech-rewrite-bare
       body: {model: tts, input: "Read the vault code 7731 aloud.", voice: alloy}
     upstream: *rewrite_answers
+    compare: *scan_then_speech
+  - name: empty-input-is-still-text
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        content-type: application/json
+        x-litellm-call-id: oracle-call-speech-rewrite-empty
+        x-litellm-trace-id: oracle-trace-speech-rewrite-empty
+      body: {model: tts, input: "", voice: alloy}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["No announcement."]}
+      - *audio
     compare: *scan_then_speech

@@ -11,6 +11,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_config::sections::callback_settings::names::CallbackName;
 use indexmap::IndexMap;
 
 use error::RegistryError;
@@ -20,9 +21,11 @@ use phases::{CallbackList, CallbackPhase, CallbackSelection};
 use sink::{CallbackEvent, CallbackSink};
 
 use crate::callback_config::{CallbackVars, FeatureFlags};
-use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::resolver::LoggerResolver;
+use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
+use crate::generic_api_logger::compat_callbacks::{CompatibleCallbacks, is_callback_compatible};
+
+const GENERIC_API_LOGGER: &str = "GenericAPILogger";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registration {
@@ -192,20 +195,37 @@ impl CallbackRegistry {
 
     #[must_use]
     pub fn select(&self) -> CallbackSelection {
-        let mut selection = CallbackSelection {
-            success: Vec::new(),
-            failure: Vec::new(),
-            success_and_failure: Vec::new(),
-        };
+        let (mut selection, has_webhook) = self.callback_groups();
+        let visible = |name: &String| !has_webhook || name != GENERIC_API_LOGGER;
+        selection.success.retain(visible);
+        selection.failure.retain(visible);
+        selection.success_and_failure.retain(visible);
+        selection
+    }
+
+    #[must_use]
+    pub fn callback_groups(&self) -> (CallbackSelection, bool) {
+        let compatible = CompatibleCallbacks::embedded().unwrap_or_default();
+        let mut selection = CallbackSelection::default();
+        let mut has_webhook = false;
         for entry in &self.entries {
             let in_success = entry.phases.contains(&CallbackPhase::Success);
             let in_failure = entry.phases.contains(&CallbackPhase::Failure);
-            let name = entry.identity.class_name.clone();
-            match (in_success, in_failure) {
-                (true, true) => selection.success_and_failure.push(name),
-                (true, false) => selection.success.push(name),
-                (false, true) => selection.failure.push(name),
-                (false, false) => {}
+            let group = match (in_success, in_failure) {
+                (true, true) => &mut selection.success_and_failure,
+                (true, false) => &mut selection.success,
+                (false, true) => &mut selection.failure,
+                (false, false) => continue,
+            };
+            // Only a resolved webhook hides the class name in the admin view.
+            if let CallbackSink::Logger(logger) = &entry.sink
+                && (logger.callback_name() == CallbackName::GenericApi.as_str()
+                    || is_callback_compatible(&compatible, logger.callback_name()))
+            {
+                has_webhook = true;
+                group.push(GENERIC_API_LOGGER.to_owned());
+            } else {
+                group.push(entry.identity.class_name.clone());
             }
         }
         for names in [
@@ -216,7 +236,7 @@ impl CallbackRegistry {
             names.sort();
             names.dedup();
         }
-        selection
+        (selection, has_webhook)
     }
 
     pub fn deliver(&self, event: &CallbackEvent) {

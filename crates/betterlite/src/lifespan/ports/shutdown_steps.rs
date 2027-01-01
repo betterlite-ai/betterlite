@@ -12,6 +12,7 @@ use super::{
     Db, Env, GatewayRef, Job, ProducerRef, RegistryRef, RuntimeRef, SchedRef, StepFuture, StepUnit,
     SyncRef,
 };
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::db_config_overlay::environ::Workers;
 use crate::lifespan::error::StepError;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
@@ -57,7 +58,10 @@ pub trait ShutdownSteps: Send + Sync {
             }
         })
     }
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run>;
     fn flush_gateway_requests<'run>(
         &'run self,
         db: Db<'run>,

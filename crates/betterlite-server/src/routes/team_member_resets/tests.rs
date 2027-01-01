@@ -13,7 +13,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -55,7 +55,7 @@ fn the_reset_paths_are_litellms() {
 
 #[tokio::test]
 async fn resets_route_evicts_through_the_slot_invalidation() {
-    let state = state_for(&shared_config());
+    let state = auth_state(&shared_config());
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let shared = Slot::composed(&state.auth_key_lookup)
         .map(|composed| Arc::clone(&composed.invalidation))

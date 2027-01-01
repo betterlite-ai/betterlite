@@ -1,0 +1,42 @@
+task: B10514
+deviations:
+  - what: >-
+      The coordination Redis fallback warning identifies invalid node settings
+      without including the parser's error text.
+    why: >-
+      A JSON type error can quote an entire secret manager reply in the startup log.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5921-L5928
+  - what: >-
+      The connection test returns a safe settings diagnostic for a client build
+      failure and keeps the unhealthy verdict.
+    why: >-
+      Scrubbing request credentials cannot remove manager values that the caller
+      never provided. Parser and client errors can include those values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L436-L437
+  - what: >-
+      Redis startup connection failures use safe diagnostics in service events
+      and logs. Later discovery failures mask the Sentinel service name.
+    why: A connection error can contain a value read from the secret manager.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L676-L730
+  - what: >-
+      Slow replies to Redis connection setup commands such as AUTH and SELECT
+      can exhaust socket_connect_timeout even when socket_timeout is longer.
+    why: >-
+      redis-rs 1.8.1 includes setup in its async connect timeout. It applies
+      the per-command response timeout only after setup completes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L509-L606
+  - what: >-
+      A Redis cluster user denied PING cannot run otherwise permitted
+      synchronous commands such as INFO or GET.
+    why: >-
+      redis-rs requires PING during connection setup. LiteLLM treats a failed
+      health PING as nonfatal and can still use the redis-py client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L693-L698
+  - what: >-
+      Coordination Redis can start with a cluster that advertises only
+      part of the slot range.
+    why: >-
+      redis-rs accepts a partial slot map. The synchronous redis-py cluster
+      client requires full slot coverage by default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+kept_bugs: []

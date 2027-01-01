@@ -1,0 +1,12 @@
+name: mcp-wiring-rest-test-connection-bad-url
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-wiring-rest-test-connection-bad-url}
+upstream: []
+request:
+  method: POST
+  path: /mcp-rest/test/connection
+  headers: {content-type: application/json, authorization: Bearer sk-mcp-master}
+  body: {transport: http, url: "ftp://example.invalid"}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /message, why: each connection error carries a generated diagnostic reference}]}

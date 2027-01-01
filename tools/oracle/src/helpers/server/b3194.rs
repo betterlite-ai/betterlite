@@ -138,8 +138,8 @@ fn mcp_hub_answer(
         config_servers.to_vec(),
         db_servers.to_vec(),
     );
-    let entries =
-        build_mcp_servers(&registry, public_mcp_servers).map_err(|error| hub_error(&error))?;
+    let entries = build_mcp_servers(&registry, public_mcp_servers.unwrap_or(&[]))
+        .map_err(|error| hub_error(&error))?;
     Ok(serde_json::to_value(entries)?)
 }
 

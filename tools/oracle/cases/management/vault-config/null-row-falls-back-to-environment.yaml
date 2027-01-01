@@ -1,0 +1,14 @@
+name: null-row-falls-back-to-environment
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-null-row-falls-back-to-environment
+env: {"HCP_VAULT_ADDR": "https://env-vault.example", "HCP_VAULT_TOKEN": "env-vault-token", "HCP_VAULT_NAMESPACE": "env-namespace"}
+database:
+  seed:
+    users: []
+    config_overrides: {"hashicorp_vault": null}
+upstream: []
+steps:
+  - request: {"method": "GET", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-null-row-falls-back-to-environment", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}

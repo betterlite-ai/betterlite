@@ -2,6 +2,7 @@ pub mod body;
 mod merge;
 mod route;
 pub mod router_settings;
+pub mod routing_group;
 pub mod store;
 mod tests;
 

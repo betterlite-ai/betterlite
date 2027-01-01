@@ -14,10 +14,8 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::compute_budget_reset_at;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 
@@ -40,7 +38,7 @@ pub async fn update_organization_v2(
     organization_id: &str,
     request: &OrganizationUpdateRequestV2,
 ) -> Result<OrganizationTableWithMembers, PatchError> {
-    let Some(store) = state.database.as_deref() else {
+    let Some(stores) = state.database.as_ref() else {
         return Err(PatchError::DatabaseNotConnected);
     };
     let caller = state.access.caller(principal)?;
@@ -48,6 +46,8 @@ pub async fn update_organization_v2(
         return Err(PatchError::ActorMissing);
     };
     validate(state, request)?;
+    // prisma_client.db: the access check and the row read take the replica, the transaction takes the writer
+    let store = stores.read_target();
     state.access.verify(organization_id, &caller, store).await?;
     let existing = find_organization(store, organization_id)
         .await?
@@ -55,7 +55,7 @@ pub async fn update_organization_v2(
             organization_id: organization_id.to_owned(),
         })?;
     let projection = project(request)?;
-    let prepared = prepare_permission(&projection.permission, &existing, store).await?;
+    let prepared = prepare_permission(&projection.permission, &existing, stores).await?;
     let organization_write = organization_write(
         projection.organization_updates,
         &projection.permission,
@@ -72,7 +72,7 @@ pub async fn update_organization_v2(
         budget_write,
         organization_write,
     };
-    let raw = state.writes.apply(store, &write).await?;
+    let raw = state.writes.apply(&stores.writer, &write).await?;
     response::assemble(raw)
 }
 
@@ -80,22 +80,16 @@ pub async fn update_organization_v2(
 async fn prepare_permission(
     permission: &PermissionChange,
     existing: &ExistingOrganization,
-    store: &PostgresStore,
+    stores: &RoutedStores,
 ) -> Result<Option<PreparedUpsert>, PatchError> {
     let PermissionChange::Upsert(fields) = permission else {
         return Ok(None);
-    };
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
     };
     // ast-grep-ignore: no-long-names
     let prepared = prepare_object_permission_upsert(
         fields,
         existing.object_permission_id.as_deref(),
-        prisma,
+        stores.client(),
         &[],
     )
     .await?;

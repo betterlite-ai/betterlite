@@ -96,9 +96,7 @@ description: >-
   (NO_DOCS "true", GET / with the master key: 200 "LiteLLM: RUNNING"), root-running-no-key (NO_DOCS "true", GET / with
   no key: 200), root-running-no-openapi (NO_OPENAPI "true", GET / with the master key: 200), adaptive-router-none (GET
   /adaptive_router/state with the master key and no adaptive deployment: 404 {"detail": {"error": "No adaptive_router
-  is configured on this proxy."}}) and adaptive-router-snapshot (one model_name smart-router with litellm_params.model
-  auto_router/adaptive_router and adaptive_router_config.available_models [fast, strong], plus fast and strong as two
-  openai deployments: 200 {"routers": [one snapshot]}, compared whole since a fresh router has no learned cells). The
+  is configured on this proxy."}}). B021 owns the configured router's snapshot case. The
   reload and model metrics cases that B8586 and B8386 planned (their folders are in this task's scope) are written here
   from those tasks' texts; compare status and body and ignore only the timestamp, loaded_at and revision fields. The
   two docs cases swagger-at-root and docs-url-with-root-redirect are on main and run here too, as proof that GET / still
@@ -148,7 +146,7 @@ dod:
     proof: [root-owner-tests, mount-regressions]
   - text: Every new path is admitted by route_match and listed in GET /routes with LiteLLM's handler name.
     proof: [models-mount-tests, mount-regressions]
-  - text: 'GET / answers the Swagger page by default and "LiteLLM: RUNNING" with or without a key when the docs leave "/" free; the adaptive router state, reload and model metrics routes answer like LiteLLM through the booted proxy.'
+  - text: 'GET / answers the Swagger page by default and "LiteLLM: RUNNING" with or without a key when the docs leave "/" free. GET /adaptive_router/state answers 404 without an adaptive router, and the reload and model metrics routes answer like LiteLLM through the booted proxy.'
     proof: [model-admin-cases, oracle]
 checks:
   optional: []
@@ -171,7 +169,6 @@ oracle_cases:
   - tools/oracle/cases/model-admin/root-running-no-key.yaml
   - tools/oracle/cases/model-admin/root-running-no-openapi.yaml
   - tools/oracle/cases/model-admin/adaptive-router-none.yaml
-  - tools/oracle/cases/model-admin/adaptive-router-snapshot.yaml
   - tools/oracle/cases/docs/swagger-at-root.yaml
   - tools/oracle/cases/docs/docs-url-with-root-redirect.yaml
 

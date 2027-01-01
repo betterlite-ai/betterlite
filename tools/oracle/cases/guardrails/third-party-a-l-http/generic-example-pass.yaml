@@ -1,0 +1,62 @@
+name: guardrails-third-party-a-l-http-generic-example-pass
+# the shipped example's entry under the top-level guardrails key, requested in the body on the unprefixed alias, passes with action NONE
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: "my-generic-guardrail"
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        api_key: os.environ/GENERIC_GUARDRAIL_API_KEY
+        api_base: "{{upstream}}"
+        unreachable_fallback: fail_closed
+        default_on: false
+        additional_provider_specific_params:
+          api_version: "v1"
+          custom_param: "value"
+env:
+  GENERIC_GUARDRAIL_API_KEY: oracle-generic-key
+request:
+  method: POST
+  path: /chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-generic-example-pass
+  body:
+    model: gpt-4o
+    guardrails: [my-generic-guardrail]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-generic-example-pass
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try The Left Hand of Darkness., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 8, total_tokens: 15}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, x-api-key]
+  ignore:
+    - {pointer: /upstream/0/body/litellm_trace_id, why: each gateway generates the trace id of the call}
+    - {pointer: /upstream/0/body/request_headers/host, why: the forwarded host header names each gateway's own listening port}

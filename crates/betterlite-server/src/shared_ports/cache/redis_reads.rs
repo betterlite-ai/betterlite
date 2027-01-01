@@ -4,18 +4,23 @@ use std::sync::Arc;
 
 use betterlite_cache::configuration::settings::{CacheSettings, DEFAULT_REDIS_MAJOR_VERSION};
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
+use betterlite_config::types::Config;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::read_through_manager;
+use betterlite_server_ops::semantic_cache::SemanticDeps;
+use betterlite_server_ops::semantic_cache::tokenizer::selector;
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::CacheRuntimeEnv;
 use super::failure::{settings_failure, wiring_failure};
 use crate::cache_settings_update::manager::CacheReinitError;
+use crate::proxy_router::handle::RouterHandle;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 
 pub(super) struct UsageRequest {
@@ -25,6 +30,21 @@ pub(super) struct UsageRequest {
 }
 
 impl CacheRuntimeEnv {
+    #[must_use]
+    pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
+        SemanticDeps {
+            embedding: Arc::default(),
+            routing: Arc::default(),
+            selector: selector(&client, config),
+            vertex: None,
+            router: Arc::<RouterHandle>::clone(&self.router),
+            factory: Arc::clone(&self.wiring.factory),
+            cloud_target: Arc::default(),
+            env: self.environment.clone(),
+            client,
+        }
+    }
+
     // RedisCache builds its client through get_secret, so only a Redis cache opens over the manager's answers
     pub(super) async fn open_environment(
         &self,

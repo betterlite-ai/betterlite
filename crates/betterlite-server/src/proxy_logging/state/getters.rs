@@ -76,6 +76,7 @@ impl ProxyLogging {
             limiter: LimiterSlot {
                 inner: OnceCell::new(),
             },
+            dynamic_stashes: Arc::default(),
             alert_logger_handles: RwLock::new(None),
             alert_loggers: RwLock::new(alerts::AlertLoggers::default()),
             scheduled_alerts: parts.scheduled_alerts,

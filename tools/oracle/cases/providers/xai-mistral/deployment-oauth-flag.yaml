@@ -1,0 +1,29 @@
+name: deployment-oauth-flag
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: grok
+      litellm_params: {"model": "xai/grok-3", "use_xai_oauth": true}
+env:
+  XAI_OAUTH_TOKEN_DIR: "{{files}}/xai"
+  XAI_OAUTH_API_BASE: "{{upstream}}/v1"
+files:
+  # an unexpired login, so neither gateway refreshes or opens the browser flow
+  xai/auth.json: |
+    {"access_token": "oracle-xai-login", "expires_at": 4102444800}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  # the request names no use_xai_oauth, so only the deployment's flag selects the login token
+  body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

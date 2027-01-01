@@ -42,7 +42,7 @@ pub(super) async fn commit_update<P>(
 where
     P: AgentChangePublisher,
 {
-    let prepared = prepare(&store.store, update.permission, update.existing_permission).await?;
+    let prepared = prepare(&store.stores, update.permission, update.existing_permission).await?;
     let link = match update.existing_permission {
         Some(_) => None,
         None => prepared
@@ -50,7 +50,7 @@ where
             .map(|row| row.object_permission_id.clone()),
     };
     let history = history_should_insert(
-        &store.store,
+        &store.stores.writer,
         update.plan.history.as_ref(),
         Some(update.agent_id),
     )
@@ -63,7 +63,7 @@ where
         history,
         insert: false,
     };
-    let mut session = store.store.session().await.map_err(open_failure)?;
+    let mut session = store.stores.writer.session().await.map_err(open_failure)?;
     let tx = session.transaction().await.map_err(write_error)?;
     let affected = write_rows(&tx, &write).await?;
     if affected == 0 {

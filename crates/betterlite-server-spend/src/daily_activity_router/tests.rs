@@ -1,16 +1,24 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::future::ready;
 use std::sync::Arc;
 
-use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
+use axum::{Extension, Router};
+use betterlite_auth::agent_access::error::AgentAccessError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::agent::{AgentReportError, AgentScopes, AgentSelection};
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 
 use super::{is_registered_path, registered_paths, routes};
 
@@ -62,7 +70,7 @@ fn router() -> Router {
     let users = Arc::new(user_lookup().unwrap());
     let cache_activity =
         Router::new().route(CACHE_ACTIVITY, get(|| async { StatusCode::IM_A_TEAPOT }));
-    routes(None, &users, cache_activity)
+    routes(None, &users, cache_activity, &Arc::new(DisabledAgents))
 }
 
 async fn status(path: &str) -> StatusCode {
@@ -182,4 +190,74 @@ fn near_misses_are_not_registered_paths(#[case] path: &str) {
 #[tokio::test]
 async fn cache_activity_route_is_merged_after_the_loop() {
     assert_eq!(status(CACHE_ACTIVITY).await, StatusCode::IM_A_TEAPOT);
+}
+
+enum Failure {
+    Policy,
+    Group,
+    Read,
+}
+
+impl AgentScopes for Failure {
+    fn resolve_agents(
+        &self,
+        _: Option<Vec<String>>,
+        _: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<AgentSelection, AgentReportError>> + Send {
+        let cause = match self {
+            Self::Policy => AgentReportError::Access(AgentAccessError::PolicyUnavailable),
+            Self::Group => AgentReportError::Access(AgentAccessError::Rejected {
+                status: 503,
+                detail: "Access group policy is unavailable".to_owned(),
+            }),
+            Self::Read => AgentReportError::Store(DbError::CreateNull),
+        };
+        ready(Err(cause))
+    }
+}
+
+#[rstest]
+#[case::policy(
+    Failure::Policy,
+    StatusCode::SERVICE_UNAVAILABLE,
+    r#"{"detail":"Agent invocation policy is unavailable"}"#
+)]
+#[case::group(
+    Failure::Group,
+    StatusCode::SERVICE_UNAVAILABLE,
+    r#"{"detail":"Access group policy is unavailable"}"#
+)]
+#[case::store(
+    Failure::Read,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    r#"{"detail":{"error":"Failed to fetch analytics: create returned no model"}}"#
+)]
+#[tokio::test]
+async fn agent_failure_envelopes(
+    #[case] failure: Failure,
+    #[case] expected: StatusCode,
+    #[case] detail: &str,
+    #[values(
+        "aggregated",
+        "aggregated/search",
+        "aggregated/keys",
+        "aggregated/model_top_keys",
+        "export"
+    )]
+    suffix: &str,
+) {
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let users = Arc::new(user_lookup().unwrap());
+    let app = routes(Some(database), &users, Router::new(), &Arc::new(failure))
+        .layer(Extension(master_caller()));
+    let uri = format!(
+        "/agent/daily/activity/{suffix}?start_date=2026-03-01&end_date=2026-03-01&search=alias&model_group=gpt-4"
+    );
+    let response = app
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), expected);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(bytes, detail);
 }

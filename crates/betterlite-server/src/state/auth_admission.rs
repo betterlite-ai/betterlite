@@ -1,11 +1,18 @@
+mod decryption;
+use self::decryption::Decrypt;
+use crate::state::request_intake::tenant::LiveTenantDestinations;
+use betterlite_logging::otel::logger_runtime::LoggerRuntime;
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use std::sync::Arc;
 
 use betterlite_auth::auth_admission::ports::{ManagedAdmission, TenantDestinations};
 use betterlite_config::types::Config;
+use betterlite_server_ops::managed_admission_port::{AgentAdmission, SharedLookup};
 
+use crate::app::agents::services::AgentServices;
 use crate::state::shared::Shared;
 
-// The admission stage's ports; None means this server has no store or exporter behind that capability.
+// Even without a database the registry distinguishes plain agents from managed ones.
 pub struct Slot {
     pub managed: Option<Arc<dyn ManagedAdmission>>,
     pub destinations: Option<Arc<dyn TenantDestinations>>,
@@ -13,10 +20,19 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared, telemetry: Option<Arc<LoggerRuntime>>) -> Self {
+        let services = AgentServices::new(config, shared);
         Self {
-            managed: None,
-            destinations: None,
+            managed: Some(Arc::new(AgentAdmission {
+                registry: Arc::clone(&services.agents.registry),
+                access: services.access,
+                read_through: SharedLookup(Arc::clone(&services.agents.read_through)),
+                store: services.store,
+            })),
+            destinations: telemetry.map(|otel| -> Arc<dyn TenantDestinations> {
+                let decrypt = Decrypt(stored_cipher(config.general_settings.cipher.clone()));
+                Arc::new(LiveTenantDestinations::new(config, shared, otel, decrypt))
+            }),
         }
     }
 }

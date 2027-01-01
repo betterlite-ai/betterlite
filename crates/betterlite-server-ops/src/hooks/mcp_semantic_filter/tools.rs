@@ -50,7 +50,7 @@ pub(super) fn is_native_function_tool(tool: &JsonValue) -> bool {
         || fields.get("name").is_some_and(JsonValue::is_string)
 }
 
-pub(super) fn tool_name(tool: &JsonValue) -> &str {
+pub fn tool_name(tool: &JsonValue) -> &str {
     tool.as_object()
         .and_then(|fields| fields.get("name"))
         .and_then(JsonValue::as_str)

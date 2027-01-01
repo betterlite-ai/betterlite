@@ -9,7 +9,7 @@ use betterlite_core::api::summary_history::count::{
 };
 use betterlite_core::api::summary_history::error::SummaryHistoryError;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_prompts::arguments::json::Json;
 use betterlite_tokenizer::count::error::CountError;
@@ -52,8 +52,8 @@ impl CountSource {
                 let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
                     .or_value_error()?;
                 let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).or_value_error()?);
-                let catalog = BundledCatalog::default().get();
-                let built = runtime_counter(&config, &client, &catalog).or_value_error()?;
+                let model_cost = Arc::new(CatalogStore::bundled());
+                let built = runtime_counter(&config, &client, &model_cost).or_value_error()?;
                 Ok(Self::Real(TokenizerHistoryCounter {
                     counter: Arc::new(built),
                 }))

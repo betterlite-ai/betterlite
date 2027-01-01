@@ -8,7 +8,7 @@ use secrecy::SecretString;
 
 use crate::azure_client_secret::provider::{ClientSecretProvider, ProviderCache};
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply, HttpRequest, Transport};
-use crate::azure_client_secret::{ClientSecretError, ClientSecretInput, SecretResolver};
+use crate::azure_client_secret::{ClientSecretError, ClientSecretInput, SecretValues};
 
 pub(super) const HOST: &str = "login.microsoftonline.com";
 pub(super) const TENANT: &str = "tenant";
@@ -177,7 +177,7 @@ impl FixtureResolver {
 }
 
 // secrets resolve like B8500's get_secret_str: an os.environ/ name reads the map, and true/false read back as unset
-impl SecretResolver for FixtureResolver {
+impl SecretValues for FixtureResolver {
     fn get_secret_str(&self, reference: &str) -> Option<SecretString> {
         let name = reference.replace("os.environ/", "");
         let text = self.environment.get(&name)?;

@@ -1,22 +1,32 @@
 use super::error::{CompletionCallError, into_call_error};
 use super::retry;
 use super::target::CompletionTarget;
+use super::{mock_pricing, request};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
+use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{FallbackCall, MockCall, PreparedCompletion};
+use crate::completion_request::ports::RetainedPricing as Prices;
 use crate::completion_request::prepare_acompletion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
+use betterlite_core::mock::chat::assembled_usage as assemble;
 use betterlite_models::decisions::Json;
+use betterlite_models::{call_helpers::headers::AdditionalHeaders, source::CatalogStore};
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_streaming::provider_chunk_decode::{chunk, wrapper::StreamWrapper as Wrap};
+use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
+use betterlite_streaming::stream_chunk_shaping::{creation, usage_totals::calculate_total_usage};
+use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
+use tokio::task::JoinSet;
 pub(crate) mod tail;
 const TEXT_COMPLETION_PROVIDERS: [&str; 3] = [
     "text-completion-openai",
@@ -116,20 +126,15 @@ impl AsyncCompletionTarget<'_> {
         }
         Ok(outcome)
     }
-}
-#[async_trait]
-impl CallTarget for AsyncCompletionTarget<'_> {
-    fn name(&self) -> &'static str {
-        "acompletion"
-    }
-    async fn call(
+    async fn answer(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let encoded = serde_json::to_value(&request)
-            .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
-        let args: CompletionArgs = serde_json::from_value(encoded)
+        request::validate_mock(&request, self.inner.stream_bytes)
+            .map_err(|error| self.async_error(&error, "", None))?;
+        let args: CompletionArgs = serde_json::to_value(&request)
+            .and_then(serde_json::from_value)
             .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
@@ -165,6 +170,21 @@ impl CallTarget for AsyncCompletionTarget<'_> {
             .await
             .map_err(|error| self.async_error(&error, &model, provider.as_deref()))
     }
+}
+#[async_trait]
+impl CallTarget for AsyncCompletionTarget<'_> {
+    fn name(&self) -> &'static str {
+        "acompletion"
+    }
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let timeout = request.get("timeout").cloned();
+        let answered = Box::pin(self.answer(request, logging)).await;
+        answered.map_err(|error| retry::timed(error, timeout.as_ref()))
+    }
     async fn retry(
         &self,
         request: RequestMap,
@@ -197,4 +217,77 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
         PreparedCompletion::Mock(call) => call.call.custom_llm_provider.as_deref(),
         PreparedCompletion::Fallbacks(_) | PreparedCompletion::ModelList(_) => None,
     }
+}
+type Chat<T = CallOutcome> = Result<T, CompletionCallError>;
+pub(super) async fn chunk_mock(mut api: Wrap, call: MockCall, raw: JsonValue, map: Prices) -> Chat {
+    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
+    let delta = shape(&mut api, raw, provider, call.acompletion)?;
+    let hidden = api.shaper.progress.sent_last_chunk && !api.has_stream_options;
+    let stream = delta.map(Ok).into_iter().chain(from_fn(|| api.finish()));
+    let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
+    let history = api.shaper.chunks;
+    let shared = history.first().is_some_and(|chunk| {
+        chunk.usage.is_none() && !chunk.hidden_params.contains_key("provider_response_model")
+    });
+    let closing = chunks.last_mut().filter(|item| item.usage.is_some());
+    if let (Some(last), Some(first)) = (closing, history.first()) {
+        creation::stamp_served_service_tier(last, first);
+    }
+    let usage = bill_usage(history, call, hidden, map).await?;
+    let price = usage.as_ref().and_then(|counts| counts.cost.clone());
+    if let (true, Some(item), Some(cost)) = (shared, chunks.first_mut(), price) {
+        item.hidden_params.insert("response_cost".to_owned(), cost);
+    }
+    if let Some(last) = chunks.last_mut() {
+        if hidden {
+            let value = serde_json::from_value(serde_json::to_value(&usage)?)?;
+            if let Some(old) = last.hidden_params.insert("usage".to_owned(), value) {
+                last.hidden_params.insert("initial_usage".to_owned(), old);
+            }
+        } else {
+            last.usage = usage.filter(|_| last.usage.is_some());
+        }
+    }
+    Ok(CallOutcome::ChatStream(ChatStream {
+        model_response: serde_json::from_value(serde_json::to_value(chunks)?)?,
+        json_mode: false,
+        converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
+    }))
+}
+fn shape(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bool) -> Chat<Option<Chunk>> {
+    let mut visible = state.push(&chunk::ProviderChunk::Json(Box::new(raw)))?;
+    if provider != "openai" {
+        state.shaper.model = format!("{provider}/{}", state.shaper.model);
+    }
+    let first = state.shaper.chunks.first();
+    if let (Some(item), Some(usage)) = (&mut visible, first.and_then(|row| row.usage.as_ref())) {
+        item.model.clone_from(&state.shaper.model);
+        if item.choices.is_empty() {
+            item.choices.push(records::StreamChoice::default());
+        }
+        if !is_async && !item.hidden_params.contains_key("usage") {
+            let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
+            item.hidden_params.insert("usage".to_owned(), hidden);
+        }
+    }
+    Ok(visible)
+}
+type Priced = Result<Option<records::Usage>, CompletionCallError>;
+async fn bill_usage(history: Vec<Chunk>, call: MockCall, hidden: bool, prices: Prices) -> Priced {
+    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
+    let messages: Vec<_> = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || {
+        let store = CatalogStore::bundled();
+        let Some(mut usage) = assemble(&history, (&messages, prompt), &store.load()) else {
+            return Ok(history.first().map(|_| calculate_total_usage(&history)));
+        };
+        if let (None, Some(first)) = (usage.cost, history.first()) {
+            mock_pricing::bill(&mut usage, first, &store, &call, &prices)?;
+        }
+        Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
+    });
+    let result = jobs.join_next().await.and_then(Result::ok);
+    result.unwrap_or(Ok(None))
 }

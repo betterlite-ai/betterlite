@@ -11,7 +11,9 @@ use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::admission::managed_agent_policy;
 use betterlite_auth::agent_policy::{AgentResponse, ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
-use betterlite_auth::auth_admission::ports::ManagedAdmission as _;
+use betterlite_auth::auth_admission::managed::admit_actor;
+use betterlite_auth::auth_admission::ports::ManagedAdmission;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_auth::managed_admission::admit::admit_managed_actor;
 use betterlite_auth::managed_admission::error::AdmissionError;
@@ -20,11 +22,12 @@ use betterlite_auth::managed_admission::ports::{AdmissionStore, InvocationSource
 use betterlite_auth::managed_admission::{managed_marks, managed_token};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use super::AgentAdmission;
+use super::{AgentAdmission, SharedLookup};
 
 mod postgres;
 
@@ -345,6 +348,26 @@ fn autonomous(agent_id: &str) -> ManagedAgentContext {
     }
 }
 
+#[tokio::test]
+async fn plain_key_needs_the_port_even_without_a_database() {
+    let mut auth = actor("plain", None);
+    let missing = admit_actor(&mut auth, None).await.unwrap_err();
+    assert_eq!(
+        *missing,
+        AuthFailure::Http {
+            detail: String::from("Managed agent policy requires a database"),
+            param: None,
+            status_code: 503,
+            invalid_virtual_key: false,
+        }
+    );
+    let admission: Arc<dyn ManagedAdmission> = Arc::new(without_database());
+    admit_actor(&mut auth, Some(admission.as_ref()))
+        .await
+        .unwrap();
+    assert!(managed_agent_policy(Some(&auth)).is_none());
+}
+
 #[rstest]
 #[case::managed_agent("agent-1", refused(503, "Managed agent policy requires a database"))]
 #[case::plain_agent("plain", passed())]
@@ -462,4 +485,51 @@ async fn prepare_asks_the_read_through_once_for_an_unregistered_target() {
         *admission.read_through.asked.lock().unwrap(),
         [String::from("unregistered")]
     );
+}
+
+struct Reload {
+    registry: Arc<AgentRegistry>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Resync for Reload {
+    fn resync(&self, key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
+        self.asked.lock().unwrap().push(key.to_owned());
+        let found = key == "managed-agent";
+        if found {
+            self.registry.register_agent(agent(MANAGED));
+        }
+        ready(Ok(found))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prepare_shares_misses_and_checks_a_reloaded_target() {
+    let AgentAdmission {
+        registry,
+        access,
+        store,
+        ..
+    } = without_database();
+    registry.deregister_agent("managed-agent");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let lookup = Arc::new(RegistryReadThrough::new(Reload {
+        registry: Arc::clone(&registry),
+        asked: Arc::clone(&asked),
+    }));
+    let admission = AgentAdmission {
+        registry,
+        access,
+        store,
+        read_through: SharedLookup(Arc::clone(&lookup)),
+    };
+    assert!(!lookup.attempt("absent").await);
+    assert!(!admission.read_through.attempt("absent").await);
+    let mut auth = caller();
+    let outcome = admission.prepare(&mut auth, "managed-agent", true).await;
+    assert_eq!(
+        decision(outcome, &auth),
+        refused(503, "Managed agent policy requires a database")
+    );
+    assert_eq!(*asked.lock().unwrap(), ["absent", "managed-agent"]);
 }

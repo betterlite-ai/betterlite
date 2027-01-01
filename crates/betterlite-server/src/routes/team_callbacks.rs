@@ -1,4 +1,4 @@
-mod ports;
+pub(super) mod ports;
 
 use std::future::Future;
 use std::sync::Arc;

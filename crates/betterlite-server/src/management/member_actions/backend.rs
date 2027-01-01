@@ -7,7 +7,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -33,12 +32,13 @@ use betterlite_server_management::team_request_contracts::bulk_members::{
 };
 use betterlite_server_spend::team_budget_source::team_default_budget_id;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio_util::task::TaskTracker;
 
 pub(super) struct Backend<'call> {
     pub state: &'call Arc<ServerState>,
-    pub store: &'call Arc<PostgresStore>,
+    pub stores: &'call RoutedStores,
     pub tasks: &'call TaskTracker,
 }
 
@@ -62,9 +62,8 @@ impl Backend<'_> {
         let invalidation = Slot::composed(&self.state.auth_key_lookup)
             .map(|composed| Arc::clone(&composed.invalidation))
             .ok_or(ActionError::Unavailable)?;
-        // member_actions keeps its writer store until B10363 routes the management stores
         let jwt = DatabaseJwtMappings {
-            stores: RoutedStores::writer_only(Arc::clone(self.store)),
+            stores: self.stores.clone(),
             default_deadline_seconds: self
                 .state
                 .config
@@ -121,7 +120,7 @@ impl Backend<'_> {
     ) -> Result<Vec<TeamMemberDeleteResult>, ActionError> {
         let (access, audit, jwt) = dependencies;
         let session = PostgresTeamRemoval {
-            store: self.store,
+            stores: self.stores,
             clock: &SystemArchiveClock,
             timeout: BATCH_TX_TIMEOUT,
         };
@@ -160,7 +159,7 @@ impl Backend<'_> {
     ) -> Result<Vec<TeamMemberBudgetUpdateResult>, ActionError> {
         let (auth, changed_by, access, effects) = context;
         let transactions = Transactions {
-            store: Arc::clone(self.store),
+            store: Arc::clone(&self.stores.writer),
             reset: self.state.config.sections.budget_reset.clone(),
         };
         let service = BulkTeamMemberBudgets {
@@ -188,10 +187,14 @@ impl MemberBudgetTeamSource for Backend<'_> {
     ) -> Result<Option<LiteLLMTeamTable>, TeamMemberBudgetError> {
         TeamRepository {
             database: TeamDatabase {
-                db: self.store.as_ref(),
-                writer_db: self.store.as_ref(),
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
-            use_writer: true,
+            use_writer: !self
+                .stores
+                .availability
+                .writer_unavailable
+                .load(Ordering::SeqCst),
         }
         .find_by_id(team_id)
         .await

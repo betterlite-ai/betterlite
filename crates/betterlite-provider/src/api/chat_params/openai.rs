@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
-use betterlite_models::entry::ModelFields;
+use betterlite_models::capabilities::CapabilityFields;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::lookup::capabilities::{CapabilityFlag, CapabilityView};
 use betterlite_models::model_catalog_keys::{
@@ -15,7 +15,7 @@ use betterlite_models::params::capabilities::{
     CapabilityQuery, ModelProjection, OpenAiCapability, OpenAiConfigTag, ParameterCapabilities,
     supported_parameters,
 };
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use indexmap::IndexMap;
@@ -39,7 +39,7 @@ pub(super) fn parameters(
     config: OpenAiConfigTag,
     model: &str,
 ) -> Option<Vec<&'static str>> {
-    let capabilities = capabilities(resolution, cost_map, model, catalog);
+    let capabilities = capabilities(resolution, cost_map, model, catalog, config);
     let query = CapabilityQuery {
         provider: ProviderId::Openai,
         call_type: CallType::ChatCompletion,
@@ -62,34 +62,45 @@ fn capabilities(
     cost_map: &ModelCostMap,
     model: &str,
     listed: &CatalogCapabilities,
+    config: OpenAiConfigTag,
 ) -> BTreeSet<OpenAiCapability> {
     let mut capabilities = BTreeSet::new();
     if listed.is_catalog_model(model) {
         capabilities.insert(OpenAiCapability::CatalogModel);
     }
+    // O-series asks get_llm_provider again without the config's declared provider.
+    let resolved = if config == OpenAiConfigTag::OSeries {
+        let request = ResolutionRequest {
+            model,
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        };
+        resolve(&request, resolution).ok()
+    } else {
+        None
+    };
+    let (name, provider) = resolved.as_ref().map_or((model, OPENAI), |target| {
+        (target.model.as_str(), target.provider.slug())
+    });
     let names = potential_model_names(&PotentialNamesInput {
-        model,
-        custom_llm_provider: Some(OPENAI),
+        model: name,
+        custom_llm_provider: Some(provider),
         resolution,
         normalizers: name_normalizers(),
     });
-    let (matched, bare) = capability_entries(
-        &cost_map.entries,
-        model,
-        &names,
-        names.custom_llm_provider.as_deref(),
-    );
+    let (matched, bare) = capability_entries(&cost_map.entries, name, &names, Some(provider));
     capabilities.extend(entry_capabilities(matched.as_ref(), bare.as_ref()));
     capabilities
 }
 
 pub(super) fn entry_capabilities(
-    matched: Option<&ModelFields>,
-    bare: Option<&ModelFields>,
+    matched: Option<&CapabilityFields>,
+    bare: Option<&CapabilityFields>,
 ) -> BTreeSet<OpenAiCapability> {
     let mut capabilities = BTreeSet::new();
-    let matched_view = matched.map(|fields| CapabilityView::from_fields(&fields.capabilities));
-    let bare_view = bare.map(|fields| CapabilityView::from_fields(&fields.capabilities));
+    let matched_view = matched.map(CapabilityView::from_fields);
+    let bare_view = bare.map(CapabilityView::from_fields);
     let flags = matched_view
         .unwrap_or_default()
         .or(bare_view.unwrap_or_default());
@@ -108,16 +119,13 @@ pub(super) fn entry_capabilities(
             capabilities.insert(capability);
         }
     }
-    let matched_parallel =
-        matched.and_then(|fields| fields.capabilities.tooling.supports_parallel_calls);
-    let bare_parallel = bare.and_then(|fields| fields.capabilities.tooling.supports_parallel_calls);
+    let matched_parallel = matched.and_then(|fields| fields.tooling.supports_parallel_calls);
+    let bare_parallel = bare.and_then(|fields| fields.tooling.supports_parallel_calls);
     if matched_parallel.or(bare_parallel) == Some(true) {
         capabilities.insert(OpenAiCapability::ParallelToolCalls);
     }
-    let matched_none =
-        matched.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
-    let bare_none =
-        bare.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
+    let matched_none = matched.and_then(|fields| fields.reasoning.supports_none_reasoning_effort);
+    let bare_none = bare.and_then(|fields| fields.reasoning.supports_none_reasoning_effort);
     if matched_none.or(bare_none) == Some(true) {
         capabilities.insert(OpenAiCapability::NoneReasoningEffort);
     }
@@ -130,7 +138,7 @@ pub(super) fn capability_entries(
     model: &str,
     names: &PotentialModelNames,
     provider: Option<&str>,
-) -> (Option<ModelFields>, Option<ModelFields>) {
+) -> (Option<CapabilityFields>, Option<CapabilityFields>) {
     let mut keys = ModelCostKeys::default();
     let ladder = [
         &names.combined_model_name,
@@ -146,13 +154,13 @@ pub(super) fn capability_entries(
         if !provider_matches(raw, provider) {
             return None;
         }
-        ModelFields::parse(raw).ok().map(|parsed| parsed.0)
+        // Registered entries can have null metadata lists alongside valid capability flags.
+        serde_json::from_str(raw.get()).ok()
     });
     let bare = keys
         .get_model_cost_key(entries, &names.split_model)
         .and_then(|key| entries.get(&key))
-        .and_then(|raw| ModelFields::parse(raw).ok())
-        .map(|parsed| parsed.0);
+        .and_then(|raw| serde_json::from_str(raw.get()).ok());
     (matched, bare)
 }
 

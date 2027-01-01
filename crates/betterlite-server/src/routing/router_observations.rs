@@ -89,7 +89,8 @@ fn picked_usage(
     model_group: &str,
 ) -> Option<DeploymentUsage> {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let found = match queries.lookup.get_deployment(deployment_id) {
         Ok(found) => found?,
         Err(error) => {

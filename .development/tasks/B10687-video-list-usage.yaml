@@ -1,0 +1,78 @@
+id: B10687
+title: "Route async video list usage tests deterministically and preserve provider limits"
+description: >-
+  Main's scheduled gate run 52439743957 at 7ebf5d72935 failed all three
+  endpoint_video_list_usage cases with NoRequest at video_wiring.rs:191.
+  B10646 (b8d97088a37, PR 4817) added these cases after run 52406819274
+  at a4050ea7e40. The test calls server.finish() before inspecting the
+  router result, masking the error that prevented the GET.
+
+
+  video_usage_router puts numeric order 1 and 2 in litellm_params.
+  router_generic/attempt.rs copies those defaults into the provider arguments.
+  In provider/video/wire.rs:187, list reads order through opt_text as the
+  video sort direction. Both deployments fail before sending anything.
+  Move the priorities to model_info.order in this fixture so east always
+  serves the call and west still contributes its quotas and seeded usage.
+  Check the call result before unwrapping the captured request.
+
+
+  Once the GET reaches the fixture, the provider case exposes a second
+  problem. B8355 (fc33f69dd91, PR 4731) made provider/video/page.rs
+  replace the entire _hidden_params object in answer. This loses the
+  provider's remaining-token value of 9 before B10646's native/video_usage.rs
+  applies group usage. Merge the route into the existing hidden fields and
+  additional_headers. Reuse router_core::headers helpers where applicable.
+  Keep the router's group, fill a missing model ID and let the existing
+  usage helper fill only absent rate-limit headers.
+scope:
+  paths:
+    - crates/betterlite-python/src/router_call/endpoints/tests/video_wiring.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/video/page.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52439743957/job/162235330070
+    why: The page, error and provider cases all fail at the same mock request assertion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5357-L5375
+    why: Generic calls start with the selected deployment's litellm_params and apply request overrides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5188-L5217
+    why: Routing reads order from model_info when absent in litellm_params and selects the lowest order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L301-L334
+    why: The video list query uses an optional string order and omits it when unset.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11350-L11395
+    why: The router sets the model group and applies remaining usage to the response headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/add_retry_fallback_headers.py#L124-L144
+    why: Reuse the response's existing additional headers and retain a populated model ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/add_retry_fallback_headers.py#L179-L185
+    why: A provider's existing value takes precedence over calculated remaining usage.
+dod:
+  - text: >-
+      All three cases prove east handled GET /v1/videos without a query.
+      Keep the fixed EndpointClock, both public deployments, the unrelated group
+      and the usage markers. Assert group public, request limit 10 with 8 left,
+      token limit 150 and zero retries and fallbacks. Both the 200 page and
+      the 400 error dictionary report 135 tokens left. The provider case
+      retains 9 alongside the other group headers.
+    proof: [video-list-usage]
+checks:
+  optional: []
+  commands:
+    - id: video-list-usage
+      why: Numeric routing order prevents the GET and replacing hidden fields loses the provider's limit.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E
+        'test(/^router_call::endpoints::tests::endpoint_video_list_usage::case_1_page$/) |
+        test(/^router_call::endpoints::tests::endpoint_video_list_usage::case_2_error$/) |
+        test(/^router_call::endpoints::tests::endpoint_video_list_usage::case_3_provider$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Keep blocking video_list, generic routing, callback accounting and video query validation unchanged.
+  - B10667 owns the separate single-attempt callback fixture in callbacks.rs.
+pitfalls:
+  - Removing both priorities leaves the deployment choice to shuffle. Assert the selected model ID as well as the group totals.
+  - Keep the existing header expectations. No sleeps, retries or random selection.
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 0

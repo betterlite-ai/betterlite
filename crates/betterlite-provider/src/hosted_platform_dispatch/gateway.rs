@@ -75,12 +75,13 @@ impl HostedPlatform {
     }
 }
 
-// what RegionalRuntime keeps for the hosted arms: the key section, the handler flag and the one cost map
+// what RegionalRuntime keeps for the hosted arms: the key section and the handler flag
 #[derive(Debug, Clone)]
 pub struct HostedSettings {
+    // A standalone caller may provide a fixed catalog when the live source has no entries.
+    pub catalog: Arc<ModelCatalog>,
     pub keys: SectionSettings,
     pub experimental_handler: bool,
-    pub catalog: Arc<ModelCatalog>,
     // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, read by embedding()'s OpenAI branch
     pub embedding_format: Option<String>,
 }

@@ -67,6 +67,7 @@ impl<'call> From<Deps<'call>> for Handler<'call> {
                 effort_used: deps.effort_used,
             },
             preparation: Preparation {
+                catalog: deps.capabilities.metadata.resolution.catalog,
                 environment: deps.capabilities,
                 catalogs: deps.catalogs,
                 prompts: PromptDeps {
@@ -74,7 +75,6 @@ impl<'call> From<Deps<'call>> for Handler<'call> {
                     blocks: deps.blocks,
                     new_id: &deps.runtime.new_id,
                 },
-                catalog: &deps.runtime.catalog,
                 defaults: &deps.runtime.defaults,
                 max_tokens: deps.runtime.max_tokens,
                 billing: BillingHeader::Keep,

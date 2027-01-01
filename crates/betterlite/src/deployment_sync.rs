@@ -62,7 +62,7 @@ pub struct DeploymentSync {
     reconcile_lock: ModelReconcileLock,
     pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
-    router_settings: Mutex<RouterRuntimeSettings>,
+    pub(crate) router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
     auth_invalidation: SubscriberSlot,
 }
@@ -124,7 +124,7 @@ impl DeploymentSync {
     // ast-grep-ignore: no-padded-one-line-functions - B9948 calls this fixed name and the add step takes the environment snapshot
     pub async fn add_rows(&self, rows: Vec<ProxyModelTable>) -> Result<(), DeploymentSyncError> {
         let environment = self.data.environment.lock().await.clone();
-        router_sync::add_deployments(self, &rows, &environment)
+        router_sync::add_deployments(self, &rows, &environment).await
     }
 
     // start_config_sync_subscriber: only with Redis and only while none is running

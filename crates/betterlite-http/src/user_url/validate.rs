@@ -1,5 +1,7 @@
+use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::tls::Verification;
@@ -31,11 +33,39 @@ pub struct Validated {
     pub host_header: String,
 }
 
-#[derive(Debug, Clone)]
+// A fetch checks the switch once, but each redirect needs the current list.
+pub trait UserUrlPolicySource: Send + Sync {
+    fn validation(&self) -> bool;
+    fn allowed_hosts(&self) -> Vec<String>;
+}
+
+#[derive(Clone)]
+enum Policy {
+    Fixed(Vec<String>),
+    Live(Arc<dyn UserUrlPolicySource>),
+}
+
+#[derive(Clone)]
 pub struct UrlValidator<R> {
     resolver: R,
-    allowed_hosts: Vec<String>,
+    policy: Policy,
     keep_https: bool,
+}
+
+impl<R: fmt::Debug> fmt::Debug for UrlValidator<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UrlValidator")
+            .field("resolver", &self.resolver)
+            .field("keep_https", &self.keep_https)
+            .finish_non_exhaustive()
+    }
+}
+
+fn normalized(entries: &[String]) -> impl Iterator<Item = String> {
+    entries
+        .iter()
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.to_lowercase().trim_end_matches('.').to_owned())
 }
 
 struct Target {
@@ -94,21 +124,41 @@ where
     pub fn new(resolver: R, allowed_hosts: &[String], verification: &Verification) -> Self {
         Self {
             resolver,
-            allowed_hosts: allowed_hosts
-                .iter()
-                .filter(|entry| !entry.is_empty())
-                .map(|entry| entry.to_lowercase().trim_end_matches('.').to_owned())
-                .collect(),
+            policy: Policy::Fixed(normalized(allowed_hosts).collect()),
             keep_https: *verification != Verification::Disabled,
+        }
+    }
+
+    pub fn live(
+        resolver: R,
+        source: Arc<dyn UserUrlPolicySource>,
+        verification: &Verification,
+    ) -> Self {
+        Self {
+            resolver,
+            policy: Policy::Live(source),
+            keep_https: *verification != Verification::Disabled,
+        }
+    }
+
+    #[must_use]
+    pub fn validation_on(&self, fixed: bool) -> bool {
+        match &self.policy {
+            Policy::Fixed(_) => fixed,
+            Policy::Live(source) => source.validation(),
         }
     }
 
     fn is_allowlisted(&self, hostname: &str, port: u16) -> bool {
         let shown = bracketed(hostname.to_lowercase().trim_end_matches('.'));
         let with_port = format!("{shown}:{port}");
-        self.allowed_hosts
-            .iter()
-            .any(|entry| *entry == shown || *entry == with_port)
+        let matches_host = |entry: &str| entry == shown || entry == with_port;
+        match &self.policy {
+            Policy::Fixed(hosts) => hosts.iter().any(|entry| matches_host(entry)),
+            Policy::Live(source) => {
+                normalized(&source.allowed_hosts()).any(|entry| matches_host(&entry))
+            }
+        }
     }
 
     // LiteLLM pins addrinfo[0], so the resolver's order decides which address plain HTTP connects to

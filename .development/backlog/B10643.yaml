@@ -1,0 +1,13 @@
+id: B10643
+milestone: R2 bug fixes
+title: "Three more tests red on main since 12-26: GigaChat token cache, chat self-hosted stream, routing value store password"
+status: done
+depends_on: []
+file: tasks/B10643-more-red-tests-3.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4746

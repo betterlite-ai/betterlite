@@ -21,7 +21,7 @@ use crate::http_scenarios::model::{
 };
 use crate::http_scenarios::run::{
     Clock, FixtureRepository, Peer, PeerFactory, PeerFixture, PeerStart, PhysicalNames,
-    PollingTransport, ScenarioDependencies, StepCapture, run,
+    PollingTransport, ScenarioDependencies, StepCapture, Upstream, run,
 };
 use betterlite_oracle_runner::case::BodyKind;
 use betterlite_oracle_runner::mock::ProviderRequest;
@@ -264,6 +264,8 @@ pub(crate) struct Harness {
     pub(crate) second_polling: FakePolling,
     pub(crate) clock: FakeClock,
     pub(crate) upstream: String,
+    pub(crate) upstream_https: String,
+    pub(crate) ca_file: String,
     pub(crate) root: tempfile::TempDir,
 }
 
@@ -282,6 +284,8 @@ impl Harness {
             second_polling: FakePolling::default(),
             clock: FakeClock::new(),
             upstream: "http://upstream".to_owned(),
+            upstream_https: "https://upstream".to_owned(),
+            ca_file: "/fixture/upstream-ca.pem".to_owned(),
             root: tempfile::tempdir().unwrap(),
         }
     }
@@ -308,7 +312,11 @@ impl Harness {
                 repository: &mut self.second,
                 polling: &mut self.second_polling,
             },
-            upstream: &self.upstream,
+            upstream: Upstream {
+                http: &self.upstream,
+                https: &self.upstream_https,
+                ca_file: &self.ca_file,
+            },
             artifact_root: self.root.path(),
         }
     }

@@ -6,6 +6,7 @@ use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
 use super::super::chat::GatewayChatError;
@@ -53,7 +54,7 @@ fn route_failure(context: &FailureContext<'_>, error: &ChatError) -> MessagesCal
         let text = from_utf8(&response.body).unwrap_or("");
         return render::failure(context.status(response.status, text));
     }
-    let facts = error.failure(context.redactor);
+    let facts = error.failure(context.redactor, ErrorBodyKind::Structured);
     render::called(
         facts.status,
         facts.error_type,

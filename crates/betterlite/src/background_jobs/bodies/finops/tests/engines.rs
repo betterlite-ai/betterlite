@@ -199,7 +199,7 @@ fn policy() -> Arc<ProxyPolicy> {
     Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap())
 }
 
-fn plain_client() -> ProxiedClient {
+pub(super) fn plain_client() -> ProxiedClient {
     let route_policy = policy();
     ProxiedClient::outbound(&route_policy).unwrap()
 }
@@ -215,7 +215,10 @@ fn resolving_client(hosts: &[(&str, SocketAddr)]) -> ProxiedClient {
     ProxiedClient::build(builder, &route_policy, TransportLimits::DEFAULT).unwrap()
 }
 
-fn aws_chain(variables: &BTreeMap<String, String>, client: &ProxiedClient) -> AwsCredentialChain {
+pub(super) fn aws_chain(
+    variables: &BTreeMap<String, String>,
+    client: &ProxiedClient,
+) -> AwsCredentialChain {
     AwsCredentialChain::from_environment(
         variables.clone(),
         client,

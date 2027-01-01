@@ -1,0 +1,15 @@
+task: B8607
+deviations:
+  - what: An AWS upload or authentication step that stalls for 90 seconds returns 408 invalid_request_error. Region lookup, signing and provider time are outside this intake deadline.
+    why: The proxy buffers the upload during authentication. The pass-through intake limit prevents a stalled client from holding the request indefinitely.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L224
+  - what: A non-object submitted with application/json receives the shared intake 400 invalid_request_error with param request_body and code "400". With a protobuf content type Comprehend Medical instead returns its own 400 object-shape detail.
+    why: B1100 rejects invalid JSON shapes at authentication where LiteLLM would fail with a 500. Both proxies defer the shape check under a binary media type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L200-L231
+  - what: disable_bedrock_agent_runtime_passthrough and the caller-header filter settings (master key, litellm_key_header_name, pass_through_endpoints headers, auth mode flags, custom auth) are read once when the routes are mounted.
+    why: LiteLLM reads proxy_server.general_settings on every request, so a general_settings change written through the config API takes effect at once; betterlite picks it up on the next start.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2497-L2513
+  - what: Region reads run on the server's blocking pool with 16 slots and a 10-second deadline per name. A timeout warns and counts the name as unset. Bedrock reads only AWS_REGION_NAME. Comprehend Medical preloads all three names on route entry, including before operation validation.
+    why: LiteLLM calls get_secret_str inline with no bound, so a hung secret manager holds the request forever and blocks the event loop.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1355-L1361
+kept_bugs: []

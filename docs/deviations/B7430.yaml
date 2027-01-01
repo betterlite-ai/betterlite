@@ -1,6 +1,13 @@
 task: B7430
 deviations:
   - what: >-
+      Direct uploads that resolve to azure or azure_text return 400 BadRequest and name
+      custom_llm_provider. This also applies when a managed container ID selects Azure.
+    why: >-
+      LiteLLM supplies AzureContainerConfig for both names. Until B547 provides that
+      configuration, the SDK follows B3367's missing configuration error mapping.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9737-L9742
+  - what: >-
       An upload crosses the generic router call as a JSON object under "file" with filename,
       content_type and data_base64, and the container executor decodes it back into the upload
       before it calls the SDK.

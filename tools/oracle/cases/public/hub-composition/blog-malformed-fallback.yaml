@@ -1,0 +1,16 @@
+# A 200 feed whose body is not XML falls back to the bundled posts.
+name: public-hub-composition-blog-malformed-fallback
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    blog_posts_url: "{{upstream}}/blog/rss.xml"
+env: {ORACLE_CASE_GROUP: public-hub-composition-blog-malformed-fallback}
+request: {method: GET, path: /public/litellm_blog_posts, headers: {}, body: null}
+upstream:
+  - {status: 200, headers: {content-type: application/rss+xml}, body: "<rss><channel><item>"}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

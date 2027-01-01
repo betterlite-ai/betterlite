@@ -2,51 +2,53 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::auth_model_patterns::pattern::{
-    CatalogProviderInference, IdentifiedModel, ProviderInference,
-};
 use betterlite_auth::auth_model_patterns::view::{
     Deployment, DeploymentView, ModelAccessView, ModelGroupAlias,
 };
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use indexmap::IndexMap;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 
 use crate::router_views::RouterViews;
+use crate::router_views::view::RouterView;
 
 // B747's DeploymentView rebuilt from the router snapshot on every call, so a deployment added at runtime is seen
 pub(super) struct RouterDeployments {
-    views: Arc<Mutex<Option<Arc<RouterViews>>>>,
-    model_group_alias: IndexMap<String, ModelGroupAlias>,
+    pub(super) views: Arc<Mutex<Option<Arc<RouterViews>>>>,
 }
-impl RouterDeployments {
-    #[must_use]
-    pub(super) const fn new(
-        views: Arc<Mutex<Option<Arc<RouterViews>>>>,
-        model_group_alias: IndexMap<String, ModelGroupAlias>,
-    ) -> Self {
-        Self {
-            views,
-            model_group_alias,
-        }
-    }
 
-    fn view(&self) -> DeploymentView {
-        let mut view = DeploymentView {
-            deployments: Vec::new(),
-            model_group_alias: self.model_group_alias.clone(),
-        };
+impl RouterDeployments {
+    fn current(&self) -> Option<RouterView> {
         let views = self
             .views
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(router) = views.as_ref().and_then(|held| held.current()) else {
-            return view;
+        views.as_deref()?.current()
+    }
+
+    fn view(&self) -> DeploymentView {
+        let Some(router) = self.current() else {
+            return DeploymentView::default();
         };
         let snapshot = router.router.catalog_snapshot();
-        view.deployments = snapshot
+        let indexes = router.router.indexes_snapshot();
+        let model_group_alias = indexes
+            .aliases
+            .iter()
+            .filter_map(|(name, target)| {
+                let model = target.resolved()?.to_owned();
+                let hidden = matches!(
+                    target,
+                    AliasTarget::Item {
+                        hidden: Some(Json::Bool(true)),
+                        ..
+                    }
+                );
+                Some((name.clone(), ModelGroupAlias { model, hidden }))
+            })
+            .collect();
+        let deployments = snapshot
             .models
             .iter()
             .map(|spec| Deployment {
@@ -56,14 +58,15 @@ impl RouterDeployments {
                 team_public_model_name: text(&spec.model_info, "team_public_model_name"),
             })
             .collect();
-        view
+        DeploymentView {
+            deployments,
+            model_group_alias,
+        }
     }
 }
 impl fmt::Debug for RouterDeployments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RouterDeployments")
-            .field("model_group_alias", &self.model_group_alias)
-            .finish_non_exhaustive()
+        f.debug_struct("RouterDeployments").finish_non_exhaustive()
     }
 }
 impl ModelAccessView for RouterDeployments {
@@ -80,21 +83,18 @@ impl ModelAccessView for RouterDeployments {
     }
 
     fn model_names(&self) -> Vec<String> {
-        self.view().model_names()
+        let Some(view) = self.current() else {
+            return Vec::new();
+        };
+        let router = &view.router;
+        router
+            .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
+            .lookup
+            .get_model_names(None)
+            .unwrap_or_default()
     }
 }
 
-// can_key_call_model's provider inference over the bundled catalog, the same adapter B10249's key model rule carries
-#[derive(Debug)]
-pub(super) struct BundledProvider(pub(super) Arc<ModelCatalog>);
-impl ProviderInference for BundledProvider {
-    fn identify(&self, model: &str) -> Option<IdentifiedModel> {
-        CatalogProviderInference {
-            catalog: Some(&self.0),
-        }
-        .identify(model)
-    }
-}
 pub(super) fn text(info: &JsonObject, field: &str) -> Option<String> {
     match info.get(field) {
         Some(Json::Text(value)) => Some(value.clone()),

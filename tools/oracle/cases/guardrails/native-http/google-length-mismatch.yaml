@@ -1,0 +1,61 @@
+# A post_call generic guardrail that returns fewer replacement texts than the candidates hold text parts changes
+# nothing: the client gets every candidate exactly as the provider sent it.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/google_genai/guardrail_translation/handler.py#L102-L106
+kind: http_scenario
+name: guardrails-native-http-google-length-mismatch
+config: |-
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: native-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+env: {}
+steps:
+  - name: short-replacement-list-leaves-candidates
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:generateContent
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-google-mismatch
+        x-litellm-trace-id: oracle-trace-google-mismatch
+      body:
+        contents: [{role: user, parts: [{text: "Where should I move?"}]}]
+        generationConfig: {candidateCount: 2}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - content: {parts: [{text: Paris is the capital.}, {text: Call Ana at 555-0100.}], role: model}
+              finishReason: STOP
+              index: 0
+            - content: {parts: [{text: Lyon is cheaper; ask Ben at 555-0199.}], role: model}
+              finishReason: STOP
+              index: 1
+          usageMetadata: {promptTokenCount: 5, candidatesTokenCount: 20, totalTokenCount: 25}
+          modelVersion: gemini-2.0-flash
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["[REDACTED]", "[REDACTED]"]}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

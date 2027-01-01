@@ -1,5 +1,5 @@
-use super::chat::BridgedReply;
 use super::{dispatch::Dispatched, provider::Provider};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_agentic_execution::executor::{
@@ -7,6 +7,7 @@ use betterlite_core::api::responses_agentic_execution::executor::{
 };
 use betterlite_core::api::responses_create::{bridge::Created, call::ResponsesCreateCall};
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -16,7 +17,6 @@ use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::time::Duration;
-use uuid::Uuid;
 
 pub(super) struct Continuation {
     pub(super) provider: Provider,
@@ -31,6 +31,8 @@ pub(super) enum ContinuationError {
     Logging(#[from] LoggingStateError),
     #[error(transparent)]
     Dispatch(#[from] DispatchError),
+    #[error("the gateway clock is outside the logging timestamp range")]
+    Timestamp,
     #[error("a Responses continuation requires a buffered Responses answer")]
     Answer,
     #[error("an Anthropic continuation requires the messages executor")]
@@ -40,9 +42,9 @@ pub(super) enum ContinuationError {
 #[derive(Serialize)]
 struct LogSeed<'call> {
     model: &'call str,
-    call_type: &'static str,
+    call_type: CallType,
     start_time: DateTime<FixedOffset>,
-    litellm_call_id: &'call str,
+    litellm_call_id: String,
     function_id: String,
 }
 
@@ -60,9 +62,13 @@ impl ContinuationExecutor for Continuation {
         request.api_key = self.provider.deployment.api_key.clone();
         request.timeout = Some(self.provider.deployment.timeout_seconds);
         // the nested call has a bridge slot of its own, so its chat answer never stands in for the request's
-        let mut nested = self.provider.clone();
-        nested.bridged = BridgedReply::default();
-        let dispatched = Dispatched::new(nested, self.logging(&call.model)?);
+        let state = logging(
+            &self.provider.server,
+            &call.model,
+            CallType::Aresponses,
+            Some(&self.call_id),
+        )?;
+        let dispatched = Dispatched::new(self.provider.mcp_round(), state, None);
         let answer = dispatched.execute(request).await?;
         match answer {
             Created::Responses(stamped) => Ok(transcode(&stamped.response)?),
@@ -80,25 +86,34 @@ impl ContinuationExecutor for Continuation {
     }
 }
 
-impl Continuation {
-    fn logging(&self, model: &str) -> Result<LoggingState, ContinuationError> {
-        let init: LoggingInit = transcode(&LogSeed {
-            model,
-            call_type: "aresponses",
-            start_time: chrono::Utc::now().fixed_offset(),
-            litellm_call_id: &self.call_id,
-            function_id: Uuid::new_v4().to_string(),
-        })?;
-        let mut context = CorrelationContext::default();
-        Ok(LoggingState::new(
-            init,
-            CorrelationSetup {
-                context: &mut context,
-                settings: CorrelationSettings::default(),
-            },
-            &self.provider.server.executor.redactor,
-            || Uuid::new_v4().to_string(),
-            || Duration::ZERO,
-        )?)
-    }
+pub(super) fn logging(
+    server: &ServerState,
+    model: &str,
+    call_type: CallType,
+    call_id: Option<&str>,
+) -> Result<LoggingState, ContinuationError> {
+    let executor = &server.executor;
+    let next_id = || (executor.next_id)().to_string();
+    let start = i64::try_from((executor.clock)())
+        .ok()
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+        .ok_or(ContinuationError::Timestamp)?;
+    let init: LoggingInit = transcode(&LogSeed {
+        model,
+        call_type,
+        start_time: start.fixed_offset(),
+        litellm_call_id: call_id.map_or_else(next_id, str::to_owned),
+        function_id: next_id(),
+    })?;
+    let mut context = CorrelationContext::default();
+    Ok(LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &executor.redactor,
+        next_id,
+        || Duration::from_secs((executor.clock)()),
+    )?)
 }

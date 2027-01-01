@@ -5,6 +5,7 @@ mod builders;
 mod chat_create_prefix_and_reasoning;
 mod create_affinity_and_interception_order;
 mod create_logging_metadata_precedence;
+mod logging_tool_credentials;
 mod mock_response_literals;
 mod native_create_options_and_ids;
 mod support;

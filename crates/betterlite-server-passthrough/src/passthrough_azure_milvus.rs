@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 use crate::passthrough_openai_routes::ports::PassThroughRoutePort;
 
@@ -87,6 +87,7 @@ pub struct VectorStoreParams {
     pub azure_search_service_name: Option<String>,
 }
 
+#[async_trait]
 pub trait VectorProviderPort: Send + Sync {
     fn has_config(&self, provider: VectorProvider) -> bool;
     fn auth_headers(
@@ -94,7 +95,7 @@ pub trait VectorProviderPort: Send + Sync {
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
     ) -> Result<IndexMap<String, String>, ProviderError>;
-    fn complete_url(
+    async fn complete_url(
         &self,
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
@@ -142,7 +143,7 @@ pub struct AzureMilvusDeps {
     pub access: Arc<dyn VectorAccessPort>,
     pub provider: Arc<dyn VectorProviderPort>,
     pub body: Arc<dyn RequestBodyPort>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub ping_interval_seconds: Option<PingSetting>,
 }
 

@@ -1,6 +1,5 @@
 use super::super::error::SdkHttpError;
 use super::report::Sink;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::file_http_content::service::ClientSource;
@@ -26,6 +25,7 @@ use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps};
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
@@ -51,16 +51,16 @@ pub(super) struct HttpState<'visit> {
     pub(super) redactor: &'visit Redactor,
     pub(super) now: DateTime<FixedOffset>,
 }
-pub(super) const fn family<'settings>(
+pub(super) const fn family(
     family: RerankConfig,
-    config: &'settings Config,
-    environment: &'settings (dyn EnvironmentLookup + Send + Sync),
-) -> FamilyRerankConfig<'settings> {
+    config: &Config,
+    environment_key: Option<SecretString>,
+) -> FamilyRerankConfig<'_> {
     FamilyRerankConfig {
         config: family,
         cohere: &config.sections.cohere_rerank_settings,
         host: &config.sections.jina_infinity_rerank,
-        environment,
+        environment_key,
     }
 }
 pub(super) fn map_with<C>(

@@ -84,6 +84,17 @@ description: >-
   its type string kept, and that other types reach the constructor unchanged.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/vertex.rs"
+    - "crates/betterlite-server/src/routes/embeddings.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/tests.rs"
+    - crates/betterlite-prompts/src/redis_semantic_cache/live.rs
+    - crates/betterlite-prompts/src/valkey_semantic_cache/live.rs
+    - crates/betterlite-server-ops/src/cache_settings_update/manager.rs
+    - "crates/betterlite/src/lifespan/startup/loading.rs"
+    - "crates/betterlite/src/lifespan/production/tests/support.rs"
+    - "crates/betterlite-server/src/server/inputs/memory/cache.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/step.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server-ops/src/semantic_cache.rs
     - crates/betterlite-server-ops/src/semantic_cache/**
@@ -135,6 +146,9 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10655 owns forwarding a deployment's options (api_version, azure_ad_token, default_headers, extra_headers and the rest of its litellm_params) to the embedding adapter on the gateway /v1/embeddings path, with credentials kept out of the Debug-printed request. The cache sends exactly what a client request sends and never filters, allowlists or copies deployment fields itself."
+  - "A gap the gateway's own /v1/embeddings path has for a client request (OpenAI header extraction and encoding defaults in betterlite-provider openai_dispatch.rs, embedding parameter validation in betterlite-context embedding_optional_params.rs, Vertex pin identity) is not a semantic cache gap; the cache sends what a client request would send."
+  - "Provider embedding coverage belongs to the gateway embedding path (betterlite-server routes/embeddings.rs and server/chat_setup/provider_call/embedding.rs); a provider that path cannot embed with is not a semantic cache gap. B8651 builds no per-provider embedding adapters."
   - "Cache.__init__ for the other types, the injected backend rule and callback registration: B4299."
   - "RedisSemanticCache and its live index (B4382), ValkeySemanticCache (B8296), QdrantSemanticCache (B4383)."
   - "Embedding calls, Router lookup, truncation and timeouts: B4381 and B4310."
@@ -148,5 +162,5 @@ pitfalls:
   - "An injected backend must not change the Cache's type string, because GET /cache/ping returns str(litellm.cache.type)."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0

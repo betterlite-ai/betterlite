@@ -62,6 +62,15 @@ description: >-
   `db_override_hub_public_model_groups_links`, so they differ from B10324's /model_group/info tests); a stored mcp_tool_search reaches the next tool search.
 scope:
   paths:
+    - "crates/betterlite-server-mcp/src/mcp/tool_search/settings.rs"
+    - "crates/betterlite-server-mcp/src/mcp/tool_search/settings/**"
+    - "crates/betterlite-server-mcp/src/mcp/search_handlers/ports.rs"
+    - "crates/betterlite/src/lifespan/startup/runner.rs"
+    - "crates/betterlite/src/lifespan/startup/non_llm.rs"
+    - "crates/betterlite/src/lifespan/startup/sync.rs"
+    - "crates/betterlite/src/lifespan/startup/sync/tests.rs"
+    - "crates/betterlite-server/src/server/inputs/memory/mcp.rs"
+    - "crates/betterlite-server/src/app/agents/api.rs"
     - crates/betterlite-mcp/src/registry/servers.rs
     - crates/betterlite-mcp/src/registry/public_servers.rs
     - crates/betterlite-mcp/src/registry/lookup.rs
@@ -132,5 +141,5 @@ pitfalls:
   - "A runtime writer that keeps its own holder next to the store gives two values the next database sync tick can disagree on."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0

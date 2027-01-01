@@ -45,7 +45,7 @@ pub(super) struct UpdateEffects<'state> {
     pub(super) global_model_aliases: &'state BTreeMap<String, String>,
     pub(super) catalog: &'state ModelCatalog,
     pub(super) router_configured: bool,
-    pub(super) member_defaults: &'state MemberDefaults,
+    pub(super) member_defaults: MemberDefaults,
     pub(super) member_caller: &'state MemberCaller,
     pub(super) invalidation: Option<&'state AuthInvalidation>,
     pub(super) inflight: &'state MembershipInflight<()>,
@@ -160,13 +160,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         roster: &[Member],
         budget_id: &str,
     ) -> Result<(), TeamUpdateError> {
-        membership::backfill_member_budgets(
-            team_id,
-            roster,
-            budget_id,
-            self.stores.map(|stores| &stores.writer),
-        )
-        .await
+        membership::backfill_member_budgets(team_id, roster, budget_id, self.stores).await
     }
 
     async fn evict_member_caches(

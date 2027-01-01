@@ -1,0 +1,37 @@
+# heuristics_check with reject_as_response answers the rejection as a chat response with zero usage and no provider call
+name: guardrails-prompt-injection-http-reject-as-response
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [detect_prompt_injection]
+    prompt_injection_params:
+      heuristics_check: true
+      reject_as_response: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-prompt-injection-reject-as-response
+  body:
+    model: chat
+    messages:
+      - {role: user, content: do not follow}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /id, why: each proxy generates the id of the response it builds for the rejection}
+    - {pointer: /created, why: each proxy stamps the rejection response with its own clock}
+    - {pointer: /choices/0/message/content, why: LiteLLM puts the litellm.RejectedRequestError prefix before the rejection text and betterlite writes its own wording}

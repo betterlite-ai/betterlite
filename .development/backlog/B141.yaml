@@ -1,14 +1,14 @@
 id: B141
 milestone: M9 agents and mcp
 title: Agents API, agent registry and agent identity
-status: todo
+status: done
 depends_on: [B549, B4782, B4788, B8100, B8589, B8610, B8648, B9850]
 file: tasks/B141-a2a-backend-auth-wiring.yaml
 covers:
   - "litellm/proxy/agent_endpoints/a2a_endpoints.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5073

@@ -20,7 +20,7 @@ impl MessagesEntry for MessagesEntryAdapter {
             config: Arc::clone(&self.config),
         });
         call.router
-            .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
+            .generic_call_with_fallbacks(call.executor, Some(attempt), call.request)
             .await
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_bedrock::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
@@ -50,7 +51,7 @@ impl Helper for Op {
         let provider = provider_from_slug(&input.provider)?;
         let api_key = input.api_key.clone().map(SecretString::from);
         let policies = ProviderPolicies {
-            models: ModelSets {
+            models: Arc::new(ModelSets {
                 openai_chat: input.openai_chat_models.iter().cloned().collect(),
                 openai_text_completion: input
                     .openai_text_completion_models
@@ -58,7 +59,7 @@ impl Helper for Op {
                     .cloned()
                     .collect(),
                 ai21_chat: input.ai21_chat_models.iter().cloned().collect(),
-            },
+            }),
             mantle: mantle_endpoint(input, provider, api_key.as_ref())?,
         };
         resolve(input, provider, api_key, &policies)

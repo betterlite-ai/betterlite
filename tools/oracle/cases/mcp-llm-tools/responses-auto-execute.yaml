@@ -1,0 +1,90 @@
+name: mcp-llm-tools-responses-auto-execute
+config: |-
+  model_list:
+    - model_name: mcp-model
+      litellm_params:
+        model: openai/gpt-mcp-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-model
+  router_settings: {num_retries: 0}
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    alpha:
+      server_id: alpha
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/alpha"
+      available_on_public_internet: true
+      allow_all_keys: true
+env: {ORACLE_CASE_GROUP: mcp-llm-tools-responses-auto-execute}
+request:
+  method: POST
+  path: /v1/responses
+  headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+  body:
+    model: mcp-model
+    input: Echo orchid.
+    tools:
+      - type: mcp
+        server_label: alpha
+        server_url: "https://gateway.example/mcp/alpha"
+        require_approval: never
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: alpha, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &listing
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: echo
+            description: Repeat a word
+            inputSchema: {type: object, properties: {word: {type: string}}, required: [word]}
+  - *initialize
+  - *initialized
+  - *listing
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id":"resp_first","object":"response","created_at":1700000000,"status":"completed","model":"gpt-mcp-upstream","output":[{"type":"function_call","id":"fc_one","call_id":"call_echo","status":"completed","name":"alpha-echo","arguments":"{\"word\":\"orchid\"}"}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        content: [{type: text, text: orchid}]
+        isError: false
+  - *listing
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"id":"resp_final","object":"response","created_at":1700000000,"status":"completed","model":"gpt-mcp-upstream","output":[{"type":"message","id":"msg_one","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Orchid.","annotations":[]}]}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}
+  - *initialize
+  - *initialized
+  - *listing
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/3/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/7/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/12/body, why: the two MCP clients identify themselves differently at initialization}
+    - {pointer: /upstream/2/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/5/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/10/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/14/body/params, why: rmcp attaches a progress token to a cursorless tools/list}
+    - {pointer: /upstream/9/body/params/_meta, why: rmcp supplies a generated progress token on tools/call}
+    - {pointer: /id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /output/1/id, why: the gateway generates or encrypts this identifier}
+    - {pointer: /output/2/id, why: the gateway generates or encrypts this identifier}

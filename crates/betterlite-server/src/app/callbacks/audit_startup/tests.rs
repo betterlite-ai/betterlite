@@ -3,4 +3,4 @@
 mod installation;
 mod policy;
 mod service;
-mod support;
+pub(crate) mod support;

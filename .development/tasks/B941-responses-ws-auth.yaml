@@ -150,6 +150,9 @@ description: >-
   B1100 registers routes/responses_ws_auth.rs as a stub, so fill only crates/betterlite-server/src/routes/responses_ws_auth.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/server/connections.rs"
+  - "tools/oracle/src/websocket_oracle.rs"
+  - "tools/oracle/src/runner/websocket.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_ws_auth.rs
   - crates/betterlite-server/src/api/responses_ws_auth/**
@@ -399,5 +402,5 @@ pitfalls:
 - 'json.dumps({"model": resolved_model}).encode() retains its default separator, so the synthetic body for gpt-4o is bytes for {"model": "gpt-4o"}, not the compact spelling {"model":"gpt-4o"}.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0

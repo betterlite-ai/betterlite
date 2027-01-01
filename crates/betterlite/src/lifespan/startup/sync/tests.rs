@@ -8,9 +8,12 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::disk::Clock;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -20,6 +23,7 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::server_registries::PassThroughState;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -57,6 +61,13 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
+    // one cost map service over the executor's store, as resolve builds it
+    let cost_map = catalog_service(
+        &config.sections.catalog_source,
+        Arc::clone(&chat.model_cost),
+    );
+    let fetch =
+        Arc::new(HttpFetch::new(config.litellm_settings.proxy_trust, &environment).unwrap());
     let live_environment = Arc::new(AsyncMutex::new(environment.clone()));
     let live_secrets = LiveSecrets {
         lookup: Arc::clone(&secrets),
@@ -71,6 +82,8 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
+        cost_map,
+        fetch,
     }
 }
 
@@ -102,14 +115,38 @@ async fn handoff_sync_one_registry() {
 }
 
 #[tokio::test]
+async fn handoff_sync_public_mcp_servers_share_the_store() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let overrides = &started.config_sync.shared.runtime_overrides;
+    let servers = &started.mcp_registry.servers;
+    assert!(servers.read().await.public_mcp_servers().is_empty());
+    overrides.set("public_mcp_servers", JsonValue::from(vec!["docs"]));
+    assert_eq!(servers.read().await.public_mcp_servers(), ["docs"]);
+    let make_public = vec![String::from("github")];
+    servers.write().await.set_public_mcp_servers(make_public);
+    assert_eq!(
+        overrides.get("public_mcp_servers"),
+        Some(JsonValue::from(vec!["github"]))
+    );
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_sync_non_llm_step_loads_the_configured_values() {
     let config = config_from(NON_LLM_CONFIG);
     let environment = BTreeMap::from([("VERTEX_PROJECT".to_owned(), "my-project".to_owned())]);
     let parts = resolved(&config, environment);
     let hooks = Arc::new(PythonHooks::new(None));
-    let loaded = non_llm::load(&config, None, &parts, &hooks, &TaskTracker::new())
-        .await
-        .unwrap();
+    let loaded = non_llm::load(
+        &config,
+        None,
+        &parts,
+        &hooks,
+        (&TaskTracker::new(), &Arc::default()),
+    )
+    .await
+    .unwrap();
     assert!(loaded.agents.get_agent_by_name("alpha").is_some());
     let router = loaded
         .pass_through
@@ -139,10 +176,13 @@ async fn handoff_sync_shared_overlay() {
     let router = started.router.get().unwrap();
     let tools = object_sync.search_tool_router.as_ref().unwrap();
     assert_eq!(address(tools), address(&router.search_tools));
-    assert_eq!(sync.runtime_overrides.user_url_validation(), None);
+    assert_eq!(sync.shared.runtime_overrides.user_url_validation(), None);
     let runtime = Arc::clone(&sync.overlay.lock().await.runtime);
     runtime.apply(RuntimeEffect::UserUrlValidation(true));
-    assert_eq!(sync.runtime_overrides.user_url_validation(), Some(true));
+    assert_eq!(
+        sync.shared.runtime_overrides.user_url_validation(),
+        Some(true)
+    );
     handoff.stop().await;
 }
 
@@ -173,7 +213,7 @@ async fn handoff_sync_pass_through() {
         ..PLAIN
     };
     let handoff = start_handoff(with_file).await;
-    let pass_through = &handoff.started().config_sync.pass_through;
+    let pass_through = &handoff.started().config_sync.shared.pass_through;
     let (default, provider) = {
         let credentials = pass_through
             .credentials
@@ -229,9 +269,15 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
     let parts = resolved(&config, BTreeMap::new());
     let python_hooks = Arc::new(PythonHooks::new(None));
-    let loaded = non_llm::load(&config, None, &parts, &python_hooks, &TaskTracker::new())
-        .await
-        .unwrap();
+    let loaded = non_llm::load(
+        &config,
+        None,
+        &parts,
+        &python_hooks,
+        (&TaskTracker::new(), &Arc::default()),
+    )
+    .await
+    .unwrap();
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),

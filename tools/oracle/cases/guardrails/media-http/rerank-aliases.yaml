@@ -8,6 +8,7 @@ config: |-
         model: cohere/rerank-english-v3.0
         api_base: "{{upstream}}"
         api_key: oracle-cohere-key
+        guardrails: [rerank-output]
     # Cohere drops the instruction from its request, and hosted vLLM forwards it, so this deployment shows the rewritten instruction upstream
     - model_name: vllm-rerank
       litellm_params:
@@ -44,31 +45,33 @@ steps:
       path: /v2/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-v2
         x-litellm-trace-id: oracle-trace-rerank-aliases-v2
       body: &cohere_body
         model: cohere/rerank-english-v3.0
-        query: "Which clause insures vault 7731?"
         instruction: "Rank clauses about vault 7731 first."
-        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+        query: "Which clause insures vault 7731?"
+        documents: &documents ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+        return_documents: true
     upstream: &cohere_answers
       - status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?", "Rank clauses about vault [redacted] first."]}
-      - status: 200
+      - &cohere_scores
+        status: 200
         headers: {content-type: application/json}
         body:
           id: provider-id
           results:
-            - {index: 0, relevance_score: 0.9}
-            - {index: 1, relevance_score: 0.2}
+            - {index: 0, relevance_score: 0.9, document: {text: "Clause one: vault 7731 is insured."}}
+            - {index: 1, relevance_score: 0.2, document: {text: "Clause two: parking rules."}}
     compare: &scan_then_rerank
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      ignore: []
       body: whole
   - name: v1-cohere-query-and-instruction-rewritten
     request:
@@ -76,6 +79,7 @@ steps:
       path: /v1/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-v1
         x-litellm-trace-id: oracle-trace-rerank-aliases-v1
@@ -88,6 +92,7 @@ steps:
       path: /rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-bare
         x-litellm-trace-id: oracle-trace-rerank-aliases-bare
@@ -95,18 +100,9 @@ steps:
         model: cohere/rerank-english-v3.0
         query: "Which clause insures vault 7731?"
         instruction: ""
-        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
-    upstream:
-      - status: 200
-        headers: {content-type: application/json}
-        body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?", ""]}
-      - status: 200
-        headers: {content-type: application/json}
-        body:
-          id: provider-id
-          results:
-            - {index: 0, relevance_score: 0.9}
-            - {index: 1, relevance_score: 0.2}
+        documents: *documents
+        return_documents: true
+    upstream: *cohere_answers
     compare: *scan_then_rerank
   - name: v1-vllm-instruction-rewrite-forwarded
     request:
@@ -114,6 +110,7 @@ steps:
       path: /v1/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-vllm
         x-litellm-trace-id: oracle-trace-rerank-aliases-vllm
@@ -121,12 +118,13 @@ steps:
         model: vllm-rerank
         query: "Which clause insures vault 7731?"
         instruction: "Rank clauses about vault 7731 first."
-        documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
+        documents: *documents
     upstream:
       - status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?", "Rank clauses about vault [redacted] first."]}
-      - status: 200
+      - &vllm_scores
+        status: 200
         headers: {content-type: application/json}
         body:
           id: rerank-vllm-1
@@ -135,4 +133,46 @@ steps:
             - {index: 0, relevance_score: 0.875}
             - {index: 1, relevance_score: 0.125}
           usage: {total_tokens: 21}
+    compare: *scan_then_rerank
+  - name: bare-vllm-empty-instruction-replaced
+    request:
+      method: POST
+      path: /rerank
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-empty-vllm
+        x-litellm-trace-id: oracle-trace-rerank-empty-vllm
+      body:
+        model: vllm-rerank
+        instruction: ""
+        query: "Which clause insures vault 7731?"
+        documents: *documents
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Which clause insures vault [redacted]?", "Rank by coverage."]}
+      - *vllm_scores
+    compare: *scan_then_rerank
+  - name: v2-absent-instruction-scans-query-alone
+    request:
+      method: POST
+      path: /v2/rerank
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        content-type: application/json
+        x-litellm-call-id: oracle-call-rerank-query-alone
+        x-litellm-trace-id: oracle-trace-rerank-query-alone
+      body:
+        model: cohere/rerank-english-v3.0
+        query: "Which clause describes parking?"
+        documents: *documents
+        return_documents: true
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: NONE}
+      - *cohere_scores
     compare: *scan_then_rerank

@@ -1,0 +1,41 @@
+kind: http_scenario
+name: router-cooldowns-auth-failure-cools-the-deployment
+config: |
+  general_settings:
+    master_key: sk-oracle-master
+  model_list:
+    - model_name: cooled
+      model_info: {id: cooled-id}
+      litellm_params: {model: openai/gpt-cooled-upstream, api_base: "{{upstream}}", api_key: oracle-wrong-key, timeout: 30}
+  router_settings: {num_retries: 0, retry_after: 0, cooldown_time: 30.0}
+env: {}
+steps:
+  - name: the-401-cools-the-only-deployment
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer sk-oracle-master, x-litellm-call-id: oracle-call-cool-0}
+      body: {model: cooled, messages: [{role: user, content: hi}]}
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: "Incorrect API key provided", type: invalid_request_error, param: null, code: invalid_api_key}}
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own provider error message}
+  - name: the-next-call-gets-the-no-deployment-answer
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer sk-oracle-master, x-litellm-call-id: oracle-call-cool-1}
+      body: {model: cooled, messages: [{role: user, content: hi}]}
+    upstream: []
+    compare:
+      headers: [content-type, retry-after, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: NoDeployment prints its cooldown list with Rust's Debug quotes where Python prints repr}

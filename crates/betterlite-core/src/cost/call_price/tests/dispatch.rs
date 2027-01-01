@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
 use betterlite_models::token_cost::GenericCostResult;
@@ -333,6 +334,9 @@ fn default_token_and_character_policies_report_their_provider() {
     let usage = CostUsage::from(&Usage::default());
     let extras = PromptExtras::default();
     let token = TokenPriceRequest {
+        catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "p-token",
         model: "m",
         usage: &usage,
@@ -341,6 +345,9 @@ fn default_token_and_character_policies_report_their_provider() {
         vertex_location: None,
     };
     let character = CharacterPriceRequest {
+        catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "p-character",
         model: "m",
         prompt_characters: None,
@@ -397,8 +404,6 @@ fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider()
         unavailable(Silent.lyria_cost("p-lyria", "m").unwrap_err()),
         "p-lyria"
     );
-    assert_eq!(
-        unavailable(Silent.vertex_route("m", CallType::Completion).unwrap_err()),
-        "vertex_ai"
-    );
+    let route = Silent.vertex_route("m", CallType::Completion, &ModelCatalog::default());
+    assert_eq!(unavailable(route.unwrap_err()), "vertex_ai");
 }

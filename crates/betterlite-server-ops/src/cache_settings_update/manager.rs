@@ -13,6 +13,7 @@ use thiserror::Error;
 use super::store::CacheConfigRepository;
 use crate::cache_settings_read::stored::{StoredSettingsError, stored_from_raw};
 use crate::cache_settings_read::view::carries_value;
+use crate::semantic_cache::SemanticBuildError;
 
 pub const REDIS_TYPE_FIELD: &str = "redis_type";
 const LOOKUP_FAILURE_REASON: &str = "init_cache_settings_in_db_lookup_failure";
@@ -27,6 +28,17 @@ pub enum CacheReinitError {
         #[from]
         source: BackendConstructionError,
     },
+    #[error(transparent)]
+    Semantic(SemanticBuildError),
+}
+
+impl From<SemanticBuildError> for CacheReinitError {
+    fn from(error: SemanticBuildError) -> Self {
+        if let SemanticBuildError::Cache(source) = error {
+            return Self::Init { source };
+        }
+        Self::Semantic(error)
+    }
 }
 
 pub trait CacheReinit: Send + Sync {

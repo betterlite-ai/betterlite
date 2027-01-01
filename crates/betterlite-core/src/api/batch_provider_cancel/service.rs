@@ -6,7 +6,7 @@ use betterlite_openai::api::batch_records::BatchIdRequest;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::api_boundaries::{
     ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary, JsonBoundary,
@@ -150,7 +150,11 @@ fn cancel_target<'call>(
             api_base: prepared.live.azure.api_base.as_deref(),
             api_key: prepared.live.azure.api_key.as_ref(),
             api_version: prepared.live.azure.api_version.as_deref(),
-            azure_ad_token: connection::azure_ad_token(&call.params, &prepared.settings),
+            azure_ad_token: call
+                .params
+                .azure_ad_token
+                .as_ref()
+                .filter(|token| !token.expose_secret().is_empty()),
         })),
         "vertex_ai" => Some(CancelTarget::Vertex(VertexCancelCall {
             values,

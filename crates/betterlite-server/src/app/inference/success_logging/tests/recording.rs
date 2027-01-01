@@ -28,6 +28,8 @@ pub(crate) struct Logged {
     pub(crate) end_time: Decimal,
     pub(crate) guardrails: Vec<String>,
     pub(crate) litellm_metadata: IndexMap<String, Json>,
+    pub(crate) cache_hit: Option<bool>,
+    pub(crate) response_cost: Decimal,
 }
 
 #[derive(Default)]
@@ -67,6 +69,8 @@ impl CallbackLogger for SeenSuccesses {
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
                 litellm_metadata: IndexMap::clone(&event.litellm_metadata),
+                cache_hit: payload.cache_hit,
+                response_cost: payload.response_cost,
             });
         Ok(())
     }

@@ -69,11 +69,11 @@ pub(super) async fn validate_organization_move(
     let organizations = PostgresOrganizationStore {
         store: Arc::clone(&database.writer),
     };
-    let member_store = PostgresMemberStore::new(database.writer.as_ref());
+    let member_store = PostgresMemberStore::new(database);
     let members = B828MemberAdd {
         store: &member_store,
         caller: effects.member_caller,
-        defaults: effects.member_defaults,
+        defaults: &effects.member_defaults,
     };
     let fetch = OrganizationFetch {
         organizations: &organizations,

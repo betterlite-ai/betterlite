@@ -71,13 +71,16 @@ pub fn complete_url(version: RerankVersion, api_base: Option<&str>) -> String {
     )
 }
 
+// the passed key, then the COHERE_API_KEY or CO_API_KEY answer, then litellm.cohere_key, an empty one kept
 pub fn request_headers(
     caller: &Headers,
     api_key: Option<&SecretString>,
+    environment_key: Option<&SecretString>,
     settings: &Settings,
 ) -> Result<Headers, CohereRerankError> {
-    let key = settings
-        .resolve_api_key(api_key)
+    let key = api_key
+        .or(environment_key)
+        .or(settings.cohere_key.as_ref())
         .ok_or(CohereRerankError::MissingApiKey)?;
     let bearer = format!("Bearer {}", key.expose_secret());
     let mut headers = Headers::from(

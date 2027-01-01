@@ -120,7 +120,7 @@ fn live_models_read_the_router_installed_later() {
     let router = handle.get().unwrap();
     let snapshot = router.catalog_snapshot();
     let expected = router
-        .catalog_queries(&snapshot)
+        .catalog_queries(&snapshot, &router.indexes_snapshot())
         .lookup
         .get_model_list(None, None)
         .unwrap();

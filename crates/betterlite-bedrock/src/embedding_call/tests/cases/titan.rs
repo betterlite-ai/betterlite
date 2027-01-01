@@ -137,7 +137,9 @@ fn v2_reads_the_binary_vector() {
     let reply = batch(outcome.response());
     match &reply.data[0].embedding {
         EmbeddingVector::Base64(encoded) => assert_eq!(encoded, "QUJD"),
-        EmbeddingVector::Floats(_) => panic!("the binary reply keeps its encoded vector"),
+        EmbeddingVector::Floats(_) | EmbeddingVector::Score(_) => {
+            panic!("the binary reply keeps its encoded vector")
+        }
     }
     assert_eq!(reply.usage.prompt_tokens, 2);
 }

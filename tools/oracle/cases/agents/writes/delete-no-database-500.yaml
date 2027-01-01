@@ -1,0 +1,18 @@
+# DELETE answers 500 "Prisma client not initialized" when no database is connected.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1001-L1033
+name: agents-delete-no-database-500
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: DELETE
+  path: /v1/agents/agent-1
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

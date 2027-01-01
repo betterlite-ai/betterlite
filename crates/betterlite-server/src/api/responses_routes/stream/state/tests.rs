@@ -32,3 +32,13 @@ fn stream_state_carries_the_setup_and_starts_empty() {
     assert_eq!(state.generated_tool_arguments, "");
     assert!(state.completed_response.is_none());
 }
+
+#[test]
+fn responses_replay_logs_a_hit() {
+    let mut replay = setup();
+    replay.custom_llm_provider = "cached_response".to_owned();
+    let state = stream_state(&replay, TaskTracker::new());
+    assert_eq!(state.completed_response_cache_hit, Some(true));
+    let live = stream_state(&setup(), TaskTracker::new());
+    assert_eq!(live.completed_response_cache_hit, None);
+}

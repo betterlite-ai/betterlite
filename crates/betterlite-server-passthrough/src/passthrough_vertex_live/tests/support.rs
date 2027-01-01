@@ -7,6 +7,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::CredentialCache;
@@ -107,8 +108,10 @@ pub(super) fn harness(setup: Setup) -> Harness {
     let failure_port: Arc<dyn LiveFailurePort> = failures_handle;
     let deps = VertexLiveDeps {
         credentials: Arc::new(RwLock::new(setup.router)),
-        tokens: CredentialRefresh::new(cache, TaskTracker::new()),
-        catalog: setup.catalog,
+        tokens: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),
+        model_cost: Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
+            setup.catalog,
+        )))),
         relay: relay_port,
         models: setup.models,
         failures: failure_port,

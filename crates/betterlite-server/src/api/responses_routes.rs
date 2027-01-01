@@ -1,13 +1,16 @@
 mod admission;
 mod answer;
+pub(crate) mod attempt;
 pub mod blocked;
 mod cached;
 mod chat;
 mod continuation;
 mod dispatch;
 mod failed;
+mod file_search;
 pub(crate) mod handler;
 mod hooked;
+mod mcp_calls;
 mod poll_cache;
 pub(crate) mod polling;
 pub(crate) mod processing;

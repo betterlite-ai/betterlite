@@ -183,11 +183,10 @@ impl ToolListPorts for FakeDeps {
         &self,
         _headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<(), RestAccessError> {
-        if let Some(error) = &self.reject {
-            return Err(error.clone());
-        }
-        Ok(())
+    ) -> impl Future<Output = Result<(), RestAccessError>> + Send {
+        self.reject
+            .as_ref()
+            .map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
     }
 
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {
@@ -449,6 +448,7 @@ fn request_with<'request>(
     peer: Option<&'request str>,
 ) -> ToolListRequest<'request> {
     ToolListRequest {
+        extensions: None,
         query,
         header_pairs: headers,
         peer,
@@ -610,4 +610,20 @@ fn outcome(outcomes: &BTreeMap<String, OutcomeView>, key: &str) -> OutcomeFields
         },
         None => panic!("missing outcome for {key}"),
     }
+}
+
+#[test]
+fn effective_root_from_extensions() {
+    use super::facts::RequestFacts;
+    use axum::http::Extensions;
+    use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+    let mut extensions = Extensions::new();
+    extensions.insert(RequestRootPath("/tenant".to_owned()));
+    let mut input = request(None);
+    let network = TrustedNetworkSettings::default();
+    let scalar = RequestFacts::read(&input, &network).unwrap();
+    assert!(scalar.root.is_none());
+    input.extensions = Some(&extensions);
+    let facts = RequestFacts::read(&input, &network).unwrap();
+    assert_eq!(facts.root.as_deref(), Some("/tenant"));
 }

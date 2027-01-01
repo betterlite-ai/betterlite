@@ -100,6 +100,8 @@ fn database(state: &Arc<ServerState>) -> Result<Option<Arc<SsoDatabase>>, SsoPor
     let objects: Arc<dyn ManagementObjectCache> = Arc::<UserCache>::clone(&state.shared.auth_cache);
     let codec = &state.config.sections.session_token_codec;
     Ok(Some(Arc::new(Database {
+        // built first, since the SSO settings below take the routed stores
+        keys: Arc::new(KeyDatabase::build(state, stores.clone())),
         rows: Arc::new(DatabaseSsoSettings { stores }),
         org_adder: Arc::<UserEffects>::clone(&effects),
         effects,
@@ -110,7 +112,6 @@ fn database(state: &Arc<ServerState>) -> Result<Option<Arc<SsoDatabase>>, SsoPor
         team_rows: rows,
         team_adder: teams,
         enroller: Arc::new(AgentIdentityStore::from_client(store, Some(objects))),
-        keys: Arc::new(KeyDatabase::build(state, store)),
         experimental: Arc::new(SessionTokenCodec {
             cipher: StoredCipher {
                 settings: state.config.general_settings.cipher.clone(),

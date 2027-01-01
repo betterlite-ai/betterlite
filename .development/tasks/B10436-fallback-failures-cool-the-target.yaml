@@ -95,6 +95,8 @@ description: >-
   `--self-check` first so LiteLLM's own answer fixes the shape.
 scope:
   paths:
+    - "crates/betterlite-http/src/proxy.rs"
+    - "crates/betterlite-http/src/proxy/handoff.rs"
     - crates/betterlite-router/src/fallback_attempts.rs
     - crates/betterlite-router/src/fallback_attempts/**
     - crates/betterlite-router/src/routing_retries/run.rs

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::io::{Error as IoError, Result as IoResult, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use crate::logging_failure::{
 };
 use crate::logging_metadata::base64::Base64Truncator;
 use crate::logging_metadata::exception::ExceptionFacts;
+use crate::logging_privacy::PrivacySource;
 use crate::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -33,7 +35,7 @@ use crate::logging_state::types::{
 };
 use crate::logging_state::{LoggingInit, LoggingState};
 use crate::logging_success::payload_state::standard_logging_object;
-use crate::logging_success::ports::{StreamAssembler, SuccessClock};
+use crate::logging_success::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
 use crate::logging_success::types::{SuccessMode, SuccessRequest, SuccessResult};
 use crate::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
 use crate::payload::deps::{
@@ -136,18 +138,21 @@ fn builder(privacy: Settings) -> PayloadBuilder {
     )
 }
 
-pub(super) fn builder_with(
+pub(super) fn builder_with<Privacy>(
     sources: PayloadSources,
     settings: PayloadSettings,
-    privacy: Settings,
-) -> PayloadBuilder {
+    privacy: Privacy,
+) -> PayloadBuilder
+where
+    Privacy: PrivacySource + 'static,
+{
     PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(sources),
         settings,
         redactor: Arc::new(Redactor::new(16).unwrap()),
         normalizer: Arc::new(Normalizer::new().unwrap()),
         truncator: Base64Truncator::new(0).unwrap(),
-        privacy,
+        privacy: Arc::new(privacy),
     })
 }
 
@@ -748,4 +753,50 @@ impl Write for FailingSink {
     fn flush(&mut self) -> IoResult<()> {
         Err(IoError::other("sink is closed"))
     }
+}
+
+// the server's live source answers a stored row from the next event on
+struct TogglePrivacy(Arc<AtomicBool>);
+
+impl PrivacySource for TogglePrivacy {
+    fn current(&self) -> Settings {
+        Settings {
+            turn_off_message_logging: self.0.load(Ordering::SeqCst),
+            redact_user_api_key_info: false,
+        }
+    }
+}
+
+fn first_message_content(payload: StandardLoggingPayload) -> Json {
+    let Some(Json::List(messages)) = payload.messages else {
+        panic!("the payload logs its messages");
+    };
+    object_field(&messages[0], "content").cloned().unwrap()
+}
+
+#[test]
+fn a_switched_privacy_source_redacts_the_next_payload() {
+    let switch = Arc::new(AtomicBool::new(false));
+    let builder = builder_with(
+        PayloadSources::default(),
+        PayloadSettings::default(),
+        TogglePrivacy(Arc::clone(&switch)),
+    );
+    let mut configuration = init(None);
+    configuration.messages = Some(Messages::Values(vec![Json::Object(IndexMap::from([
+        ("role".to_owned(), Json::Text("user".to_owned())),
+        ("content".to_owned(), Json::Text("hello".to_owned())),
+    ]))]));
+    let state = state_from(configuration);
+    let shown = StandardPayloadBuilder::build(&builder, &state, &chat_response(), start(), end())
+        .expect("the payload builds");
+    assert_eq!(first_message_content(shown), Json::Text("hello".to_owned()));
+    switch.store(true, Ordering::SeqCst);
+    let hidden = StandardPayloadBuilder::build(&builder, &state, &chat_response(), start(), end())
+        .expect("the payload builds");
+    assert_eq!(
+        first_message_content(hidden),
+        Json::Text(REDACTED_TEXT.to_owned()),
+        "the builder asks the source again for the next payload"
+    );
 }

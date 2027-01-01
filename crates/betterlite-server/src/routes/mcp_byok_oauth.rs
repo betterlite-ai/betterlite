@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "B8624 mounts the byok OAuth routes")
-)]
-
 mod metadata;
 mod tests;
 mod token;

@@ -11,7 +11,7 @@ use super::call::{
     OpenAiBatchReadCall, ProviderConfigReadCall, VertexBatchReadCall, VertexReadCredentials,
 };
 use super::error::ReadCallError;
-use crate::api::resource_sdk_settings::live_chains::{AzureCredentials, live_value};
+use crate::api::resource_sdk_settings::live_chains::{AzureCredentials, ReadAs, live_value};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 // base_llm_http_handler.retrieve_batch, which the configured Bedrock and Mistral providers reach
@@ -185,7 +185,7 @@ impl<'read> Resolution<'read> {
         let shared = &self.settings.resources;
         let bases = [params.api_base.as_deref(), shared.api_base.as_deref()];
         let base_names = ["ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL"];
-        let api_base = live_value(secrets, &bases, &base_names)
+        let api_base = live_value(secrets, &bases, &base_names, ReadAs::SecretStr)
             .await
             .map_err(ReadCallError::Secret)?;
         // the branch falls back through litellm.azure_key as well, a copy-paste the source keeps
@@ -194,7 +194,7 @@ impl<'read> Resolution<'read> {
             shared.api_key.as_ref().map(SecretString::expose_secret),
             shared.azure_key.as_ref().map(SecretString::expose_secret),
         ];
-        let api_key = live_value(secrets, &keys, &["ANTHROPIC_API_KEY"])
+        let api_key = live_value(secrets, &keys, &["ANTHROPIC_API_KEY"], ReadAs::SecretStr)
             .await
             .map_err(ReadCallError::Secret)?;
         Ok(AnthropicBatchReadCall {

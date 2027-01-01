@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use rstest::rstest;
 
 use super::support::{AZURE_BASE, AZURE_KEY, Fakes, authenticated, error_message, send};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::tests::testing::credentials;
 
 const BASE_REQUIRED: &str =
@@ -46,7 +47,7 @@ async fn reports_the_missing_azure_environment(
     #[case] expected: &str,
 ) {
     let mut fakes = Fakes::new();
-    fakes.credentials = Arc::new(credentials(entries));
+    fakes.credentials = Arc::new(SharedEndpointRouter::from(credentials(entries)));
     let response = send(&fakes, authenticated("GET", "/azure/v1/models")).await;
     assert_eq!(
         error_message(response).await,

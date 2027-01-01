@@ -1,0 +1,21 @@
+name: bedrock-comprehend-sdk-wrong-prefix
+# A target header with another service prefix answers the same 400 as a missing one.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /comprehendmedical
+  headers:
+    content-type: application/json
+    x-amz-target: Comprehend_20171127.DetectEntities
+    authorization: Bearer oracle-master
+  body:
+    Text: wrong prefix
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -13,6 +13,5 @@ pub mod spend_logs;
 pub mod spend_reports;
 pub mod sync_steps;
 pub mod tuning_baseline;
-pub mod worker;
 
 mod tests;

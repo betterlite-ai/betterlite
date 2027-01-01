@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::smtp_transport::Settings;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_logging::budget_email::event::WebhookEvent;
@@ -17,6 +18,7 @@ use betterlite_server_management::user_invitation::InvitationLinks;
 use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::email::LegacyEmailPort;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 // the SMTP transport read once at startup, as LiteLLM reads its SMTP_* variables in send_email
 #[derive(Debug)]
@@ -57,7 +59,7 @@ pub struct LegacyEmailDelivery<C> {
     pub runtime: Weak<AlertRuntime>,
     pub environment: BTreeMap<String, String>,
     pub sender: SmtpEmailSender,
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
     pub invitations: C,
 }
 
@@ -71,7 +73,7 @@ where
         event: &WebhookEvent,
         alert_type: AlertType,
     ) -> Result<(), BudgetEmailError> {
-        let database = self.database.as_deref();
+        let database = self.database.as_ref();
         let environment = &self.environment;
         send_email_alert_using_smtp(event, alert_type, environment, database, &self.sender).await?;
         Ok(())
@@ -86,7 +88,7 @@ where
         let emailer = KeyInvitationEmailer {
             alerting: alerting.as_deref(),
             environment: &self.environment,
-            database: self.database.as_deref(),
+            database: self.database.as_ref(),
             sender: &self.sender,
             invitation_creator: &self.invitations,
         };
@@ -100,7 +102,7 @@ pub(super) fn legacy_email(state: &ServerState) -> Arc<dyn LegacyEmailPort> {
     let sender = SmtpEmailSender {
         settings: state.config.sections.smtp_transport.clone(),
     };
-    let database = state.shared.db.clone();
+    let database = shared_stores(&state.shared);
     if let Some(store) = state.shared.db.as_deref() {
         let invitations = InvitationLinks {
             store: PostgresStore::clone(store),

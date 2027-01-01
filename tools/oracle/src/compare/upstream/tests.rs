@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 use serde_json::{Map, Value};
 
-use crate::case::Compare;
+use crate::case::{Compare, Request};
 use crate::compare::compare;
 use crate::http::Response;
 use betterlite_oracle_runner::case::{BodyKind, Ignore, RequestBody};
@@ -19,6 +21,21 @@ const GENERATED_FILENAMES_DIFFER: &str = "generated filenames differ in shape";
 const NO_CAPTURED_SELECTOR: &str =
     "compare.ignore names no captured provider request, part or header";
 const REPEATED_SELECTOR: &str = "compare.ignore repeats a selector";
+const FORM_TYPE: &str = "application/x-www-form-urlencoded";
+const EXCHANGE_FIELDS: [(&str, &str); 6] = [
+    ("audience", "api://oracle-upstream"),
+    ("client_id", "obo-client"),
+    ("client_secret", "obo-secret"),
+    (
+        "grant_type",
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+    ),
+    ("subject_token", "subject-token-1"),
+    (
+        "subject_token_type",
+        "urn:ietf:params:oauth:token-type:access_token",
+    ),
+];
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -436,6 +453,116 @@ fn body_field_selector_keeps_non_json_text_bodies_as_bytes() {
     let rules = comparing(&["/upstream/0/body/displayName"], &[]);
     assert_eq!(
         failure(&left, &right, &rules),
+        Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
+    );
+}
+
+fn token_post(body: &str) -> ProviderRequest {
+    let mut capture = request(Value::String(body.to_owned()));
+    capture.path = "/token".to_owned();
+    with_header(capture, "content-type", FORM_TYPE)
+}
+
+#[rstest]
+fn replays_the_upstream_form_corpus(#[files("fuzz/corpus/upstream_form/*")] path: PathBuf) {
+    let bytes = fs::read(&path).unwrap();
+    let decoded = Request::decode_form_fields(&bytes);
+    let fields = decoded.as_ref().map(|pairs| {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.as_ref(), value.as_ref()))
+            .collect::<Vec<(&str, &str)>>()
+    });
+    match path.file_name().unwrap().to_str().unwrap() {
+        "repeated-fields" => assert_eq!(
+            fields,
+            Some(vec![
+                ("client_id", "client"),
+                ("scope", "write"),
+                ("scope", "read"),
+                ("scope", "read"),
+                ("scope", ""),
+            ])
+        ),
+        "escaped-delimiters" => assert_eq!(
+            fields,
+            Some(vec![("a&b", "x=y&z"), ("subject_token", "a+b c")])
+        ),
+        "token-exchange" => assert_eq!(fields.unwrap(), EXCHANGE_FIELDS),
+        "invalid-utf8" | "invalid-escaped-utf8" => assert_eq!(fields, None),
+        _ => assert!(fields.is_none_or(|pairs| pairs.is_sorted_by_key(|pair| pair.0))),
+    }
+}
+
+#[test]
+fn token_form_field_order() {
+    let left = token_post(
+        "grant_type=exchange&subject_token=a%2Bb&subject_token_type=access_token\
+         &audience=api%3A%2F%2Ftools&client_id=client&client_secret=secret",
+    );
+    let right = token_post(
+        "audience=api%3A%2F%2Ftools&client_id=client&client_secret=secret\
+         &grant_type=exchange&subject_token=a%2Bb&subject_token_type=access_token",
+    );
+    let rules = comparing(&[], &["authorization", "content-type"]);
+    assert_eq!(failure(&[left], &[right], &rules), None);
+}
+
+#[test]
+fn identical_invalid_form_bytes() {
+    let left = token_post("subject_token=%FF");
+    let right = token_post("subject_token=%FF");
+    assert_eq!(failure(&[left], &[right], &comparing(&[], &[])), None);
+}
+
+#[test]
+fn form_encoding_and_headers() {
+    let left = [token_post("scope=read+write&x=1&x=2")];
+    let right = [with_header(
+        token_post("x=1&sc%6Fpe=read%20write&x=2"),
+        "content-type",
+        "Application/X-WWW-Form-Urlencoded ; charset=UTF-8",
+    )];
+    assert_eq!(failure(&left, &right, &comparing(&[], &[])), None);
+    assert_eq!(
+        failure(&left, &right, &comparing(&[], &["content-type"])),
+        Some((
+            "/upstream/0/headers/content-type".to_owned(),
+            HEADERS_DIFFER.to_owned()
+        ))
+    );
+}
+
+#[rstest]
+#[case::name("client_id=x", "client_secret=x")]
+#[case::value("client_secret=old", "client_secret=new")]
+#[case::plus("subject_token=a%2Bb", "subject_token=a+b")]
+#[case::escaped_delimiter("token=a%26b%3Dc", "token=a&b=c")]
+#[case::missing_empty("id=1&scope=", "id=1")]
+#[case::extra_duplicate("id=1", "id=1&id=1")]
+#[case::repeated_order("id=1&id=2", "id=2&id=1")]
+#[case::invalid_utf8("id=%FE", "id=%FF")]
+fn form_differences(#[case] left: &str, #[case] right: &str) {
+    assert_eq!(
+        failure(
+            &[token_post(left)],
+            &[token_post(right)],
+            &comparing(&[], &[])
+        ),
+        Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
+    );
+}
+
+#[rstest]
+#[case::plain("text/plain", "text/plain")]
+#[case::left_only(FORM_TYPE, "text/plain")]
+#[case::right_only("text/plain", FORM_TYPE)]
+#[case::similar(FORM_TYPE, "application/x-www-form-urlencoded-other")]
+fn both_bodies_must_be_forms(#[case] left_type: &str, #[case] right_type: &str) {
+    let left = with_header(token_post("a=1&b=2"), "content-type", left_type);
+    let right = with_header(token_post("b=2&a=1"), "content-type", right_type);
+    assert_eq!(
+        failure(&[left], &[right], &comparing(&[], &[])),
         Some(("/upstream/0/body".to_owned(), BODIES_DIFFER.to_owned()))
     );
 }

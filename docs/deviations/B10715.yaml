@@ -1,0 +1,6 @@
+task: B10715
+deviations:
+  - what: Provider history holds up to 20,000 memberships and 32 MiB of names. When it fills, served and waiting deployments take priority, followed by incoming OpenRouter names, then the remaining OpenRouter and other current names.
+    why: LiteLLM's sets grow without a limit across swaps. The router caps history and reserves the names used during a live registration because its deployment is published after pricing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3442-L3445
+kept_bugs: []

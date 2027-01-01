@@ -1,15 +1,13 @@
 pub mod judges;
 
-mod leg_logging;
 mod router_call;
 mod router_shadow;
+pub(crate) mod sdk_call;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::router_source::{NoRouter, RouterSource};
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
@@ -18,44 +16,36 @@ use betterlite_server_inference::shadow_eval_logger::traits::ShadowRouterAliases
 use thiserror::Error;
 
 use self::judges::RouterJudge;
-use self::leg_logging::LegLogging;
 use self::router_shadow::RouterShadow;
+use crate::app::inference::own_call_logging::{OwnCallLogging, OwnCallLoggingError};
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
-use crate::app::inference::success_logging::SuccessExit;
-use crate::server::ServerError;
 use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub enum ShadowRoutersError {
     #[error(transparent)]
     Completion(#[from] RouterPortError),
-    #[error("the logging wiring did not start: {0}")]
-    Wiring(#[source] Box<ServerError>),
-    #[error("the redaction patterns did not compile: {0}")]
-    Redaction(#[source] RedactionError),
+    #[error("the judge's response metadata could not be built: {0}")]
+    Metadata(#[source] Box<RouterCallsError>),
+    #[error(transparent)]
+    Logging(#[from] OwnCallLoggingError),
 }
 
 // LiteLLM's default_router_provider reads llm_router per call, so every method asks the source once and keeps that answer
 pub struct ShadowRouters {
     pub(crate) source: Arc<dyn RouterSource>,
     pub(crate) completion: RouterCompletion,
-    pub(crate) logging: Arc<LegLogging>,
+    pub(crate) logging: Arc<OwnCallLogging>,
 }
 
 pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, ShadowRoutersError> {
     let completion = router_completion(state)?.completion;
-    let logging = LegLogging {
-        success: SuccessExit::for_server(state)
-            .map_err(|error| ShadowRoutersError::Wiring(Box::new(error)))?,
-        loggers: state.callback_loggers.resolver(),
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-            .map_err(ShadowRoutersError::Redaction)?,
-    };
     let handle = Arc::clone(&state.shared.router);
     Ok(ShadowRouters {
         source: handle,
         completion,
-        logging: Arc::new(logging),
+        logging: Arc::new(OwnCallLogging::for_server(state)?),
     })
 }
 

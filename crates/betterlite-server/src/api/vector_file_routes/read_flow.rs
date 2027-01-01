@@ -9,8 +9,7 @@ use http::HeaderMap;
 use http::request::Parts;
 
 use super::failure::{
-    detail_response, endpoint_access_response, exception_response, internal_error,
-    resolution_response,
+    detail_response, endpoint_access_response, internal_error, resolution_response,
 };
 use super::headers::safe_download_headers;
 use super::processing::VectorFileCall;
@@ -50,7 +49,7 @@ where
         return response;
     }
     let call = VectorFileCall {
-        data: &data,
+        data: &mut data,
         request: request.parts,
         key: request.caller.auth,
         route_type: request.route_type,
@@ -64,11 +63,10 @@ where
             reply_response(reply, &extra)
         }
         Err(failure) => {
-            let exception = state
+            state
                 .processing
-                .handle_exception(failure, &data, request.caller.auth)
-                .await;
-            exception_response(&exception)
+                .handle_exception(failure, &data, request.caller.auth, &state.settings)
+                .await
         }
     }
 }

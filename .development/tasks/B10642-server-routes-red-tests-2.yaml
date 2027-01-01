@@ -1,0 +1,48 @@
+id: B10642
+title: "Three more server tests red on main since 12-26: chat xai failure logging, video unsupported transforms, live strategy registration"
+description: >-
+  main's scheduled run 51995778327 (https://github.com/betterlite-ai/betterlite/actions/runs/51995778327) at
+  5dd6480f8b9 fails these betterlite-server tests, which the 20-failure cap hid in run 51966913627 and no other R2 task
+  (B10637 to B10641) owns. The last green run was 51657116136 at ca3db2dd1 (2026-12-24 19:57 UTC), and most merges
+  since are lane and force merges that landed on lint alone. Find each cause in ca3db2dd1..origin/main and fix it where
+  it was introduced. routes/video_content_remix/tests.rs is held by B046 right now; ask for it once B046 lands if the
+  cause sits there.
+
+
+  The failing tests: `routes::chat::tests::xai_failure_logging::chat_failure_posts_on_the_pre_call_state` (betterlite-server); `routes::video_content_remix::tests::unsupported_transforms` (betterlite-server); `routing::strategy_registration::tests::live_strategies::live_start_loads_the_persisted_state_into_the_adaptive_router` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10642.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - "crates/betterlite-server/src/routes/video_content_remix/tests.rs"
+    - crates/betterlite-server/src/routes/chat/tests/xai_failure_logging.rs
+    - crates/betterlite-server/src/routing/strategy_registration/**
+    - crates/betterlite-server/src/routing/strategy_registration.rs
+    - docs/deviations/B10642.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::xai_failure_logging(::|$)/) | test(/^routes::video_content_remix::tests::openai_transforms(::|$)/) | test(/^routing::strategy_registration::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

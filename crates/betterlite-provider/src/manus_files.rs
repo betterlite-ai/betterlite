@@ -46,12 +46,12 @@ pub struct ManusFilesConfig {
 }
 
 impl ManusFilesConfig {
-    pub fn validate_environment(
+    pub async fn validate_environment(
         &self,
         headers: &mut Headers,
         api_key: Option<&SecretString>,
     ) -> Result<(), error::ManusFilesError> {
-        credentials::validate_environment(self, headers, api_key)?;
+        credentials::validate_environment(self, headers, api_key).await?;
         Ok(())
     }
 
@@ -65,7 +65,7 @@ impl ManusFilesConfig {
         }
     }
 
-    fn file_url_from_params(
+    async fn file_url_from_params(
         &self,
         file_id: &str,
         litellm_params: &FileParams,
@@ -75,7 +75,8 @@ impl ManusFilesConfig {
             &self.globals,
             &self.secrets,
             &self.environment,
-        )?;
+        )
+        .await?;
         let encoded = url::encoded_file_id(file_id)?;
         Ok(format!("{base}/{encoded}"))
     }
@@ -92,7 +93,8 @@ impl BaseConfig for ManusFilesConfig {
             &self.globals,
             &self.secrets,
             &self.environment,
-        )?;
+        )
+        .await?;
         Ok(url)
     }
 }
@@ -180,7 +182,7 @@ impl BaseFilesConfig for ManusFilesConfig {
         _optional_params: &FileParams,
         litellm_params: &FileParams,
     ) -> Result<CreateFileBody, FileContractError> {
-        let plan = create::upload_plan(self, Some(&create_file_data.file), litellm_params)?;
+        let plan = create::upload_plan(self, Some(&create_file_data.file), litellm_params).await?;
         Ok(CreateFileBody::TwoStep(Box::new(plan)))
     }
 
@@ -195,7 +197,8 @@ impl BaseFilesConfig for ManusFilesConfig {
             &self.globals,
             &self.secrets,
             &self.environment,
-        )?;
+        )
+        .await?;
         let mut params = FileParams::new();
         if let Some(sent_purpose) = purpose.filter(|value| !value.is_empty()) {
             params.insert(String::from("purpose"), serde_json::json!(sent_purpose));
@@ -206,19 +209,19 @@ impl BaseFilesConfig for ManusFilesConfig {
     #[rustfmt::skip]
     // ast-grep-ignore: no-long-names
     async fn transform_retrieve_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
-        let url = self.file_url_from_params(file_id, litellm_params)?;
+        let url = self.file_url_from_params(file_id, litellm_params).await?;
         Ok((url, FileParams::new()))
     }
 
     #[rustfmt::skip]
     async fn transform_delete_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
-        let url = self.file_url_from_params(file_id, litellm_params)?;
+        let url = self.file_url_from_params(file_id, litellm_params).await?;
         Ok((url, FileParams::new()))
     }
 
     #[rustfmt::skip]
     async fn transform_file_content_request(&self, file_content_request: &FileContentRequest, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
-        let base = url::litellm_files_url(litellm_params, &self.globals, &self.secrets, &self.environment)?;
+        let base = url::litellm_files_url(litellm_params, &self.globals, &self.secrets, &self.environment).await?;
         let encoded = url::encoded_file_id(&file_content_request.file_id)?;
         Ok((format!("{base}/{encoded}/content"), FileParams::new()))
     }

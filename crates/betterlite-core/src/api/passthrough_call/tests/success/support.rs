@@ -98,7 +98,7 @@ pub(super) fn success_log() -> (Arc<AsyncMutex<PassthroughLog>>, Arc<Calls>) {
         }),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
         cost: None,
     };
     let log = Arc::new(AsyncMutex::new(PassthroughLog {

@@ -1,0 +1,44 @@
+# the legacy azure_content_safety callback blocks an input whose Hate severity of 4 meets the default threshold of 4
+name: guardrails-cloud-http-legacy-content-safety-input
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [azure_content_safety]
+    azure_content_safety_params:
+      endpoint: "{{upstream}}"
+      api_key: oracle-azure-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-content-safety-input
+  body:
+    model: chat
+    messages:
+      - {role: user, content: I dislike people from that town.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 4}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [ocp-apim-subscription-key]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the hook detail}

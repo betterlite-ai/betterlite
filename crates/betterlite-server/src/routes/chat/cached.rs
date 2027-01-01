@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_core::operation::chat::{ChatCompletionAnswer, ChatStreamAnswer};
-use betterlite_http::error::HttpError;
+use betterlite_http::error::StreamReadError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use futures_util::StreamExt as _;
@@ -13,7 +13,7 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::response_cache::step::AttemptInput;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
 
 use super::answer::completion_response;
@@ -105,14 +105,14 @@ async fn chat_attempt(
     let step = cache_step(&state.cache, &stepped.server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
-        deployment,
+        target: CallTarget::Routed(deployment),
         data: &stepped.hooked.data,
         logging: Some(Arc::clone(&stepped.hooked.logging)),
     })
 }
 
 // the replayed chunks as the provider's SSE frames, so the stream generator handles a hit like any provider stream
-fn replayed_frames(chunks: &[JsonObject]) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+fn replayed_frames(chunks: &[JsonObject]) -> BoxStream<'static, Result<Vec<u8>, StreamReadError>> {
     let mut frames = Vec::with_capacity(chunks.len().saturating_add(1));
     for chunk in chunks {
         let Ok(encoded) = serde_json::to_vec(chunk) else {

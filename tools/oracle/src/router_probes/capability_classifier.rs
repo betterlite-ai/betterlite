@@ -9,9 +9,10 @@ use tokio::runtime::Builder;
 
 use self::output::{call_out, outcome_of};
 use self::service::{invalid, service};
-use self::wire::{Fields, Function, Payload};
+use self::wire::{CallOut, Fields, Function, Payload};
 use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
+use crate::router_probes::llm_classifier::encrypted::encrypted_task;
 use crate::router_probes::llm_classifier::router::{Scripted, ScriptedRouter};
 use crate::router_probes::random::InjectedRandom;
 
@@ -56,12 +57,13 @@ async fn classify(payload: &Payload) -> Result<Fields, OperationError> {
     }]));
     let shared: Arc<ScriptedRouter> = Arc::clone(&router);
     let classifier = service(payload, Arc::new(RouterClassifier { router: shared }))?;
+    let task = encrypted_task(payload.request_kwargs.as_ref())?;
     let request = CapabilityRequest {
         prompt: &payload.prompt,
         request_kwargs: payload.request_kwargs.as_ref(),
         messages: &[],
         markers: &[],
-        encrypted_task: None,
+        encrypted_task: task.as_ref(),
     };
     let classification = classifier
         .classify(&request)
@@ -73,7 +75,7 @@ async fn classify(payload: &Payload) -> Result<Fields, OperationError> {
             .calls()
             .iter()
             .map(call_out)
-            .collect::<Result<Vec<Json>, OperationError>>()?,
+            .collect::<Result<Vec<CallOut>, OperationError>>()?,
         decision: None,
     })
 }

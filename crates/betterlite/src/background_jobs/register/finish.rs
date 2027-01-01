@@ -16,10 +16,11 @@ pub(super) fn register<R>(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
     rng: &mut R,
-) -> Result<(), BackgroundJobError>
+) -> Result<CleanupScheduleState, BackgroundJobError>
 where
     R: Rng + ?Sized,
 {
+    let mut state = CleanupScheduleState::default();
     {
         let context = ScheduleContext {
             stagger: &inputs.stagger,
@@ -28,7 +29,6 @@ where
             timezone: inputs.cleanup_timezone.as_deref(),
             database: &inputs.timezones,
         };
-        let mut state = CleanupScheduleState::default();
         let mut registration = CleanupRegistration {
             scheduler: &mut *scheduler,
             settings: &inputs.general_settings,
@@ -57,5 +57,5 @@ where
         "APScheduler started with memory leak prevention settings: removed jitter, increased intervals, misfire_grace_time={}",
         inputs.defaults.misfire_grace_seconds
     );
-    Ok(())
+    Ok(state)
 }

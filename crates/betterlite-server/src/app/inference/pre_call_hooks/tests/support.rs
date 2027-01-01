@@ -103,7 +103,7 @@ pub(super) fn server_state() -> Arc<ServerState> {
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).expect("the executor");
     let state_shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -387,9 +387,9 @@ impl SpendReader for SpendAnswer {
             Self::Unverifiable => Err(CurrentSpendError::Unverifiable {
                 counter_key: query.counter_key.to_owned(),
             }),
-            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure {
-                message: String::from("the spend counter read failed"),
-            })),
+            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure::Message(
+                String::from("the spend counter read failed"),
+            ))),
         }
     }
 }

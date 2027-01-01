@@ -3,23 +3,7 @@
     clippy::field_reassign_with_default,
     reason = "each case scripts one fake field at a time"
 )]
-
 mod ranking_errors;
-
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::sync::Mutex;
-
-use async_trait::async_trait;
-use betterlite_auth::user_roles::UserRole;
-use betterlite_core::skills::search::SkillSearchResult;
-use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock};
-use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome};
-use betterlite_semantic::{EmbedError, Embedder, SemanticTextIndex, Vector};
-use rstest::rstest;
-use tokio::sync::Mutex as AsyncMutex;
-
 use super::error::SearchHandlerError;
 use super::ports::{
     McpDenial, McpOperations, RouterEmbedders, SearchPortError, SearchPorts, SearchSettings,
@@ -39,7 +23,19 @@ use crate::mcp::catalog_guard::types::MCPTool;
 use crate::mcp::hook_payloads::GuardrailContext;
 use crate::mcp::tool_search::identity::{mcp_proxy_tool_id, with_mcp_proxy_identity};
 use crate::mcp::tool_search::settings::{MCPToolSearchSettings, MCPToolSearchSettingsError};
+use async_trait::async_trait;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_core::skills::search::SkillSearchResult;
+use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock};
+use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome};
+use betterlite_semantic::{EmbedError, Embedder, SemanticTextIndex, Vector};
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
+use rstest::rstest;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
 
 #[derive(Clone, Debug, PartialEq)]
 struct SearchCall {
@@ -226,6 +222,7 @@ impl SearchPorts for Fake {
     ) -> Result<SkillSearchOutcome, SearchPortError> {
         if let Some(detail) = &self.skill_error {
             return Err(SearchPortError {
+                gateway: None,
                 detail: detail.clone(),
             });
         }

@@ -55,9 +55,26 @@ where
         .merge(estimates_router::routes(handles.estimates))
         .merge(reports::routes(handles.reports))
         .merge(global_report::routes(handles.global_report))
-        .merge(log_payload::routes(handles.log_payload))
-        .merge(log_results::routes(handles.log_results))
-        .merge(sessions::routes(handles.sessions))
-        .merge(log_list::routes(handles.log_list))
-        .merge(capture_route::routes(handles.capture))
+        .merge(log_routes(
+            handles.log_payload,
+            handles.log_results,
+            handles.sessions,
+            handles.log_list,
+            handles.capture,
+        ))
+}
+
+// The app can mount these reads before the report handles are available.
+pub(crate) fn log_routes(
+    payload: LogPayloadState,
+    results: LogResultsState,
+    session: SessionsState,
+    list: LogListState,
+    capture: CaptureRateHandle,
+) -> Router {
+    log_payload::routes(payload)
+        .merge(log_results::routes(results))
+        .merge(sessions::routes(session))
+        .merge(log_list::routes(list))
+        .merge(capture_route::routes(capture))
 }

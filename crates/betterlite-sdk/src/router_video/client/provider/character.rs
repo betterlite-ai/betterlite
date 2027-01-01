@@ -1,0 +1,99 @@
+use super::{Cursor, Provider, SuppliedMedia, TransformError, transcode};
+use betterlite_core::api::video_character_calls::error::CharacterProviderFailure;
+use betterlite_core::api::video_character_transport::config::{
+    CharacterConfig, CharacterContext, CharacterEnvironment, LookupRequest,
+};
+use betterlite_core::api::video_records::CharacterObject;
+use betterlite_http::interactions::base::{ErrorClasses, Params, RequestHeaders, ResponseHeaders};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::multipart::MultipartPart;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::video_edits::character::CharacterPart;
+// ast-grep-ignore: no-long-names
+use betterlite_openai::video_edits::character::transform_video_create_character_request as create;
+// ast-grep-ignore: no-long-names
+use betterlite_openai::video_edits::character::transform_video_get_character_request as get;
+use betterlite_openai::video_edits::response::decode_character_reply;
+use betterlite_openai::videos::config::{complete_url, validate_environment};
+
+impl CharacterProviderFailure for TransformError {
+    fn status_code(&self) -> Option<u16> {
+        if let Self::Response { status, .. } = self {
+            return Some(*status);
+        }
+        None
+    }
+    fn message(&self) -> String {
+        self.to_string()
+    }
+}
+impl ErrorClasses for Provider<'_> {
+    type Error = TransformError;
+    fn get_error_class(&self, message: &str, status_code: u16, _: &ResponseHeaders) -> Self::Error {
+        TransformError::Response {
+            status: status_code,
+            message: message.to_owned(),
+        }
+    }
+}
+impl CharacterConfig for Provider<'_> {
+    fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
+        let param = match environment.litellm_params.get("api_key") {
+            Some(JsonValue::Text(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let credentials = self.credentials(environment.api_key, param);
+        validate_environment(environment.headers, &credentials)
+    }
+    base_url!(complete_url, Self::Error);
+    fn transform_create_request(
+        &self,
+        name: &str,
+        video: &SuppliedMedia,
+        context: CharacterContext<'_>,
+    ) -> Result<(String, Vec<MultipartPart>), Self::Error> {
+        let mut reader = Cursor::default();
+        let request = create(name, self.video(video, &mut reader), context.api_base);
+        let mut parts = Vec::new();
+        for part in request.files {
+            let (key, file_name, content_type, data) = match part {
+                CharacterPart::Text { field, text } => {
+                    (field.to_owned(), None, None, text.as_bytes().to_vec())
+                }
+                CharacterPart::File(source) => {
+                    let file = self.file(source)?;
+                    (file.field, file.filename, file.content_type, file.content)
+                }
+            };
+            parts.push(MultipartPart {
+                name: key,
+                file_name,
+                content_type,
+                data,
+            });
+        }
+        Ok((request.url, parts))
+    }
+    fn transform_get_request(
+        &self,
+        character_id: &str,
+        context: CharacterContext<'_>,
+    ) -> Result<LookupRequest, Self::Error> {
+        Ok((get(character_id, context.api_base)?, Vec::new()))
+    }
+    fn transform_create_response(
+        &self,
+        reply: &UpstreamResponse,
+        _log: &mut LoggingState,
+    ) -> Result<CharacterObject, Self::Error> {
+        Ok(transcode(&decode_character_reply(&reply.body)?)?)
+    }
+    fn transform_get_response(
+        &self,
+        reply: &UpstreamResponse,
+        logging: &mut LoggingState,
+    ) -> Result<CharacterObject, Self::Error> {
+        self.transform_create_response(reply, logging)
+    }
+}

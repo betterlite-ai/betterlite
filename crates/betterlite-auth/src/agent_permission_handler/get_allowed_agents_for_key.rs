@@ -9,7 +9,6 @@ use super::reads::AgentTableReads;
 use super::unified_access_group;
 use crate::agent_access_groups::access::AgentAccess;
 use crate::agent_access_groups::reads::AccessGroupReads;
-use crate::auth_model_patterns::access_groups::AccessGroupLookup;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod tests;
@@ -23,7 +22,7 @@ pub(crate) async fn allowed_agents_for_key<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let Some(key) = auth else {
         return Ok(AgentAccess::Unrestricted);
@@ -46,7 +45,7 @@ async fn declared_key_access<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let token = &auth.view.token;
     let permission = token.object_permission.as_ref();
@@ -65,11 +64,9 @@ where
         ids.extend(db_agent_ids(&grants.agents, declared, strict).await?);
     }
     if !unified.is_empty() {
-        ids.extend(unified_access_group::agent_ids(
-            grants.unified.as_ref(),
-            unified,
-            strict,
-        )?);
+        ids.extend(
+            unified_access_group::agent_ids(grants.unified.as_ref(), unified, strict).await?,
+        );
     }
     Ok(AgentAccess::Restricted(ids))
 }

@@ -1,0 +1,57 @@
+# FastAPI validates the create body before the handler, so each missing required field is a 422 even without a database.
+name: search-tools-create-invalid-body
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /search_tools
+      headers:
+        Authorization: Bearer oracle-master
+        Content-Type: application/json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI echoes the rejected input, which betterlite's validation entry does not carry
+  - request:
+      method: POST
+      path: /search_tools
+      headers:
+        Authorization: Bearer oracle-master
+        Content-Type: application/json
+      body:
+        search_tool:
+          litellm_params:
+            search_provider: tavily
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI echoes the rejected input, which betterlite's validation entry does not carry
+  - request:
+      method: POST
+      path: /search_tools
+      headers:
+        Authorization: Bearer oracle-master
+        Content-Type: application/json
+      body:
+        search_tool:
+          search_tool_name: web
+          litellm_params:
+            api_key: tvly-oracle-secret
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI echoes the rejected input, which betterlite's validation entry does not carry

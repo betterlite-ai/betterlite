@@ -176,7 +176,7 @@ impl VectorStoreWrites for PostgresVectorDatabase {
         let document = record.document();
         let sql = insert_sql(&document);
         let json = serde_json::to_string(&document).map_err(TableError::Row)?;
-        let client = self.client();
+        let client = self.stores.client();
         let session = client
             .writer
             .session()
@@ -201,7 +201,7 @@ impl VectorStoreWrites for PostgresVectorDatabase {
         changes: VectorStoreChanges,
     ) -> Result<Option<LiteLlmManagedVectorStore>, TableError> {
         let repository = PrismaTableRepository::new(
-            Some(self.client()),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             StoresTable,
         );
@@ -223,7 +223,7 @@ impl VectorStoreWrites for PostgresVectorDatabase {
         vector_store_id: &str,
     ) -> Result<Option<LiteLlmManagedVectorStore>, TableError> {
         let repository = PrismaTableRepository::new(
-            Some(self.client()),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             StoresTable,
         );

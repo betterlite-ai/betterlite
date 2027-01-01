@@ -5,15 +5,18 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use axum::extract::Extension;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::rerank_contracts::HeaderMap;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use crate::api::rerank_routes::operations::hosted::text_headers;
@@ -21,12 +24,13 @@ use crate::api::rerank_routes::routes;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 
 use super::{error_body, error_param_is_null, error_text, indices, request};
 
 pub(super) const UPSTREAM: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 
-pub(super) fn server(source: &str) -> Arc<ServerState> {
+pub(super) fn loaded(source: &str) -> (Config, ChatExecutor, Shared) {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -35,11 +39,32 @@ pub(super) fn server(source: &str) -> Arc<ServerState> {
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).expect("the executor");
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
     .expect("the shared state");
+    (config, executor, shared_state)
+}
+
+pub(super) fn server(source: &str) -> Arc<ServerState> {
+    let (config, executor, shared_state) = loaded(source);
+    // the test state skips the lifespan's env_overlay, so the config's variables go into the map the live reads see
+    shared_state
+        .live_secrets
+        .environment
+        .try_lock()
+        .expect("no read holds the live map yet")
+        .extend(
+            config
+                .environment_variables
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .as_ref()
+                        .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
+                }),
+        );
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),

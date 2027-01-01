@@ -5,7 +5,6 @@ mod postgres;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -24,10 +23,6 @@ use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use chrono::{DateTime, TimeDelta, Utc};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret, SecretString};
-use tokio::task::yield_now;
-use tokio::time::advance;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::manager::KeyRotationManager;
@@ -35,7 +30,8 @@ use super::ports::{
     DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotationClock, RotationLock,
     RotationScheduleWrites, RotationStoreError,
 };
-use super::registration::{Registration, SetupError, register, spawn_rotation};
+use super::registration::ROTATION_NAMES;
+use crate::jobs::interval::{Registration, ScheduledJob, SetupError, register};
 use crate::key_create_caller::CreateCaller;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
@@ -611,12 +607,24 @@ async fn lock_ttl_floor_passes_through() {
 
 // scheduler registration
 
+fn rotation_job(settled: &Settings, has_database: bool) -> ScheduledJob {
+    ScheduledJob {
+        names: &ROTATION_NAMES,
+        enabled: settled.enabled,
+        interval_seconds: settled.check_interval_seconds,
+        has_database,
+    }
+}
+
 #[test]
 fn missing_database_warns() {
     let (logs, _guard) = capture(tracing::Level::DEBUG);
-    let outcome = register(&rotation_settings(None), false);
+    let outcome = register(&rotation_job(&rotation_settings(None), false));
     assert!(matches!(outcome, Registration::MissingDatabase));
-    assert!(logs.contents().contains("prisma_client not available"));
+    assert!(
+        logs.contents()
+            .contains("Key rotation enabled but prisma_client not available")
+    );
 }
 
 #[test]
@@ -624,7 +632,7 @@ fn setup_failure_warns() {
     let (logs, _guard) = capture(tracing::Level::DEBUG);
     let mut settled = rotation_settings(None);
     settled.check_interval_seconds = 0;
-    let outcome = register(&settled, true);
+    let outcome = register(&rotation_job(&settled, true));
     let Registration::Failed(SetupError::Interval { seconds }) = outcome else {
         panic!("a zero interval must fail setup, got another registration");
     };
@@ -637,49 +645,25 @@ fn disabled_job_absent() {
     let (logs, _guard) = capture(tracing::Level::DEBUG);
     let mut settled = rotation_settings(None);
     settled.enabled = false;
-    assert!(matches!(register(&settled, true), Registration::Disabled));
-    assert!(logs.contents().contains("Key rotation disabled"));
+    assert!(matches!(
+        register(&rotation_job(&settled, true)),
+        Registration::Disabled
+    ));
+    let text = logs.contents();
+    assert!(text.contains("key_rotation_enabled: false"));
+    assert!(
+        text.contains("Key rotation disabled (set LITELLM_KEY_ROTATION_ENABLED=true to enable)")
+    );
 }
 
-#[tokio::test(start_paused = true)]
-async fn shutdown_drains_rotation() {
-    let calls = Arc::new(Mutex::new(0_usize));
-    let counter = Arc::clone(&calls);
-    let tasks = TaskTracker::new();
-    let shutdown = CancellationToken::new();
-    let handle = spawn_rotation(
-        move || {
-            let task_counter = Arc::clone(&counter);
-            async move {
-                *task_counter.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            }
-        },
-        60,
-        &tasks,
-        &shutdown,
-    )
-    .expect("a positive interval spawns the job");
-    advance(StdDuration::from_secs(59)).await;
-    assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 0);
-    advance(StdDuration::from_secs(1)).await;
-    yield_now().await;
-    assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 1);
-    shutdown.cancel();
-    tasks.close();
-    tasks.wait().await;
-    advance(StdDuration::from_secs(600)).await;
-    yield_now().await;
-    assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 1);
-    handle.await.expect("the rotation task ends cleanly");
-}
-
-// the guard is a positive interval: zero (and the negative register already refuses) schedules no task
-#[tokio::test]
-async fn zero_interval_not_spawned() {
-    let tasks = TaskTracker::new();
-    let shutdown = CancellationToken::new();
-    let spawned = spawn_rotation(|| async {}, 0, &tasks, &shutdown);
-    assert!(spawned.is_none(), "a zero interval schedules nothing");
+#[test]
+fn ready_job_logs_its_interval() {
+    let (logs, _guard) = capture(tracing::Level::DEBUG);
+    let outcome = register(&rotation_job(&rotation_settings(None), true));
+    assert!(matches!(outcome, Registration::Ready));
+    assert!(logs.contents().contains(
+        "Key rotation background job scheduled every 86400 seconds (LITELLM_KEY_ROTATION_ENABLED=true)"
+    ));
 }
 
 #[tokio::test]

@@ -1,0 +1,36 @@
+name: speech-routes-azure-batch-admin-forward
+# An admin key reaches a batch path; the API base wins over the region and only content-type, accept and the subscription key go upstream.
+config: |
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    AZURE_SPEECH_API_BASE: "{{upstream}}"
+    AZURE_SPEECH_REGION: eastus
+    AZURE_SPEECH_API_KEY: oracle-azure-speech-key
+env: {}
+request:
+  method: POST
+  path: /azure_speech/speechtotext/v3.2/transcriptions
+  headers:
+    content-type: application/json
+    accept: application/json
+    authorization: Bearer oracle-master
+    x-api-key: oracle-caller-secret
+  body:
+    displayName: oracle batch
+    locale: en-US
+    contentUrls:
+      - https://oracle.example/audio.wav
+upstream:
+  - status: 201
+    headers: {content-type: application/json}
+    body:
+      self: https://eastus.api.cognitive.microsoft.com/speechtotext/v3.2/transcriptions/oracle-id
+      displayName: oracle batch
+      locale: en-US
+      status: NotStarted
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, ocp-apim-subscription-key, x-api-key]
+  ignore: []

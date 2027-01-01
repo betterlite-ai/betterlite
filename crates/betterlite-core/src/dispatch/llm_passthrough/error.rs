@@ -2,6 +2,7 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use http::StatusCode;
 
 use crate::api::passthrough_call::PassthroughCallError;
+use crate::api::user_router_ports::UserConfigRefusal;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("Model is blocked")]
@@ -21,8 +22,8 @@ pub enum LlmPassthroughError {
     Blocked(#[from] ModelBlockedError),
     #[error(transparent)]
     NotFound(#[from] ProxyModelNotFoundError),
-    #[error("user_config is not supported on pass-through routes")]
-    UserConfig,
+    #[error(transparent)]
+    UserConfig(#[from] UserConfigRefusal),
     #[error("the route chose the router, but the request carries no router port")]
     RouterMissing,
 }

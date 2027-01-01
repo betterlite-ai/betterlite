@@ -52,18 +52,26 @@ pub(super) fn process_event(
         response,
         standard_logging_object: Some(payload),
     };
-    // a LoggerEvent has no inbound headers; B1104 derives the traceparent trace id into the payload trace id read here
-    let redact_message_logging = match &*event.dynamic_params {
-        Json::Object(fields) => should_redact_message_logging(None, Some(fields), false),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => false,
-    };
+    let global = logger.privacy.current().turn_off_message_logging;
     let call = SuccessCall {
         sources,
         start_time: None,
         end_time: None,
-        redact_message_logging,
+        redact_message_logging: redact_event(event, global),
     };
     process_success(logger, &call)
+}
+
+fn redact_event(event: &LoggerEvent, global: bool) -> bool {
+    let params = event.litellm_metadata.get("headers").map(|headers| {
+        let metadata = IndexMap::from([("headers".to_owned(), headers.clone())]);
+        IndexMap::from([("litellm_metadata".to_owned(), Json::Object(metadata))])
+    });
+    let dynamic = match event.dynamic_params.as_ref() {
+        Json::Object(fields) => Some(fields),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+    };
+    should_redact_message_logging(params.as_ref(), dynamic, global)
 }
 
 pub(super) fn process_success(

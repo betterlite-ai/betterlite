@@ -11,6 +11,19 @@ from typing_extensions import TypedDict, override
 
 Fields = dict[str, JsonValue]
 JSON: Final = TypeAdapter(JsonValue)
+FIELDS: Final = TypeAdapter(Fields)
+# the keys GenericGuardrailAPIInputs declares; the user_api_key_* keys merged in are outside it
+DECLARED: Final = frozenset(
+    {
+        "texts",
+        "images",
+        "tools",
+        "tool_calls",
+        "structured_messages",
+        "model",
+        "stream_holdback_chars",
+    }
+)
 
 
 class Input(TypedDict):
@@ -22,7 +35,6 @@ class Input(TypedDict):
 
 class OCRFields(TypedDict, total=False):
     texts: list[str]
-    model: str | None
 
 
 class Handler(Protocol):
@@ -49,7 +61,7 @@ class Fixture(CustomGuardrail, metaclass=FixtureMeta):
     def __init__(self, replacements: list[str]) -> None:
         self.replacements = replacements
 
-    # Keep LiteLLM's full guardrail contract while reading only the typed OCR fields.
+    # Keep LiteLLM's full guardrail contract while recording every declared input the handler set.
     @overload
     async def apply_guardrail(
         self,
@@ -77,14 +89,10 @@ class Fixture(CustomGuardrail, metaclass=FixtureMeta):
         logging_obj: Logging | None = None,
     ) -> OCRFields:
         del logging_obj
-        fields: OCRFields = inputs
-        observed: dict[str, JsonValue] = {}
-        texts = fields.get("texts")
-        if texts is not None:
-            observed["texts"] = JSON.validate_python(texts)
-        model = fields.get("model")
-        if model is not None:
-            observed["model"] = model
+        # the declared structured_messages, tools and tool_calls types carry Any
+        pairs = inputs.items()  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L4536-L4547
+        declared = {key: value for key, value in pairs if key in DECLARED}
+        observed = FIELDS.validate_python(declared)
         seen: list[JsonValue] = [input_type, observed]
         request_data["seen"] = JSON.validate_python(seen)
         reply: GenericGuardrailAPIInputs = {"texts": self.replacements}

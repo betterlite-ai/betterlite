@@ -6,30 +6,40 @@ use rand::Rng;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::BackgroundJobInputs;
 use crate::background_jobs::ports::BackgroundScheduler;
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::job_scheduler::{JobFn, JobSpec};
 use crate::scheduled_job_stagger::NextRunTime;
 
 mod alerting;
 mod finish;
-mod reloads;
+pub(crate) mod reloads;
 mod spend;
 mod startup;
 
 pub(crate) async fn register_on<R>(
     scheduler: &mut dyn BackgroundScheduler,
-    inputs: &BackgroundJobInputs,
+    inputs: &mut BackgroundJobInputs,
     rng: &mut R,
-) -> Result<(), BackgroundJobError>
+) -> Result<CleanupScheduleState, BackgroundJobError>
 where
     R: Rng + Send + ?Sized,
 {
     startup::register(scheduler, inputs, &mut *rng).await?;
     reloads::register(scheduler, inputs).await?;
+    // The fallback URL is live after add_deployment but the send hour is a startup constant.
+    let url = "PROMETHEUS_URL";
+    inputs.environment.remove(url);
+    if let Some(value) = inputs.current_environment.lock().await.get(url) {
+        inputs.environment.insert(url.to_owned(), value.clone());
+    }
+    inputs.general_settings = (inputs.current_general_settings)().await;
+    inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;
-    finish::register(scheduler, inputs, &mut *rng)?;
-    Ok(())
+    // The subscriber can update retention while PTU setup runs.
+    inputs.general_settings = (inputs.current_general_settings)().await;
+    finish::register(scheduler, inputs, &mut *rng)
 }
 
 // A general settings bool: absent or null takes the default, any other type is an error that names the key.

@@ -20,6 +20,7 @@ use betterlite_logging::latency_alerts::settings::{
     RequestAlertSettings, RequestAlertSettingsSource,
 };
 use betterlite_logging::latency_alerts::sink::AlertSink;
+use betterlite_models::resolution::CatalogTables;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
@@ -83,15 +84,16 @@ where
     let environment = options.environment;
     let tasks = options.tasks;
     let clock = options.clock;
+    let tables = CatalogTables::new(options.model_cost);
     Ok(Arc::new_cyclic(|runtime: &Weak<RuntimeInner<D>>| {
-        let hanging_check = hanging_check(runtime, construction, &cache, Arc::clone(&clock));
+        let check = hanging_check(runtime, construction, &cache, Arc::clone(&clock), tables);
         RuntimeInner {
             settings: RwLock::new(settings),
             environment,
             environment_frequency: frequency,
             cache,
             delivery: Arc::new(assembled_delivery),
-            hanging_check,
+            hanging_check: check,
             tasks,
             email_port: Mutex::new(None),
         }
@@ -149,6 +151,7 @@ fn hanging_check<D>(
     construction: RequestAlertSettings,
     cache: &Arc<DualCache<LocalMemoryOps>>,
     clock: Clock,
+    tables: CatalogTables,
 ) -> Arc<AlertingHangingRequestCheck>
 where
     D: Delivery + 'static,
@@ -168,7 +171,7 @@ where
     });
     Arc::new(AlertingHangingRequestCheck::new(HangingCheckParts {
         sink,
-        api_base: Arc::new(RuntimeApiBase::bundled()),
+        api_base: Arc::new(RuntimeApiBase { tables }),
         settings,
         completed,
         caches,

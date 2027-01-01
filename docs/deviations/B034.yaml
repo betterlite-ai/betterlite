@@ -1,0 +1,12 @@
+task: B034
+deviations:
+  - what: Unified managed-file deletion and required-managed ownership checks return HTTP 500, type internal_server_error, null param and code 500 when the enterprise hook is absent.
+    why: Open-source LiteLLM preserves this failure. Native provider identifiers still follow the existing OSS routing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1558-L1584
+  - what: Vector store creation, search and update return HTTP 400 when callers include Vertex credentials, project or location fields, including the vertex_ai aliases.
+    why: The server selects the credentials and authorized project and region for native retrieval. The route rejects these fields before registry and credential resolution.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L135-L142
+  - what: A converted Vertex batch upload must fit the configured JSON byte limit even when its original JSONL file fits.
+    why: The native media upload assembles the converted rows in one buffer. The limit bounds memory when an embeddings input expands into several output rows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L545
+kept_bugs: []

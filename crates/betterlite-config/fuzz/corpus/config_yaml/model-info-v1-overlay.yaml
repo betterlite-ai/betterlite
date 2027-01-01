@@ -13,3 +13,5 @@ model_list:
       team_public_model_name: public-model
       discoverable: false
       base_model: gpt-4o
+      blocked: true
+      display_name: Team chat

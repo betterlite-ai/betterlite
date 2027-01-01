@@ -7,7 +7,6 @@ use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_db::database_refresh::native::NativePoolError;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::HostnameError;
 use thiserror::Error;
 use tokio::task::JoinSet;
 
@@ -66,11 +65,6 @@ pub enum StartupError {
         #[source]
         source: NativePoolError,
     },
-    #[error("the proxy worker heartbeat could not start")]
-    Heartbeat {
-        #[source]
-        source: HostnameError,
-    },
 }
 
 impl StartupError {
@@ -78,7 +72,7 @@ impl StartupError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Unrecoverable { .. } => 2,
-            Self::SetupFailed | Self::Pool { .. } | Self::Heartbeat { .. } => 1,
+            Self::SetupFailed | Self::Pool { .. } => 1,
         }
     }
 

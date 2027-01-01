@@ -2,7 +2,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use super::masking::{mask_api_base, masked_headers};
+use super::masking::{mask_api_base, masked_headers, masked_tool_credentials};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -63,5 +63,22 @@ impl AdditionalArgs {
         }
         fields.extend(self.passthrough.clone());
         Json::Object(fields)
+    }
+
+    // only the provider request needs the clear tool credentials, so every recorded copy reads this one
+    pub fn with_masked_body(&self) -> Result<Self, serde_json::Error> {
+        let complete_input_dict = match &self.complete_input_dict {
+            Some(RawBody::Object(body)) => Some(RawBody::Object(masked_tool_credentials(body)?)),
+            Some(RawBody::Text(text)) => Some(RawBody::Text(text.clone())),
+            None => None,
+        };
+        Ok(Self {
+            api_base: self.api_base.clone(),
+            headers: self.headers.clone(),
+            complete_input_dict,
+            request_str: self.request_str.clone(),
+            openai_sdk: self.openai_sdk,
+            passthrough: self.passthrough.clone(),
+        })
     }
 }

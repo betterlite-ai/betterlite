@@ -16,12 +16,14 @@ pub struct Raw {
 struct RawSettings {
     mcp_client_timeout: Option<String>,
     mcp_tool_listing_timeout: Option<String>,
+    default_mcp_sampling_model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub client_timeout: f64,
     pub tool_listing_timeout: f64,
+    pub default_sampling_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
         Self {
             client_timeout: 60.0,
             tool_listing_timeout: 30.0,
+            default_sampling_model: None,
         }
     }
 }
@@ -54,9 +57,15 @@ impl Section for Raw {
             lookup,
             30.0,
         )?;
+        let default_sampling_model = self
+            .litellm_settings
+            .default_mcp_sampling_model
+            .map(|name| resolve_string(name, "litellm_settings.default_mcp_sampling_model", lookup))
+            .transpose()?;
         Ok(Settings {
             client_timeout,
             tool_listing_timeout,
+            default_sampling_model,
         })
     }
 }

@@ -1,10 +1,13 @@
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
 
+use betterlite_logging::exporter_options::redaction::REDACTED_TEXT;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_logging::logging_pre_post::masking::masked_chat_body;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_openai::request::is_credential_header;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
@@ -17,15 +20,17 @@ use crate::headers::environment::{
     EnvironmentRequest, HeaderLiteLlmParams, HeaderParams, validate_environment,
 };
 use crate::request::BillingHeader;
+use crate::request::beta_headers::ANTHROPIC_BETA_HEADER;
 use crate::usage::ReasoningTokenCounter;
 
 use super::config::{ChatConfig, TransformOutcome, TransformRequest};
-use super::error::{ChatCallError, ConfigError};
+use super::error::ChatCallError;
 use super::transport::ChatTransport;
 use super::{CallStyle, ChatCall, ChatDeps};
 
 pub struct Prepared {
     pub body: IndexMap<String, Json>,
+    pub recorded_body: IndexMap<String, Json>,
     pub header_map: HeaderMap,
     pub optional_params: IndexMap<String, Json>,
     pub stream: bool,
@@ -58,6 +63,40 @@ where
     let stream = take_bool(&mut optional_params, "stream", false)?;
     let json_mode = take_bool(&mut optional_params, "json_mode", false)?;
     let params = take_params(optional_params)?;
+    let mut outcome = map_request(deps.config, call, &params).await?;
+    deps.config
+        .filter_request_betas(
+            call.custom_llm_provider,
+            &mut outcome.headers.values,
+            &mut outcome.body,
+        )
+        .map_err(|source| ChatCallError::Filter { source })?;
+    // The pre-call record shares the provider's final stream flag.
+    if stream {
+        outcome.body.insert("stream".to_owned(), Json::Bool(true));
+    }
+    let header_map = header_map(&outcome.headers.values)?;
+    mask_log_headers(&mut outcome.headers.values, &call.caller_headers);
+    let recorded_body = deps.record_request(call.api_base, &call.messages, &outcome, None)?;
+    Ok(Prepared {
+        body: outcome.body,
+        recorded_body,
+        header_map,
+        optional_params: params.optional,
+        stream,
+        json_mode,
+    })
+}
+async fn map_request<Config, ClientFailure, CounterFailure>(
+    config: &Config,
+    call: &ChatCall<'_>,
+    params: &Params,
+) -> Result<TransformOutcome, ChatCallError<ClientFailure, CounterFailure>>
+where
+    Config: ChatConfig,
+    ClientFailure: StdError + Send + Sync + 'static,
+    CounterFailure: StdError + Send + Sync + 'static,
+{
     let validated = validated_headers(call, &params.optional, params.is_vertex_request)?;
     let transform = TransformRequest {
         model: call.model,
@@ -68,43 +107,12 @@ where
         headers: &validated,
         billing_header: BillingHeader::Keep,
     };
-    let TransformOutcome {
-        mut body,
-        headers: mapped,
-    } = map_request(deps.config, &transform, call.style)
-        .await
-        .map_err(|source| ChatCallError::Prepare { source })?;
-    let mut headers = mapped.values;
-    deps.config
-        .filter_request_betas(call.custom_llm_provider, &mut headers, &mut body)
-        .map_err(|source| ChatCallError::Filter { source })?;
-    // LiteLLM sets data["stream"] after filtering, and its stored pre_call body shares that dict and shows the key
-    if stream {
-        body.insert("stream".to_owned(), Json::Bool(true));
-    }
-    let header_map = header_map(&headers)?;
-    log_pre_call(call, &mut *deps.state, deps.env, &body, &headers)?;
-    Ok(Prepared {
-        body,
-        header_map,
-        optional_params: params.optional,
-        stream,
-        json_mode,
-    })
-}
-async fn map_request<Config>(
-    config: &Config,
-    request: &TransformRequest<'_>,
-    style: CallStyle,
-) -> Result<TransformOutcome, ConfigError>
-where
-    Config: ChatConfig,
-{
-    if style == CallStyle::Async {
-        config.async_transform_outcome(request).await
+    let result = if call.style == CallStyle::Async {
+        config.async_transform_outcome(&transform).await
     } else {
-        config.transform_outcome(request)
-    }
+        config.transform_outcome(&transform)
+    };
+    result.map_err(|source| ChatCallError::Prepare { source })
 }
 fn take_params(mut popped: IndexMap<String, Json>) -> Result<Params, ParameterError> {
     let is_vertex_request = take_bool(&mut popped, "is_vertex_request", false)?;
@@ -153,34 +161,34 @@ where
     )
     .map_err(ChatCallError::from)
 }
-fn log_pre_call<ClientFailure, CounterFailure>(
-    call: &ChatCall<'_>,
-    state: &mut LoggingState,
-    env: &PrePostEnv<'_>,
-    body: &IndexMap<String, Json>,
-    headers: &IndexMap<String, String>,
-) -> Result<(), ChatCallError<ClientFailure, CounterFailure>>
-where
-    ClientFailure: StdError + Send + Sync + 'static,
-    CounterFailure: StdError + Send + Sync + 'static,
-{
-    pre_call(
-        state,
-        &PreCall {
-            input: Json::List(call.messages.clone()),
+impl<Config, Client, Counter> ChatDeps<'_, Config, Client, Counter> {
+    pub fn record_request(
+        &mut self,
+        api_base: &str,
+        messages: &[Json],
+        outcome: &TransformOutcome,
+        extra_body: Option<&Json>,
+    ) -> Result<IndexMap<String, Json>, PrePostError> {
+        let recorded = masked_chat_body(&outcome.body, extra_body).map_err(|error| {
+            PrePostError::BodyMasking {
+                message: error.to_string(),
+            }
+        })?;
+        let call = PreCall {
+            input: Json::List(messages.to_vec()),
             model: None,
             additional_args: AdditionalArgs {
-                api_base: Some(call.api_base.to_owned()),
-                headers: Some(headers_args(headers)),
-                complete_input_dict: Some(RawBody::Object(body.clone())),
+                api_base: Some(api_base.to_owned()),
+                headers: Some(headers_args(&outcome.headers.values)),
+                complete_input_dict: Some(RawBody::Object(recorded.clone())),
                 request_str: None,
                 openai_sdk: None,
                 passthrough: IndexMap::new(),
             },
-        },
-        env,
-    )?;
-    Ok(())
+        };
+        pre_call(self.state, &call, self.env)?;
+        Ok(recorded)
+    }
 }
 fn take_bool(
     options: &mut IndexMap<String, Json>,
@@ -247,6 +255,24 @@ fn prompt_json(value: &Json) -> PromptJson {
                 .map(|(name, item)| (name.clone(), prompt_json(item)))
                 .collect(),
         ),
+    }
+}
+fn mask_log_headers(headers: &mut IndexMap<String, String>, caller: &IndexMap<String, String>) {
+    // The beta filter can merge caller flags or replace them entirely with provider flags.
+    let betas: BTreeSet<_> = caller
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(ANTHROPIC_BETA_HEADER))
+        .flat_map(|(_, value)| value.split(',').map(str::trim))
+        .collect();
+    for (name, value) in headers {
+        let supplied = if name == ANTHROPIC_BETA_HEADER {
+            value.split(',').any(|beta| betas.contains(beta.trim()))
+        } else {
+            caller.contains_key(name)
+        };
+        if is_credential_header(&name.to_ascii_lowercase()) || supplied {
+            REDACTED_TEXT.clone_into(value);
+        }
     }
 }
 fn headers_args(headers: &IndexMap<String, String>) -> IndexMap<String, Json> {

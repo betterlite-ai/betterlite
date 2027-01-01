@@ -11,12 +11,12 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/docker-compose.tracing.yml#L5-L7
   - what: >-
       The tracing stack starts only when the host exports a non-empty OPENAI_API_KEY. With
-      OPENAI_API_KEY unset, ${OPENAI_API_KEY:-} passes an empty value, config loading stops and the
-      error names the variable. LiteLLM resolves the reference to None, boots, and fails the calls
-      to gpt-6.1-sol instead.
+      OPENAI_API_KEY unset or empty, ${OPENAI_API_KEY:-} passes an empty value. The tracing
+      entrypoint unsets it before invoking the runtime script, so config loading stops and the
+      error names the variable. LiteLLM boots and fails the calls to gpt-6.1-sol instead.
     why: >-
-      The native loader counts an empty variable as unset and rejects a missing os.environ reference,
-      so a misspelled variable cannot silently leave credentials empty, as B189 and
-      docs/compatibility.md specify and as B151 records for the hardened stack.
+      The native loader accepts an empty secret string and rejects a missing os.environ reference.
+      Normalizing the empty default in this stack applies the unset policy in docs/compatibility.md
+      without changing secret resolution for other deployments.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
 kept_bugs: []

@@ -1,16 +1,18 @@
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_with::As;
 
 use super::params::{SessionParam, SessionQuery};
+use crate::spend::log_results::projection::LogTime;
 
-// ui_view_session_spend_logs' raw projection: no messages, response, proxy_server_request, request_duration_ms or litellm_call_id, and the two JSON columns as their text, the way Prisma's query_raw serialises them
+// Session expansion omits heavy payloads, request_duration_ms and litellm_call_id.
 pub const EXPANSION_COLUMNS: &str = concat!(
     "request_id, call_type, api_key, spend, total_tokens, ",
     "prompt_tokens, completion_tokens, \"startTime\", \"endTime\", ",
     "\"completionStartTime\", model, model_id, model_group, ",
-    "custom_llm_provider, api_base, \"user\", metadata::text AS metadata, ",
-    "cache_hit, cache_key, request_tags::text AS request_tags, team_id, ",
+    "custom_llm_provider, api_base, \"user\", metadata, ",
+    "cache_hit, cache_key, request_tags, team_id, ",
     "organization_id, end_user, requester_ip_address, ",
     "session_id, status, mcp_namespaced_tool_name, agent_id"
 );
@@ -34,11 +36,15 @@ pub struct SessionSpendRow {
     pub prompt_tokens: i64,
     #[serde(default)]
     pub completion_tokens: i64,
-    #[serde(rename = "startTime")]
+    #[serde(rename = "startTime", serialize_with = "As::<LogTime>::serialize")]
     pub start_time: Timestamp,
-    #[serde(rename = "endTime")]
+    #[serde(rename = "endTime", serialize_with = "As::<LogTime>::serialize")]
     pub end_time: Timestamp,
-    #[serde(rename = "completionStartTime", default)]
+    #[serde(
+        rename = "completionStartTime",
+        default,
+        serialize_with = "As::<Option<LogTime>>::serialize"
+    )]
     pub completion_start_time: Option<Timestamp>,
     #[serde(default)]
     pub model: String,

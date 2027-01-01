@@ -1,0 +1,82 @@
+# The caching page's Coordination Redis form on an empty database. The first read has no saved block, so values is
+# empty and source can only name a fallback. buildCoordinationPayload wraps the visible fields in settings (not
+# cache_settings), sends the port as a number with its default 6379 kept, SSL as an explicit boolean, cluster nodes
+# as startup_nodes (not redis_startup_nodes) and leaves a blank secret out. Nothing listens on 127.0.0.1 port 1, so
+# each Test Connection answers HTTP 200 with status unhealthy, a probe verdict rather than a connection; its error
+# text comes from the Redis client library and stays out of the compare. Every save answers success with the restart
+# notice and replaces the whole block: the url save keeps url, port and ssl, the host save drops the url it was not
+# sent, and the sentinel save keeps its parsed node pairs. From the first save on, each read reports source
+# coordination_redis and redacts url, password and sentinel_password.
+name: ui-cache-settings-coordination-source-save-and-test
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-cache-settings-coordination-source-save-and-test}
+upstream: []
+database:
+  seed:
+    users: [{user_id: coord-admin, user_email: admin@example.com}]
+    keys: [{token: sk-coord-admin, user_id: coord-admin, role: proxy_admin}]
+steps:
+  # the tab opens: nothing saved and no block in the config file
+  - request: {method: GET, path: /coordination_redis/settings, headers: &admin {authorization: Bearer sk-coord-admin, content-type: application/json}, body: null}
+    compare: &read
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /fields
+          why: the form renders its own COORDINATION_FIELDS table and reads only values and source from this response
+  # node selection with only the Redis URL typed: Test Connection, then Save Changes
+  - request:
+      method: POST
+      path: /coordination_redis/settings/test
+      headers: *admin
+      body: &url-form {settings: {url: "redis://127.0.0.1:1/0", port: 6379, ssl: false}}
+    compare: &probe
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error
+          why: the Redis client's own connection error text, worded by redis-py in LiteLLM and by the Rust client in betterlite
+  - request: {method: POST, path: /coordination_redis/settings, headers: *admin, body: *url-form}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /coordination_redis/settings, headers: *admin, body: null}
+    compare: *read
+  # the URL field reloads blank, so the host projection goes out without it
+  - request:
+      method: POST
+      path: /coordination_redis/settings/test
+      headers: *admin
+      body: &host-form {settings: {host: 127.0.0.1, port: 1, username: coord-user, password: coord-pass, ssl: true}}
+    compare: *probe
+  - request: {method: POST, path: /coordination_redis/settings, headers: *admin, body: *host-form}
+    compare: *json
+  - request: {method: GET, path: /coordination_redis/settings, headers: *admin, body: null}
+    compare: *read
+  # cluster selection: the reloaded host fields plus one parsed startup node, the blank password left out
+  - request:
+      method: POST
+      path: /coordination_redis/settings/test
+      headers: *admin
+      body: {settings: {host: 127.0.0.1, port: 1, username: coord-user, startup_nodes: [{host: 127.0.0.1, port: 1}], ssl: true}}
+    compare: *probe
+  # sentinel selection: the parsed [host, port] pair, the service name and the sentinel password
+  - request:
+      method: POST
+      path: /coordination_redis/settings/test
+      headers: *admin
+      body: &sentinel-form
+        settings:
+          host: 127.0.0.1
+          port: 1
+          username: coord-user
+          sentinel_nodes: [["127.0.0.1", 1]]
+          service_name: coord-master
+          sentinel_password: sentinel-pass
+          ssl: false
+    compare: *probe
+  - request: {method: POST, path: /coordination_redis/settings, headers: *admin, body: *sentinel-form}
+    compare: *json
+  - request: {method: GET, path: /coordination_redis/settings, headers: *admin, body: null}
+    compare: *read

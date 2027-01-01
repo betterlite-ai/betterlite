@@ -5,6 +5,7 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 
 use crate::router_source::NoRouter;
 
+pub(super) const EXCLUDED_IDS: &str = "_excluded_deployment_ids";
 pub(crate) const RETRY_SKIPPED: &str = "__b8630_retry_skipped";
 
 pub(crate) fn text<'value>(fields: &'value JsonObject, key: &str) -> Option<&'value str> {

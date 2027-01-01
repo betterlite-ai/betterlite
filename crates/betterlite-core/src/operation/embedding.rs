@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::provider_error::{ErrorBodyKind, ProviderFailure, provider_failure};
 use betterlite_openai::embedding::{
-    EmbeddingError, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse,
+    EmbeddingError, EmbeddingRecord, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse,
+    EmbeddingUsage, EmbeddingVector, ResponseRow,
 };
 use betterlite_redact::secret::Redactor;
 use http::HeaderMap;
+use serde::Serialize;
 use thiserror::Error;
 
 #[derive(serde::Deserialize)]
@@ -68,6 +70,25 @@ pub struct EmbeddingResult {
     pub response: EmbeddingResponse,
     pub upstream_headers: HeaderMap,
     pub upstream_time: Duration,
+}
+
+#[derive(Serialize)]
+pub struct WireResponse<'reply> {
+    object: &'reply str,
+    data: Vec<ResponseRow<u64, &'reply str, &'reply EmbeddingVector>>,
+    model: &'reply str,
+    usage: &'reply EmbeddingUsage,
+}
+
+impl<'reply> From<&'reply EmbeddingResponse> for WireResponse<'reply> {
+    fn from(response: &'reply EmbeddingResponse) -> Self {
+        Self {
+            object: &response.object,
+            data: response.data.iter().map(EmbeddingRecord::wire).collect(),
+            model: &response.model,
+            usage: &response.usage,
+        }
+    }
 }
 
 #[derive(Debug, Error)]

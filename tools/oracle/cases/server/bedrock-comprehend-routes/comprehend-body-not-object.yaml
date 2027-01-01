@@ -1,0 +1,22 @@
+name: bedrock-comprehend-body-not-object
+# Binary intake leaves the JSON array for Comprehend's own object check after auth.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  AWS_REGION_NAME: us-east-1
+request:
+  method: POST
+  path: /comprehendmedical/DetectPHI
+  headers:
+    content-type: application/x-protobuf
+    authorization: Bearer oracle-master
+  body:
+    - Text
+    - not an object
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

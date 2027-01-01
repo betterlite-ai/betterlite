@@ -21,6 +21,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::pass_through::configured::answers::exception_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -55,11 +56,13 @@ fn served_models(port: u16) -> Config {
   - model_name: speech-realtime
     litellm_params:
       model: openai/gpt-4o-transcribe
+      extra_headers: {{X-Tenant: speech}}
       api_key: upstream-key
       api_base: http://127.0.0.1:{port}
   - model_name: {DEFAULT_TRANSCRIPTION_MODEL}
     litellm_params:
       model: openai/gpt-4o-transcribe
+      extra_headers: {{X-Tenant: default-speech}}
       api_key: upstream-key
       api_base: http://127.0.0.1:{port}
 "
@@ -95,7 +98,7 @@ fn content_length(head: &str) -> usize {
 }
 
 async fn serve_once_with(
-    listener: TcpListener,
+    listener: &TcpListener,
     status: &str,
     answer: &'static str,
 ) -> (String, String) {
@@ -215,12 +218,18 @@ async fn post_flow(server_config: &Config, body: &str) -> (StatusCode, Json) {
     read_json(response).await
 }
 
-struct Exchange {
-    head: String,
+pub(super) struct Exchange {
+    pub(super) head: String,
     sent: String,
-    status: StatusCode,
+    pub(super) status: StatusCode,
     body: Json,
     state: Arc<RouteState>,
+}
+
+// the server under test and the socket its configured deployments point at
+pub(super) struct Served {
+    pub(super) server: Arc<ServerState>,
+    pub(super) listener: TcpListener,
 }
 
 async fn exchange(
@@ -230,19 +239,33 @@ async fn exchange(
     body: &str,
     reply: (&'static str, &'static str),
 ) -> Exchange {
-    let (reply_status, reply_body) = reply;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = state_for(&serve(port));
+    exchange_on(&Served { server, listener }, path, auth_fields, body, reply).await
+}
+
+pub(super) async fn exchange_on(
+    served: &Served,
+    path: &str,
+    auth_fields: &str,
+    body: &str,
+    reply: (&'static str, &'static str),
+) -> Exchange {
+    let (reply_status, reply_body) = reply;
+    let Served { server, listener } = served;
+    if server.shared.router.get().is_none() {
+        assert!(install_router(server, false));
+    }
     let auth = caller(auth_fields);
-    let route_state = Arc::new(RouteState::new(&server, Arc::new(PassThroughHooks)));
+    let route_state = Arc::new(RouteState::new(server, Arc::new(PassThroughHooks)));
     let mut incoming = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    incoming.extensions_mut().insert(Arc::clone(&server));
+    incoming.extensions_mut().insert(Arc::clone(server));
     incoming.extensions_mut().insert(auth.clone());
-    let intake = intake_call(&server, &auth, &incoming);
+    let intake = intake_call(server, &auth, &incoming);
     let dispatched = Arc::clone(&route_state);
     let (response, provider_reply) = tokio::join!(
         Box::pin(route_flow::secret_route(
@@ -256,6 +279,8 @@ async fn exchange(
         )
     );
     let (head, sent) = provider_reply.unwrap();
+    assert!(!response.headers().contains_key("x-litellm-version"));
+    assert!(!response.headers().contains_key("x-litellm-response-cost"));
     let (status, forwarded) = read_json(response).await;
     Exchange {
         head,
@@ -356,6 +381,7 @@ async fn transcription_route_reaches_the_provider() {
         "{}",
         exchange.head
     );
+    assert!(exchange.head.to_lowercase().contains("x-tenant: speech"));
     let sent: Json = serde_json::from_str(&exchange.sent).unwrap();
     assert_eq!(at(&sent, &["model"]), &Json::Null);
     assert_eq!(
@@ -388,6 +414,12 @@ async fn transcription_empty_model_uses_the_default() {
         ("200 OK", r#"{"client_secret":{"value":"eph_w"}}"#),
     )
     .await;
+    assert!(
+        exchange
+            .head
+            .to_lowercase()
+            .contains("x-tenant: default-speech")
+    );
     let sent: Json = serde_json::from_str(&exchange.sent).unwrap();
     assert_eq!(at(&sent, &["model"]), &Json::Null);
     assert_eq!(

@@ -43,6 +43,7 @@ impl Loaders<'_> {
             Arc::clone(&guards.tool_policies),
         );
         object_store(StoreInputs {
+            mcp: Arc::clone(&self.non_llm.mcp),
             values: &self.loaded.values,
             database,
             overlay: &overlay.state,

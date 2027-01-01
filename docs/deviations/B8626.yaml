@@ -1,0 +1,6 @@
+task: B8626
+deviations:
+  - what: An MCP REST tool result over 16 MiB returns HTTP 500 before the REST reply adapter decodes it.
+    why: The shared HTTP body limit bounds collection and decoding even for configured local tools with large results.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1293-L1307
+kept_bugs: []

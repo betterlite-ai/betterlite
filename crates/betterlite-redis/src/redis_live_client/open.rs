@@ -47,12 +47,8 @@ impl LiveClientFactory {
                 Ok(LiveAsyncClient::Cluster(connection))
             }
             RedisClient::Sentinel(record) => {
-                let needed = record.connection_kwargs.credential_provider
-                    || record
-                        .connection_kwargs
-                        .credential_provider_settings
-                        .is_some();
-                let source = credentials::required(injected, needed)?;
+                let source =
+                    credentials::required(injected, record.connection_kwargs.needs_source())?;
                 Ok(LiveAsyncClient::Sentinel(
                     SentinelConnection::open(record.clone(), source).await?,
                 ))

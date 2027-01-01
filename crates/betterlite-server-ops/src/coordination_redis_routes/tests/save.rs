@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::audit_events::enums::AuditAction;
+use rstest::rstest;
 
 use super::support::{
     FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
@@ -46,8 +47,20 @@ async fn a_save_without_a_database_is_a_500_and_reads_no_settings() {
     assert_eq!(body["detail"]["error"], NO_DATABASE);
 }
 
+#[rstest]
+#[case::yaml_absent(
+    BTreeMap::new(),
+    Err(SettingsFailure::Database("settings were read".to_owned()))
+)]
+#[case::yaml_enabled(
+    BTreeMap::from([("store_model_in_db".to_owned(), JsonValue::Bool(true))]),
+    Ok(None)
+)]
 #[tokio::test]
-async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
+async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings(
+    #[case] general_settings_yaml: BTreeMap<String, JsonValue>,
+    #[case] current: Result<Option<JsonValue>, SettingsFailure>,
+) {
     let mut parts = HarnessParts {
         settings: FakeSettings::default(),
         database: Some(FakeDatabase::default()),
@@ -58,13 +71,14 @@ async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
         store_model_in_db: HarnessSwitch(false),
         cache_is_redis: HarnessSwitch(false),
         environment: BTreeMap::new(),
-        general_settings_yaml: BTreeMap::new(),
+        general_settings_yaml,
     };
-    parts.settings.current = Err(SettingsFailure::Database("settings were read".to_owned()));
+    parts.settings.current = current;
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["detail"]["error"], STORAGE_DISABLED);
+    assert!(events(&harness.timeline).is_empty());
 }
 
 #[tokio::test]

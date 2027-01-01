@@ -21,7 +21,6 @@ use crate::db_row_decrypt::credentials::credential_list;
 use crate::error_body::unauthenticated;
 use crate::routes::model_create::{DenyAllOrgRoles, caller_of};
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::shared::routed_stores;
 
 mod audit;
@@ -66,7 +65,7 @@ fn route_state(state: &Arc<ServerState>) -> Arc<ModelPatchState> {
         TeamAccess::from,
     ));
     let stores = routed_stores(state);
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     let audit = stores.as_ref().map(|_routed| Arc::clone(&parts.sink));
     let registry = CredentialRegistry::default();
     registry.upsert_credentials(credential_list(&state.config));

@@ -98,7 +98,8 @@ pub(crate) fn dispatch_exception(error: &AssistantDispatchError) -> ExceptionVie
             | AssistantRunError::Timeout(_)
             | AssistantRunError::InvalidTimeout { .. }
             | AssistantRunError::InvalidTimeoutText { .. }
-            | AssistantRunError::InvalidExtraBody => ExceptionView::plain(run.to_string()),
+            | AssistantRunError::InvalidExtraBody
+            | AssistantRunError::Secret(_) => ExceptionView::plain(run.to_string()),
         },
     }
 }

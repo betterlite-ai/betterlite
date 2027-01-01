@@ -1,0 +1,124 @@
+id: B10656
+title: "Chat streams relay a provider-reported cost in one closing usage chunk like LiteLLM"
+description: >-
+  B028 (8e23f204315, #4027) brought the two chat stream origins together in client_frame
+  (crates/betterlite-server/src/routes/completions/streaming/chunks.rs:289-299). B9230 (dff110f5cb0, #4272)
+  projects usage onto the frame that carried it (betterlite-provider/src/bedrock_dispatch/frames/projection.rs:264-276).
+  ChatUsage drops cost. The relay saves no price for a later bare stop. B9694 drops its attempt at this fix.
+  B9694 goes first because the tasks share stream files and playground cases.
+
+
+  Give each stream one typed usage accumulator in betterlite-provider/src/stream_frames/reported_usage.rs.
+  Reuse ReportedUsage<StreamTokens> and ReportedCost from openai_dispatch.rs. Add the records there if B9694
+  leaves them out. Keep the last supplied cost apart from the token counts as
+  betterlite-streaming/src/stream_usage_assembly/accumulate.rs:220-222 does. Remove with_closing_usage and
+  is_interim from projection.rs if present. Both origins feed the same accumulator at client_frame.
+
+
+  Strip usage from deltas and the stop. Skip frames left empty. Keep reading after the stop. Finish once on
+  [DONE] or clean EOF in both routes/chat/streaming/items.rs and routes/chat/streaming/relay.rs. Log the
+  assembled usage before finish_stream even when the client asks for no usage.
+
+
+  Add chat-stream-reported-cost.yaml beside B9694's chat-stream-tags-and-options.yaml. Have the mock send
+  counts and a numeric cost on a content delta, then a stop without usage and [DONE]. Compare the whole
+  frame sequence including usage.cost. A LiteLLM bug fixed on the way gets a docs/deviations/B10656.yaml
+  entry with a pinned LiteLLM link.
+scope:
+  paths:
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server-inference/src/stream_cleanup/ports.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/tests/replies.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/**"
+    - "crates/betterlite-server/src/app/inference/chat_stream/tests.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream/end_of_stream/tests.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/render.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream*"
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/stream_frames.rs
+    - crates/betterlite-provider/src/stream_frames/reported_usage.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs
+    - crates/betterlite-provider/fuzz/Cargo.toml
+    - crates/betterlite-provider/fuzz/fuzz_targets/openai_chat_reply.rs
+    - crates/betterlite-provider/fuzz/corpus/openai_chat_reply/early-cost
+    - crates/betterlite-server/src/routes/completions/streaming/chunks.rs
+    - crates/betterlite-server/src/routes/chat/streaming/items.rs
+    - crates/betterlite-server/src/routes/chat/streaming/items/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming/relay.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - tools/oracle/cases/ui/playground/chat-stream-reported-cost.yaml
+    - docs/deviations/B10656.yaml
+    - crates/betterlite-server/src/cost_service/deployment/registration.rs
+    - crates/betterlite-server/src/cost_service/deployment/registration/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2021-L2039
+    why: LiteLLM saves usage, strips it from the outgoing chunk and skips an empty result.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1018-L1059
+    why: The stop goes out and later usage still counts.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L777-L796
+    why: An empty usage report supplies no cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L951-L952
+    why: Only a non-null cost replaces the previous price.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L1158-L1159
+    why: The final usage keeps a reported zero.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
+    why: Calculated pricing leaves a numeric usage.cost alone.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L2046-L2052
+    why: Billing takes the hidden provider cost before calculating a price.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1730-L1738
+    why: Usage-only reports count for billing even when the caller asks for no usage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2101-L2134
+    why: At stream end LiteLLM puts the assembled usage on a separate chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2127-L2128
+    why: The closing chunk has one default choice.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2030-L2031
+    why: The default choice has an empty delta.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L411-L412
+    why: Only include_usage set to true requests the chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159
+    why: The wrapper sends the requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10016-L10018
+    why: The proxy writes [DONE] last.
+dod:
+  - text: Azure, OpenAI and Bedrock chat streams keep usage.cost from an early content delta through a bare stop. The HTTP case chat-stream-reported-cost.yaml proves the price and frame order.
+    proof: [chat-relay, oracle]
+  - text: Empty usage and null cost keep the previous price. The last non-null cost wins, even zero or a report after the stop. Later token counts and calculated prices leave it intact.
+    proof: [provider-usage, chat-relay]
+  - text: Both callers strip usage from content and the stop. They skip usage-only frames. With include_usage true, upstream [DONE] and clean EOF each produce one closing usage chunk with one empty delta before [DONE]. With include_usage false or absent, billing keeps the price and the client sees no usage.
+    proof: [chat-relay, oracle]
+  - text: Both origins read, merge and write usage and decimal cost through shared typed records. Neither looks up these fields by string key in a JsonObject.
+    proof: [provider-usage, chat-relay]
+  - text: The openai_chat_reply fuzz target feeds successive frames to the shared accumulator and finishes the stream. Add replays_the_openai_chat_reply_corpus in openai_dispatch/tests.rs to replay the corpus through both steps, including the early-cost seed.
+    proof: [fuzz-relay]
+checks:
+  optional: []
+  commands:
+    - id: provider-usage
+      why: the provider projection loses a reported price or changes token details
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^(azure_dispatch|openai_dispatch)::tests::/) | test(/^bedrock_dispatch::tests::usage::/) | test(/^regional_host_dispatch::gateway::tests::regional_calls::(typed_projection_|grafted_projection_|provider_origin_)/)'
+    - id: chat-relay
+      why: the generator or the bare relay drops the early price or sends usage twice
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::streaming::(items::)?tests::/) | test(/^routes::completions::streaming::tests::/) | test(/^app::inference::chat_stream::tests::/)'
+    - id: fuzz-relay
+      why: the fuzz target or its replay stops at a single frame
+      run: >-
+        test -f crates/betterlite-provider/fuzz/fuzz_targets/openai_chat_reply.rs
+        && test -s crates/betterlite-provider/fuzz/corpus/openai_chat_reply/early-cost
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^openai_dispatch::tests::replays_the_openai_chat_reply_corpus$/)'
+oracle_cases:
+  - tools/oracle/cases/ui/playground/chat-stream-reported-cost.yaml
+deviations: []
+out_of_scope:
+  - B9694 owns the playground requests. B10651 owns deployment pricing. B2227 owns cost stamping.
+  - "Role and finish-reason bookkeeping around the first and last chunk (a bare stop as the first frame, the role on the first visible delta and on choices other than 0, several choices finishing in one frame), as streaming_handler.py:624-628, 868-880, 970-1028 and 2013-2015 do it: B10672."
+pitfalls:
+  - A provider can send usage after finish_reason. Flushing at the stop misses it.
+  - A case with cost only on the last frame passes even when the relay forgets every earlier price.
+review_level: standard
+budget:
+  max_changed_lines: 1250
+  max_new_expects: 0

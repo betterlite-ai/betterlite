@@ -1,0 +1,32 @@
+# The trusted issuers: configured ones with an audience and audience validation on, in order, then JWT_ISSUER
+# when JWT_AUDIENCE is set too and no configured issuer already names it.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L519-L559
+name: agents-identity-providers-jwt-on-issuers
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      issuers:
+        - issuer: https://login.example/tenant/v2.0
+          audience: api://agents
+        - issuer: https://no-audience.example
+        - issuer: https://unchecked.example
+          audience: api://unchecked
+          disable_audience_validation: true
+        - issuer: https://second.example
+          audience: api://second
+env:
+  JWT_ISSUER: https://issuer.example
+  JWT_AUDIENCE: api://gateway
+request:
+  method: GET
+  path: /v1/agents/identity/providers
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

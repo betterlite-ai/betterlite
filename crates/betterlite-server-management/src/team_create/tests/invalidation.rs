@@ -125,6 +125,7 @@ async fn access_group_cache_invalidation_evicts_each_key() {
     let availability = Availability::default();
     let backend = PostgresTeamCreate {
         store: &store,
+        reader: &store,
         cache: Some(&cache),
         member_settings: &member_settings,
         member_params: None,

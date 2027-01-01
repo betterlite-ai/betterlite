@@ -97,7 +97,7 @@ pub(super) async fn create_user(
     let created: Created = serde_json::from_slice(&body)?;
     let source = ScimUserSource::from(&created);
     let lookups = ScimLookups {
-        store: session.store,
+        stores: session.stores,
     };
     Ok(lookups.project_stored_user(&source).await?.user)
 }

@@ -1,0 +1,66 @@
+task: B8355
+deviations:
+  - what: File arguments are read in full and passed to Rust as base64.
+    why: The native JSON request cannot carry an open Python file handle.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4736
+  - what: An unregistered call type raises ValueError naming the call type.
+    why: The native router can only invoke operations with a provider executor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6723
+  - what: Passthrough calls return the body as bytes or a byte stream without HTTP status or headers.
+    why: The router endpoint boundary carries JSON, bytes and streams. It has no HTTP response type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6935
+  - what: Video, vector store and batch calls reject an unrecognized argument with an error naming its key instead of ignoring it.
+    why: betterlite fails closed when a keyword maps to no provider field, so a misspelled option cannot be dropped silently.
+    link: ""
+  - what: extra_query reaches the query string on video and vector store calls, while LiteLLM forwards it only for some handlers such as video_list.
+    why: extra_query is a declared option on every video call, so betterlite sends it rather than silently ignoring it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L255
+  - what: Video, vector store, embedding, file upload, batch creation, batch retrieval, and batch cancellation reject caller header maps above 256 fields or 64 KiB of combined names and values.
+    why: A bounded caller header map avoids exhausting the HTTP header map's capacity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L185-L188
+  - what: Every router endpoint rejects caller api_base and base_url overrides. The executor checks merged destinations against configured deployments, router defaults and router-configured fallback targets on each attempt.
+    why: Caller parameters must never redirect deployment credentials, including on retries and fallbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L671-L674
+  - what: Caller fallback lists together may contain at most 1024 JSON values and 64 KiB of keys, strings and numbers, including nested groups and parameters.
+    why: A depth limit on executed fallbacks does not bound the memory needed to decode all the targets before dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L621-L623
+  - what: Model-free moderation resolves the OpenAI destination from trusted settings and rejects caller-supplied destinations.
+    why: A request must not redirect moderation input or default credentials to an arbitrary host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7827-L7831
+  - what: Batch creation, retrieval, cancellation, and listing reject caller destination overrides in request arguments and parameterized fallbacks.
+    why: The provider receives deployment credentials only at the destination selected by trusted configuration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6369-L6374
+  - what: File uploads reject api_base and base_url overrides in request arguments and parameterized fallbacks.
+    why: A caller could otherwise redirect the file and deployment credentials to a server outside the configured deployments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6097-L6104
+  - what: OpenAI batch creation, retrieval and cancellation accept a timeout object and apply its read phase as the total deadline.
+    why: The pooled transport retains its configured connect timeout and exposes no per-request write or pool timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L579-L605
+  - what: File uploads use the read phase of a structured timeout as the total deadline, defaulting to 600 seconds when absent.
+    why: The pooled client validates all phases but keeps its configured connect timeout and has no separate per-request write or pool timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L203-L216
+  - what: Vertex AI file uploads, including batch passthrough, raise ValueError naming the unregistered vertex_ai.acreate_file executor.
+    why: This router has no Google Cloud Storage upload executor. An OpenAI multipart request would send the file to the wrong service.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/files/transformation.py#L1071-L1077
+  - what: Async router text completion with stream and complete_response enabled returns the assembled text completion.
+    why: LiteLLM attempts synchronous iteration of the asynchronous provider call and raises an APIConnectionError before sending it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1692-L1700
+  - what: Blocking router text completion with stream and complete_response enabled returns the assembled text completion.
+    why: LiteLLM passes the assembled response back through its stream wrapper and raises APIConnectionError when the wrapper iterates it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1826-L1830
+  - what: Buffered text streams reject output beyond 4096 chunks or 16 MiB of serialized chunk data.
+    why: An event size limit alone leaves retained stream output unbounded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1826-L1830
+  - what: Text completion caps the native request at 16 MiB before decoding and bounds scoped headers and drop paths at 256 entries, 1024 JSON values and 64 KiB per collection. The final header budget includes affinity.
+    why: Nonmatching provider scopes and generated affinity headers can otherwise bypass the final caller-header limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5723-L5740
+kept_bugs:
+  - what: Video status validates the GET body even on HTTP errors. A valid VideoObject succeeds and an invalid error envelope yields a handled 500.
+    why: LiteLLM callers rely on the transformed video status and its validation error class.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8783-L8797
+  - what: Video content returns the provider's raw bytes even for an HTTP error.
+    why: Callers can inspect the body returned by LiteLLM's GET handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7536-L7546
+  - what: Video listing decodes a JSON error response as a result even for an HTTP error.
+    why: LiteLLM hands the GET response to the list transformer and callers can read the original error fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8510-L8520

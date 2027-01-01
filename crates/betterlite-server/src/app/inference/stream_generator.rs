@@ -1,5 +1,6 @@
 mod error_state;
 pub mod hooks;
+pub(crate) mod native;
 mod tests;
 mod wrap;
 

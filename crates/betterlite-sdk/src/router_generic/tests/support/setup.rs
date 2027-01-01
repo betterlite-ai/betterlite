@@ -83,6 +83,7 @@ fn fake_routing() -> Arc<FakeRouting> {
         checks: Mutex::new(Vec::new()),
         sync_checks: Mutex::new(VecDeque::new()),
         handles: Mutex::new(Vec::new()),
+        callers: Mutex::new(Vec::new()),
     })
 }
 

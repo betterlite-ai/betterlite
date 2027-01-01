@@ -1,0 +1,13 @@
+id: B10637
+milestone: R2 bug fixes
+title: Chat error replies carry the upstream provider's API key, address and paths again
+status: done
+depends_on: []
+file: tasks/B10637-chat-error-key-leak.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4729

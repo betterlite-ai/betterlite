@@ -5,7 +5,7 @@ use super::cleanup::combine_errors;
 use super::operations::{Work, create_resource, fill_resource};
 use super::resource::Resource;
 use super::template::template;
-use super::{PostgresFixture, configured_options, quote_identifier};
+use super::{PostgresFixture, configured_options};
 use crate::error::FixtureError;
 use crate::pinned_schema;
 use crate::seed::FixtureSeed;
@@ -68,12 +68,8 @@ pub(super) async fn provision_inner(
         Contents::Statements(statements) => (statements, None),
     };
     let admin = configured_options(configured_url.as_ref())?.with_database("postgres")?;
-    let source = quote_identifier(&template(&admin, &statements).await?);
-    let statement = format!(
-        "CREATE DATABASE {} TEMPLATE {source}",
-        quote_identifier(&resource.0)
-    );
-    let fixture = create_resource(&admin, resource, &statement).await?;
+    let source = template(&admin, &statements).await?;
+    let fixture = create_resource(&admin, resource, &source).await?;
     match seed {
         Some(seed_value) => fill_resource(fixture, Work::Seed(&seed_value)).await,
         None => Ok(fixture),

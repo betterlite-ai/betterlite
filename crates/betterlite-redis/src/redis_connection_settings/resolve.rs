@@ -20,14 +20,26 @@ use super::os_environ::{ReferenceNames, resolve_overrides_os_environ};
 use super::target::resolve_target;
 use super::url_parts::strip_userinfo;
 
+pub enum ClientMode {
+    Standard(ClientKind),
+    Coordination(ClientKind),
+}
+
+impl From<ClientKind> for ClientMode {
+    fn from(value: ClientKind) -> Self {
+        Self::Standard(value)
+    }
+}
+
 // Mirrors litellm._redis._get_redis_client_logic: resolve os.environ/ references, merge, resolve IAM precedence, resolve the target, coerce.
-pub fn resolve_redis_kwargs<E>(
+pub fn resolve_redis_kwargs<E, C>(
     overrides: RedisOverrides,
-    client: ClientKind,
+    mode: C,
     env: &E,
 ) -> Result<RedisConnectionSettings, RedisSettingsError>
 where
     E: EnvironmentLookup,
+    ClientMode: From<C>,
 {
     let (resolved_overrides, reference_names) = resolve_overrides_os_environ(overrides, env);
 
@@ -53,14 +65,19 @@ where
 
     apply_iam_precedence(&resolved_overrides, &mut settings, env, &reference_names)?;
 
-    let target = resolve_target(
+    let resolved = resolve_target(
         settings.startup_nodes.as_deref(),
         settings.sentinel_nodes.as_deref(),
         settings.url.as_ref().map(ExposeSecret::expose_secret),
         settings.host.as_deref(),
-    )?;
+    );
+    let has_nodes = settings.startup_nodes.is_some();
+    let (client, target) = match ClientMode::from(mode) {
+        ClientMode::Coordination(kind) if has_nodes => (kind, Target::Cluster),
+        ClientMode::Coordination(kind) | ClientMode::Standard(kind) => (kind, resolved?),
+    };
     apply_credential_provider(&mut settings)?;
-    if target == Target::Url {
+    if settings.url.is_some() && settings.startup_nodes.as_ref().is_none_or(Vec::is_empty) {
         settings.host = None;
         settings.port = None;
         settings.db = None;

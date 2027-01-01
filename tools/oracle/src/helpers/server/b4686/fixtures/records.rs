@@ -80,6 +80,7 @@ pub(super) fn guardrail_json(
         return Ok(JsonValue::Null);
     };
     let metadata = serde_json::to_value(&payload.metadata).map_err(|error| SearchPortError {
+        gateway: None,
         detail: error.to_string(),
     })?;
     Ok(json!({"model": payload.model, "metadata": metadata}))

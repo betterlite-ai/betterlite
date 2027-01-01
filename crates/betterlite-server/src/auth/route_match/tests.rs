@@ -245,6 +245,12 @@ async fn listen(servers: &mut JoinSet<()>, router: Router) -> SocketAddr {
     address
 }
 
+#[test]
+fn agent_discovery_admission() {
+    admit("/v1/a2a/discover", "POST").unwrap();
+    admit("/v1/a2a/discover/extra", "POST").unwrap_err();
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]
@@ -421,6 +427,12 @@ async fn entity_daily_activity_passes_the_route_match_stage(#[case] path: &str) 
 }
 
 #[test]
+fn capture_rate_admits_only_the_registered_path() {
+    admit("/spend/capture_rate", "GET").unwrap();
+    admit("/spend/capture_rate/detail", "GET").unwrap_err();
+}
+
+#[test]
 fn organization_daily_activity_is_admitted() {
     admit("/organization/daily/activity", "GET").unwrap();
 }
@@ -526,6 +538,16 @@ fn model_public_settings_route_admission(
     #[case] expected: bool,
 ) {
     assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[rstest]
+#[case::list("/public/v1/model_hub", true)]
+#[case::facet("/public/v1/model_hub/providers", true)]
+#[case::unknown_facet("/public/v1/model_hub/unknown", true)]
+#[case::extra_segment("/public/v1/model_hub/providers/extra", false)]
+#[case::legacy_hub("/public/model_hub", false)]
+fn public_model_hub_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
 }
 
 #[rstest]
@@ -654,6 +676,9 @@ impl Area {
 #[case::organization_activity_path(Area::Spend, "GET", "/organization/daily/activity")]
 #[case::tool_route_patterns(Area::Agents, "POST", "/v1/tool/my_tool/overrides")]
 #[case::mcp_discovery(Area::Agents, "GET", "/v1/mcp/server")]
+#[case::agent_identity_providers(Area::Agents, "GET", "/v1/agents/identity/providers")]
+#[case::agent_identity_status(Area::Agents, "GET", "/v1/agents/agent-1/identity")]
+#[case::agent_identity_other_method(Area::Agents, "POST", "/v1/agents/identity/providers")]
 #[case::llm_api_route(Area::Inference, "POST", "/v1/chat/completions")]
 #[case::resource_route_patterns(Area::Inference, "GET", "/v1/models/gpt-4o")]
 #[case::vector_route(Area::Inference, "GET", "/v1/indexes")]
@@ -665,4 +690,11 @@ impl Area {
 fn area_admission(#[case] area: Area, #[case] method: &str, #[case] route: &str) {
     assert!(area.admits(route, method));
     admit(route, method).unwrap();
+}
+
+#[rstest]
+#[case::nested_status("/v1/agents/a/b/identity")]
+#[case::providers_child("/v1/agents/identity/providers/x")]
+fn agent_identity_admission_stops_at_the_two_paths(#[case] route: &str) {
+    assert!(!Area::Agents.admits(route, "GET"));
 }

@@ -238,7 +238,6 @@ pub(super) async fn embedding_status() {
     let services = StatusServices {
         source: &Source::new(Probe::identity()),
         secrets: &setup.secrets,
-        region_worker: &setup.workers,
         factory: &factory,
         signing: &setup.signing,
     };

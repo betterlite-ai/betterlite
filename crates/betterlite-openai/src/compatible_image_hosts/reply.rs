@@ -1,4 +1,4 @@
-use betterlite_config::sections::compatible_image_credentials::Host;
+use super::Host;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;

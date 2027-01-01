@@ -1,3 +1,4 @@
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
 
 use crate::error::ProviderError;
@@ -14,6 +15,12 @@ pub enum ImageOptionError {
 
 #[derive(Debug, Error)]
 pub enum ImageCredentialError {
+    #[error("the secret {name} could not be read")]
+    Secret {
+        name: &'static str,
+        #[source]
+        source: SecretLookupError,
+    },
     #[error("AIML_API_KEY or AIMLAPI_KEY is not set")]
     MissingAimlKey,
     #[error("COMETAPI_KEY or COMETAPI_API_KEY is not set")]

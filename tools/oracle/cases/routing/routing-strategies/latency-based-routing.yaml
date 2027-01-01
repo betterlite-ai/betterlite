@@ -1,0 +1,46 @@
+name: routing-strategies-latency-based-routing
+config: |
+  general_settings:
+    master_key: os.environ/LITELLM_MASTER_KEY
+  model_list:
+    - model_name: strategy-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: strategy-deployment
+  router_settings:
+    routing_strategy: latency-based-routing
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-strategy-1}
+    body:
+      id: chatcmpl-strategy
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      choices:
+        - index: 0
+          message: {role: assistant, content: routed by latency-based-routing}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 3, total_tokens: 7}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+        x-litellm-call-id: oracle-call-strategy
+      body:
+        model: strategy-model
+        messages:
+          - {role: user, content: Pick a deployment.}
+    compare:
+      headers: [content-type, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

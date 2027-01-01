@@ -1,0 +1,114 @@
+use super::FineTuningTimeout;
+use super::{ConfigDelete, Failure, Providers, ServerState, files_error, refused};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_provider_write::DeleteParams;
+use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings as Settings;
+use betterlite_http::proxy::UpstreamResponse as Reply;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::files::{error::StatusError, records::FileDeleted};
+use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
+use betterlite_provider::manus_files::{ManusFilesConfig, reply::decode_deleted_file};
+use chrono::{DateTime, Utc};
+use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+pub(super) struct Resource<'call> {
+    pub(super) server: &'call ServerState,
+    pub(super) id: &'call str,
+    pub(super) params: DeleteParams<'call>,
+    pub(super) deadline: Duration,
+    pub(super) now: fn() -> SystemTime,
+}
+
+impl<'call> Resource<'call> {
+    pub(super) fn for_delete(
+        server: &'call ServerState,
+        now: fn() -> SystemTime,
+        call: &ConfigDelete<'call, Providers<'_>>,
+    ) -> Result<Self, Failure> {
+        let seconds = match call.timeout {
+            FineTuningTimeout::Seconds(value) => Some(value),
+            FineTuningTimeout::Structured(values) => values.read,
+        };
+        let deadline = seconds
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|error| refused(500, &error))?
+            .unwrap_or(server.shared.client.limits.read_timeout);
+        Ok(Self {
+            server,
+            params: call.params.clone(),
+            id: call.file_id,
+            deadline,
+            now,
+        })
+    }
+
+    pub(super) fn manus_config(&self) -> ManusFilesConfig {
+        let shared = &self.server.shared;
+        let settings = Settings::from(&self.server.config.sections.resource_sdk_settings);
+        let now = self.now;
+        ManusFilesConfig {
+            globals: GlobalCredentials {
+                api_key: settings.api_key,
+                api_base: settings.api_base,
+                xai_key: None,
+                inception_key: None,
+                lemonade_key: None,
+            },
+            secrets: shared.secrets.as_ref().clone(),
+            environment: shared.environment.clone(),
+            clock: Box::new(move || DateTime::<Utc>::from(now()).timestamp()),
+        }
+    }
+
+    pub(super) async fn manus(&self) -> Result<FileDeleted, Failure> {
+        let config = self.manus_config();
+        let mut params = FileParams::new();
+        if let Some(base) = self.params.api_base {
+            params.insert("api_base".to_owned(), JsonValue::from(base));
+        }
+        let empty = FileParams::new();
+        let target = config.transform_delete_file_request(self.id, &empty, &params);
+        let (url, _query) = target.await.map_err(|error| refused(500, &error))?;
+        let mut fields = BTreeMap::new();
+        let auth = config.validate_environment(&mut fields, self.params.api_key);
+        auth.await.map_err(|error| refused(500, &error))?;
+        let headers = header_map(&fields).map_err(|error| refused(500, &error))?;
+        let body = self.send(&url, headers).await.and_then(checked_body)?;
+        decode_deleted_file(&body).map_err(|error| refused(500, &error))
+    }
+
+    pub(super) async fn send(&self, url: &str, mut headers: HeaderMap) -> Result<Reply, Failure> {
+        for value in headers.values_mut() {
+            value.set_sensitive(true);
+        }
+        let request = OutboundRequest {
+            method: Method::DELETE,
+            url: url.parse().map_err(|error| refused(500, &error))?,
+            headers,
+            body: RequestBody::Empty,
+            query: Vec::new(),
+            deadline: self.deadline,
+        };
+        let client = &self.server.shared.client;
+        let response = client.send_buffered(request).await;
+        response.map_err(|error| refused(500, &error))
+    }
+
+    pub(super) fn credential(&self, name: &str) -> Option<String> {
+        let values = &self.params.credentials?.values;
+        values
+            .get(name)
+            .map(|value| value.expose_secret().to_owned())
+    }
+}
+
+pub(super) fn checked_body(reply: Reply) -> Result<Vec<u8>, Failure> {
+    StatusError::check(reply.status, &reply.body).map_err(files_error)?;
+    Ok(reply.body)
+}

@@ -1,7 +1,7 @@
 id: B8677
 milestone: M8 platform
 title: Mount the ROI calculator routes and run its scheduled sync on one SyncManager
-status: todo
+status: done
 depends_on: [B8610, B8611, B3158, B3161, B8588, B3157, B3155, B10294, B10298, B10321]
 file: tasks/B8677-roi-routes-mount.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/proxy_server.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4517

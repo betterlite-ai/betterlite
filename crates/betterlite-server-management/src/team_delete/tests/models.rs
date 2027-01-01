@@ -29,7 +29,7 @@ async fn postgres_model_deletion_evicts_through_the_port() {
     let db = database(MODEL_SEED).await;
     let eviction = Recorder(Mutex::new(Vec::new()));
     let models = PostgresModelDeletion {
-        store: &db.store,
+        stores: &db.stores,
         cache: None,
         lock: &ModelReconcileLock::default(),
         eviction: &eviction,

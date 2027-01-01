@@ -190,7 +190,7 @@ fn payload_builder() -> PayloadBuilder {
         redactor: redactor(),
         normalizer: Arc::new(Normalizer::new().expect("the normalizer builds")),
         truncator: Base64Truncator::new(0).expect("the truncator builds"),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
     })
 }
 

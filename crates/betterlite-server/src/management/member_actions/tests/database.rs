@@ -1,6 +1,5 @@
 use super::request;
-use crate::app::spend::cli_writer_store;
-use crate::routes::tests::state_for;
+use crate::routes::tests::auth_state;
 use crate::state::ServerState;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
@@ -46,8 +45,8 @@ pub(super) async fn setup() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresS
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    let state = state_for(&config);
-    let store = cli_writer_store(&state).unwrap();
+    let state = auth_state(&config);
+    let store = Arc::clone(state.shared.db.as_ref().unwrap());
     (fixture, state, store)
 }
 

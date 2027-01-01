@@ -106,7 +106,7 @@ async fn attempt(
         call_id: Some(&call_id),
         version: VERSION,
     };
-    let answer = finish_json::<JsonValue>(&tail, data, body, hidden).await?;
+    let answer = finish_json::<JsonValue, _>(&tail, data, body, hidden).await?;
     let mut response = (StatusCode::OK, AxumJson(answer.body)).into_response();
     response.headers_mut().extend(answer.headers);
     Ok(response)
@@ -155,7 +155,7 @@ async fn call_steps(
 ) -> Result<MessagesOutcome, LlmApiFailure> {
     let route_type = <&'static str>::from(operation.route_type());
     let routed = steps
-        .call(data.clone(), auth_is_proxy_admin(key))
+        .call(data.clone(), auth_is_proxy_admin(key), None)
         .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
     let proxy_logging = &agents.state.shared.proxy_logging;
     let call_type = HookCallType::Unlisted(route_type);

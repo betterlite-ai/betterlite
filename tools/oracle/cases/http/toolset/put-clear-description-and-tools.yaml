@@ -1,0 +1,43 @@
+name: mcp-toolset-put-clear-description-and-tools
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {ORACLE_CASE_GROUP: mcp-toolset-put-clear-description-and-tools}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        toolset_name: curated
+        description: available to reviewers
+        tools: [{server_id: search, tool_name: query}]
+    captures:
+      - {name: id, source: {body: {pointer: /toolset_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_id: "{{capture:id:raw}}", description: null, tools: []}
+    captures:
+      - {name: updated_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row
+  - request:
+      method: GET
+      path: "/v1/mcp/toolset/{{capture:id:query}}"
+      headers: {authorization: Bearer sk-test-master}
+      body: null
+    captures:
+      - {name: detail_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row

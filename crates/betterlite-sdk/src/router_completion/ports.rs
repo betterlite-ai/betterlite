@@ -2,20 +2,24 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
-    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
-    SyncAnswer, SyncAttempt,
+    PromptCalls, RetryFailure, RouterChains, RouterError, RouterService, RouterStream, Selection,
+    StreamTakeover, SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
 // B016's Router.async_get_available_deployment and its sync facade, B364's static eligibility checks and B016's content filter.
 #[async_trait]
 pub trait Routing: Send + Sync {
+    fn has_pre_routing(&self) -> bool {
+        false
+    }
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     // The pick plus the request keys the route rewrote, for a caller that owns the request and replays it
@@ -23,7 +27,24 @@ pub trait Routing: Send + Sync {
         Ok(Picked {
             deployment: self.select(selection).await?,
             edits: RequestMap::new(),
+            removed: Vec::new(),
         })
+    }
+    // Router._acompletion's pick, whose failure carries the model a pre-routing hook stamped before the route failed
+    async fn select_for_retry(&self, selection: &Selection<'_>) -> Result<Picked, RetryFailure> {
+        self.select_with_input(selection, selection.3.get("input"))
+            .await
+            .map_err(|failure| failure.retry)
+    }
+    // The explicit input argument can be absent even when kwargs contains input (moderation).
+    async fn select_with_input(
+        &self,
+        selection: &Selection<'_>,
+        _input: Option<&Json>,
+    ) -> Result<Picked, SelectionFailure> {
+        self.select_editing(selection)
+            .await
+            .map_err(SelectionFailure::from)
     }
     fn model_names_contains(&self, model: &str) -> bool;
     fn has_model_id(&self, model: &str) -> bool;
@@ -37,9 +58,54 @@ pub trait Routing: Send + Sync {
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool;
 }
 
+// Only passthrough continues with kwargs after a failed pick. Keep those arguments out of the logged retry error.
+pub struct SelectionFailure {
+    pub retry: RetryFailure,
+    pub rewritten: Option<Box<RequestMap>>,
+}
+
+impl From<RouterError> for SelectionFailure {
+    fn from(error: RouterError) -> Self {
+        Self {
+            retry: RetryFailure::from(error),
+            rewritten: None,
+        }
+    }
+}
+
 // B017's _set_deployment_num_retries_on_exception and _set_failed_deployment_id_on_exception.
 pub trait ErrorStamps: Send + Sync {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
+
+    // the attempt request's pre-routing stamps, which the fallback walk's lookup reads after a failure
+    fn pre_routing_stamps(&self, _request: &RequestMap) -> HookStamps {
+        HookStamps::default()
+    }
+}
+
+// the pick and the routed model_group a pre-routing hook left in the attempt's metadata, a dict Python's attempt shares with the fallback walk
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookStamps {
+    pub selection: Option<String>,
+    pub model_group: Option<String>,
+}
+
+// The router's effective settings before default_litellm_params, in seconds.
+#[derive(Clone, Copy)]
+pub struct CompletionTimeouts {
+    pub timeout: f64,
+    pub explicit_timeout: bool,
+    pub stream_timeout: Option<f64>,
+    pub request_timeout: Option<f64>,
+}
+
+impl CompletionTimeouts {
+    pub const PACKAGE_DEFAULT: Self = Self {
+        timeout: RequestTimeout::DEFAULT_SECONDS,
+        explicit_timeout: false,
+        stream_timeout: None,
+        request_timeout: None,
+    };
 }
 
 // B310's fallback walk, which runs each hop through B017's retry loop before moving on.
@@ -59,6 +125,10 @@ pub trait FallbackRuns: Send + Sync {
     // a walk with no live router behind it has no runtime chains, so the settings chains stand
     fn router_chains(&self) -> RouterChains {
         RouterChains::default()
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        CompletionTimeouts::PACKAGE_DEFAULT
     }
 }
 

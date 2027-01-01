@@ -10,6 +10,7 @@ use crate::passthrough_saas_routes::tinyfish::tinyfish_timeout;
 fn timeout(seconds: f64) -> PassThroughTimeoutSettings {
     PassThroughTimeoutSettings {
         request_timeout: seconds,
+        bedrock_agent_runtime_disabled: false,
     }
 }
 

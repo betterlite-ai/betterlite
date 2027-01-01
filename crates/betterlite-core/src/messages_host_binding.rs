@@ -1,6 +1,7 @@
 mod eden;
 pub mod error;
 mod json;
+pub mod live;
 mod native;
 mod steps;
 mod tests;
@@ -16,6 +17,7 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::SecretString;
 
+use self::live::HostEnvironment;
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_call::MessagesConfigSelector;
@@ -73,9 +75,10 @@ impl MessagesConfigSelector<MessagesHostConfig> for MessagesHostSelector {
     }
 }
 
-// the four settings and the environment lookup a config reads its key, base and beta headers from
+// Borrow the values for this call so all of its synchronous steps see the same answers.
 pub struct MessagesHostSources<'call> {
     pub hosts: &'call HostSettings,
+    pub host: &'call HostEnvironment,
     pub anthropic: &'call AnthropicSettings,
     pub eden: &'call EdenAiEnv,
     pub lookup: &'call dyn EnvironmentLookup,
@@ -95,6 +98,12 @@ pub struct MessagesHostCall<'call> {
 pub struct MessagesHostPrepared {
     pub headers: Headers,
     pub api_base: Option<String>,
+}
+
+pub struct PreparedHostRequest {
+    pub environment: MessagesHostPrepared,
+    pub url: String,
+    pub body: Object,
 }
 
 pub struct MessagesHostReply<'call> {

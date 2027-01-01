@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::thread;
 
 use async_trait::async_trait;
+use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::finops::cloudzero::delivery::transport::{
     BillingDropRequest, BillingTransport, Clock as CloudClock,
 };
@@ -16,16 +20,24 @@ use betterlite_logging::finops::metering::clock::UtcClock;
 use betterlite_logging::focus_records::destinations::FocusTimeWindow;
 use betterlite_logging::focus_records::transformer::UsageRow;
 use betterlite_logging::mavvrik_delivery::api::MetricsMarker;
+use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
+use betterlite_server::app::callbacks::hooks::rate_limit::v3;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
+use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
+use betterlite_server_spend::finops::focus::export_schedule::ScheduleTrigger;
 use betterlite_server_spend::finops::mavvrik::export::{MavvrikEngineFactory, MavvrikExporter};
+use betterlite_server_spend::finops::vantage::error::VantageExportError;
+use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use chrono::{DateTime, TimeZone as _, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use futures_util::future::{BoxFuture as FutureBox, FutureExt as _};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
@@ -33,7 +45,7 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
-use super::super::{CallbackNames, FinopsExports};
+use super::super::{CallbackNames, ExportCallbacks, FinopsExports};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::BoxFuture;
 
@@ -331,9 +343,9 @@ impl NameList {
 
     pub(super) fn reader(&self) -> CallbackNames {
         let names = Arc::clone(&self.names);
-        let read = move || -> BoxFuture<'static, Vec<String>> {
+        let read = move || -> BoxFuture<'static, ExportCallbacks> {
             let current = names.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Box::pin(async move { current })
+            Box::pin(async move { ExportCallbacks::from(current) })
         };
         Arc::new(read)
     }
@@ -361,5 +373,76 @@ pub(super) fn base_exports(database: DatabaseHandle, names: CallbackNames) -> Te
         cloudzero_clock: FixedClock::at_fixed_now(),
         timezone_database: TimeZoneDatabase::none(),
         lease: None,
+    }
+}
+
+pub(super) struct TestLogger(pub(super) &'static str);
+
+impl CallbackLogger for TestLogger {
+    fn callback_name(&self) -> &str {
+        self.0
+    }
+}
+
+pub(super) struct TestResolver;
+
+impl LoggerResolver for TestResolver {
+    fn resolve(
+        &self,
+        name: &str,
+        _params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        let callback = CallbackName::from_name(name).unwrap();
+        let reported = if callback == CallbackName::DynamicRateLimiterV3 {
+            v3::CLASS_NAME
+        } else {
+            callback.as_str()
+        };
+        Ok(Some(Arc::new(TestLogger(reported))))
+    }
+}
+
+pub(super) struct TransferLogger {
+    pub(super) inner: Arc<dyn VantageExportLogger>,
+    pub(super) loggers: Weak<VantageLoggers>,
+    pub(super) pending: AtomicBool,
+}
+
+impl VantageExportLogger for TransferLogger {
+    fn registration_identity(&self) -> CallbackIdentity {
+        // The store reads the key just before inserting the replacement into its first list.
+        if self.pending.swap(false, Ordering::SeqCst) {
+            thread::scope(|scope| {
+                let export = scope.spawn(|| {
+                    let selected = self.loggers.upgrade().unwrap().snapshot();
+                    assert_eq!(selected.len(), 1);
+                    selected[0]
+                        .export_usage_data(None, None, None)
+                        .now_or_never()
+                        .unwrap()
+                        .unwrap();
+                });
+                export.join().unwrap();
+            });
+        }
+        self.inner.registration_identity()
+    }
+
+    fn scheduler_trigger(&self) -> Result<ScheduleTrigger, ScheduleError> {
+        self.inner.scheduler_trigger()
+    }
+
+    fn initialize_focus_export_job(&self) -> FutureBox<'_, Result<(), VantageExportError>> {
+        self.inner.initialize_focus_export_job()
+    }
+
+    fn export_usage_data(
+        &self,
+        limit: Option<i64>,
+        start_time_utc: Option<DateTime<Utc>>,
+        end_time_utc: Option<DateTime<Utc>>,
+    ) -> FutureBox<'_, Result<(), VantageExportError>> {
+        self.inner
+            .export_usage_data(limit, start_time_utc, end_time_utc)
     }
 }

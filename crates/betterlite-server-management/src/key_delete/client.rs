@@ -1,94 +1,20 @@
 use std::convert::Infallible;
-use std::time::Duration;
 
-use betterlite_db::database_refresh::handle::{PoolFuture, PoolTransport};
-use betterlite_db::database_replica::client::{Attribute, DatabaseClient, DatabaseLifecycle};
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::routing::RoutingDatabase;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::{JitterSource, SystemJitter};
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::table_ops::access::KEY_ATTRIBUTE;
 use betterlite_db::table_ops::{
     ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
     TableOps, TablePorts, TableSettings, deletes::TableDeletes as _,
 };
 use betterlite_db::tool_spend::TokioPause;
-use deadpool_postgres::Pool;
-use secrecy::SecretString;
 
 use crate::team_delete::error::TeamDeleteError;
 use crate::team_delete::postgres::{KeyTableDelete, PostgresTeamDelete};
-
-// B8397's delete_data and find_many read one table attribute, so the adapter carries the pool alone
-pub(super) struct PostgresKeyDeleteClient<'store> {
-    pub(super) store: &'store PostgresStore,
-}
-
-impl DatabaseLifecycle for PostgresKeyDeleteClient<'_> {
-    type Error = Infallible;
-
-    #[cfg_attr(test, mutants::skip)]
-    fn is_connected(&self) -> bool {
-        self.store.pool.is_some()
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn connect(&self, _timeout: Option<Duration>) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn disconnect(&self, _timeout: Option<Duration>) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn recreate<'database>(
-        &'database self,
-        _url: &'database SecretString,
-        _transport: Option<&'database PoolTransport>,
-        _expected_generation: Option<u64>,
-    ) -> PoolFuture<'database, bool, Infallible> {
-        Box::pin(async { Ok(false) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn start_refresh(&self) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn stop_refresh(&self) -> PoolFuture<'_, (), Infallible> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl DatabaseClient for PostgresKeyDeleteClient<'_> {
-    type Attribute = Pool;
-
-    // VerificationTokenRepository asks for TOKEN_TABLE_ATTRIBUTE, which names this same table
-    fn attribute(&self, name: &str) -> Result<Option<Attribute<Pool>>, Infallible> {
-        if name == KEY_ATTRIBUTE {
-            return Ok(self.store.pool.clone().map(Attribute::Model));
-        }
-        Ok(None)
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn token_refresh_enabled(&self) -> bool {
-        false
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn token_label(&self) -> &'static str {
-        "database token"
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn minted_url(&self) -> Result<Option<SecretString>, Infallible> {
-        Ok(None)
-    }
-}
 
 // delete_data reports through the proxy's failure handler, which this path replaces with its own error
 struct SilentFailureSink;
@@ -122,7 +48,7 @@ impl JitterSource for NoJitter {
 
 // B8397's delete_data ports: the system clock, jitter, tokio pause and no-op report ports
 pub(super) struct TokenTableOps<'store> {
-    client: PostgresKeyDeleteClient<'store>,
+    routing: RoutingDatabase<StoreTableClient<'store>>,
     clock: SystemWriteClock,
     jitter: Box<dyn JitterSource>,
     pause: TokioPause,
@@ -131,7 +57,7 @@ pub(super) struct TokenTableOps<'store> {
 }
 
 impl<'store> TokenTableOps<'store> {
-    pub(super) fn new(store: &'store PostgresStore) -> Self {
+    pub(super) fn new(stores: &'store RoutedStores) -> Self {
         let jitter: Box<dyn JitterSource> = match SystemJitter::try_new() {
             Ok(jitter) => Box::new(jitter),
             Err(error) => {
@@ -140,7 +66,7 @@ impl<'store> TokenTableOps<'store> {
             }
         };
         Self {
-            client: PostgresKeyDeleteClient { store },
+            routing: stores.client().routing(&[KEY_ATTRIBUTE]),
             clock: SystemWriteClock,
             jitter,
             pause: TokioPause,
@@ -149,9 +75,9 @@ impl<'store> TokenTableOps<'store> {
         }
     }
 
-    pub(super) fn operations(&self) -> TableOps<'_, PostgresKeyDeleteClient<'store>> {
+    pub(super) fn operations(&self) -> TableOps<'_, StoreTableClient<'store>> {
         TableOps {
-            database: Some(WriterPinnedClient::Writer(&self.client)),
+            database: Some(WriterPinnedClient::Routed(&self.routing)),
             ports: TablePorts {
                 clock: &self.clock,
                 jitter: self.jitter.as_ref(),
@@ -167,7 +93,7 @@ impl<'store> TokenTableOps<'store> {
 // team delete runs B8397's delete_data, and TokenTableOps stays private to this module, so the call lives here
 impl KeyTableDelete for PostgresTeamDelete<'_> {
     async fn delete_keys_for_teams(&self, team_ids: &[String]) -> Result<(), TeamDeleteError> {
-        let tables = TokenTableOps::new(self.store);
+        let tables = TokenTableOps::new(self.stores);
         tables.operations().delete_keys_for_teams(team_ids).await?;
         Ok(())
     }

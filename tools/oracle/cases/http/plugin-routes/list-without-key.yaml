@@ -1,0 +1,19 @@
+# GET /api/plugins takes user_api_key_auth, so a caller without a key gets the 401 before the registry is read.
+name: plugin-routes-list-without-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /api/plugins
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

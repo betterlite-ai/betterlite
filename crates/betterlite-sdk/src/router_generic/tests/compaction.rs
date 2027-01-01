@@ -51,6 +51,8 @@ async fn call_registered(call_type: &str) -> Harness {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: request(&[("model", text(GROUP))]),
+            logging: None,
+            caller: None,
         })
         .await;
     let Ok(GenericOutcome::Json(_)) = outcome else {

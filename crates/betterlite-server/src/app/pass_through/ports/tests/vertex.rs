@@ -20,8 +20,11 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
 
+use super::super::PortInputs;
 use super::super::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
+use crate::app::inference::vector_files::mount::tables::ProviderEndpointTables;
 use crate::pass_through_credentials::{PassthroughEndpointRouter, VertexPassThroughCredentials};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
@@ -175,6 +178,14 @@ fn routes(failure: Option<ProxyException>) -> Arc<RecordingRoutes> {
         routed: Mutex::new(Vec::new()),
         failure,
     })
+}
+
+pub(super) fn port_inputs() -> PortInputs {
+    PortInputs {
+        routes: routes(None),
+        tasks: TaskTracker::new(),
+        tables: Arc::new(ProviderEndpointTables),
+    }
 }
 
 async fn relay(adapter: &RelayAdapter, is_streaming: bool) -> Result<Response, RelayError> {

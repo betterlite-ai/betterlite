@@ -1,0 +1,199 @@
+id: B10690
+title: "Expand wildcard deployments safely for the four gateway embedding adapters"
+description: |-
+  B10654 connects Azure AI, Bedrock, SageMaker and Hugging Face to
+  POST /v1/embeddings. Its review found that encoding wildcard captures
+  in the route broke valid models, while raw interpolation could move
+  an authenticated request outside the configured endpoint.
+
+  Follow read_through.rs into ProxyRouter::resolve_candidates and
+  EmbeddingView in proxy_router/build.rs. Reuse the catalog's
+  get_pattern_rows and its pairing of each expansion with the deployment
+  that registered it. Keep matching and substitution out of the route.
+  Follow PatternMatchRouter for the first matching pattern, ordered
+  captures (including empty strings) and fixed backends. Replace one
+  star per capture. If a wildcard backend has fewer stars than captures,
+  use the requested model subject to the same security checks.
+
+  Pass the selected, expanded model to the configured adapter as LiteLLM
+  does. Leave encoding to each adapter. Foundry takes the model in JSON.
+  Bedrock already quotes the model ID in embedding_call/plan.rs.
+  SageMaker must quote the assembled EndpointName once as one segment
+  before signing, as botocore does. Reuse betterlite_http::url_path.
+  Hugging Face keeps organization separators in model IDs. An allowed
+  model URL takes precedence over api_base and keeps its escapes and query.
+
+  Derive the trusted origin from the original deployment. Enforce the
+  configured provider, scheme, host, port and allowed-host policy after
+  expansion. Check the assembled URL path before URL parsing can remove
+  literal or percent-encoded dot segments. Reject escapes from the
+  configured template path before any Hub lookup or provider call.
+  Record the security deviation below in docs/deviations/B10690.yaml.
+
+  Register tests/expansion.rs in embeddings/tests.rs. Drive the installed
+  catalog through POST /v1/embeddings using the installed fixture and
+  loopback providers. Reuse the TLS fixture in tests/adapters.rs.
+  Use named rstest cases for tests with multiple inputs. For successful
+  cases assert HTTP 200 and inspect the outgoing request.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/embeddings.rs
+    - crates/betterlite-server/src/routes/embeddings/**
+    - crates/betterlite-router-ports/src/proxy_router/build.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/indexes.rs
+    - crates/betterlite-provider/src/provider/embedding/foundry.rs
+    - crates/betterlite-provider/src/provider/embedding/huggingface.rs
+    - crates/betterlite-provider/src/model_hub_dispatch/hub.rs
+    - crates/betterlite-provider/src/model_hub_dispatch/embedding.rs
+    - crates/betterlite-provider/src/model_hub_dispatch/tests/embedding.rs
+    - crates/betterlite-openai/src/huggingface_embedding/url.rs
+    - crates/betterlite-openai/src/huggingface_embedding/tests.rs
+    - crates/betterlite-bedrock/src/embedding_call/plan.rs
+    - crates/betterlite-bedrock/src/embedding_call/tests.rs
+    - crates/betterlite-bedrock/src/sagemaker_runtime/embedding.rs
+    - crates/betterlite-bedrock/src/sagemaker_runtime/endpoint.rs
+    - crates/betterlite-bedrock/src/sagemaker_runtime/tests.rs
+    - docs/deviations/B10690.yaml
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L111-L155
+    why: Each star can match an empty string. The first matching pattern expands every registered deployment separately.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L193-L208
+    why: Fixed models survive unchanged. Otherwise captures replace one star at a time or the whole request wins when there are too many captures.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L593-L594
+    why: The provider split preserves the remainder of the model name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/embed/cohere_transformation.py#L60-L64
+    why: The text embedding body carries the model as a JSON string.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L415-L416
+    why: Bedrock quotes the complete model ID for the invoke URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/sagemaker/completion/handler.py#L595-L602
+    why: The runtime client serializes the model as the EndpointName path parameter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L37-L45
+    why: The Hub lookup includes the model ID when input_type is absent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L265-L270
+    why: The async client posts the embedding input and headers to the resolved URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L319-L332
+    why: A model URL wins over api_base. The default inference URL appends the model ID after the task.
+dod:
+  - text: >-
+      foundry_expands_in_order maps emb-*-* to azure_ai/deployments/*/*.
+      Request emb-org-query and assert the Foundry JSON model is
+      "deployments/org/query". Cover a fixed azure_ai/embed backend
+      with the same public pattern and assert "embed".
+    proof: [foundry-model, gateway-embeddings, proxy-router]
+  - text: >-
+      empty_capture_is_valid maps emb* to huggingface/org/embed*.
+      Request emb and assert the inference path ends in /org/embed.
+    proof: [empty-capture, gateway-embeddings, proxy-router]
+  - text: >-
+      bedrock_quotes_model_once maps emb-* to bedrock/amazon.titan-embed-text-*.
+      Request emb-v2:0 and assert POST /model/amazon.titan-embed-text-v2%3A0/invoke.
+    proof: [bedrock-model, gateway-embeddings, aws-urls]
+  - text: >-
+      sagemaker_quotes_endpoint maps emb-* to sagemaker/*. Request
+      emb-team/model and assert the signed POST goes to
+      /endpoints/team%2Fmodel/invocations.
+    proof: [sagemaker-endpoint, gateway-embeddings, aws-urls]
+  - text: >-
+      hub_keeps_organization maps emb-* to huggingface/*. Request
+      emb-org/embed without input_type or api_base. Assert the Hub GET
+      uses /api/models/org/embed and the inference POST uses
+      /hf-inference/pipeline/feature-extraction/org/embed for that tag.
+    proof: [hub-model, gateway-embeddings, hub-urls, hub-dispatch]
+  - text: >-
+      model_url_precedes_base maps emb-* to huggingface/https://hf.example/models/*
+      with that host allowed and api_base https://hf.example/fallback.
+      Request emb-item and assert POST /models/item. Also request
+      emb-org/a%2Fb%20c?rev=1 and assert /models/org/a%2Fb%20c?rev=1
+      reaches the same origin with the escapes intact.
+    proof: [model-url, gateway-embeddings, hub-urls, hub-dispatch]
+  - text: >-
+      rejects_origin_change maps emb-* to huggingface/* with a configured
+      api_base. Request emb-https://other.example/item with both hosts
+      allowed. Also cover a fixed URL template whose host is disallowed.
+      Omit input_type and assert HTTP 400 with no Hub GET or inference
+      POST in either case.
+    proof: [origin, gateway-embeddings, deviation]
+  - text: >-
+      rejects_path_escape uses the allowed /models/* URL template with
+      ../private, %2e%2E/private and .%2e/private as captures. Assert HTTP
+      400 and zero outbound calls for each, including no fallback to api_base.
+      Document both origin and path restrictions in one deviation row.
+    proof: [path-escape, gateway-embeddings, deviation]
+checks:
+  optional: []
+  commands:
+    - id: foundry-model
+      why: The outbound model distinguishes ordered substitution from forwarding the alias.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::foundry_expands_in_order::/)'
+    - id: empty-capture
+      why: Validating each capture as a path segment rejects a valid assembled model.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::empty_capture_is_valid$/)'
+    - id: bedrock-model
+      why: Quoting the capture before Bedrock quotes the ID doubles the percent escape.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::bedrock_quotes_model_once$/)'
+    - id: sagemaker-endpoint
+      why: A raw slash would split EndpointName into two path segments.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::sagemaker_quotes_endpoint$/)'
+    - id: hub-model
+      why: Quoting the whole ID hides the organization separator from both endpoints.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::hub_keeps_organization$/)'
+    - id: model-url
+      why: Check the target path and query even when both possible destinations share an origin.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::model_url_precedes_base::/)'
+    - id: origin
+      why: Expansion happens after the initial destination check.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::rejects_origin_change::/)'
+    - id: path-escape
+      why: URL normalization can remove the configured path prefix without changing the origin.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::expansion::rejects_path_escape::/)'
+    - id: gateway-embeddings
+      why: Keep installed catalog routing and embedding adapter dispatch covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+    - id: proxy-router
+      why: Keep the shared wildcard indexes and routing group lookup covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::/)'
+    - id: aws-urls
+      why: Keep Bedrock invocation paths and shared SageMaker runtime URLs covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^embedding_call::tests::/) | test(/^sagemaker_runtime::tests::/)'
+    - id: hub-urls
+      why: Keep the Hugging Face embedding URL precedence and defaults covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^huggingface_embedding::tests::/)'
+    - id: hub-dispatch
+      why: Cover both Hub discovery and inference dispatch.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^model_hub_dispatch::tests::embedding::/)'
+    - id: deviation
+      why: The origin and path restrictions need a pinned record of LiteLLM's URL precedence.
+      run: >-
+        grep -Fq 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L319-L332' docs/deviations/B10690.yaml
+oracle_cases: []
+deviations:
+  - what: LiteLLM sends the expanded Hugging Face model URL. Betterlite rejects a request that changes the configured origin or escapes the template path through literal or encoded dot segments.
+    why: Wildcard text must never redirect authenticated embedding requests to another origin or outside the configured path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L319-L332
+out_of_scope:
+  - B10689 covers the separately declared provider prefix, excess-capture fallback through Foundry, priority groups and shared deployment IDs.
+  - B10681 owns team filtering, admin ID access, reservation and pause precedence, and deployment defaults.
+  - Leave chat, other providers, credential resolution and unrelated endpoint overrides unchanged. Add no dependencies.
+pitfalls:
+  - The response echoes the requested model. A mock_response skips adapter dispatch entirely.
+  - Use input_type feature-extraction to skip Hub discovery when testing a successful model URL.
+  - A normalized URL can already have lost the evidence of a path escape.
+review_level: security
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

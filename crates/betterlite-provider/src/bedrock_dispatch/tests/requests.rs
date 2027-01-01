@@ -15,7 +15,9 @@ use betterlite_bedrock::claude_platform::error::{ChatValidationError, WorkspaceE
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::sections::claude_platform_inputs::{PlatformValue, UnsupportedParams};
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::params::ParameterError;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
 use betterlite_openai::chat::ChatRequest;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -158,11 +160,16 @@ async fn mantle_catalog() {
     let mut inputs = deployment();
     inputs.model = "us-west-2/google.gemma-4-31b".to_owned();
     inputs.api_base.clear();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
-    shared.map.entries.insert(
-        "bedrock_mantle/google.gemma-4-31b".to_owned(),
-        serde_json::from_str(r#"{"use_openai_responses_path":true}"#).unwrap(),
-    );
+    let shared = inputs.anthropic.as_ref().unwrap();
+    let map = ModelCostMap::parse(
+        br#"{"bedrock_mantle/google.gemma-4-31b":{"use_openai_responses_path":true}}"#,
+    )
+    .unwrap();
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(map),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
     let prepared = with_params(&inputs, r#""max_tokens":5"#, BedrockChat::Mantle, false);
     let (url, _, _) = signed_call(&inputs, prepared).await;
     assert!(url.ends_with("/openai/v1/chat/completions"));
@@ -783,4 +790,31 @@ async fn moonshot_invoke_body() {
     assert!(!body.contains_key("tool_choice"));
     let expected=serde_json::from_str::<ParamValue>(r#"[{"role":"user","content":"hello"},{"role":"user","content":"Please select a tool to handle the current issue."}]"#).unwrap();
     assert_eq!(body["messages"], expected);
+}
+
+const BARE: &str =
+    r#""anthropic.claude-opus-4-7":{"litellm_provider":"bedrock_converse","mode":"chat"}"#;
+const QUALIFIED: &str = r#""bedrock/anthropic.claude-opus-4-7":{"litellm_provider":"bedrock","mode":"chat","bedrock_converse_supports_strict_tools":true}"#;
+
+// get_model_info tries bedrock/<model> before the bare name, and a flagless match reads the packaged entry under its key
+#[rstest]
+#[case::packaged_off("anthropic.claude-opus-4-7", BARE.to_owned(), false)]
+#[case::qualified_first("anthropic.claude-opus-4-7", format!("{BARE},{QUALIFIED}"), true)]
+#[case::unknown_default("anthropic.claude-unlisted", BARE.replace("opus-4-7", "unlisted"), true)]
+#[tokio::test]
+async fn reloaded_strict_tools(#[case] model: &str, #[case] entries: String, #[case] strict: bool) {
+    let mut inputs = deployment();
+    inputs.model = format!("converse/{model}");
+    let shared = inputs.anthropic.as_ref().unwrap();
+    let source = format!("{{{entries}}}");
+    shared.catalog_store.store(Arc::new(CatalogSnapshot {
+        cost_map: Arc::new(ModelCostMap::parse(source.as_bytes()).unwrap()),
+        catalog: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    }));
+    let tools = r#""tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"type":"object","properties":{}}}}]"#;
+    let prepared = with_params(&inputs, tools, BedrockChat::Runtime, false);
+    let (_, _, body) = signed_call(&inputs, prepared).await;
+    let sent = serde_json::to_string(&body).unwrap();
+    assert_eq!(sent.contains(r#""strict":true"#), strict);
 }

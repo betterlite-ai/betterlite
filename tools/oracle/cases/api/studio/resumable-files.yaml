@@ -1,0 +1,179 @@
+kind: http_scenario
+name: resumable-files
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: studio-file
+      litellm_params: {model: gemini/gemini-2.5-flash, api_base: "{{upstream}}", api_key: sk-gemini}
+      model_info: {id: dg}
+  files_settings:
+    - {custom_llm_provider: gemini, api_base: "{{upstream}}", api_key: sk-gemini}
+  environment_variables:
+    GEMINI_API_BASE: "{{upstream}}"
+    GEMINI_API_KEY: sk-gemini
+env: {}
+steps:
+  - name: provider-upload
+    request:
+      method: POST
+      path: "/gemini/v1/files"
+      headers: {"authorization":"Bearer sk-test"}
+      body_kind: multipart
+      body:
+        parts:
+          - {"name":"purpose","text":"assistants"}
+          - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
+    upstream:
+      - {"status":200,"headers":{"x-goog-upload-url":"{{upstream}}/upload-session?id=7","content-type":"application/json"},"body":{}}
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"file":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key, x-goog-upload-command, x-goog-upload-protocol, x-goog-upload-header-content-type, x-goog-upload-header-content-length, x-goog-upload-offset]
+      ignore: []
+  - name: provider-retrieve
+    request:
+      method: GET
+      path: "/gemini/v1/files/files/f"
+      headers: {"authorization":"Bearer sk-test"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+  - name: provider-delete
+    request:
+      method: DELETE
+      path: "/gemini/v1/files/files/f"
+      headers: {"authorization":"Bearer sk-test"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+      body: whole
+  - name: version-upload
+    request:
+      method: POST
+      path: "/v1/files"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+      body_kind: multipart
+      body:
+        parts:
+          - {"name":"purpose","text":"assistants"}
+          - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
+    upstream:
+      - {"status":200,"headers":{"x-goog-upload-url":"{{upstream}}/upload-session?id=7","content-type":"application/json"},"body":{}}
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"file":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key, x-goog-upload-command, x-goog-upload-protocol, x-goog-upload-header-content-type, x-goog-upload-header-content-length, x-goog-upload-offset]
+      ignore: []
+  - name: version-retrieve
+    request:
+      method: GET
+      path: "/v1/files/files/f"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+  - name: version-delete
+    request:
+      method: DELETE
+      path: "/v1/files/files/f"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+      body: whole
+  - name: short-upload
+    request:
+      method: POST
+      path: "/files"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+      body_kind: multipart
+      body:
+        parts:
+          - {"name":"purpose","text":"assistants"}
+          - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
+    upstream:
+      - {"status":200,"headers":{"x-goog-upload-url":"{{upstream}}/upload-session?id=7","content-type":"application/json"},"body":{}}
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"file":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key, x-goog-upload-command, x-goog-upload-protocol, x-goog-upload-header-content-type, x-goog-upload-header-content-length, x-goog-upload-offset]
+      ignore: []
+  - name: short-retrieve
+    request:
+      method: GET
+      path: "/files/files/f"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"uri":"files/f","sizeBytes":"5","createTime":"2026-03-01T10:00:00.000Z","displayName":"note.txt","state":"ACTIVE"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+  - name: short-delete
+    request:
+      method: DELETE
+      path: "/files/files/f"
+      headers: {"authorization":"Bearer sk-test","custom-llm-provider":"gemini"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+      body: whole
+  - name: failed-start
+    request:
+      method: POST
+      path: "/gemini/v1/files"
+      headers: {"authorization":"Bearer sk-test"}
+      body_kind: multipart
+      body:
+        parts:
+          - {"name":"purpose","text":"assistants"}
+          - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
+    upstream:
+      - {"status":400,"headers":{"content-type":"application/json"},"body":{"error":{"message":"missing","type":"invalid_request_error","param":"file_id","code":"missing_file"}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-goog-api-key]
+      ignore: []
+  - name: no-session
+    request:
+      method: POST
+      path: "/gemini/v1/files"
+      headers: {"authorization":"Bearer sk-test"}
+      body_kind: multipart
+      body:
+        parts:
+          - {"name":"purpose","text":"assistants"}
+          - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [x-goog-api-key]
+      ignore: []

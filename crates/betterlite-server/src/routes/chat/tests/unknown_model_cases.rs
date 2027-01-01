@@ -7,7 +7,9 @@ use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use serde::Deserialize;
@@ -89,7 +91,7 @@ async fn ask(
         Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor"));
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )
@@ -97,6 +99,12 @@ async fn ask(
     );
     let mut state = ServerState::new(&config, Arc::clone(&executor), shared);
     state.model_read_through.read_through = read_through;
+    // startup installs the router the route asks before its read-through
+    state
+        .shared
+        .router
+        .install_from_config(&config, false, RouterConstruction::default())
+        .expect("the router installs");
     let calls = ChatCalls::new(&config, executor, &state).expect("calls");
     let shared_state = Arc::new(state);
     let router = chat_routes_with_call_id(Arc::new(calls), false)
@@ -208,7 +216,8 @@ async fn unknown_model_redacts_a_key_like_model() {
 
 #[tokio::test]
 async fn an_undispatchable_chat_call_answers_internal_server_error() {
-    let errors = ErrorLayer::new().expect("errors");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let errors = ErrorLayer::new(redactor).expect("errors");
     let call = CallContext {
         id: "call-internal",
         include_in_body: false,

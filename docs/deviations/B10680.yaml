@@ -1,0 +1,27 @@
+task: B10680
+deviations:
+  - what: >-
+      The production redirect jar resolves abbreviated Expires years in UTC.
+      CPython uses the host's local year. At 00:30 UTC on 1 January 2027,
+      betterlite replays a cookie expiring on 1 Jan 77 because it resolves to
+      2077. On a New York host, CookieJar still sees 2026 and deletes the
+      cookie because it resolves to 1977.
+    why: >-
+      Using the injected jar clock for both year selection and expiration
+      keeps redirect behavior consistent across hosts in different time zones.
+    link: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L181-L190
+  - what: >-
+      An unknown month in a strict GMT date or a year longer than 4,300 digits
+      invalidates only that Expires attribute.
+    why: >-
+      CPython raises ValueError and discards all Set-Cookie fields in the
+      response. Ignoring the invalid date preserves sibling routing cookies.
+    link: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1625-L1632
+  - what: >-
+      A valid date that rolls past the end of 9999 expires at the last
+      supported instant of that year.
+    why: >-
+      CPython can count seconds beyond the cookie store's maximum date.
+      Clamping keeps the cookie live and preserves the first valid expiry.
+    link: https://github.com/python/cpython/blob/v3.13.16/Lib/calendar.py#L689-L696
+kept_bugs: []

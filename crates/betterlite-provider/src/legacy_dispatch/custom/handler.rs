@@ -1,3 +1,4 @@
+use crate::prepared::body::headers::CallerHeaders as _;
 use std::time::Duration;
 
 use betterlite_models::controls::json_value::JsonValue;
@@ -42,7 +43,7 @@ impl HandlerArguments {
             params.insert(String::from("stream"), JsonValue::Bool(true));
         }
         let supplied = request
-            .supplied_headers()
+            .caller_headers()
             .map_err(supplied_error)?
             .unwrap_or_default();
         // an empty mapping is falsy, so the call's headers win only when they hold one

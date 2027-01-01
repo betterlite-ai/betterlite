@@ -1,0 +1,55 @@
+id: B10697
+title: "Narrow optional router mappings in the Python defaults test"
+description: >-
+  Main's scheduled lint run 52491114334 at 32a6582f5f9 failed strict mypy
+  with "Unsupported target for indexed assignment" at test_router_class.py:401-403.
+  B162 (8b88941c3d9, PR 4826) made three RouterCatalog mappings optional
+  to match LiteLLM. B8356's test_build_defaults writes to all three directly.
+
+
+  A fresh Router() supplies dictionaries. In test_build_defaults, assert
+  that first.model_group_alias, first.model_group_retry_policy and
+  first.routing_strategy_args are each non-None before indexing them, or
+  narrow local references with a match that fails on None. Keep the writes
+  to the first router and all checks on the second router.
+scope:
+  paths:
+    - crates/betterlite-python/tests/test_router_class.py
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52491114334
+    why: The scheduled lint run reports all three indexed assignments.
+  - url: https://github.com/betterlite-ai/betterlite/blob/8b88941c3d9d255fb0a92b2602b79bde9d2e971d/crates/betterlite-python/python/betterlite/_router/catalog.py#L31-L33
+    why: B162 allows None for each mapping in the catalog settings.
+  - url: https://github.com/betterlite-ai/betterlite/blob/32a6582f5f9e2adec0af31b3dba5105aa6de2d0e/crates/betterlite-python/tests/test_router_class.py#L395-L421
+    why: B8356 mutates one router's defaults to detect shared state in a second router.
+dod:
+  - text: Strict mypy accepts test_router_class.py with all three assignments narrowed and no casts or suppressions.
+    proof: [router-mypy]
+  - text: test_build_defaults still writes the alias, retry policy and strategy TTL on the first router and verifies that the second router retains its defaults.
+    proof: [router-defaults]
+checks:
+  optional: []
+  commands:
+    - id: router-mypy
+      why: Run the same strict mypy hook that rejected the optional mappings on main.
+      run: >-
+        bash .development/hooks/python.sh mypy crates/betterlite-python/tests/test_router_class.py
+    - id: router-defaults
+      why: Exercise the mutations and default isolation checks against the built wheel.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_class.py::test_build_defaults
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave catalog.py types and all production router behavior unchanged.
+pitfalls:
+  - test_router_class.py is already at 1000 lines. Reflow nearby expressions to make room for the guards without dropping assertions.
+  - An empty dictionary is a valid default. A truthiness check would reject it and an "or {}" fallback would mutate a different dictionary.
+review_level: standard
+budget:
+  max_changed_lines: 30
+  max_new_expects: 0

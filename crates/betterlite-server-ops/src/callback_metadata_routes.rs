@@ -36,10 +36,10 @@ async fn list(
     if caller.is_none() {
         return unauthenticated();
     }
-    let selected = registry
+    let (selected, _) = registry
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .select();
+        .callback_groups();
     Json(Selection {
         success: selected.success,
         failure: selected.failure,

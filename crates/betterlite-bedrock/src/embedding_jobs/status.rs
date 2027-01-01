@@ -14,9 +14,7 @@ use super::logging::{StatusEvent, StatusLogger};
 use super::transport::{StatusReply, StatusTransport, StatusWireRequest};
 use super::url::{StatusEndpoint, async_invoke_status_url};
 use crate::aws_settings::sources::Credentials;
-use crate::bedrock_embedding_io::credentials::{
-    CredentialRequest, ManagedRegionWorker, load_credentials,
-};
+use crate::bedrock_embedding_io::credentials::{CredentialRequest, load_credentials};
 use crate::bedrock_embedding_io::signed_get::sign_get_request;
 use crate::bedrock_embedding_io::transport::{ASYNC_CLIENT_PROVIDER, ClientFactory};
 use crate::credentials::CredentialSource;
@@ -36,7 +34,6 @@ pub struct AsyncInvokeStatusCall<'source> {
 pub struct StatusServices<'source, Source, Factory> {
     pub source: &'source Source,
     pub secrets: &'source SecretLookup,
-    pub region_worker: &'source ManagedRegionWorker,
     pub factory: &'source Factory,
     pub signing: &'source AwsSigningExecutor,
 }
@@ -121,7 +118,6 @@ where
             bearer_token: None,
         },
         services.secrets,
-        services.region_worker,
         |settings: &AwsSettings, region: &str| {
             services.source.resolve(settings.clone(), region.to_owned())
         },

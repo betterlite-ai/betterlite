@@ -6,7 +6,7 @@ use super::base::{BaseLitellmParams, OnViolation};
 use super::decision_check::GuardrailChecks;
 use super::decode::decode_fields;
 use super::error::GuardrailParamsError;
-use super::keys::PARAM_KEYS;
+use super::keys::PARAM_FIELDS;
 use super::mode::LitellmParamsMode;
 use super::opaque::OpaqueParams;
 use crate::sections::guardrail_identity::item::GuardrailValue;
@@ -127,7 +127,7 @@ impl TryFrom<OpaqueParams> for LitellmParams {
             ) => None,
         };
         normalize(&mut map)?;
-        let declared: BTreeMap<String, GuardrailValue> = PARAM_KEYS
+        let declared: BTreeMap<String, GuardrailValue> = PARAM_FIELDS
             .iter()
             .filter_map(|key| {
                 map.get(*key)
@@ -139,7 +139,7 @@ impl TryFrom<OpaqueParams> for LitellmParams {
             .map_err(|source| GuardrailParamsError::Encode { source })?;
         let fields: ParamFields = decode_fields(&bytes)?;
         let mut base = BaseLitellmParams::from_map(map)?;
-        for key in PARAM_KEYS {
+        for key in PARAM_FIELDS {
             base.extra.0.remove(key);
         }
         check_rules(&base, &fields)?;

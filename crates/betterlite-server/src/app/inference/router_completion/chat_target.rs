@@ -1,0 +1,215 @@
+mod attempt;
+pub(in crate::app::inference) mod attempt_row;
+pub(super) mod handoff;
+mod own_attempt;
+mod picked_row;
+pub(in crate::app::inference) mod sdk;
+pub(crate) mod tests;
+
+use std::slice;
+use std::sync::{Arc, Weak};
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::vertex_embedding_dispatch::{PinParams, Settings as VertexPins};
+use betterlite_logging::logging_failure::FailureClock;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
+
+use self::attempt_row::{resolve_row, startup_attempt};
+use self::picked_row::row_of;
+use super::identity::r#override;
+use super::{RouterPortError, RouterSeam, attempt_exit};
+use crate::app::inference::attempt_logging::AttemptLogging;
+// the fine-tuning executors still stamp their attempt through this path
+pub(in crate::app::inference) use crate::app::inference::attempt_logging::record_attempt;
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
+use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::default_keys::{AttemptCall, AttemptContext, attempt_deployment};
+use crate::app::inference::failure_logging::FailureExit;
+use crate::routing::router_core::strategy_state::loggers::least_busy::InputHooks;
+use crate::server::chat_setup::entry::{EntrySections, RowError, RowInputs};
+use crate::server::chat_setup::vertex_embedding::apply_pins;
+use crate::server::error::ChatSetupError;
+use crate::state::ServerState;
+use crate::state::sdk_callbacks::Slot;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Leg {
+    Async,
+    Blocking,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChatTarget {
+    pub(crate) client: Arc<Client>,
+    pub(crate) rows: Arc<RowInputs>,
+    pub(crate) leg: Leg,
+}
+
+// Embeddings reuse the deployment picker without opening a chat failure exit.
+pub(super) struct LoggedTarget {
+    pub(super) callbacks: Slot,
+    pub(super) picker: ChatTarget,
+    pub(super) failure: Arc<FailureExit>,
+    // Logging.pre_call runs litellm.input_callback before the provider call, where least-busy counts the attempt
+    pub(super) input: Arc<InputHooks>,
+    // weak, since the server holds the router calls this target sits in
+    pub(super) server: Weak<ServerState>,
+    pub(super) now: fn() -> SystemTime,
+}
+
+// the attempt step RouterCalls wraps its generic executors in, over a failure exit built as this router's chat attempts build theirs
+pub(in crate::app::inference) fn attempt_logging(
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
+) -> Result<Arc<AttemptLogging>, RouterPortError> {
+    Ok(Arc::new(AttemptLogging {
+        exit: Arc::new(attempt_exit(state, seam)?),
+    }))
+}
+
+#[async_trait]
+impl CallTarget for LoggedTarget {
+    fn name(&self) -> &'static str {
+        match self.picker.leg {
+            Leg::Async => "acompletion",
+            Leg::Blocking => "completion",
+        }
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        Box::pin(self.attempt(request, logging, Attempt::Call)).await
+    }
+
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        let Some(picker) = for_tools(&self.picker, &request, caller)? else {
+            return self.call(request, logging).await;
+        };
+        Self {
+            callbacks: self.callbacks.clone(),
+            picker,
+            failure: Arc::clone(&self.failure),
+            input: Arc::clone(&self.input),
+            server: Weak::clone(&self.server),
+            now: self.now,
+        }
+        .call(request, logging)
+        .await
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        Box::pin(self.attempt(request, logging, Attempt::Retry)).await
+    }
+}
+
+impl DeploymentPick for ChatTarget {
+    fn client(&self) -> &Client {
+        &self.client
+    }
+
+    fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
+        // A chat call has already resolved its row off the runtime. Other callers only need the picker.
+        if let Some(result) = &self.rows.prepared {
+            return result.clone();
+        }
+        self.pick_with(request, None)
+    }
+}
+
+impl ChatTarget {
+    async fn invoke(
+        &self,
+        request: RequestMap,
+        log: Option<(&LoggingHandle, Arc<dyn FailureClock>)>,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        let (ready, arguments) = attempt_deployment(self, request, AttemptCall::Completion).await?;
+        if model_info_id(&arguments).is_some() {
+            let deployment = ready.pick(&arguments)?;
+            sdk::dispatch(&ready, arguments, log, attempt, deployment).await
+        } else {
+            let logging = log.map(|(handle, _)| handle);
+            sdk::direct(&ready, arguments, logging, attempt).await
+        }
+    }
+
+    pub(in crate::app::inference) fn pick_with(
+        &self,
+        request: &RequestMap,
+        context: Option<&AttemptContext<'_>>,
+    ) -> Result<ChatDeployment, CallError> {
+        let wanted = model_info_id(request);
+        let startup = &self.client.calls.executor.deployments;
+        let index = r#override::startup_index(startup, request, wanted);
+        let matching = index.and_then(|slot| startup.get(slot));
+        let original = index.and_then(|slot| self.rows.startup.get(slot));
+        let declared = original.and_then(|(_, sections)| sections.custom_llm_provider.as_deref());
+        let change = r#override::resolution_override(self, request, matching, declared);
+        let mut picked = if let Some(found) = matching.filter(|_| change.is_none()) {
+            startup_attempt(self, found, request, original, context)?
+        } else {
+            let (model, arguments) = change.unzip();
+            let params = arguments.as_ref().unwrap_or(request);
+            let mut row = row_of(request, wanted, model);
+            // An object without an id leaves generation to ChatDeployment, even when it is empty.
+            if !matches!(request.get("model_info"), Some(Json::Object(_))) {
+                row.model_info.id =
+                    Some(sdk::direct_key(&self.client, params, &row.litellm_params)?);
+            }
+            let mut rebuilt = resolve_row(self, &row, params, context).map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?;
+            if let Some(found) = matching {
+                r#override::apply_parameters(&mut rebuilt, found, request)?;
+                let mut pins = VertexPins::default();
+                pins.deployments.push(PinParams(request.clone()));
+                apply_pins(slice::from_mut(&mut rebuilt), &pins);
+            }
+            rebuilt
+        };
+        if let Some(id) = wanted {
+            id.clone_into(&mut picked.model_id);
+            sdk::apply_timeout(request, &mut picked)?;
+        }
+        Ok(picked)
+    }
+}
+
+fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
+    let message = error.to_string();
+    if let RowError::Setup(setup) = error
+        && let ChatSetupError::Deployment { source } = *setup
+        && (!routed || matches!(source, DeploymentError::Resolution { .. }))
+    {
+        return client.deployment_error(model, CompletionError::Deployment(source));
+    }
+    CallError::from(plain_error(&message))
+}
+
+fn text(fields: &JsonObject, key: &str) -> Option<String> {
+    match fields.get(key) {
+        Some(Json::Text(value)) => Some(value.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}

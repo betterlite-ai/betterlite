@@ -30,12 +30,11 @@ use super::store::open_settings;
 use super::store::save_settings;
 use super::store::validate_settings;
 
+pub const SETTINGS_PATH: &str = "/roi-calculator/settings";
+
 pub fn router(state: RoiSettingsState) -> Router {
     Router::new()
-        .route(
-            "/roi-calculator/settings",
-            get(get_settings).put(update_settings),
-        )
+        .route(SETTINGS_PATH, get(get_settings).put(update_settings))
         .with_state(state)
 }
 

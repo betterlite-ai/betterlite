@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use betterlite_a2a::send_params::v03::MessageSendParamsV03;
 use betterlite_a2a::version_convert::JsonObject;
 use betterlite_core::agents::json::AgentJson;
 use futures_util::stream::BoxStream;
 
-use super::error::{StreamError, StreamFailure};
+use super::error::{MessageError, StreamError, StreamFailure};
 
-pub type JsonStream = BoxStream<'static, Result<AgentJson, StreamError>>;
+pub type JsonStream<Failure = StreamError> = BoxStream<'static, Result<AgentJson, Failure>>;
 
 pub type HookedStream = BoxStream<'static, Result<AgentJson, StreamFailure>>;
 
@@ -27,7 +28,13 @@ pub struct StreamOpen {
     pub agent_extra_headers: Option<Vec<(String, String)>>,
 }
 
-// B8589 wraps B4814's asend_message_streaming; the stream connects when first polled, so every failure is an Err item
+// The SDK stream connects on first poll, so both opening and delivery failures are stream items.
+pub trait MessageStream {
+    type Bridge: Error + Send + Sync + 'static;
+
+    fn messages(&self, open: StreamOpen) -> JsonStream<MessageError<Self::Bridge>>;
+}
+
 pub trait UpstreamAgentStream {
     fn stream(&self, open: StreamOpen) -> JsonStream;
 }

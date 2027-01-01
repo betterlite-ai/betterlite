@@ -48,8 +48,9 @@ use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists,
 };
 use crate::deployment_sync::ports::{
-    ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter, DeploymentSyncPorts,
-    GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild, UiSettingsSync,
+    CleanupSchedulerSlot, ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter,
+    DeploymentSyncPorts, GeneralSettingsEffects, LiveCleanupScheduler, ModelRows, NonLlmSync,
+    ReconcileData, RouterBuild, UiSettingsSync,
 };
 use crate::job_scheduler::{BoxFuture, JobFn, JobSpec, SchedulerError, SchedulerState};
 
@@ -244,7 +245,7 @@ fn noop_job() -> JobFn {
 fn reconcile_data() -> ReconcileData {
     let installer: Arc<dyn PassThroughInstaller> = Arc::new(NoopInstaller);
     let cache: Arc<dyn CacheMaxSize + Send + Sync> = Arc::new(NoopCache);
-    let scheduler: Box<dyn CleanupScheduler + Send> = Box::new(NoopScheduler);
+    let scheduler: LiveCleanupScheduler = Arc::new(AsyncMutex::new(NoopScheduler));
     ReconcileData {
         cipher: Arc::new(cipher()),
         warnings: Arc::new(Warnings::default()),
@@ -252,7 +253,7 @@ fn reconcile_data() -> ReconcileData {
         secrets: secret_lookup(None),
         installer,
         effects: GeneralSettingsEffects {
-            scheduler: Some(Arc::new(AsyncMutex::new(scheduler))),
+            scheduler: Arc::new(CleanupSchedulerSlot::from(scheduler)),
             cache,
             plugins: Arc::new(PluginRegistry::default()),
             stagger: StaggerSettings::default(),

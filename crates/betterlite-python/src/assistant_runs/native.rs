@@ -85,12 +85,16 @@ impl NativeAssistantRunSession {
     ) -> PyResult<Py<NativeAssistantStream>> {
         let call: RunCall = convert::read("assistant run request", text)?;
         let provider = call.custom_llm_provider.clone();
-        let sdk = self.session.run_sdk();
-        let opened = if asynchronous {
-            sdk.arun_thread_stream(call.into_call())
-        } else {
-            sdk.run_thread_stream(call.into_call())
-        };
+        let session = &self.session;
+        // the openers read the Azure names before the manager exists, so they block here and never on the loop's thread
+        let opened = py.detach(|| {
+            let sdk = session.run_sdk();
+            if asynchronous {
+                get_runtime().block_on(sdk.arun_thread_stream(call.into_call()))
+            } else {
+                get_runtime().block_on(sdk.run_thread_stream(call.into_call()))
+            }
+        });
         let source = opened.map_err(|error| {
             run_error(error, &provider, self.session.redactor.as_ref()).into_exception()
         })?;

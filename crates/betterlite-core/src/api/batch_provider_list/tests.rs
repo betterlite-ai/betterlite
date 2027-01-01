@@ -27,19 +27,9 @@ fn service() -> BatchProviderList {
     service_with(ConfiguredSettings::default())
 }
 
-// the section still loads the moved names, so the tests hand them to the call through its live map
+// The section still loads Vertex names, but batch calls read them through the live map.
 fn service_with(settings: ConfiguredSettings) -> BatchProviderList {
     let moved = [
-        ("AZURE_API_BASE", settings.azure_api_base.clone()),
-        ("AZURE_API_VERSION", settings.azure_api_version.clone()),
-        (
-            "AZURE_OPENAI_API_KEY",
-            settings.azure_openai_api_key.as_ref().map(revealed),
-        ),
-        (
-            "AZURE_API_KEY",
-            settings.azure_api_key.as_ref().map(revealed),
-        ),
         ("VERTEXAI_PROJECT", settings.vertexai_project.clone()),
         ("VERTEXAI_LOCATION", settings.vertexai_location.clone()),
         (
@@ -83,7 +73,6 @@ fn configured() -> ConfiguredSettings {
         api_key: None,
         openai_key: None,
         azure_key: None,
-        azure_ad_token: None,
         organization: None,
         vertex_project: None,
         vertex_location: None,
@@ -91,10 +80,6 @@ fn configured() -> ConfiguredSettings {
         openai_api_base: None,
         openai_api_key: None,
         openai_organization: None,
-        azure_api_base: None,
-        azure_api_version: None,
-        azure_openai_api_key: None,
-        azure_api_key: None,
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,
@@ -150,6 +135,18 @@ fn azure_call(result: BatchProviderListResult) -> AzureBatchListCall {
         panic!("expected an Azure call");
     };
     *call
+}
+
+fn prepare_azure(
+    settings: ConfiguredSettings,
+    request: &BatchProviderListInput,
+    environment: &[(&str, &str)],
+) -> AzureBatchListCall {
+    let service = BatchProviderList {
+        settings: ResourceSdkSettings::from(settings),
+        secrets: environment_only(environment),
+    };
+    azure_call(ran(&service, request).unwrap())
 }
 
 fn vertex_call(result: BatchProviderListResult) -> VertexBatchListCall {
@@ -315,13 +312,14 @@ fn azure_call_resolves_the_azure_precedence() {
     let mut settings = configured();
     settings.api_key = Some(SecretString::from("global-key"));
     settings.azure_key = Some(SecretString::from("azure-key"));
-    settings.azure_api_base = Some("https://env-azure.example".to_owned());
-    settings.azure_api_version = Some("env-version".to_owned());
-    let service = service_with(settings);
+    let environment = [
+        ("AZURE_API_BASE", "https://env-azure.example"),
+        ("AZURE_API_VERSION", "env-version"),
+    ];
     let mut request = input(BatchListProvider::Azure);
     request.api_version = Some("request-version".to_owned());
     request.max_retries = Some(4);
-    let call = azure_call(ran(&service, &request).expect("prepares"));
+    let call = prepare_azure(settings, &request, &environment);
     assert_eq!(exposed(call.api_key.as_ref()), Some("global-key"));
     assert_eq!(call.api_base.as_deref(), Some("https://env-azure.example"));
     assert_eq!(call.api_version.as_deref(), Some("request-version"));
@@ -338,9 +336,11 @@ fn azure_call_uses_api_version_alone() {
 
 #[test]
 fn azure_call_uses_azure_api_version_alone() {
-    let mut settings = configured();
-    settings.azure_api_version = Some("env-version".to_owned());
-    let call = azure_call(prepared_with(settings, &input(BatchListProvider::Azure)));
+    let call = prepare_azure(
+        configured(),
+        &input(BatchListProvider::Azure),
+        &[("AZURE_API_VERSION", "env-version")],
+    );
     assert_eq!(call.api_version.as_deref(), Some("env-version"));
 }
 
@@ -354,17 +354,21 @@ fn azure_call_uses_azure_key_alone() {
 
 #[test]
 fn azure_call_uses_azure_openai_api_key_alone() {
-    let mut settings = configured();
-    settings.azure_openai_api_key = Some(SecretString::from("env-openai-key"));
-    let call = azure_call(prepared_with(settings, &input(BatchListProvider::Azure)));
+    let call = prepare_azure(
+        configured(),
+        &input(BatchListProvider::Azure),
+        &[("AZURE_OPENAI_API_KEY", "env-openai-key")],
+    );
     assert_eq!(exposed(call.api_key.as_ref()), Some("env-openai-key"));
 }
 
 #[test]
 fn azure_call_uses_azure_api_key_alone() {
-    let mut settings = configured();
-    settings.azure_api_key = Some(SecretString::from("env-azure-key"));
-    let call = azure_call(prepared_with(settings, &input(BatchListProvider::Azure)));
+    let call = prepare_azure(
+        configured(),
+        &input(BatchListProvider::Azure),
+        &[("AZURE_API_KEY", "env-azure-key")],
+    );
     assert_eq!(exposed(call.api_key.as_ref()), Some("env-azure-key"));
 }
 
@@ -372,8 +376,11 @@ fn azure_call_uses_azure_api_key_alone() {
 fn azure_call_prefers_api_version_over_azure_api_version() {
     let mut settings = configured();
     settings.api_version = Some("configured-version".to_owned());
-    settings.azure_api_version = Some("env-version".to_owned());
-    let call = azure_call(prepared_with(settings, &input(BatchListProvider::Azure)));
+    let call = prepare_azure(
+        settings,
+        &input(BatchListProvider::Azure),
+        &[("AZURE_API_VERSION", "env-version")],
+    );
     assert_eq!(call.api_version.as_deref(), Some("configured-version"));
 }
 
@@ -381,21 +388,15 @@ fn azure_call_prefers_api_version_over_azure_api_version() {
 fn azure_call_keeps_the_configured_key_order() {
     let mut all_configured = configured();
     all_configured.azure_key = Some(SecretString::from("azure-key"));
-    all_configured.azure_openai_api_key = Some(SecretString::from("env-openai-key"));
-    all_configured.azure_api_key = Some(SecretString::from("env-azure-key"));
-    let call = azure_call(prepared_with(
-        all_configured,
-        &input(BatchListProvider::Azure),
-    ));
+    let environment = [
+        ("AZURE_OPENAI_API_KEY", "env-openai-key"),
+        ("AZURE_API_KEY", "env-azure-key"),
+    ];
+    let request = input(BatchListProvider::Azure);
+    let call = prepare_azure(all_configured, &request, &environment);
     assert_eq!(exposed(call.api_key.as_ref()), Some("azure-key"));
 
-    let mut env_settings = configured();
-    env_settings.azure_openai_api_key = Some(SecretString::from("env-openai-key"));
-    env_settings.azure_api_key = Some(SecretString::from("env-azure-key"));
-    let env_call = azure_call(prepared_with(
-        env_settings,
-        &input(BatchListProvider::Azure),
-    ));
+    let env_call = prepare_azure(configured(), &request, &environment);
     assert_eq!(exposed(env_call.api_key.as_ref()), Some("env-openai-key"));
 }
 

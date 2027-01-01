@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
 use crate::aiohttp_openai_dispatch::AiohttpOpenAi;
@@ -16,6 +17,7 @@ use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
 use crate::foundry_dispatch::AzureAi;
+use crate::gateway_provider_dispatch::adapter::EdenAi;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
@@ -26,9 +28,10 @@ use crate::regional_host_dispatch::gateway::Regional;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
-use crate::xai_mistral::XaiMistral;
+use crate::xai_mistral::{XAI_MISTRAL_SLUGS, XaiMistral};
 
 pub mod credentials;
+pub mod embedding;
 pub mod media_providers;
 pub mod speech_providers;
 pub mod subscription;
@@ -41,6 +44,7 @@ use self::subscription::Subscription;
 #[repr(align(8))] // the Box is the enum's only pointer; 8-byte variant layouts satisfy variant_size_differences without boxing the one-byte adapters
 pub enum Provider {
     OpenAi(OpenAi),
+    EdenAi(EdenAi),
     AiohttpOpenAi(AiohttpOpenAi),
     Azure(Box<Azure>),
     AzureAi(AzureAi),
@@ -186,6 +190,16 @@ impl Provider {
         }
     }
 
+    // llm_http_handler builds a native xAI or Mistral failure with get_error_class, which keeps no provider body
+    #[must_use]
+    pub fn error_body(deployment: &ChatDeployment) -> ErrorBodyKind {
+        if XAI_MISTRAL_SLUGS.contains(&Self::slug(deployment)) {
+            ErrorBodyKind::MessageOnly
+        } else {
+            ErrorBodyKind::Structured
+        }
+    }
+
     // The model the resolver keeps carries the slug that picks aiohttp or a stub; OpenAI is named by the resolver itself
     pub fn from_deployment(
         deployment: &ChatDeployment,
@@ -206,6 +220,7 @@ impl Provider {
     ) -> Result<Self, OperationError> {
         match slug {
             "openai" => Ok(Self::OpenAi(OpenAi)),
+            "edenai" => Ok(Self::EdenAi(EdenAi)),
             "aiohttp_openai" => Ok(Self::AiohttpOpenAi(AiohttpOpenAi)),
             "azure" | "azure_text" => Ok(Self::Azure(Box::new(Azure {
                 composition: AdapterComposition(Arc::clone(composition)),
@@ -224,7 +239,7 @@ impl Provider {
             "amazon_nova" => Ok(Self::BedrockChat(BedrockChat::Nova)),
             "vertex_ai" | "vertex_ai_beta" => Ok(Self::VertexAi(VertexAi)),
             "gemini" => Ok(Self::Gemini(Gemini)),
-            "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
+            native if XAI_MISTRAL_SLUGS.contains(&native) => Ok(Self::XaiMistral(XaiMistral)),
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
@@ -246,6 +261,7 @@ impl Provider {
 
 dispatch_to_adapters!(
     OpenAi,
+    EdenAi,
     AiohttpOpenAi,
     Azure,
     AzureAi,

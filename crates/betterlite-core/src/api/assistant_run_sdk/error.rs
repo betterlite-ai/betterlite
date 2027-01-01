@@ -8,6 +8,7 @@ use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 #[derive(Debug, Error)]
@@ -28,6 +29,8 @@ pub enum AssistantRunError {
     InvalidTimeoutText { text: String },
     #[error("extra_body must be an object or null")]
     InvalidExtraBody,
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(#[from] AssistantsRunError),
     #[error(transparent)]

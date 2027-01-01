@@ -17,8 +17,6 @@ use betterlite_anthropic::chat_call::transport::ChatTransport;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::request::BillingHeader;
 use betterlite_anthropic::usage::ReasoningTokenCounter;
-use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
@@ -95,28 +93,23 @@ where
     let headers = request_headers(request, &optional_params, is_vertex_request)?;
     // the handler's transform promotes the caller's dict in place, and the response mapper reads it afterwards
     promote_extra_body(&mut optional_params);
-    let transform = TransformRequest {
-        model: request.model,
-        custom_llm_provider: Some(CUSTOM_LLM_PROVIDER),
-        messages: &request.messages,
-        optional_params: &optional_params,
-        litellm_params: &request.litellm_params,
-        headers: &headers,
-        billing_header: BillingHeader::from(SHOULD_STRIP_BILLING_METADATA),
-    };
-    let TransformOutcome {
-        mut body,
-        headers: mapped,
-    } = transformed(deps.config, &transform)?;
+    let mut outcome = transformed(deps.config, request, &optional_params, &headers)?;
     // LiteLLM sets data["stream"] after filtering, and the stored pre_call body shares that dict
     if stream {
-        body.insert(STREAM_FIELD.to_owned(), Json::Bool(true));
+        outcome
+            .body
+            .insert(STREAM_FIELD.to_owned(), Json::Bool(true));
     }
-    let header_values = mapped.values;
-    let header_map = header_map(&header_values)?;
-    log_pre_call(request, deps, &body, &header_values)?;
+    let header_map = header_map(&outcome.headers.values)?;
+    let recorded_body = deps.record_request(
+        request.api_base,
+        &request.messages,
+        &outcome,
+        request.optional_params.get("extra_body"),
+    )?;
     Ok(Prepared {
-        body,
+        body: outcome.body,
+        recorded_body,
         header_map,
         optional_params,
         stream,
@@ -144,44 +137,26 @@ fn request_headers(
 // Azure uses the parent mapper, then sends its updated headers without the Anthropic beta filter
 fn transformed<Config, ClientFailure, CounterFailure>(
     config: &Config,
-    transform: &TransformRequest<'_>,
+    request: &ChatRequest<'_>,
+    optional_params: &IndexMap<String, Json>,
+    headers: &AnthropicHeaders,
 ) -> Result<TransformOutcome, ChatError<ClientFailure, CounterFailure>>
 where
     Config: ChatConfig,
     ClientFailure: StdError + Send + Sync + 'static,
     CounterFailure: StdError + Send + Sync + 'static,
 {
-    transform_request(config, transform)
+    let transform = TransformRequest {
+        model: request.model,
+        custom_llm_provider: Some(CUSTOM_LLM_PROVIDER),
+        messages: &request.messages,
+        optional_params,
+        litellm_params: &request.litellm_params,
+        headers,
+        billing_header: BillingHeader::from(SHOULD_STRIP_BILLING_METADATA),
+    };
+    transform_request(config, &transform)
         .map_err(|source| ChatError::Call(ChatCallError::Prepare { source }))
-}
-
-fn log_pre_call<Config, Client, Counter>(
-    request: &ChatRequest<'_>,
-    deps: &mut ChatDeps<'_, Config, Client, Counter>,
-    body: &IndexMap<String, Json>,
-    headers: &IndexMap<String, String>,
-) -> Result<(), ChatError<Client::Failure, Counter::Failure>>
-where
-    Client: StreamTransport,
-    Counter: ReasoningTokenCounter,
-{
-    pre_call(
-        &mut *deps.state,
-        &PreCall {
-            input: Json::List(request.messages.clone()),
-            model: None,
-            additional_args: AdditionalArgs {
-                api_base: Some(request.api_base.to_owned()),
-                headers: Some(headers_args(headers)),
-                complete_input_dict: Some(RawBody::Object(body.clone())),
-                request_str: None,
-                openai_sdk: None,
-                passthrough: IndexMap::new(),
-            },
-        },
-        deps.env,
-    )?;
-    Ok(())
 }
 
 // LiteLLM pops each switch by name; a present null and an absent key both keep the default
@@ -194,13 +169,6 @@ fn pop_bool(
         Some(Json::Bool(value)) => Ok(Some(value)),
         Some(_) => Err(ParameterError { field }),
     }
-}
-
-fn headers_args(headers: &IndexMap<String, String>) -> IndexMap<String, Json> {
-    headers
-        .iter()
-        .map(|(name, value)| (name.clone(), Json::Text(value.clone())))
-        .collect()
 }
 
 // Header values are marked sensitive so the request's Debug output and the error keep the secret out

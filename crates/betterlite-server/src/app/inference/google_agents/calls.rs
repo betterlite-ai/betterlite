@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -63,7 +63,12 @@ enum ItemCall {
 
 #[async_trait]
 impl MessagesDispatch for AgentDirectCall {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    // this call locks its own logging state, so the route passes it no pre-call state
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<StdMutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         let arguments = AgentArguments::bind(data)?;
         let mut logging = self.logging.lock().await;
         let mut clients = HttpClients::new(

@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_urls::error::DatabaseUrlError;
 use clap::Parser as _;
 use rstest::rstest;
 
-use super::{LaunchError, LaunchFlags, check_pooler, resolve};
+use super::{LaunchError, LaunchFlags, check_pooler, component_args, resolve};
 use crate::cli::Cli;
 
 const ENABLED: (&str, &str) = ("LITELLM_PGBOUNCER_ENABLED", "true");
@@ -30,9 +31,21 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[case::pooler_on_under_token_auth(&[ENABLED, IAM])]
 #[case::pooler_on_under_azure_token_auth(&[ENABLED, ("AZURE_POSTGRESQL_AUTH", "true")])]
 #[case::pooler_on_with_a_marker_that_is_not_exactly_true(&[ENABLED, IAM, ("LITELLM_PGBOUNCER_POOLED_DATABASE_URL", "True")])]
+#[case::marker_one(&[ENABLED, IAM, ("LITELLM_PGBOUNCER_POOLED_DATABASE_URL", "1")])]
+#[case::empty_marker(&[ENABLED, IAM, ("LITELLM_PGBOUNCER_POOLED_DATABASE_URL", "")])]
 #[case::pooler_on_with_a_pooled_database_url(&[ENABLED, IAM, POOLED, ("DATABASE_URL", "postgresql://127.0.0.1:6432/litellm")])]
 fn pooler_check_lets_the_gateway_start(#[case] pairs: &[(&str, &str)]) {
     check_pooler(&environment(pairs)).unwrap();
+}
+
+#[test]
+fn pooler_marker_name_is_exact() {
+    let variables = environment(&[
+        ENABLED,
+        IAM,
+        ("litellm_pgbouncer_pooled_database_url", "true"),
+    ]);
+    check_pooler(&variables).unwrap();
 }
 
 #[rstest]
@@ -40,6 +53,7 @@ fn pooler_check_lets_the_gateway_start(#[case] pairs: &[(&str, &str)]) {
 #[case::pooler_on_with_only_a_lowercase_url(&[ENABLED, ("database_url", "postgresql://gateway@db.internal/litellm")])]
 #[case::pooler_on_without_a_database_name(&[ENABLED, ("DATABASE_HOST", "db.internal"), ("DATABASE_USER", "gateway")])]
 #[case::pooler_on_under_token_auth_with_the_pooled_marker(&[ENABLED, IAM, POOLED])]
+#[case::azure_pooled(&[ENABLED, ("AZURE_POSTGRESQL_AUTH", "true"), POOLED])]
 #[case::pooler_on_under_token_auth_ignores_the_assembled_url(&[ENABLED, IAM, POOLED, ("DATABASE_HOST", "db.internal"), ("DATABASE_USER", "gateway"), ("DATABASE_NAME", "litellm")])]
 fn pooler_check_refuses_without_a_writer_url(#[case] pairs: &[(&str, &str)]) {
     let refused = check_pooler(&environment(pairs)).unwrap_err();
@@ -62,6 +76,24 @@ fn pooler_check_reports_the_scheme_error_first() {
             .starts_with("DIRECT_URL uses unsupported scheme 'mysql'")
     );
     assert_eq!(refused.exit_code(), ExitCode::FAILURE);
+}
+
+#[rstest]
+#[case::writer("DATABASE_URL")]
+#[case::direct("DIRECT_URL")]
+#[case::replica("DATABASE_URL_READ_REPLICA")]
+fn pooler_scheme_precedes_settings(#[case] name: &str) {
+    let refused = check_pooler(&environment(&[
+        (name, "mysql://user:private@db/db"),
+        ("LITELLM_PGBOUNCER_ENABLED", "maybe"),
+    ]))
+    .unwrap_err();
+    assert!(matches!(
+        refused,
+        LaunchError::Url(DatabaseUrlError::UnsupportedScheme { .. })
+    ));
+    assert!(refused.to_string().starts_with(name));
+    assert!(!refused.to_string().contains("private"));
 }
 
 #[test]
@@ -91,6 +123,8 @@ fn pooler_check_reads_the_database_settings_before_the_pool_settings() {
 #[case::keep_alive_uvicorn_variable(None, &[("UVICORN_TIMEOUT_KEEP_ALIVE", "40")], 40_i64, true)]
 #[case::keep_alive_empty_uvicorn_variable_is_absent(None, &[("UVICORN_TIMEOUT_KEEP_ALIVE", "")], 5_i64, false)]
 #[case::keep_alive_default(None, &[], 5_i64, false)]
+#[case::lowercase(None, &[("keepalive_timeout", "abc")], 5_i64, false)]
+#[case::explicit_zero(None, &[("KEEPALIVE_TIMEOUT", "0")], 0_i64, true)]
 fn keep_alive_resolves_flag_then_variables_then_default(
     #[case] flag: Option<i64>,
     #[case] pairs: &[(&str, &str)],
@@ -139,6 +173,105 @@ fn keep_alive_flag_takes_both_spellings(#[case] arguments: &[&str]) {
     assert_eq!(parsed.launch.timeout_keep_alive, Some(30_i64));
 }
 
+#[test]
+fn workers_and_keep_alive_take_the_last_flag() {
+    let cli = Cli::try_parse_from([
+        "betterlite-gateway",
+        "--config",
+        "config.yaml",
+        "--workers",
+        "1",
+        "--workers=4",
+        "--timeout-keep-alive=20",
+        "--timeout-keep-alive",
+        "-2",
+    ])
+    .unwrap();
+    assert_eq!(cli.launch.workers, Some(4_i64));
+    assert_eq!(cli.launch.timeout_keep_alive, Some(-2_i64));
+}
+
+#[test]
+fn keep_alive_flag_survives_config_load() {
+    let cli = Cli::try_parse_from([
+        "betterlite-gateway",
+        "--config",
+        "config.yaml",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "4001",
+        "--timeout-keep-alive=30",
+    ])
+    .unwrap();
+    let mut lookup = environment(&[("KEEPALIVE_TIMEOUT", "abc")]);
+    let args = component_args(&cli, &mut lookup).unwrap();
+    assert_eq!(args.config, cli.config.as_path());
+    assert_eq!(args.host, "127.0.0.1");
+    assert_eq!(args.port, 4001_u16);
+    assert_eq!(args.keepalive_timeout, Some(30_i64));
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
+    assert_eq!(
+        config
+            .sections
+            .worker_options_reload
+            .worker_options
+            .timeout_keep_alive,
+        args.keepalive_timeout
+    );
+}
+
+#[test]
+fn keep_alive_flag_preserves_config_references() {
+    let cli = Cli::try_parse_from([
+        "betterlite-gateway",
+        "--config",
+        "config.yaml",
+        "--timeout-keep-alive=30",
+    ])
+    .unwrap();
+    let mut lookup = environment(&[("KEEPALIVE_TIMEOUT", "75")]);
+    let args = component_args(&cli, &mut lookup).unwrap();
+    assert_eq!(args.keepalive_timeout, Some(30_i64));
+    let config = ConfigLoader { lookup }
+        .load("litellm_settings:\n  num_retries: os.environ/KEEPALIVE_TIMEOUT\n")
+        .unwrap();
+    assert_eq!(config.litellm_settings.num_retries, Some(75_u32));
+}
+
+#[rstest]
+#[case::default(&[], &[], 5_i64)]
+#[case::env(&[], &[("KEEPALIVE_TIMEOUT", " 75 ")], 75_i64)]
+#[case::valid_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", " +075 ")], 30_i64)]
+#[case::empty_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", "")], 30_i64)]
+#[case::blank_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", "  ")], 30_i64)]
+#[case::negative(&["--timeout-keep-alive", "-1"], &[], -1_i64)]
+#[case::zero(&["--timeout-keep-alive=0"], &[], 0_i64)]
+fn keep_alive_component_value(
+    #[case] flags: &[&str],
+    #[case] pairs: &[(&str, &str)],
+    #[case] expected: i64,
+) {
+    let cli = Cli::try_parse_from(
+        [
+            "betterlite-gateway",
+            "--config",
+            "config.yaml",
+            "--host",
+            "localhost",
+            "--port",
+            "4000",
+        ]
+        .into_iter()
+        .chain(flags.iter().copied()),
+    )
+    .unwrap();
+    let mut lookup = environment(pairs);
+    let args = component_args(&cli, &mut lookup).unwrap();
+    assert_eq!(args.keepalive_timeout, Some(expected));
+    assert_eq!(lookup, environment(pairs));
+}
+
 #[rstest]
 #[case::workers_flag(Some(4_i64), &[], 4_i64)]
 #[case::workers_flag_over_a_broken_variable(Some(4_i64), &[("WEB_CONCURRENCY", "x")], 4_i64)]
@@ -149,6 +282,9 @@ fn keep_alive_flag_takes_both_spellings(#[case] arguments: &[&str]) {
 #[case::workers_uvicorn_variable_zero_is_one(None, &[("UVICORN_WORKERS", "0")], 1_i64)]
 #[case::workers_flag_zero_is_one(Some(0_i64), &[], 1_i64)]
 #[case::workers_default(None, &[], 1_i64)]
+#[case::lowercase(None, &[("web_concurrency", "x")], 1_i64)]
+#[case::zero(None, &[("WEB_CONCURRENCY", "0")], 1_i64)]
+#[case::negative(None, &[("WEB_CONCURRENCY", " -2 ")], -2_i64)]
 fn workers_resolve_flag_then_variables_then_one(
     #[case] flag: Option<i64>,
     #[case] pairs: &[(&str, &str)],

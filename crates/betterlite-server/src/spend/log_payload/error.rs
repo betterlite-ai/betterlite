@@ -1,8 +1,21 @@
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
+use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_faults::{
+    DbError as DatabaseFault, ErrorType, is_database_transport_error,
+};
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_logging::callback_logger::error::LoggerError;
+use deadpool_postgres::PoolError;
 
 use super::dates::DetailDateError;
+use crate::api::proxy_diagnostics::BugReportNotices;
+use crate::error_handlers::request::ErrorRequest;
+use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
+use crate::management_admins::ports::TeamReadError;
 use crate::spend::totals::responses::detail_error;
 use crate::spend::visibility::error::VisibilityError;
 
@@ -22,16 +35,97 @@ pub enum LogPayloadError {
     Callback(#[source] LoggerError),
 }
 
-// the 403s are HTTPExceptions; a bad date or a failing callback is unhandled in LiteLLM, so it is a bare 500
-impl IntoResponse for LogPayloadError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::NoDatabase => detail_error(StatusCode::FORBIDDEN, &self.to_string()),
-            Self::Visibility(refused) => refused.into_response(),
-            Self::Caller(_) | Self::Dates(_) | Self::Callback(_) => {
-                tracing::error!(error = %self, "the spend log payload could not be served");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+impl LogPayloadError {
+    pub(super) fn response(self, parts: &Parts, notices: &BugReportNotices) -> Response {
+        let exception_type = match self {
+            Self::NoDatabase => return detail_error(StatusCode::FORBIDDEN, &self.to_string()),
+            Self::Visibility(refused @ VisibilityError::Forbidden { .. }) => {
+                return refused.into_response();
             }
+            Self::Dates(_) => "ValueError",
+            Self::Visibility(_) | Self::Caller(_) | Self::Callback(_) => "Exception",
+        };
+        let outage = self.native_error().and_then(database_outage);
+        let request = ErrorRequest {
+            method: &parts.method,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices,
+            include_call_id_in_error_body: false,
+        };
+        unhandled_error_response(
+            request,
+            &UnhandledFailure {
+                exception_type,
+                message: &self.to_string(),
+                cause: Some(match &outage {
+                    Some(fault) => fault,
+                    None => &self,
+                }),
+            },
+        )
+    }
+
+    fn native_error(&self) -> Option<&DbError> {
+        let Self::Visibility(error) = self else {
+            return None;
+        };
+        match error {
+            VisibilityError::Database(source) => Some(source),
+            VisibilityError::Team(team) => match team.as_ref() {
+                TeamQueryError::Database { source } => Some(source),
+                TeamQueryError::Record { .. } => None,
+            },
+            VisibilityError::TeamList(teams) => match teams.as_ref() {
+                TeamReadError::Database(source) => Some(source),
+                TeamReadError::Record(_) => None,
+            },
+            VisibilityError::Forbidden { .. }
+            | VisibilityError::TeamRecord(_)
+            | VisibilityError::Users(_) => None,
         }
     }
+}
+
+pub(super) fn database_outage(native: &DbError) -> Option<DatabaseFault> {
+    let mut fault = DatabaseFault {
+        error_type: ErrorType::Connect,
+        message: String::new(),
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    };
+    if is_native_transport_error(native) {
+        return Some(fault);
+    }
+    let driver = match native {
+        DbError::SqlState { source, .. }
+        | DbError::Backend { source }
+        | DbError::UniqueViolation { source, .. } => &source.driver,
+        DbError::Pool { source } => {
+            let PoolError::Backend(driver) = &source.driver else {
+                return None;
+            };
+            driver
+        }
+        DbError::NoDbConnected | DbError::InvalidRecord { .. } | DbError::CreateNull => {
+            return None;
+        }
+    };
+    // PostgreSQL diagnostics can include row values. Only the outage category or stale-plan marker may leave here.
+    fault.error_type = ErrorType::RawQuery;
+    fault.message = driver.as_db_error()?.message().to_ascii_lowercase();
+    fault.message = if fault.message.contains(STALE_PLAN_MARKER) {
+        STALE_PLAN_MARKER.to_owned()
+    } else if is_database_transport_error(&fault) {
+        fault.error_type = ErrorType::Read;
+        String::new()
+    } else {
+        return None;
+    };
+    Some(fault)
 }

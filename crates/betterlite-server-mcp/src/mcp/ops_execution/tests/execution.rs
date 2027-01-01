@@ -4,6 +4,7 @@ use std::io;
 use std::sync::PoisonError;
 
 use betterlite_mcp::client::tools::result::{InputRequiredResult, ToolCallResult};
+use betterlite_mcp::credential_contracts::errors::CredError;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, ToolFailure, ToolOutcome};
 use betterlite_prompts::arguments::json::Json;
@@ -16,13 +17,14 @@ use super::support::{
     tool_call_request, upstream_auth_fixture,
 };
 use crate::mcp::hook_payloads::ToolArguments;
-use crate::mcp::ops_execution::error::{ExecutionError, USER_NOT_ALLOWED};
+use crate::mcp::ops_execution::error::{ExecutionError, InternalError, USER_NOT_ALLOWED};
 use crate::mcp::ops_execution::local::LocalToolError;
 use crate::mcp::ops_execution::managed::ManagedError;
 use crate::mcp::ops_execution::route::tool_allowed;
 use crate::mcp::ops_execution::types::{RequestData, sanitized_request_data};
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
+use crate::mcp::{upstream_auth::AuthError, upstream_client::ClientError};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 
 fn srv() -> MCPServer {
@@ -513,8 +515,7 @@ async fn byok_error(
     request.mcp_auth_header = header.map(|value| SecretString::from(value.to_owned()));
     let auth = auth_fields.map(auth_fixture);
     request.auth = auth.as_ref();
-    engine
-        .execute_mcp_tool(request)
+    Box::pin(engine.execute_mcp_tool(request))
         .await
         .expect_err("the BYOK check fails")
 }
@@ -533,12 +534,11 @@ async fn byok_missing_credential_challenges() {
             "No stored credential found for this BYOK server. Complete the OAuth authorization flow to provide your API key."
         )
     );
-    assert!(
-        response
-            .headers
-            .iter()
-            .any(|(name, _value)| name == "WWW-Authenticate")
-    );
+    let challenge =
+        r#"Bearer resource_metadata="https://proxy.test/v1/mcp/oauth/protected-resource""#;
+    let header = ("WWW-Authenticate".to_owned(), challenge.to_owned());
+    assert_eq!(response.headers, [header]);
+    assert_eq!(error.to_string(), response.detail.to_string());
 }
 
 #[tokio::test]
@@ -577,6 +577,7 @@ async fn byok_supplied_header_without_a_database_is_503() {
     let response = error.http_response().expect("a challenge response");
     assert_eq!(response.status, 503_u16);
     assert_eq!(challenge_detail(&response).0, "byok_auth_unavailable");
+    assert!(response.headers.is_empty());
 }
 
 #[tokio::test]
@@ -870,17 +871,11 @@ async fn managed_failure_maps_to_an_internal_error() {
     let error = execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect_err("the manager failure propagates");
-    let ExecutionError::Internal {
-        error_type,
-        message,
-    } = &error
-    else {
+    let ExecutionError::Internal { error_type, .. } = &error else {
         panic!("a manager failure is an internal error");
     };
-    assert_eq!(
-        (error_type.as_str(), message.as_str()),
-        ("MCPError", "upstream broke")
-    );
+    assert_eq!(error_type, "MCPError");
+    assert_eq!(error.to_string(), "upstream broke");
     let response = error.http_response().expect("a 500 response");
     assert_eq!(response.status, 500_u16);
 }
@@ -900,4 +895,105 @@ fn sanitized_request_data_drops_credentials() {
     let sanitized = sanitized_request_data(&data);
     let keys: Vec<&str> = sanitized.keys().map(String::as_str).collect();
     assert_eq!(keys, ["name"]);
+}
+
+use crate::mcp::ops_execution::branches::managed_error;
+use crate::mcp::tool_call::error::{CallError, DispatchError};
+
+#[test]
+fn managed_failures_retain_http_details() {
+    let timeout = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Call(CallError::Timeout { seconds: 1.5_f64 }),
+    )));
+    let response = timeout.http_response().unwrap();
+    assert_eq!(response.status, 504);
+    assert_eq!(response.detail["error"], "timeout");
+    assert!(response.detail["message"].as_str().unwrap().contains("1.5"));
+    let forbidden = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Call(CallError::Forbidden("restricted")),
+    )));
+    let denial = forbidden.http_response().unwrap();
+    assert_eq!(denial.status, 403);
+    assert_eq!(denial.detail, "restricted");
+    let expected = McpHttpError {
+        status: 403,
+        detail: serde_json::from_str(r#"{"error":"tool denied"}"#).unwrap(),
+        headers: vec![("x-policy".to_owned(), "key".to_owned())],
+    };
+    let check = CheckError::Denied(expected.clone());
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Precheck(PreCheckError::Check(check)),
+    )));
+    assert_eq!(failure.http_response().unwrap(), expected);
+}
+#[test]
+fn managed_challenge_and_hook() {
+    let challenge = upstream_auth_fixture(401);
+    let error = managed_error::<io::Error>(ManagedError::UpstreamAuth(challenge.clone()));
+    assert!(matches!(error, ExecutionError::UpstreamAuth(auth) if auth == challenge));
+    let hook = CheckError::Hooks(hook_error_fixture(400, "blocked"));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Precheck(PreCheckError::Check(hook)),
+    )));
+    assert!(matches!(failure, ExecutionError::Guardrail(_)));
+}
+
+#[test]
+fn managed_access_errors() {
+    use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+    let access = RestAccessError::Http {
+        status: 403,
+        detail: RestDetail::Error {
+            error: "blocked".to_owned(),
+        },
+    };
+    let denied = DispatchError::Precheck(PreCheckError::Access(access));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(denied)));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, 403);
+    assert_eq!(response.detail["error"], "blocked");
+    let store = RestAccessError::Port("offline".to_owned());
+    let missing = DispatchError::Precheck(PreCheckError::Access(store));
+    let unavailable = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(missing)));
+    assert!(
+        matches!(unavailable,ExecutionError::Internal{error_type,source} if error_type=="RestAccessError" && source.to_string()=="offline")
+    );
+}
+
+#[test]
+fn managed_missing_tool_keeps_its_name() {
+    let missing = CallError::NotFound("serialize".to_owned());
+    let dispatch = DispatchError::Call(missing);
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(dispatch)));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, 404);
+    assert_eq!(response.detail, "Tool serialize not found");
+}
+
+#[rstest]
+#[case::client(CallError::Client(ClientError::Forbidden("private".to_owned())), 403_u16)]
+#[case::spec(CallError::Spec(CredError::UpstreamUnavailable("offline".to_owned())), 503_u16)]
+#[case::auth(CallError::Auth(AuthError::Spec(CredError::PreconditionRequired("missing".to_owned()))), 412_u16)]
+fn managed_public_errors(#[case] source: CallError, #[case] status: u16) {
+    let detail = source.to_string();
+    let failure = ExecutionError::<io::Error>::from_dispatch(DispatchError::Call(source));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, status);
+    assert_eq!(response.detail, detail);
+}
+
+#[test]
+fn managed_non_http_failure_keeps_its_message() {
+    let dispatch = DispatchError::Call(CallError::InvalidLimit(-1));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(dispatch)));
+    let ExecutionError::Internal {
+        error_type,
+        source: InternalError::Call(source),
+    } = failure
+    else {
+        panic!("invalid configuration should be an internal error")
+    };
+    assert_eq!(error_type, "MCPError");
+    assert_eq!(source.to_string(), "invalid max_concurrent_requests: -1");
+    assert!(matches!(*source, CallError::InvalidLimit(-1)));
 }

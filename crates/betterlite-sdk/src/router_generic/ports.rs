@@ -1,16 +1,21 @@
-use std::sync::Arc;
+use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 
 use super::RouterGeneric;
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::error::plain_error;
+use crate::call_wrapper::state::LoggingHandle;
 use crate::router_call_contract::error::GenericError;
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::ports::HookStamps;
 use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
 
 // B310's update-before-fallbacks step and its retry-plus-fallback walk, carrying B10154's whole outcome so a bytes, stream or http answer survives the chain.
@@ -32,7 +37,54 @@ pub trait GenericFallbacks: Send + Sync {
 // One attempt of the chain: the plain helper, or B312's messages attempt wrapping it.
 #[async_trait]
 pub trait GenericAttempt: Send + Sync {
+    // A stream can resume after the initial walk has returned. Only the authenticated attempt can supply its caller.
+    fn caller(&self) -> Option<Arc<UserAPIKeyAuth>> {
+        None
+    }
+
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
+
+    // LiteLLM's attempt shares its metadata dict with the fallback walk, so a failure hands the walk the hook's stamps
+    async fn call_for_retry(&self, request: RequestMap) -> Result<AttemptSuccess, AttemptFailure> {
+        Ok(AttemptSuccess {
+            outcome: self.call(request).await?,
+            stamps: HookStamps::default(),
+        })
+    }
+}
+
+// A stream can fail after opening, when its caller needs the selection for the recovery snapshot.
+pub struct AttemptSuccess {
+    pub outcome: GenericOutcome,
+    pub stamps: HookStamps,
+}
+
+impl AttemptSuccess {
+    pub(crate) fn with_stamps(
+        answer: Result<GenericOutcome, GenericError>,
+        stamps: HookStamps,
+    ) -> Result<Self, AttemptFailure> {
+        match answer {
+            Ok(outcome) => Ok(Self { outcome, stamps }),
+            Err(error) => Err(AttemptFailure { error, stamps }),
+        }
+    }
+}
+
+// a failed attempt and the pre-routing stamps its request held
+#[derive(Debug)]
+pub struct AttemptFailure {
+    pub error: GenericError,
+    pub stamps: HookStamps,
+}
+
+impl From<GenericError> for AttemptFailure {
+    fn from(error: GenericError) -> Self {
+        Self {
+            error,
+            stamps: HookStamps::default(),
+        }
+    }
 }
 
 // B303's _update_kwargs_with_deployment, whose metadata key, tool merge and timeout choice depend on the function name.
@@ -77,10 +129,42 @@ pub trait RefusalChecks: Send + Sync {
     ) -> bool;
 }
 
+// The handle belongs to the whole request. Each provider attempt has its own stream lifetime.
+pub struct MessagesLog {
+    pub logging: LoggingHandle,
+    pub superseded: Arc<AtomicBool>,
+}
+
+// A fallback can keep its primary alive until after the replacement stream closes.
+#[derive(Default)]
+pub struct ActiveStream(Mutex<Weak<AtomicBool>>);
+
+impl ActiveStream {
+    pub fn supersede(&self, next: Option<&Arc<AtomicBool>>) {
+        let previous = mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            next.map_or_else(Weak::new, Arc::downgrade),
+        );
+        if let Some(old) = previous.upgrade() {
+            old.store(true, Ordering::Release);
+        }
+    }
+}
+
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
+    // Ports used only for unlogged calls must reject a requested binding before sending.
+    fn bind_logging(&self, _log: MessagesLog) -> Result<Arc<dyn MessagesCall>, GenericError> {
+        Err(GenericError::from(plain_error(
+            "the messages call does not support request logging",
+        )))
+    }
+
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError>;
 }
 
 // The handler's answer with the source iterator FallbackAwareAnthropicMessagesStream reads through.
@@ -105,22 +189,26 @@ pub trait MessagesAttempt: Send + Sync {
         &self,
         request: RequestMap,
         plain: Arc<dyn GenericAttempt>,
-    ) -> Result<GenericOutcome, GenericError>;
+    ) -> Result<AttemptSuccess, AttemptFailure>;
 }
 
 // B312's _aanthropic_messages_with_streaming_fallbacks: the entry every anthropic_messages dispatch reaches.
 #[async_trait]
 pub trait MessagesEntry: Send + Sync {
+    // An entry that can answer without calling the provider must invalidate the previous stream itself.
+    fn bind_streams(&self, _active: Arc<ActiveStream>) -> Option<Arc<dyn MessagesEntry>> {
+        None
+    }
+
     async fn with_streaming_fallbacks(
         &self,
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError>;
 }
 
-// The entry's arguments: the router it re-enters, the call type, the executor under original_generic_function and the request kwargs.
+// The entry's arguments: the router it re-enters, the executor under original_generic_function, and the call type with the request kwargs.
 pub struct MessagesEntryCall<'call> {
     pub router: &'call RouterGeneric,
-    pub call_type: &'call str,
     pub executor: Arc<dyn GenericCallExecutor>,
-    pub request: RequestMap,
+    pub request: GenericRequest,
 }

@@ -1,0 +1,57 @@
+name: ui-users-table-filters-sort-and-pagination
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-table-filters-sort-and-pagination}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: operator, user_email: staff@example.org}
+      - {user_id: ann, user_email: ann@example.org, models: [gpt-4o]}
+      - {user_id: ben, user_email: ben@example.org}
+    keys:
+      - {token: sk-operator, user_id: operator, role: proxy_admin}
+      - {token: sk-first, user_id: ann, role: internal_user}
+      - {token: sk-second, user_id: ann}
+    teams: [{team_id: core, team_alias: Core}]
+    scim:
+      users:
+        - {user_id: operator, created_at: '2025-01-01T00:00:00', updated_at: &updated '2025-01-04T00:00:00'}
+        - {user_id: ben, created_at: '2025-01-02T00:00:00', updated_at: *updated}
+        - {user_id: ann, user_alias: Annie, sso_user_id: sso-ann, teams: [core], metadata: {office: London},
+            created_at: '2025-01-03T00:00:00', updated_at: *updated}
+    budgets: [{budget_id: org-budget, user_id: operator}]
+    finops:
+      organizations:
+        - {organization_id: lab, organization_alias: Lab, budget_id: org-budget, created_by: operator, updated_by: operator}
+    organization_memberships:
+      - {user_id: ann, organization_id: lab, user_role: internal_user}
+steps:
+  - request: {method: GET, path: "/user/list?page=1&page_size=25&sort_by=created_at&sort_order=desc",
+      headers: &admin {authorization: Bearer sk-operator, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /users/0/user_id, reference: ann, rust: ann, why: Newest user first,
+            link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2357"}
+        - {pointer: /users/0/key_count, reference: 2, rust: 2, why: Both ordinary keys belong to Ann,
+            link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2378"}
+  - request: {method: GET, path: "/user/list?page=1&page_size=25&sort_by=user_email&sort_order=asc&search=Ann",
+      headers: *admin, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/user/list?user_ids=ann%2Cben&page=1&page_size=25&user_email=ann%40&role=internal_user&team=core&sso_user_ids=sso-ann&sort_by=user_email&sort_order=asc&organization_ids=lab%2Cops&search=Ann"
+      headers: *admin
+      body: null
+    captures: [{name: alias, source: {body: {pointer: /users/0/user_alias}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/list?page=2&page_size=1&sort_by=user_email&sort_order=asc", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /users/0/user_id, reference: ben, rust: ben, why: Page two skips the first email,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2355"}]}

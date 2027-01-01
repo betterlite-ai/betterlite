@@ -16,6 +16,7 @@ use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_openai::threads::operations::{ClientSetup, ThreadCall, ThreadReply, ThreadsApi};
 use betterlite_openai::threads::records::ThreadMessageData;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 
@@ -25,6 +26,7 @@ use super::service::Reply;
 
 pub struct MessageContext<'context, T> {
     pub settings: &'context ResourceSdkSettings,
+    pub secrets: &'context LiveSecrets,
     pub azure: &'context AzureSettings,
     pub environment: &'context (dyn EnvironmentLookup + Sync),
     pub sources: &'context (dyn CredentialSources + Sync),

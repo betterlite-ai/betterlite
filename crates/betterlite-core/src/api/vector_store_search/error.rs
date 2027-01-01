@@ -3,6 +3,7 @@ use std::time::TryFromFloatSecsError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::message::set_class_message;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
@@ -78,26 +79,11 @@ pub struct SdkFailure {
 // LiteLLM's exception_type(model=None, custom_llm_provider=..., original_exception=...)
 #[must_use]
 pub fn failure(error: &VectorStoreSearchError, redactor: &Redactor) -> SdkRaise {
-    // the direct executor check runs before the try block, so its TypeError never reaches exception_type
-    if matches!(error, VectorStoreSearchError::InvalidEmbeddingExecutor) {
+    let Some(projected) = exception_class(error, redactor) else {
         return SdkRaise::TypeError(TypeFailure {
             message: error.to_string(),
         });
-    }
-    let (provider, status, class, message) = raised(error);
-    let projected = dispatch(
-        &DispatchInput::Raw(Box::new(RawException {
-            model: String::new(),
-            custom_llm_provider: provider.to_owned(),
-            error_str: message.clone(),
-            status_code: status,
-            status_code_is_synthesized: false,
-            message: Some(message.clone()),
-            body: None,
-            exception_type: class,
-        })),
-        redactor,
-    );
+    };
     let metadata = projected.metadata();
     SdkRaise::Exception(SdkFailure {
         class: class_name(&projected).to_owned(),
@@ -107,8 +93,35 @@ pub fn failure(error: &VectorStoreSearchError, redactor: &Redactor) -> SdkRaise 
         code: metadata
             .openai_code
             .map_or(WireField::Null, WireField::Text),
-        message,
+        message: error.to_string(),
     })
+}
+
+// the exception a router re-raises unchanged: exception_type's class keeping the SDK's own text; None for the bare TypeError
+#[must_use]
+pub fn raised_exception(error: &VectorStoreSearchError, redactor: &Redactor) -> Option<ErrorClass> {
+    let mut class = exception_class(error, redactor)?;
+    set_class_message(&mut class, redactor.redact_string(&error.to_string()));
+    Some(class)
+}
+
+// the direct executor check runs before the try block, so its TypeError never reaches exception_type
+fn exception_class(error: &VectorStoreSearchError, redactor: &Redactor) -> Option<ErrorClass> {
+    if matches!(error, VectorStoreSearchError::InvalidEmbeddingExecutor) {
+        return None;
+    }
+    let (provider, status, class, message) = raised(error);
+    let input = DispatchInput::Raw(Box::new(RawException {
+        model: String::new(),
+        custom_llm_provider: provider.to_owned(),
+        error_str: message.clone(),
+        status_code: status,
+        status_code_is_synthesized: false,
+        message: Some(message),
+        body: None,
+        exception_type: class,
+    }));
+    Some(dispatch(&input, redactor))
 }
 
 // the failure exception_type builds, raised again as the class a RAG query step carries

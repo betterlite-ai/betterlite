@@ -5,9 +5,9 @@ use super::support::{CALL, Knob, Look, look, run_pre};
 const STATE_FLAG: &str = r#","request_logging":{"log_raw_request_response":true}"#;
 const METADATA: &str = r#","litellm_params":{"metadata":{"user":"u1"}}"#;
 const EMPTY_METADATA: &str = r#","litellm_params":{"metadata":{}}"#;
-const TYPED: &str = r#"{"raw_request_api_base": "https://host/v1?key=*****1234", "raw_request_body": {"model": "gpt-4o"}, "raw_request_headers": {"Authorization": "Be****56", "x-trace": "t1"}, "error": null}"#;
-const HIDDEN: &str = r#"{"raw_request_api_base": "https://host/v1?key=*****1234", "raw_request_body": "redacted-by-litellm", "raw_request_headers": {"Authorization": "Be****56", "x-trace": "t1"}, "error": null}"#;
-const STORED: &str = r#"{"user": "u1", "raw_request": "\n\nPOST Request Sent from LiteLLM:\ncurl -X POST \\\nhttps://host/v1?REDACTED \\\n-H 'Authorization: Be****56' -H 'x-trace: t1' \\\n-d '{\"model\": \"gpt-4o\"}'\n"}"#;
+const TYPED: &str = r#"{"raw_request_api_base": "https://host/v1?key=*****", "raw_request_body": {"model": "gpt-4o"}, "raw_request_headers": {"Authorization": "Be****56", "x-trace": "t1"}, "error": null}"#;
+const HIDDEN: &str = r#"{"raw_request_api_base": "https://host/v1?key=*****", "raw_request_body": "redacted-by-litellm", "raw_request_headers": {"Authorization": "Be****56", "x-trace": "t1"}, "error": null}"#;
+const STORED: &str = r#"{"user": "u1", "raw_request": "\n\nPOST Request Sent from LiteLLM:\ncurl -X POST \\\nhttps://host/v1?key=***** \\\n-H 'Authorization: Be****56' -H 'x-trace: t1' \\\n-d '{\"model\": \"gpt-4o\"}'\n"}"#;
 
 #[rstest]
 #[case::off_by_default("", CALL, &[], Look::Detail(&["raw_request_typed_dict"]), "absent")]

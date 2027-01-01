@@ -1,4 +1,5 @@
 use betterlite_bedrock::image_pricing::error::ImagePricingError;
+use betterlite_core::api::fal::pricing::FalPricingError;
 use betterlite_models::image_cost::error::ImageCostError;
 use thiserror::Error;
 
@@ -10,6 +11,8 @@ pub enum ImagePolicyError {
     Image(#[from] ImageCostError),
     #[error(transparent)]
     Bedrock(#[from] ImagePricingError),
+    #[error(transparent)]
+    Fal(#[from] FalPricingError),
     #[error("an optional image parameter cannot be passed to the price calculator")]
     OptionalParams {
         #[source]

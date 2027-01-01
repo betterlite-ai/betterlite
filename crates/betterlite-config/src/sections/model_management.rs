@@ -48,7 +48,9 @@ impl Section for Raw {
 }
 
 // litellm_settings.public_model_groups is Optional[List[str]]: absent and null are unset, and a listed member is a string.
-fn public_model_groups(configured: Option<&JsonValue>) -> Result<Option<Vec<String>>, ConfigError> {
+pub fn public_model_groups(
+    configured: Option<&JsonValue>,
+) -> Result<Option<Vec<String>>, ConfigError> {
     let Some(value) = configured else {
         return Ok(None);
     };

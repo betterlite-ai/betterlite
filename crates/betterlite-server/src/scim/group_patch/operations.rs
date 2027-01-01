@@ -120,11 +120,9 @@ impl Working {
     ) -> Result<(), PatchError> {
         match op {
             PatchOp::Remove => {
-                let drop_ids = MemberResolver {
-                    store: stores.writer.as_ref(),
-                }
-                .member_ids_to_drop(entries, &self.members)
-                .await?;
+                let drop_ids = MemberResolver { stores }
+                    .member_ids_to_drop(entries, &self.members)
+                    .await?;
                 for id in drop_ids {
                     self.members.remove(&id);
                 }

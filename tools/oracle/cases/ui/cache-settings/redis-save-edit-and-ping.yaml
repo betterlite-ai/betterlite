@@ -1,0 +1,94 @@
+# Saving the response-cache node form and editing it without typing the password again. buildCachePayload sends
+# type redis, the port as text, the database index, TTL and pool size as numbers and both SSL switches as booleans.
+# The save stores the row and reports the password redacted, and the read derives redis_type node. The reloaded
+# form leaves the password blank, so the next save omits it: for the same host and port the stored password stays
+# (the response still shows it redacted), while an edit that moves the port drops it, so a stored secret never
+# follows the caller to another server. Nothing listens on 127.0.0.1 ports 1 and 2, so the health tab's ping on the
+# saved cache fails with the cache_ping_error envelope. live-redis-ping-and-coordination-source pings a live one.
+name: ui-cache-settings-redis-save-edit-and-ping
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-cache-settings-redis-save-edit-and-ping}
+upstream: []
+database:
+  seed:
+    users: [{user_id: cache-admin, user_email: admin@example.com}]
+    keys: [{token: sk-cache-admin, user_id: cache-admin, role: proxy_admin}]
+steps:
+  # the first save, every node field filled
+  - request:
+      method: POST
+      path: /cache/settings
+      headers: &admin {authorization: Bearer sk-cache-admin, content-type: application/json}
+      body:
+        cache_settings:
+          type: redis
+          host: 127.0.0.1
+          port: "1"
+          db: 2
+          password: cache-secret
+          username: cache-user
+          ssl: false
+          ssl_check_hostname: false
+          namespace: ui-cache
+          ttl: 600
+          max_connections: 20
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the page reloads after the save
+  - request: {method: GET, path: /cache/settings, headers: *admin, body: null}
+    compare: &page
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /fields
+          why: the page renders its own CACHE_FIELDS table and reads only current_values from this response
+  # the TTL changes, the blank password is not sent, the host and port stay
+  - request:
+      method: POST
+      path: /cache/settings
+      headers: *admin
+      body:
+        cache_settings:
+          type: redis
+          host: 127.0.0.1
+          port: "1"
+          db: 2
+          username: cache-user
+          ssl: false
+          ssl_check_hostname: false
+          namespace: ui-cache
+          ttl: 900
+          max_connections: 20
+    compare: *json
+  - request: {method: GET, path: /cache/settings, headers: *admin, body: null}
+    compare: *page
+  # the port moves to 2, still without the password
+  - request:
+      method: POST
+      path: /cache/settings
+      headers: *admin
+      body:
+        cache_settings:
+          type: redis
+          host: 127.0.0.1
+          port: "2"
+          db: 2
+          username: cache-user
+          ssl: false
+          ssl_check_hostname: false
+          namespace: ui-cache
+          ttl: 900
+          max_connections: 20
+    compare: *json
+  - request: {method: GET, path: /cache/settings, headers: *admin, body: null}
+    compare: *page
+  # the health tab's ping on the saved cache
+  - request: {method: GET, path: /cache/ping, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the message is a JSON text holding the Python object display of the cache settings, outside compatibility

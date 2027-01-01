@@ -12,8 +12,14 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_openai::watsonx_auth::error::WatsonxError;
+use betterlite_openai::watsonx_auth::live_reads::{
+    AuthNames, CredentialReads, api_param_names, auth_names, credential_names,
+};
 use betterlite_openai::watsonx_auth::transport::WatsonxTransport;
+use betterlite_openai::watsonx_auth::types::WatsonxParams;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use crate::api::rerank_contracts::{
     BaseRerankConfig, EnvironmentRequest, MapCohereRerankParams, OptionalRerankParams,
@@ -27,6 +33,8 @@ use crate::watsonx_rerank::error::WatsonxRerankError;
 use crate::watsonx_rerank::params::map_cohere_rerank_params;
 use crate::watsonx_rerank::request::transform_rerank_request;
 
+// the header validate_environment returns early on, as watsonx_rerank.rs spells it
+const AUTHORIZATION: &str = "Authorization";
 const SUPPORTED_RERANK_PARAMS: [&str; 5] = [
     "query",
     "documents",
@@ -35,15 +43,14 @@ const SUPPORTED_RERANK_PARAMS: [&str; 5] = [
     "max_tokens_per_doc",
 ];
 
-// The mapped options and the resolved request run through the installed Watsonx operations.
+// LiteLLM's watsonx param mapping reads no name, so the auth here holds an empty environment
 pub fn map_options(
-    environment: &BTreeMap<String, String>,
     client: ProxiedClient,
     params: OptionalRerankParams<'_>,
     model: &str,
     provider: &str,
 ) -> Result<Params, Box<RawException>> {
-    let auth = authenticate(environment, client, model, provider)?;
+    let auth = authenticate(&BTreeMap::new(), client, model, provider)?;
     let config = RouteConfig {
         proxy: rerank_config(&auth),
         headers: Headers::new(),
@@ -55,16 +62,18 @@ pub fn map_options(
 
 // The request runs through WatsonxRerankConfig before send_via builds the HTTP exchange.
 pub async fn send(
-    environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
     client: &ProxiedClient,
     redactor: &Redactor,
     request: SendRequest<'_>,
     logging: &mut LoggingState,
 ) -> Result<RerankResponse, Box<RawException>> {
-    let auth = authenticate(environment, client.clone(), request.model, request.provider)?;
-    let proxy = rerank_config(&auth);
     let mut options = request.optional_params.clone();
-    let (resolved_headers, url) = prepare(&proxy, &request, &mut options).await?;
+    let (auth, resolved_headers) = prepare(secrets, client, &request, &mut options).await?;
+    let proxy = rerank_config(&auth);
+    let url = proxy
+        .get_complete_url(request.api_base, Some(&options))
+        .map_err(|error| failure(&error, request.model, request.provider))?;
     let body = transform_rerank_request(request.model, &options, &auth.environment)
         .map_err(|error| failure(&error, request.model, request.provider))?;
     let config = RouteConfig {
@@ -97,19 +106,64 @@ pub async fn send(
     send_via(&config, forwarded, logging, client, redactor).await
 }
 
+// LiteLLM's rerank handler builds the headers before the URL and the body, so their names are read after the headers
 async fn prepare(
-    proxy: &WatsonxRerankConfig<'_, ProxiedClient>,
+    secrets: &LiveSecrets,
+    client: &ProxiedClient,
     request: &SendRequest<'_>,
     options: &mut Params,
-) -> Result<(Headers, String), Box<RawException>> {
-    let headers = proxy
+) -> Result<(WatsonxAuth<ProxiedClient>, Headers), Box<RawException>> {
+    let params: WatsonxParams = serde_json::to_value(&*options)
+        .and_then(serde_json::from_value)
+        .map_err(|error| {
+            let converted = WatsonxRerankError::Json(error);
+            failure(&converted, request.model, request.provider)
+        })?;
+    let mut answers = BTreeMap::new();
+    let mut auth = authenticated(secrets, client, request, &params, &mut answers).await?;
+    let headers = rerank_config(&auth)
         .validate_environment(request.headers.clone(), request.api_key, options)
         .await
         .map_err(|error| failure(&error, request.model, request.provider))?;
-    let url = proxy
-        .get_complete_url(request.api_base, Some(options))
-        .map_err(|error| failure(&error, request.model, request.provider))?;
-    Ok((headers, url))
+    request_names(request.api_base, &params, secrets, &mut answers)
+        .await
+        .map_err(|error| {
+            let message = error.to_string();
+            Box::new(value_failure(&message, request.model, request.provider))
+        })?;
+    auth.environment = WatsonxEnvironment::from_lookup(&answers);
+    Ok((auth, headers))
+}
+
+// validate_environment's names are read first, and the auth that answers them is built over what they answered
+async fn authenticated(
+    secrets: &LiveSecrets,
+    client: &ProxiedClient,
+    request: &SendRequest<'_>,
+    params: &WatsonxParams,
+    answers: &mut BTreeMap<String, String>,
+) -> Result<WatsonxAuth<ProxiedClient>, Box<RawException>> {
+    let call = AuthNames {
+        authorized: request.headers.contains_key(AUTHORIZATION),
+        params,
+        api_key: request.api_key,
+    };
+    auth_names(call, secrets, answers).await.map_err(|error| {
+        let message = error.to_string();
+        Box::new(value_failure(&message, request.model, request.provider))
+    })?;
+    authenticate(answers, client.clone(), request.model, request.provider)
+}
+
+// get_complete_url reads the base chain, then transform_rerank_request's _get_api_params the project, region and space
+async fn request_names(
+    api_base: Option<&str>,
+    params: &WatsonxParams,
+    secrets: &LiveSecrets,
+    answers: &mut BTreeMap<String, String>,
+) -> Result<(), SecretLookupError> {
+    credential_names(CredentialReads::base_only(api_base), secrets, answers).await?;
+    api_param_names(params, secrets, answers).await
 }
 
 struct RouteConfig<'auth, T> {

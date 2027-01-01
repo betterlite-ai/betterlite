@@ -34,6 +34,9 @@ scope:
     - crates/betterlite-server-ops/src/managed_admission_port.rs
     - crates/betterlite-server-ops/src/managed_admission_port/**
     - crates/betterlite-server/src/state/auth_admission.rs
+    - crates/betterlite-server/src/auth/auth_admission/install.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/admission.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/internal.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3270-L3312

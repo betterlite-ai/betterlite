@@ -1,0 +1,154 @@
+name: mcp-management-storage-oauth-token-purge
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-purge
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: storage-oauth-user}
+      - {user_id: storage-key-user}
+    keys:
+      - {token: sk-storage-oauth-user, user_id: storage-oauth-user, role: internal_user}
+      - {token: sk-storage-key-user, user_id: storage-key-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin_json {authorization: Bearer sk-mcp-purge, content-type: application/json}
+      body:
+        server_id: storage-oauth
+        server_name: storage_oauth
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        auth_type: oauth2
+        authorization_url: http://127.0.0.1:9/oauth/authorize
+        token_url: http://127.0.0.1:9/oauth/token
+        credentials: &client
+          client_id: storage-client
+          client_secret: storage-client-secret
+          scopes: [storage.read, storage.write]
+        is_byok: true
+        allow_all_keys: true
+    captures: [{name: created, source: {body: {pointer: /server_id}}}]
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Each database timestamps its own insert}
+        - {pointer: /updated_at, why: Each database timestamps its own write}
+
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-oauth/oauth-user-credential
+      headers: {authorization: Bearer sk-storage-oauth-user, content-type: application/json}
+      body:
+        access_token: storage-access-token
+        expires_in: 3600
+        scopes: [storage.read, storage.write]
+    captures: [{name: expires, source: {body: {pointer: /expires_at}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /expires_at, why: Each proxy adds 3600 seconds to its own clock}
+
+  # Both credentials share a table keyed by server and user.
+  - request:
+      method: POST
+      path: /v1/mcp/server/storage-oauth/user-credential
+      headers: {authorization: Bearer sk-storage-key-user, content-type: application/json}
+      body: {credential: storage-user-key}
+    captures: [{name: stored_key, source: {body: {pointer: /server_id}}}]
+    compare: &full {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-oauth/oauth-user-credential/status
+      headers: &user {authorization: Bearer sk-storage-oauth-user}
+      body: null
+    captures: [{name: connected, source: {body: {pointer: /connected_at}}}]
+    compare: &connected
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /connected_at, why: The token carries the local connection time}
+        - {pointer: /expires_at, why: The expiry depends on the local connection time}
+
+  # HTTP transport requires a URL even when only the description changes.
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin_json
+      body:
+        server_id: storage-oauth
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        description: Storage access
+    captures: [{name: described, source: {body: {pointer: /description}}}]
+    compare: *written
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
+    compare: *connected
+
+  # Storing the same client again changes its ciphertext but leaves the token valid.
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin_json
+      body:
+        server_id: storage-oauth
+        transport: http
+        url: http://127.0.0.1:9/mcp
+        credentials: *client
+    captures: [{name: saved_scope, source: {body: {pointer: /credentials/scopes/0}}}]
+    compare: *written
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
+    compare: *connected
+
+  - request: {method: GET, path: "/v1/mcp/user-credentials", headers: *user, body: null}
+    captures: [{name: listed_token, source: {body: {pointer: /0/server_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/connected_at, why: The token carries the local connection time}
+        - {pointer: /0/expires_at, why: Each proxy calculates expiry from its own clock}
+
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: *admin_json
+      body:
+        server_id: storage-oauth
+        transport: http
+        url: http://127.0.0.1:9/mcp-moved
+    captures: [{name: moved, source: {body: {pointer: /url}}}]
+    compare: *written
+
+  - request: {method: GET, path: "/v1/mcp/server/storage-oauth/oauth-user-credential/status", headers: *user, body: null}
+    compare: *full
+
+  - request: {method: GET, path: "/v1/mcp/user-credentials", headers: *user, body: null}
+    compare: *full
+
+  - request:
+      method: GET
+      path: /v1/mcp/server/storage-oauth/user-credentials
+      headers: {authorization: Bearer sk-mcp-purge}
+      body: null
+    captures: [{name: remaining_user, source: {body: {pointer: /0/user_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/updated_at, why: Each database timestamps the BYOK write independently}

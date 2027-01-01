@@ -59,21 +59,23 @@ impl RoutedStores {
         let reader = target.session().await?;
         Ok((writer, Some(reader)))
     }
+}
 
+impl<'db> PrismaClient<'db> {
     // RoutingDatabase owns its flags, so each call copies the shared ones and the value never outlives the call
     #[must_use]
     pub fn routing(
         &self,
         attributes: &'static [&'static str],
-    ) -> RoutingDatabase<StoreTableClient<'_>> {
-        let shared = &self.availability;
+    ) -> RoutingDatabase<StoreTableClient<'db>> {
+        let shared = self.availability;
         RoutingDatabase {
             writer: StoreTableClient {
-                store: &self.writer,
+                store: self.writer,
                 attributes,
             },
             reader: StoreTableClient {
-                store: &self.reader,
+                store: self.reader,
                 attributes,
             },
             availability: Availability {

@@ -19,7 +19,9 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 
+use self::stages::StageLog;
 use super::hooks::hook_failure;
+use super::native::prepare_records;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
 use crate::guardrails::proxy_stream_wrapper::chain::ProxyStreamWrapper;
@@ -30,6 +32,8 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::stream_guardrails::{StreamGuardrails, stream_guardrails};
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+
+mod stages;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
 
@@ -58,8 +62,6 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
         latest: Arc::new(Mutex::new(ChunkKind::Plain)),
         upstream: Arc::new(Mutex::new(None)),
     };
-    let entering = crossing.clone();
-    let upstream = items.map(move |item| entering.inbound(item));
     async_stream::stream! {
         let mut parts = match wrap_parts(&input).await {
             Ok(owned) => owned,
@@ -68,6 +70,10 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
                 return;
             }
         };
+        let logging = input.parking.as_deref().map(|parking| StageLog {
+            parking,
+            pending: Mutex::new(None),
+        });
         let wrapper = ProxyStreamWrapper {
             callbacks: &parts.guards,
             pipelines: &parts.guards,
@@ -77,12 +83,18 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
             principal: &parts.principal,
             tool_calls: &input.tool_calls,
             request_route: parts.route.as_deref(),
-            logging: input.parking.as_deref().map(|parking| -> &dyn ParkedStreamLogging { parking }),
+            logging: logging.as_ref().map(|log| -> &dyn ParkedStreamLogging { log }),
             live_data: input.parking.as_deref().map(|parking| &parking.request_data),
         };
+        let upstream = items.map(|item| crossing.inbound(item));
         let mut guarded = pin!(wrapper.wrap(upstream, &parts.key_fields, &mut parts.data));
-        while let Some(item) = guarded.next().await {
-            yield crossing.outbound(item);
+        loop {
+            let item = guarded.next().await;
+            if let (Some(log), None | Some(Err(_))) = (&logging, &item) {
+                log.flush();
+            }
+            let Some(chunk) = item else { break };
+            yield crossing.outbound(chunk);
         }
     }
     .boxed()
@@ -103,7 +115,10 @@ struct WrapParts {
 // The caller's key and the request data as the guardrails read them, with the guardrails listed now
 async fn wrap_parts(input: &WrapInput) -> Result<WrapParts, ProxyHookError> {
     let key_fields: UserApiKey = convert(&input.key)?;
-    let data: RequestData = convert(&input.request_data)?;
+    let mut data: RequestData = convert(&input.request_data)?;
+    if input.parking.is_some() {
+        prepare_records(&mut data);
+    }
     let route = if let Some(GuardrailValue::Text(text)) = key_fields.get("request_route") {
         Some(text.clone())
     } else {

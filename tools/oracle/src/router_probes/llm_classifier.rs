@@ -22,7 +22,7 @@ use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
 use crate::router_probes::random::InjectedRandom;
 
-mod encrypted;
+pub(crate) mod encrypted;
 mod output;
 pub(crate) mod router;
 mod service;
@@ -155,7 +155,7 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     } else {
         payload.steps.clone()
     };
-    let task = encrypted_task(payload)?;
+    let task = encrypted_task(payload.request_kwargs.as_ref())?;
     let request = ClassifierRequest {
         prompt: &payload.prompt,
         system_prompt: None,

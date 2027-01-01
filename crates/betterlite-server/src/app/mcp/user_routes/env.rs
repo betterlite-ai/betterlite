@@ -1,0 +1,89 @@
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::result;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Router;
+use betterlite_db::mcp_user_env_vars::error::UserEnvVarsError;
+use betterlite_db::mcp_user_env_vars::store::UserEnvVars;
+use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
+use betterlite_server_mcp::mcp_user_env_routes::UserEnvRoutesState;
+use betterlite_server_mcp::mcp_user_env_routes::ports::{UserEnvVarsCache, UserEnvVarsStore};
+use betterlite_server_mcp::mcp_user_env_routes::router::routes as env_routes;
+
+use super::Rows;
+use crate::app::mcp::identity::Callers;
+use crate::app::mcp::state::McpState;
+use crate::state::ServerState;
+
+type Result<T, E = UserEnvVarsError> = result::Result<T, E>;
+
+#[async_trait]
+impl UserEnvVarsStore for Rows {
+    async fn get_user_env_vars(&self, user_id: &str, server_id: &str) -> Result<UserEnvVars> {
+        let store = self.env_store()?;
+        store.get_user_env_vars(user_id, server_id).await
+    }
+
+    async fn get_user_env_vars_bulk(
+        &self,
+        user_id: &str,
+        server_ids: &[String],
+    ) -> Result<BTreeMap<String, UserEnvVars>> {
+        let store = self.env_store()?;
+        store.get_user_env_vars_bulk(user_id, server_ids).await
+    }
+
+    async fn merge_user_env_vars(
+        &self,
+        user_id: &str,
+        server_id: &str,
+        updates: &UserEnvVars,
+        allowed_names: &BTreeSet<String>,
+    ) -> Result<UserEnvVars> {
+        let store = self.env_store()?;
+        store
+            .merge_user_env_vars(user_id, server_id, updates, allowed_names)
+            .await
+    }
+
+    async fn delete_user_env_vars(&self, user_id: &str, server_id: &str) -> Result<()> {
+        let store = self.env_store()?;
+        store.delete_user_env_vars(user_id, server_id).await
+    }
+}
+
+// LiteLLM's invalidate_user_env_vars_cache over the one cache the gateway's tool calls read
+struct EnvCache(Arc<UpstreamClients>);
+
+impl UserEnvVarsCache for EnvCache {
+    fn invalidate(&self, user_id: &str, server_id: &str) {
+        self.0.environment.invalidate_user_env(user_id, server_id);
+    }
+}
+
+pub(super) fn routes(
+    mcp: &McpState,
+    state: &ServerState,
+    callers: &Callers,
+    rows: &Arc<Rows>,
+) -> Router {
+    // Bootstrap reports a failed upstream build before the server can accept requests.
+    let Ok(upstream) = &mcp.upstream else {
+        return Router::new();
+    };
+    let shared = &state.shared;
+    env_routes(UserEnvRoutesState {
+        database: shared.db.clone(),
+        store: Arc::<Rows>::clone(rows),
+        cache: Arc::new(EnvCache(Arc::clone(&upstream.clients))),
+        registry: Arc::clone(&shared.mcp_registry.servers),
+        db_lookup: Arc::<Rows>::clone(rows),
+        access: Arc::clone(&callers.server_access),
+        sources: Arc::clone(&callers.sources),
+        mode: state.config.sections.mcp_management_mode.mode,
+        proxy_base_url: mcp.core.settings.proxy_base_url.clone(),
+    })
+}

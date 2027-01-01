@@ -7,6 +7,7 @@ use serde::de::IgnoredAny;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 mod tests;
 
@@ -78,6 +79,14 @@ where
         RawFlag::Mapping(entries) => !entries.is_empty(),
         RawFlag::Null(()) => false,
     })
+}
+
+// A null general_settings host list clears the previous allowlist.
+pub fn parse_host_list(hosts: JsonValue) -> Result<Vec<String>, serde_json::Error> {
+    if hosts.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value(hosts)
 }
 
 fn replace_hosts<L>(

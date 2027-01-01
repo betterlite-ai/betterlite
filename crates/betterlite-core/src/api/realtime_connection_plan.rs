@@ -218,6 +218,9 @@ impl From<RealtimeConnectError<VertexTokenError>> for RealtimeProbeError {
             RealtimeConnectError::NotBuilt(source) => Self::Token {
                 message: source.to_string(),
             },
+            RealtimeConnectError::Secret(source) => Self::Token {
+                message: source.to_string(),
+            },
             RealtimeConnectError::Logging { source } => Self::Token {
                 message: source.to_string(),
             },

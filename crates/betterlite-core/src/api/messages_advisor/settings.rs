@@ -8,6 +8,7 @@ pub struct AdvisorFlag(pub bool);
 pub struct AdvisorSettings {
     pub allow_client_side_credentials: bool,
     pub tls_verification_disabled: AdvisorFlag,
+    // Fixed validators use this fallback. The proxy's validator reads the switch per advisor call.
     pub user_url_validation: bool,
 }
 

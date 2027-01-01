@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_error::normalize::Normalizer;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
@@ -11,6 +10,7 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::fields::status::LoggingStatus;
 use crate::logging_failure::{FailurePayloadInput, FailurePayloadSource};
 use crate::logging_metadata::base64::Base64Truncator;
+use crate::logging_privacy::PrivacySource;
 use crate::logging_state::LoggingState;
 use crate::logging_success::ports::StandardPayloadBuilder;
 use crate::payload::compose::{PayloadComposition, PayloadRequest, standard_logging_payload};
@@ -25,7 +25,7 @@ pub struct PayloadBuilderConfig {
     pub redactor: Arc<Redactor>,
     pub normalizer: Arc<Normalizer>,
     pub truncator: Base64Truncator,
-    pub privacy: Settings,
+    pub privacy: Arc<dyn PrivacySource>,
 }
 
 pub struct PayloadBuilder {
@@ -34,7 +34,7 @@ pub struct PayloadBuilder {
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) normalizer: Arc<Normalizer>,
     pub(crate) truncator: Base64Truncator,
-    pub(crate) privacy: Settings,
+    pub(crate) privacy: Arc<dyn PrivacySource>,
 }
 
 impl PayloadBuilder {
@@ -57,7 +57,7 @@ impl PayloadBuilder {
             redactor: &self.redactor,
             normalizer: &self.normalizer,
             truncator: &self.truncator,
-            privacy: self.privacy,
+            privacy: self.privacy.current(),
         }
     }
 

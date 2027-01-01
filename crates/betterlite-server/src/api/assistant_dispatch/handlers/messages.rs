@@ -39,6 +39,7 @@ where
     let resources = ResourceSdkSettings::from(dispatcher.resources);
     let context = MessageContext {
         settings: &resources,
+        secrets: dispatcher.secrets,
         azure: dispatcher.azure,
         environment: dispatcher.environment,
         sources: &dispatcher.sources,

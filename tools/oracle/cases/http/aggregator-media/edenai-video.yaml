@@ -1,0 +1,115 @@
+kind: http_scenario
+name: http-aggregator-media-edenai-video
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  environment_variables:
+    EDENAI_API_KEY: sk-edenai-test
+    EDENAI_API_BASE: "{{upstream}}/v3"
+  model_list:
+    - model_name: eden-video
+      litellm_params: {model: edenai/pruna/p-video}
+      model_info: {id: pruna/p-video}
+env: {}
+setup: {}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: eden-video
+        prompt: snow falls over a lake
+        input_reference: {file_id: file_lake}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_snow, object: video, status: queued, model: pruna/p-video, seconds: "4", cost: 0}
+    capture: [{name: job, pointer: /body/id}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: &id
+        - {pointer: /id, why: Each gateway wraps the provider job ID for follow-up requests.}
+  - name: status
+    request: &status
+      method: GET
+      path: "/videos/{{capture:job:query}}"
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: video_snow
+          object: video
+          status: completed
+          model: pruna/p-video
+          usage: {duration_seconds: 4, extra: null}
+          cost: 0.125
+    capture: [{name: completed_job, pointer: /body/id}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      body: whole
+      ignore: *id
+  - name: list
+    request: &list
+      method: GET
+      path: /v1/videos?custom_llm_provider=edenai&limit=2&order=asc&after=video_older
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          object: list
+          data: [{id: video_snow, object: video, status: completed, model: pruna/p-video}]
+          first_id: video_snow
+          last_id: video_snow
+          has_more: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      body: whole
+      ignore: []
+  - name: content
+    request: &content
+      method: GET
+      path: "/videos/{{capture:completed_job:query}}/content"
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: video/mp4}
+        body: snow-movie
+    compare:
+      headers: [content-type, content-disposition]
+      headers_present: []
+      upstream_headers: [authorization]
+      body: whole
+      ignore: []
+  - name: missing-status
+    request: *status
+    upstream: &missing
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: video not found, type: not_found}}
+    compare: &failure
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+  - name: missing-list
+    request: *list
+    upstream: *missing
+    compare: *failure
+  - name: missing-content
+    request: *content
+    upstream: *missing
+    compare: *failure

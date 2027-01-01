@@ -2,6 +2,7 @@
 
 use super::super::{Compatible, CompatiblePrepared};
 use super::bindings::{deployment, prepare};
+use super::live_credentials::catalog;
 use crate::operation::{
     ChatCompletion, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -9,11 +10,10 @@ use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_models::params::ParameterError;
 use betterlite_prompts::arguments::json::{Json, Object};
 use http::HeaderMap;
 use rstest::rstest;
-use std::collections::BTreeSet;
 
 #[rstest]
 #[case::generic("openai_like")]
@@ -32,14 +32,7 @@ async fn embedding_bindings_prepare_native_body_and_secret_headers(#[case] slug:
     }));
     let prepared = Compatible::from_slug(slug)
         .unwrap()
-        .prepare(
-            &operation,
-            &selected,
-            &CatalogCapabilities {
-                chat_models: BTreeSet::new(),
-                text_models: BTreeSet::new(),
-            },
-        )
+        .prepare(&operation, &selected, &catalog())
         .unwrap();
     assert!(!format!("{prepared:?}").contains("fixture-secret"));
     let PreparedRequest::Compatible(binding) = prepared else {
@@ -48,10 +41,10 @@ async fn embedding_bindings_prepare_native_body_and_secret_headers(#[case] slug:
     let PreparedRequest::Embedding(embedding) = *binding.inner else {
         panic!("embedding request")
     };
-    assert_embedding_request(&embedding.http);
+    assert_embedding_request(&embedding.http, binding.provider);
 }
 
-fn assert_embedding_request(http: &PreparedHttp) {
+fn assert_embedding_request(http: &PreparedHttp, provider: ProviderId) {
     assert_eq!(http.url.as_str(), "https://mock.test/v1/embeddings");
     let body: Object = serde_json::from_slice(&http.body).unwrap();
     assert_eq!(
@@ -62,7 +55,19 @@ fn assert_embedding_request(http: &PreparedHttp) {
         body.get("input"),
         Some(&serde_json::from_str::<Json>(r#"["text"]"#).unwrap())
     );
-    assert_eq!(http.headers.get("accept").unwrap(), "application/json");
+    assert_eq!(
+        http.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        http.headers.get("authorization").unwrap(),
+        "Bearer fixture-secret"
+    );
+    if provider == ProviderId::Cometapi {
+        assert_eq!(http.headers.get("accept").unwrap(), "application/json");
+    } else {
+        assert!(!http.headers.contains_key("accept"));
+    }
 }
 
 #[rstest]
@@ -82,14 +87,9 @@ async fn a_missing_key_reaches_only_the_cometapi_embedding_handler(
         model: String::from("embedding-model"),
         request: serde_json::from_str(r#"{"model":"alias","input":["text"]}"#).unwrap(),
     }));
-    let prepared = Compatible::from_slug(slug).unwrap().prepare(
-        &operation,
-        &selected,
-        &CatalogCapabilities {
-            chat_models: BTreeSet::new(),
-            text_models: BTreeSet::new(),
-        },
-    );
+    let prepared = Compatible::from_slug(slug)
+        .unwrap()
+        .prepare(&operation, &selected, &catalog());
     if cometapi {
         let PreparedRequest::Compatible(binding) = prepared.unwrap() else {
             panic!("compatible request")
@@ -106,7 +106,12 @@ async fn a_missing_key_reaches_only_the_cometapi_embedding_handler(
             "Bearer None"
         );
     } else {
-        assert!(matches!(prepared, Err(OperationError::MissingApiKey)));
+        assert!(matches!(
+            prepared,
+            Err(OperationError::Parameters {
+                source: ParameterError::Encode { source },
+            }) if source.to_string().contains("Missing API Key")
+        ));
     }
 }
 

@@ -1,0 +1,16 @@
+name: agent-activity-feature-disabled-for-internal-user
+config: |
+  general_settings: {master_key: oracle-master, disable_agents_for_internal_users: true}
+env: {ORACLE_CASE_GROUP: agent-activity-feature-disabled-for-internal-user}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice, user_id: alice, role: internal_user}]
+request:
+  method: GET
+  path: "/agent/daily/activity?start_date=2026-01-14&end_date=2026-01-16"
+  headers: {authorization: Bearer sk-alice}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

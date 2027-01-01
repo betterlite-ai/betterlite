@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use rstest::rstest;
@@ -138,7 +139,7 @@ async fn read_failures_answer_500_not_403() {
 #[tokio::test]
 async fn an_unreadable_table_fails_instead_of_passing() {
     let store = PostgresVisibility {
-        store: PostgresStore { pool: None },
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let checks = visibility(Arc::new(store), vec![user("alice", &["team-a"])]);
     let precheck = checks.assert_can_view_request_id(&alice(), "id-1").await;

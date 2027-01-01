@@ -1,0 +1,40 @@
+kind: http_scenario
+name: ui-cache-settings-live-redis-ping-and-coordination-source
+# The health tab's ping and the Coordination Redis tab's first read when the response cache runs on the fixture Redis both proxies share. The other cache-settings probes go to closed ports, and LiteLLM fills ping_response, set_cache_response and health_check_cache_params only when a type redis cache answers, so this is the case that compares them: status healthy, cache_type redis, ping_response true, set_cache_response success and the masked connection kwargs. No coordination_redis block is saved or in the config file, so the coordination read borrows the response-cache backend: source is cache_backend and values stays empty. The fixture url only reaches the config, so a successful Test Connection on either form is not covered here.
+config: |-
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      url: "{{redis}}"
+env: {REDIS_PROTOCOL: "2"}
+steps:
+  - name: health-tab-pings-the-live-cache
+    request:
+      method: GET
+      path: /cache/ping
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /litellm_cache_params, why: the Python object display of the cache settings is outside compatibility}
+        - {pointer: /health_check_cache_params/redis_version, why: LiteLLM reads it from the server's INFO reply and the fixture Redis refuses INFO}
+  - name: coordination-tab-reads-the-borrowed-cache-backend
+    request:
+      method: GET
+      path: /coordination_redis/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /fields, why: the form renders its own COORDINATION_FIELDS table and reads only values and source from this response}

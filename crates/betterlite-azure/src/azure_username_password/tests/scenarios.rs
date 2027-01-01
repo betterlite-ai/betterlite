@@ -227,13 +227,13 @@ fn identity_token_failures() {
     let malformed_client_info = r#"{"access_token":"tok","expires_in":3600,"id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"},"client_info":"not-base64!!"}"#;
     assert_eq!(
         token_error(200, malformed_client_info),
-        "Failed to build AuthenticationRecord from unexpected identity token"
+        "Authentication failed: invalid client_info"
     );
 }
 
 fn server_failures() {
     assert_eq!(
-        token_error(500, "unexpected"),
+        token_error(500, "{}"),
         "Authentication failed: HTTP Error: 500"
     );
     let fixture = Fixture::new(vec![openid(HOST), Reply::failure("/oauth2/v2.0/token")]);
@@ -307,7 +307,7 @@ fn reuse_window() {
         "tok-2"
     );
     assert_eq!(renewed.transport.posts().len(), 2);
-    assert_eq!(renewed.transport.requests().len(), 5);
+    assert_eq!(renewed.transport.requests().len(), 4);
 }
 
 fn hard_expiry() {
@@ -323,7 +323,7 @@ fn hard_expiry() {
     fixture.clock.set(NOW + 3600);
     assert_eq!(provider.token().unwrap().token.expose_secret(), "tok-2");
     assert_eq!(fixture.transport.posts().len(), 2);
-    assert_eq!(fixture.transport.requests().len(), 5);
+    assert_eq!(fixture.transport.requests().len(), 4);
 }
 
 fn renewal_sends_the_password_again() {
@@ -418,9 +418,10 @@ fn incomplete_results() {
         .unwrap()
         .token()
         .unwrap_err();
+    assert_eq!(bare_error.wire_status(), Some(200));
     assert!(matches!(
         bare_error,
-        UsernamePasswordError::Token(PasswordTokenError::Record(_))
+        UsernamePasswordError::Token(200, PasswordTokenError::Record(_))
     ));
     let claims_without_expiry = r#"{"access_token":"tok","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#;
     let fixture = Fixture::new(vec![openid(HOST), token(claims_without_expiry)]);
@@ -429,11 +430,13 @@ fn incomplete_results() {
         .unwrap()
         .token()
         .unwrap_err();
+    assert_eq!(expiry_error.wire_status(), Some(200));
     assert!(matches!(
         expiry_error,
-        UsernamePasswordError::Token(PasswordTokenError::Shared(
-            ClientSecretError::TokenExpiresInMissing
-        ))
+        UsernamePasswordError::Token(
+            200,
+            PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing)
+        )
     ));
 }
 

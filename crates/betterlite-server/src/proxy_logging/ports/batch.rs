@@ -140,6 +140,7 @@ impl RaisedGuardrail for BatchHookError {
             | ProxyHookError::ModifyResponse(_) => true,
             ProxyHookError::Proxy(_)
             | ProxyHookError::RejectedRequest { .. }
+            | ProxyHookError::Provider { .. }
             | ProxyHookError::Other(_) => false,
         }
     }
@@ -152,6 +153,7 @@ impl RaisedGuardrail for BatchHookError {
             ProxyHookError::Http { .. }
             | ProxyHookError::Proxy(_)
             | ProxyHookError::RejectedRequest { .. }
+            | ProxyHookError::Provider { .. }
             | ProxyHookError::Other(_) => None,
         }
     }

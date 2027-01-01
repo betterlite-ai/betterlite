@@ -1,0 +1,6 @@
+task: B10662
+deviations:
+  - what: Routed atext_completion streams raise APIConnectionError 500 without provider error fields when an opening HTTP error body exceeds 1 MiB. LiteLLM reads the entire body and preserves the provider status and fields.
+    why: Limiting the buffered error body bounds memory use for untrusted provider responses. Rejecting oversized bodies prevents treating partial data as a complete provider error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L309
+kept_bugs: []

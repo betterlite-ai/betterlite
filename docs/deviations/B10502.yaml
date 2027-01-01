@@ -1,0 +1,26 @@
+task: B10502
+deviations:
+  - what: >-
+      OpenAI and litellm_proxy speech retain the OpenAI key, organization and project fallbacks.
+      A proxy can use OPENAI_API_KEY as its master key. Other providers on the shared transport
+      use a supplied client or try the caller key, litellm.api_key and the provider key in order.
+      Without a credential the SDK rejects the call before sending a request.
+    why: >-
+      LiteLLM can disclose OPENAI_API_KEY from the environment or Vault to a third-party speech
+      provider when the caller supplies no key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8335-L8358
+  - what: >-
+      Speech providers outside the OpenAI and litellm_proxy chain require a supplied client,
+      a provider base or an explicitly configured base.
+    why: >-
+      Using the OpenAI base fallback for another provider can send speech input and that
+      provider's credential to the wrong service.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8345-L8358
+  - what: >-
+      Third-party transcription requires a provider or configured base unless a compatible
+      supplied SDK client owns the endpoint. OpenAI and litellm_proxy keep the OpenAI
+      fallbacks, but a resolved proxy key is eligible only with a configured destination.
+    why: >-
+      A missing provider endpoint must not redirect an audio upload and provider key to OpenAI.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8059-L8074
+kept_bugs: []
