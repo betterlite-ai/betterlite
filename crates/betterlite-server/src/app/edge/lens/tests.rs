@@ -35,7 +35,7 @@ use betterlite_server_mcp::lens_billing::completion::{
     BillingError, ChatRunner as _, InternalAuthorizer as _, ReservationRelease as _,
 };
 use betterlite_server_mcp::lens_billing::internal_request::{
-    CHAT_PATH, ClientIp as _, Incoming, InternalRequest, build_request,
+    CHAT_PATH, ClientIp as _, Incoming, InternalRequest, MessagePrivacy, build_request,
 };
 use betterlite_server_mcp::lens_billing::key_validation::{KeyResolver as _, LensKey};
 use betterlite_server_mcp::lens_inference::charge::{CostCalculator as _, CostError, CustomRates};
@@ -114,8 +114,12 @@ async fn answer(
 
 fn analysis_request() -> InternalRequest {
     let incoming = Incoming {
+        scheme: None,
         client: Some(PEER),
-        ..Incoming::default()
+        x_forwarded_for: None,
+        x_forwarded_proto: None,
+        host: None,
+        privacy: MessagePrivacy::default(),
     };
     let client_ip = TrustedClientIp {
         settings: Arc::new(TrustedNetworkSettings::default()),
@@ -581,9 +585,12 @@ fn lens_client_ip_resolves_against_the_trusted_network_settings() {
         settings: Arc::new(TrustedNetworkSettings::default()),
     };
     let incoming = Incoming {
+        scheme: None,
         client: Some(PEER),
         x_forwarded_for: Some("203.0.113.9".to_owned()),
-        ..Incoming::default()
+        x_forwarded_proto: None,
+        host: None,
+        privacy: MessagePrivacy::default(),
     };
     assert_eq!(
         direct.get_mcp_client_ip(&incoming).as_deref(),
@@ -591,8 +598,10 @@ fn lens_client_ip_resolves_against_the_trusted_network_settings() {
     );
     let settings = TrustedNetworkSettings {
         use_x_forwarded_for: true,
+        proxy_base_url: String::new(),
+        trusted_proxy_ranges: None,
         mcp_trusted_proxy_ranges: Some(vec!["10.0.0.0/8".to_owned()]),
-        ..TrustedNetworkSettings::default()
+        mcp_xff_num_trusted_hops: None,
     };
     let expected = get_mcp_client_ip(
         &NetworkRequest {

@@ -32,31 +32,31 @@ use crate::state::ServerState;
 pub(crate) fn routes_state(
     server: &Arc<ServerState>,
 ) -> Result<LensRoutesState<PoolDatabase>, SysError> {
-    let rng = StdRng::try_from_rng(&mut SysRng)?;
-    let repository = server
+    let ids = RandomIds {
+        rng: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
+    };
+    let pool = server
         .shared
         .db
         .as_ref()
-        .and_then(|store| store.pool.clone())
-        .map(|pool| {
-            Arc::new(LensRepository {
-                database: PoolDatabase { pool },
-            })
-        });
+        .and_then(|store| store.pool.clone());
+    let repository = pool.map(|pool| LensRepository {
+        database: PoolDatabase { pool },
+    });
+    // a router installed after the mount answers the next call, and no router answers no names, as LiteLLM's None does
+    let models = RouterModels {
+        router: Arc::clone(&server.shared.router),
+    };
+    let keys = StoreKeys {
+        server: Arc::clone(server),
+    };
     Ok(LensRoutesState {
-        repository,
+        repository: repository.map(Arc::new),
         storage: None,
-        // a router installed after the mount answers the next call, and no router answers no names, as LiteLLM's None does
-        models: Some(Arc::new(RouterModels {
-            router: Arc::clone(&server.shared.router),
-        })),
-        keys: Arc::new(StoreKeys {
-            server: Arc::clone(server),
-        }),
+        models: Some(Arc::new(models)),
+        keys: Arc::new(keys),
         clock: Arc::new(SystemClock),
-        ids: Arc::new(RandomIds {
-            rng: Mutex::new(rng),
-        }),
+        ids: Arc::new(ids),
     })
 }
 
@@ -68,38 +68,45 @@ pub(crate) fn admin_router(server: &Arc<ServerState>) -> Option<Router> {
     Some(with_request_timeout(lens_admin_routes::router(state)))
 }
 
+// the authorizer parks the identity it admitted, and the chat runner takes it for the same request
+fn billing(server: &Arc<ServerState>, chat: Router) -> Billing {
+    let identities = Arc::new(Identities::default());
+    let authorizer = JobAuthorizer {
+        server: Arc::clone(server),
+        identities: Arc::clone(&identities),
+    };
+    let runner = LoopbackChat {
+        chat,
+        server: Arc::clone(server),
+        identities,
+    };
+    let releaser = BudgetRelease {
+        releaser: server.shared.budget.releaser(),
+    };
+    let client_ip = TrustedClientIp {
+        settings: Arc::clone(&server.trusted_network.settings),
+    };
+    Billing {
+        authorizer: Arc::new(authorizer),
+        runner: Arc::new(runner),
+        releaser: Arc::new(releaser),
+        client_ip: Arc::new(client_ip),
+    }
+}
+
 pub(crate) fn inference(
     server: &Arc<ServerState>,
     routes: &LensRoutesState<PoolDatabase>,
     chat: Router,
 ) -> Inference {
-    let identities = Arc::new(Identities::default());
-    let billing = Billing {
-        authorizer: Arc::new(JobAuthorizer {
-            server: Arc::clone(server),
-            identities: Arc::clone(&identities),
-        }),
-        runner: Arc::new(LoopbackChat {
-            chat,
-            server: Arc::clone(server),
-            identities,
-        }),
-        releaser: Arc::new(BudgetRelease {
-            releaser: server.shared.budget.releaser(),
-        }),
-        client_ip: Arc::new(TrustedClientIp {
-            settings: Arc::clone(&server.trusted_network.settings),
-        }),
-    };
+    let router = Arc::clone(&server.shared.router);
     let prices = Arc::new(RouterPrices {
-        router: Arc::clone(&server.shared.router),
+        router: Arc::clone(&router),
     });
     Inference {
-        billing: Arc::new(billing),
+        billing: Arc::new(billing(server, chat)),
         keys: Arc::clone(&routes.keys),
-        models: Arc::new(RouterModels {
-            router: Arc::clone(&server.shared.router),
-        }),
+        models: Arc::new(RouterModels { router }),
         prices: Arc::<RouterPrices>::clone(&prices),
         costs: prices,
         clock: Arc::new(SystemClock),

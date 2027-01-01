@@ -2,7 +2,7 @@ use betterlite_db::daily_spend_sql::bind::SqlBind;
 use betterlite_db::lens_repository::database::{
     Database, DatabaseError, ExecuteFuture, QueryFuture, WriterDatabase,
 };
-use deadpool_postgres::{HookError, Pool, PoolError};
+use deadpool_postgres::{HookError, Object, Pool, PoolError};
 
 // LiteLLM's WriterDatabase holds one Prisma client, so each Lens call checks a client out of the serving pool
 pub struct PoolDatabase {
@@ -25,17 +25,20 @@ pub(crate) fn checkout_error(failure: PoolError) -> DatabaseError {
     }
 }
 
+impl PoolDatabase {
+    async fn session(&self) -> Result<WriterDatabase<Object>, DatabaseError> {
+        let writer = self.pool.get().await.map_err(checkout_error)?;
+        Ok(WriterDatabase { writer })
+    }
+}
+
 impl Database for PoolDatabase {
     fn query_raw<'database>(
         &'database self,
         query: &'database str,
         args: &'database [SqlBind],
     ) -> QueryFuture<'database> {
-        Box::pin(async move {
-            let writer = self.pool.get().await.map_err(checkout_error)?;
-            let session = WriterDatabase { writer };
-            session.query_raw(query, args).await
-        })
+        Box::pin(async move { self.session().await?.query_raw(query, args).await })
     }
 
     fn execute_raw<'database>(
@@ -43,10 +46,6 @@ impl Database for PoolDatabase {
         query: &'database str,
         args: &'database [SqlBind],
     ) -> ExecuteFuture<'database> {
-        Box::pin(async move {
-            let writer = self.pool.get().await.map_err(checkout_error)?;
-            let session = WriterDatabase { writer };
-            session.execute_raw(query, args).await
-        })
+        Box::pin(async move { self.session().await?.execute_raw(query, args).await })
     }
 }
