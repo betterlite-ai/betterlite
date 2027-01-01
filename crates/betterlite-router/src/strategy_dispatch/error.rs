@@ -1,3 +1,6 @@
+use betterlite_config::sections::settings::JsonValue;
+
+use crate::router_runtime_settings::error::AppliedValueError;
 use crate::simple_shuffle::error::ShuffleError;
 use crate::strategy_dispatch::selector::SelectorId;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
@@ -13,6 +16,13 @@ pub enum StrategyDispatchError {
         .strategy.wire_name()
     )]
     NotAccepted { strategy: RoutingStrategy },
+    #[error("{0} is not a routing strategy name")]
+    NotAName(JsonValue),
+    #[error("routing_strategy_args do not parse: {source}")]
+    StoredArgs {
+        #[from]
+        source: Box<AppliedValueError>,
+    },
     #[error("routing_strategy_args for '{strategy:?}' must be {expected}, not {supplied}")]
     ArgsMismatch {
         strategy: RoutingStrategy,
