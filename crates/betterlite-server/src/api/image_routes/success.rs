@@ -7,15 +7,19 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::edenai_common::cost_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::openrouter_image::shared::ImageHiddenParams;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_call_contract::GenericRequest;
 use indexmap::IndexMap;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
@@ -30,15 +34,13 @@ use crate::api::response_tail::{header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::router_calls::image_executors::ImageExecutor;
 use crate::app::inference::router_calls::{RouterCalls, router_calls};
-use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::{images::image_routing, routed};
+use crate::app::inference::router_routing::failure::class_failure;
+use crate::app::inference::router_routing::images::steps;
+use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::outcome::MessagesOutcome::{Message, Stream};
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
-use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::state::ServerState;
 
 use super::{ImageState, Incoming, error};
@@ -70,7 +72,7 @@ pub(crate) struct PassthroughHooks;
 
 impl ImageHooks for PassthroughHooks {}
 
-pub(super) type Logging = Arc<Mutex<LoggingState>>;
+pub(crate) type Logging = Arc<Mutex<LoggingState>>;
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct ImageMetadata {
@@ -78,66 +80,6 @@ pub(super) struct ImageMetadata {
     pub(super) hidden: ImageHiddenParams,
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub(super) optional_params: ImageParams,
-}
-
-struct Direct {
-    route_type: &'static str,
-    images: Arc<ImageExecutor>,
-    provider: ImageProvider,
-}
-
-#[async_trait]
-impl MessagesDispatch for Direct {
-    async fn dispatch(
-        &self,
-        data: JsonMap,
-        logging: Option<Logging>,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let request = GenericRequest {
-            call_type: self.route_type.to_owned(),
-            args: converted(data).map_err(|error| class_failure(&error))?,
-            logging: logging.map(|state| LoggingHandle {
-                state,
-                correlation: Arc::default(),
-                deferred: Arc::default(),
-            }),
-            caller: None,
-        };
-        let outcome = self
-            .images
-            .run(&request, Some(&self.provider))
-            .await
-            .map_err(generic_failure)?;
-        routed(outcome)
-    }
-}
-
-fn steps(
-    state: &ImageState,
-    server: &Arc<ServerState>,
-    calls: &RouterCalls,
-    incoming: &Incoming,
-    route_type: &'static str,
-) -> MessagesCallSteps {
-    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(Direct {
-        route_type,
-        images: Arc::clone(&calls.images),
-        provider: ImageProvider {
-            calls: Arc::clone(&state.calls),
-            dispatch: Arc::clone(&state.dispatch),
-            server: Arc::downgrade(server),
-            now: calls.images.provider.now,
-            id: calls.images.provider.id,
-        },
-    });
-    let parts = MessagesCallParts {
-        dispatch: Arc::clone(&dispatch),
-        routing: image_routing(route_type, server, calls, &incoming.auth, dispatch),
-        read_through: server.model_read_through.read_through.clone(),
-        mock: server.config.sections.mock_testing_params,
-        user_model: server.shared.cli.user_model.clone(),
-    };
-    MessagesCallSteps::new(route_type, parts)
 }
 
 pub(super) async fn execute(
@@ -161,7 +103,7 @@ pub(super) async fn execute(
     } else {
         (None, None, GENERATE)
     };
-    let pipeline = steps(state, server, &calls, incoming, route_type);
+    let pipeline = steps(state, server, &calls, &incoming.auth, route_type);
     let admin = auth_is_proxy_admin(&incoming.auth);
     let outcome = pipeline.call(data.clone(), admin, logging.as_ref()).await;
     drop(guard);
@@ -244,15 +186,77 @@ async fn complete(
             return failure_response(state, &answer.data, &failure, &incoming.call_id).await;
         }
     };
-    let mut headers = match response_headers(state, answer, &hidden) {
-        Ok(headers) => headers,
+    let mut response_headers = match route_headers(state, answer, &hidden) {
+        Ok(values) => values,
         Err(error) => return detail_response(500, &error.to_string()),
     };
-    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
-    (StatusCode::OK, headers, AxumJson(final_body)).into_response()
+    response_headers.extend(hooks.response_headers(&answer.data, &final_body).await);
+    (StatusCode::OK, response_headers, AxumJson(final_body)).into_response()
 }
 
-fn response_headers(
+pub(super) async fn failure_response(
+    state: &ImageState,
+    data: &JsonMap,
+    failure: &ImageRouteFailure,
+    call_id: &str,
+) -> Response {
+    state.hooks.failure(data, failure).await;
+    error::render(failure, call_id, state.include_call_id)
+}
+
+pub(super) async fn deployment_cost(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    reply: &Json,
+    call_type: CallType,
+    params: ImageParams,
+) -> Option<Json> {
+    let (provider, model) = deployment.litellm_model.split_once('/')?;
+    let slot = ImageProvider::deployment_slot(server, deployment)?;
+    let hidden = IndexMap::from([(
+        CUSTOM_LLM_PROVIDER.to_owned(),
+        Json::Text(provider.to_owned()),
+    )]);
+    let view = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Image,
+        model: None,
+        usage: BillingUsage::Absent,
+        service_tier: None,
+        hidden_params: Some(&hidden),
+    });
+    // Borrow the response for billing so inline images stay in the single body owned by the route.
+    let inputs = CostInputs::new(params, Json::Null, view);
+    let empty = IndexMap::new();
+    let mut bill = cost_request(deployment, &hidden, &inputs, &empty, call_type);
+    bill.body = Some(reply);
+    let amount = match (provider, call_type) {
+        ("openrouter", _) => calculate(server, slot, bill).await?.amount,
+        ("gemini", CallType::AimageEdit) => {
+            ImageProvider::studio_edit_cost(server, slot, model, &bill)?
+        }
+        _other => return None,
+    };
+    Some(decimal_json(amount))
+}
+
+pub(super) fn reported_cost(value: Json) -> Option<Json> {
+    match value {
+        Json::Number(cost) => Some(Json::Number(cost)),
+        Json::Text(text) => {
+            let cost = cost_value(&JsonValue::String(text))?.normalize();
+            // LiteLLM converts the gateway cost to a float but preserves the provider header verbatim.
+            let number = if cost.is_integer() {
+                format!("{cost}.0")
+            } else {
+                cost.to_string()
+            };
+            number.parse().ok().map(Json::Number)
+        }
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+fn route_headers(
     state: &ImageState,
     answer: &Answer<'_>,
     hidden: &JsonMap,
@@ -276,16 +280,6 @@ fn response_headers(
     }
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     Ok(custom_headers(&input, state.detailed_timing))
-}
-
-pub(super) async fn failure_response(
-    state: &ImageState,
-    data: &JsonMap,
-    failure: &ImageRouteFailure,
-    call_id: &str,
-) -> Response {
-    state.hooks.failure(data, failure).await;
-    error::render(failure, call_id, state.include_call_id)
 }
 
 pub(super) fn now_seconds() -> i64 {

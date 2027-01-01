@@ -14,6 +14,7 @@ use betterlite_core::api::vector_store_http_write::service::{
     ClientSource, WriteRequest, WriteTransport,
 };
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_core::routes::CallType;
 use betterlite_error::dispatch::{RawException, RawExceptionBody};
 use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::outbound::OutboundRequest;
@@ -25,18 +26,21 @@ use betterlite_models::call_helpers::headers::{
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageParams;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::request::is_credential_header;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use url::Url;
 
-use super::{ImageCalls, error, success::ImageMetadata};
+use super::edit::edit_headers;
+use super::provider::{EDIT, ImageProvider};
+use super::success::{ImageMetadata, deployment_cost, reported_cost};
+use super::{ImageCalls, error};
 
 // Keep provider extensions and the original usage without copying inline images.
 #[derive(Deserialize)]
@@ -73,17 +77,43 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
-    pub(crate) fn success_metadata(mut self) -> RequestMap {
+    pub(crate) async fn image_metadata(
+        mut self,
+        provider: &ImageProvider,
+        deployment: &ChatDeployment,
+        reply: &Json,
+        operation: &str,
+    ) -> ImageParams {
+        let call_type = if operation == EDIT {
+            edit_headers(&mut self.additional, deployment);
+            CallType::AimageEdit
+        } else {
+            CallType::AimageGeneration
+        };
         self.additional.extend(self.image.hidden.additional_headers);
-        let mut hidden = RequestMap::new();
-        if let Some(Json::Number(cost)) = self.additional.get(RESPONSE_COST_HEADER) {
+        let mut hidden = ImageParams::new();
+        let model = &deployment.litellm_model;
+        let supplied = self.additional.get(RESPONSE_COST_HEADER);
+        if model.starts_with("openrouter/") || operation == EDIT && model.starts_with("gemini/") {
+            let mut cost = supplied.cloned().and_then(reported_cost);
+            if cost.is_none()
+                && let Some(server) = provider.server.upgrade()
+            {
+                let params = self.image.optional_params;
+                let calculation = deployment_cost(&server, deployment, reply, call_type, params);
+                cost = Box::pin(calculation).await;
+            }
+            if let Some(amount) = cost {
+                hidden.insert("response_cost".to_owned(), amount);
+            }
+        } else if let Some(Json::Number(cost)) = supplied {
             hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
         }
         if let Some(details) = self.image.hidden.response_cost_details {
             hidden.insert("response_cost_details".to_owned(), Json::Object(details));
         }
-        if let Some(model) = self.image.hidden.model {
-            hidden.insert("model".to_owned(), model);
+        if let Some(returned) = self.image.hidden.model {
+            hidden.insert("model".to_owned(), returned);
         }
         let headers = Json::Object(self.additional);
         hidden.insert("additional_headers".to_owned(), headers);

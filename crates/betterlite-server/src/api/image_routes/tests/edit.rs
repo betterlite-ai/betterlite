@@ -715,8 +715,7 @@ fn edit_router_fields(#[case] key: &str, #[case] routed: bool) {
 #[case::studio_edit(GEMINI_MODEL, true, Some("1024x1024"))]
 #[case::studio_generation(GEMINI_MODEL, false, None)]
 #[case::other_edit("openai/gpt-image-1", true, None)]
-#[tokio::test]
-async fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: Option<&str>) {
+fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: Option<&str>) {
     let config = load(&format!(
         r#"model_list:
   - model_name: openrouter-image

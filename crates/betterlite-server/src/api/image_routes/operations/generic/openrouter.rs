@@ -6,8 +6,14 @@ use betterlite_config::types::ModelDeployment;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELDS;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
+use betterlite_core::cost::recording::{CostRequest, answer_parts::AnswerParts};
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
+use betterlite_models::image_cost::ImageUsageView;
+use betterlite_models::image_cost::pricing::{flat_image_cost, resolve_image_model_info};
+use betterlite_models::image_cost::usage::{ImageUsageCostRequest, image_usage_cost};
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openrouter_chat::error::OpenRouterError;
@@ -26,11 +32,12 @@ use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageU
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_redact::setting_redaction::is_secret_setting;
 use betterlite_router::router_runtime_settings::UPDATABLE_ROUTER_SETTINGS;
+use chrono::Utc;
+use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::super::super::{edit::routed_field, provider::ImageProvider, success::ImageMetadata};
 use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
-
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
@@ -148,6 +155,43 @@ impl ImageProvider {
             .position(|row| row.model_id == deployment.model_id)
     }
 
+    // An OpenRouter edit may fall back to Studio. The generic price policy has no Gemini edit adapter.
+    pub(in crate::api::image_routes) fn studio_edit_cost(
+        server: &ServerState,
+        slot: usize,
+        model: &str,
+        bill: &CostRequest<'_>,
+    ) -> Option<Decimal> {
+        let parts = AnswerParts::read(bill).ok()?;
+        let image = parts.completion_args(bill).charge.response.image;
+        let ImageResponseView::Image(response) = image.response else {
+            return None;
+        };
+        let service = server.cost_service.service.as_ref().ok()?;
+        let lookup = service.lookup.load();
+        let sections = &server.config.sections;
+        let prices = &sections.deployment_pricing_params;
+        let entry = sections.quality_router.deployments.get(slot);
+        let row =
+            prices.configured_prices(slot, entry.and_then(|rate| rate.input_cost_per_token))?;
+        let rates = transcode(&row).ok()?;
+        let provider = bill.custom_llm_provider;
+        let info = resolve_image_model_info(model, provider, Some(&rates), &lookup).ok()?;
+        if let Some(ImageUsageView::Image(usage)) = &response.usage {
+            let request = ImageUsageCostRequest {
+                model,
+                custom_llm_provider: provider,
+                model_info: Some(&info),
+                usage,
+                moment: Utc::now(),
+            };
+            if let Some(cost) = image_usage_cost(&request, &lookup, &service.database).ok()? {
+                return Some(cost);
+            }
+        }
+        flat_image_cost(Some(&info), response.image_count).ok()
+    }
+
     pub(in crate::api::image_routes) fn apply_defaults(
         server: Option<&ServerState>,
         deployment: &ChatDeployment,
@@ -159,13 +203,9 @@ impl ImageProvider {
             return;
         }
         // Only provider options may cross from the merged deployment into the image request.
+        let allowed = if edit { routed_field } else { provider_default };
         options.retain(|name, _| {
-            matches!(name.as_str(), "litellm_call_id" | "prompt")
-                || if edit {
-                    routed_field(name)
-                } else {
-                    provider_default(name)
-                }
+            matches!(name.as_str(), "litellm_call_id" | "prompt") || allowed(name)
         });
         let mut fill = |name: &str, default: Option<Json>| {
             if matches!(options.get(name), None | Some(Json::Null))
@@ -175,6 +215,12 @@ impl ImageProvider {
             }
         };
         apply_image_fields(deployment, edit, &mut fill);
+        let policy = &deployment.drop_policy;
+        fill("drop_params", policy.drop_params.map(Json::Bool));
+        let names = &policy.additional_drop_params;
+        let keys = (!names.is_empty())
+            .then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
+        fill("additional_drop_params", keys);
         let loaded = server.and_then(|active| {
             let slot = Self::deployment_slot(active, deployment)?;
             let config = &active.config;
@@ -221,12 +267,6 @@ fn apply_image_fields<Fill>(deployment: &ChatDeployment, edit: bool, fill: &mut 
 where
     Fill: FnMut(&str, Option<Json>),
 {
-    let policy = &deployment.drop_policy;
-    fill("drop_params", policy.drop_params.map(Json::Bool));
-    let names = &policy.additional_drop_params;
-    let keys =
-        (!names.is_empty()).then(|| Json::List(names.iter().cloned().map(Json::Text).collect()));
-    fill("additional_drop_params", keys);
     let params = &deployment.request_params;
     fill("n", params.choice_count.map(Number::from).map(Json::Number));
     fill("user", params.user.clone().map(Json::Text));

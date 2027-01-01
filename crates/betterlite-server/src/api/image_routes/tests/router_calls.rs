@@ -31,6 +31,7 @@ use super::{
     executor, field_text, form_of, generation_request, header_of, load, lock, mount, state_for,
     uploads_of,
 };
+use crate::api::image_routes::provider::EDIT;
 use crate::api::image_routes::transport::RecordingClient;
 use crate::api::llm_api_exception::logged_model_id;
 use crate::app::inference::router_calls::router_calls;
@@ -758,7 +759,11 @@ async fn black_forest_labs_ready_poll_keeps_raw_headers_for_failures_only() {
     let raw = record.headers.as_ref().unwrap();
     assert_eq!(raw.get("x-request-id"), Some("upstream-id"));
     assert_eq!(raw.get("x-ratelimit-remaining-requests"), Some("7"));
-    let hidden = record.success_metadata();
+    let calls = router_calls(&fixture.server).unwrap();
+    let row = fixture.server.executor.deployments.first().unwrap();
+    let hidden = record
+        .image_metadata(&calls.images.provider, row, &Json::Null, EDIT)
+        .await;
     let Json::Object(success) = &hidden["additional_headers"] else {
         panic!("no edit headers")
     };

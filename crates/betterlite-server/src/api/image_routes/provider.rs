@@ -25,8 +25,6 @@ use crate::api::rerank_routes::direct::environment;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
-mod pricing;
-
 pub(crate) const GENERATE: &str = "aimage_generation";
 pub(crate) const EDIT: &str = "aimage_edit";
 pub(crate) const RAW_PROMPT: &str = "_betterlite_image_prompt";

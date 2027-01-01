@@ -6,7 +6,11 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageFile;
+use betterlite_openai::chat::deployment::ChatDeployment;
+
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
@@ -106,6 +110,15 @@ async fn run_pre_call(
             let response = failure_response(state, &source.data, &failure, &incoming.call_id);
             Err(Box::new(response.await))
         }
+    }
+}
+
+pub(super) fn edit_headers(headers: &mut AdditionalHeaders, deployment: &ChatDeployment) {
+    for (name, value) in [
+        ("x-litellm-model-name", &deployment.litellm_model),
+        ("x-litellm-model-group", &deployment.model_group),
+    ] {
+        headers.insert(name.to_owned(), Json::Text(value.clone()));
     }
 }
 
