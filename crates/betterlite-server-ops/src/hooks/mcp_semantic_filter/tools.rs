@@ -13,7 +13,7 @@ pub(super) fn tools_array(data: &JsonMap) -> Option<&[JsonValue]> {
     Some(tools)
 }
 
-pub fn mcp_config(tool: &JsonValue) -> McpToolConfig {
+pub(super) fn mcp_config(tool: &JsonValue) -> McpToolConfig {
     let fields = tool.as_object();
     McpToolConfig {
         kind: text_field(fields, "type"),

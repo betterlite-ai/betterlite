@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 use std::mem;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use tokio::sync::OnceCell;
 
 use super::SemanticFilterSlot;
 use crate::hooks::mcp_semantic_filter::tools::tool_name;
@@ -35,7 +36,7 @@ struct WaitingBuild {
 // the index a hook holds until install runs its build
 #[derive(Default)]
 pub struct WaitingIndex {
-    built: OnceLock<Arc<dyn SemanticToolIndex>>,
+    built: OnceCell<Arc<dyn SemanticToolIndex>>,
 }
 
 impl Default for FilterRuntimeCell {

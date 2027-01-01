@@ -17,7 +17,7 @@ pub(crate) mod responses_read_executors;
 pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
-mod tests;
+pub(crate) mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;

@@ -8,6 +8,7 @@ pub mod oauth_flows;
 pub mod oauth_routes;
 pub mod python_tools;
 pub mod rest;
+pub mod semantic_filter;
 pub mod server_admin;
 pub mod state;
 pub mod tokens;
@@ -102,4 +103,5 @@ pub async fn start(state: &Arc<ServerState>) {
         .collect();
     // Registration decides which servers have deferred slots. Priming joins any discovery already in flight.
     registry.slots.prime(&servers);
+    semantic_filter::start(state).await;
 }
