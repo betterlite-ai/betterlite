@@ -81,6 +81,11 @@ struct AgentList {
 }
 
 #[derive(Deserialize)]
+struct InteractionAnswer {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct AgentName {
     name: String,
 }
@@ -276,4 +281,56 @@ async fn a_guardrailed_stream_keeps_the_native_frames(
         "{}",
         sent.line
     );
+}
+
+#[rstest]
+#[case::create(Method::POST, "/interactions")]
+#[case::create_beta(Method::POST, "/v1beta/interactions")]
+#[case::get(Method::GET, "/interactions/job-1")]
+#[case::delete_beta(Method::DELETE, "/v1beta/interactions/job-1")]
+#[case::cancel(Method::POST, "/interactions/job-1/cancel")]
+#[tokio::test]
+async fn interaction_route_without_a_key_is_the_auth_401(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"agent":"research","input":"hi"}"#))
+        .unwrap();
+    let response = google_router(&server(BTreeMap::new()))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+// the interaction routes sit between the genai and agent routers, so a create with the master key reaches the mock beside them
+#[tokio::test]
+async fn interaction_create_with_the_master_key_reaches_the_mock() {
+    let json = [("content-type", "application/json")];
+    let body = r#"{"id":"job-1","status":"completed","steps":[]}"#;
+    let gemini = serve(reply("200 OK", &json, body), Duration::ZERO).unwrap();
+    let state = server(BTreeMap::from([
+        (
+            "GEMINI_API_BASE".to_owned(),
+            format!("http://{}", gemini.address),
+        ),
+        ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
+    ]));
+    assert!(install_router(&state, false));
+    let request = Request::post("/v1beta/interactions")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"agent":"research","input":"hi"}"#))
+        .unwrap();
+    let response = google_router(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let answered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: InteractionAnswer = serde_json::from_slice(&answered).unwrap();
+    assert_eq!(answer.id, "job-1");
+    let sent = gemini.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1beta/interactions HTTP/1.1");
 }

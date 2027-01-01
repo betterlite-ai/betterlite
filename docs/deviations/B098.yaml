@@ -1,0 +1,9 @@
+task: B098
+deviations:
+  - what: A model the Responses bridge would send through the chat bridge (a provider with no Responses API of its own) answers HTTP 400 on an interaction create.
+    why: The bridge calls the same provider the /v1/responses route builds, and that route's chat bridge has no interaction event mapping yet. The native and Responses-API providers run.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/litellm_responses_transformation/handler.py
+  - what: A bad polling environment variable fails the create that reads it, not the server start.
+    why: RouterCallsError has no variant for the polling settings, so the error waits for the first create instead of ending startup.
+    link: ""
+kept_bugs: []
