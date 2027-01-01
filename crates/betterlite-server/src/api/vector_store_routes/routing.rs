@@ -6,7 +6,6 @@ use betterlite_core::api::vector_store_http_write::service::{ClientSource, Write
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
 
 use super::Call;
 use super::executor::Action;
@@ -17,6 +16,7 @@ use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_search_routes::router_port::StoreContext;
 use crate::api::vector_search_routes::router_port::dispatch::router_for;
 use crate::api::vector_search_routes::router_port::store::route_store;
+use crate::app::inference::own_call_logging::OwnCallLogging;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallOutput;
 
@@ -35,35 +35,28 @@ impl Call<'_> {
             Ok(split) => split,
             Err(response) => return *response,
         };
-        let router = match router_for(self.state, self.key, user_config).await {
-            Ok(router) => router,
-            Err(refusal) => return detail_response(refusal.status(), &refusal.to_string()),
-        };
-        let logging = Arc::new(Mutex::new(prepared.logging));
-        let routed = match router {
-            Some(router) => {
+        let logging = OwnCallLogging::handle(prepared.logging);
+        let outcome = match router_for(self.state, self.key, user_config).await {
+            Ok(Some(router)) => {
                 let context = StoreContext {
                     caller: Arc::new(self.key.clone()),
-                    logging: LoggingHandle {
-                        state: Arc::clone(&logging),
-                        correlation: Arc::default(),
-                        deferred: Arc::default(),
-                    },
+                    logging: logging.clone(),
                 };
                 let call = route_store(router.as_ref(), action, context, &prepared.data, &fields);
                 Box::pin(call).await
             }
-            None => None,
+            Ok(None) => None,
+            Err(refusal) => return detail_response(refusal.status(), &refusal.to_string()),
         };
-        let reply = if let Some(result) = routed {
+        let reply = if let Some(result) = outcome {
             Reply::Routed(result)
         } else {
-            match Box::pin(self.direct(action, fields, source, &logging)).await {
+            match Box::pin(self.direct(action, fields, source, &logging.state)).await {
                 Ok(result) => Reply::Direct(result),
                 Err(refused) => return *refused,
             }
         };
-        let Some(owned) = Arc::into_inner(logging) else {
+        let Some(owned) = Arc::into_inner(logging.state) else {
             return internal_error();
         };
         prepared.logging = owned.into_inner().unwrap_or_else(PoisonError::into_inner);
