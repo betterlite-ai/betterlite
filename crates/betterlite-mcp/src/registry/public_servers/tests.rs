@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use super::PublicServers as _;
-use crate::registry::public_list::PublicMcpServers as _;
 use crate::registry::servers::{RegistrySettings, ServerRegistry};
 use crate::server_record::MCPServer;
 
@@ -122,7 +121,7 @@ fn list_strict_default_keeps_only_listed_ids() {
         vec![server("test-db-a"), server("test-db-b")],
     );
     assert_eq!(
-        ids(&registry.public_servers(&registry.public_mcp_servers())),
+        ids(&registry.public_servers()),
         ["test-config-b", "test-db-b"]
     );
 }
@@ -139,7 +138,7 @@ fn list_legacy_mode_adds_unlisted_public_internet_servers() {
         vec![private_server("test-db-a"), server("test-db-b")],
     );
     assert_eq!(
-        ids(&registry.public_servers(&registry.public_mcp_servers())),
+        ids(&registry.public_servers()),
         ["test-config-a", "test-config-c", "test-db-b"]
     );
 }
@@ -152,7 +151,7 @@ fn list_keeps_registry_order() {
         vec![server("test-db-a"), server("test-db-b")],
     );
     assert_eq!(
-        ids(&registry.public_servers(&registry.public_mcp_servers())),
+        ids(&registry.public_servers()),
         ["test-config-b", "test-db-a", "test-db-b"]
     );
 }
@@ -160,11 +159,7 @@ fn list_keeps_registry_order() {
 #[test]
 fn list_empty_registry_and_empty_list_give_nothing() {
     let registry = ServerRegistry::new(settings(&[], false), Vec::new(), Vec::new());
-    assert!(
-        registry
-            .public_servers(&registry.public_mcp_servers())
-            .is_empty()
-    );
+    assert!(registry.public_servers().is_empty());
 }
 
 #[test]
@@ -174,11 +169,7 @@ fn list_empty_list_with_strict_on_gives_nothing() {
         vec![server("test-config-a")],
         vec![server("test-db-a")],
     );
-    assert!(
-        registry
-            .public_servers(&registry.public_mcp_servers())
-            .is_empty()
-    );
+    assert!(registry.public_servers().is_empty());
 }
 
 #[test]
@@ -188,9 +179,5 @@ fn list_reads_the_database_record_for_a_shared_id() {
         vec![server("test-shared")],
         vec![private_server("test-shared")],
     );
-    assert!(
-        registry
-            .public_servers(&registry.public_mcp_servers())
-            .is_empty()
-    );
+    assert!(registry.public_servers().is_empty());
 }

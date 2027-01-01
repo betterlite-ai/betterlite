@@ -39,7 +39,7 @@ pub fn public_mcp_servers(
     explicit: &[String],
 ) -> Result<Vec<PublicMcpServer>, ResourceHubsError> {
     let mut entries = Vec::new();
-    for server in registry.public_servers(explicit) {
+    for server in registry.public_servers_among(explicit) {
         entries.push(public_mcp_server(server, explicit)?);
     }
     Ok(entries)

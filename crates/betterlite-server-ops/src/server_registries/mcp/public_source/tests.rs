@@ -78,12 +78,7 @@ fn a_registry_over_the_store_reads_a_stored_row_on_the_next_call() {
     assert!(!registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     overrides.set("public_mcp_servers", stored(r#"["docs"]"#));
     assert!(registry.is_server_public("docs", None));
-    assert_eq!(
-        registry
-            .public_servers(&registry.public_mcp_servers())
-            .len(),
-        1
-    );
+    assert_eq!(registry.public_servers().len(), 1);
     assert!(registry.is_accessible_from_ip(&record, Some("8.8.8.8")));
     registry.set_public_mcp_servers(Vec::new());
     assert_eq!(overrides.get("public_mcp_servers"), Some(stored("[]")));
