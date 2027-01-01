@@ -174,6 +174,87 @@ async fn the_details_flag_reaches_the_rows() {
 }
 
 #[tokio::test]
+async fn a_healthy_row_shows_the_health_check_model() {
+    let rows = [deployment_with_info(
+        "leaf",
+        "leaf-id",
+        r#"{"model":"openai/leaf"}"#,
+        r#"{"health_check_model":"openai/probe"}"#,
+    )];
+    let provider = FakeProvider::new();
+    let result = cycle(
+        plain_request(&rows),
+        &provider,
+        &FakeModels::default(),
+        &policy(),
+    )
+    .await
+    .expect("the cycle runs");
+    assert_eq!(provider.calls(), vec!["openai/probe".to_owned()]);
+    let endpoint = result
+        .healthy_endpoints
+        .first()
+        .expect("the probe is reported healthy");
+    assert_eq!(endpoint.get("model"), Some(&text("openai/probe")));
+    assert_eq!(endpoint.get("messages"), None);
+}
+
+#[tokio::test]
+async fn an_unhealthy_row_shows_the_health_check_model() {
+    let rows = [deployment_with_info(
+        "leaf",
+        "leaf-id",
+        r#"{"model":"openai/leaf"}"#,
+        r#"{"health_check_model":"openai/probe"}"#,
+    )];
+    let provider = FakeProvider::new().with_reply(
+        "openai/probe",
+        Reply::Failure {
+            status: 401,
+            message: "bad key",
+        },
+    );
+    let result = cycle(
+        plain_request(&rows),
+        &provider,
+        &FakeModels::default(),
+        &policy(),
+    )
+    .await
+    .expect("the cycle runs");
+    let endpoint = result
+        .unhealthy_endpoints
+        .first()
+        .expect("the failed probe is reported");
+    assert_eq!(endpoint.get("model"), Some(&text("openai/probe")));
+}
+
+#[tokio::test]
+async fn a_probe_that_never_ran_keeps_the_deployment_model() {
+    let rows = [deployment_with_info(
+        "leaf",
+        "leaf-id",
+        r#"{"model":"openai/leaf"}"#,
+        r#"{"health_check_model":"openai/probe","health_check_max_tokens":"plenty"}"#,
+    )];
+    let provider = FakeProvider::new();
+    let result = cycle(
+        plain_request(&rows),
+        &provider,
+        &FakeModels::default(),
+        &policy(),
+    )
+    .await
+    .expect("the cycle runs");
+    assert!(provider.calls().is_empty());
+    let endpoint = result
+        .unhealthy_endpoints
+        .first()
+        .expect("the settings error is reported");
+    assert_eq!(endpoint.get("model"), Some(&text("openai/leaf")));
+}
+
+#[tokio::test]
 async fn the_cycle_logs_its_start_and_completion() {
     let (buffer, _guard) = capture_logs();
     let rows = [

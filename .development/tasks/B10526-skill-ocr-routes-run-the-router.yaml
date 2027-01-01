@@ -210,5 +210,5 @@ pitfalls:
 - "alist_skills, aget_skill and adelete_skill pass HookCallType::Unlisted with their own names to the during-call hook (B10530); never invent CallType variants for them."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0

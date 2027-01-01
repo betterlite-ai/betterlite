@@ -1,4 +1,3 @@
-mod logging;
 mod query;
 mod tests;
 
@@ -6,6 +5,7 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -35,13 +35,13 @@ use serde::Deserialize;
 use serde_json::Deserializer;
 use thiserror::Error;
 
-use self::logging::CallLogging;
 use self::query::Parameters;
 use crate::api::claude_skill_write::error::WriteError;
+use crate::api::claude_skill_write::request_key;
 use crate::api::claude_skill_write::search::SkillSearch;
-use crate::app::inference::skill_calls::{SkillArgs, SkillCalls};
+use crate::app::inference::skill_calls::SkillArgs;
+use crate::app::inference::skill_calls::pipeline::{SkillCall, SkillOperation, SkillProcessor};
 use crate::auth::auth_identity::AuthContext;
-use crate::mcp::outbound_credentials::SystemWallClock;
 use crate::state::ServerState;
 
 #[derive(Debug, Error)]
@@ -90,8 +90,7 @@ impl EnvironmentLookup for ReadEnvironment<'_> {
 
 struct Reads {
     limits: ApiLimits,
-    logging: CallLogging,
-    calls: SkillCalls,
+    processor: SkillProcessor,
     search: SkillSearch,
     base: Result<String, Arc<ConfigError>>,
 }
@@ -109,7 +108,7 @@ enum Action {
 pub(crate) fn mount(
     state: &ServerState,
     limits: ApiLimits,
-    calls: SkillCalls,
+    processor: SkillProcessor,
     search: SkillSearch,
 ) -> Router {
     let base = if state.config.environment_variables.is_empty() {
@@ -121,11 +120,7 @@ pub(crate) fn mount(
     };
     let reads = Reads {
         limits,
-        logging: CallLogging {
-            executor: Arc::clone(&state.executor),
-            clock: SystemWallClock,
-        },
-        calls,
+        processor,
         search,
         base,
     };
@@ -174,7 +169,7 @@ async fn read(
     State(reads): State<Arc<Reads>>,
     Path(path): Path<SkillPath>,
     request: Request,
-) -> Result<Json<ClaudeSkillReadResult>, ReadError> {
+) -> Result<Response, ReadError> {
     let extensions = request.extensions();
     let principal = extensions.get::<AuthContext>().map(|auth| &auth.principal);
     let caller = skill_caller(principal, extensions.get::<UserAPIKeyAuth>())
@@ -195,14 +190,13 @@ async fn read(
                 .search
                 .run(&caller, Some(provider), &query, listing.top_k)
                 .await?;
-            return Ok(Json(ClaudeSkillReadResult::List(page.0).hosted()));
+            return Ok(Json(ClaudeSkillReadResult::List(page.0).hosted()).into_response());
         }
         Action::List(listing.page)
     };
-    let answer = reads
+    reads
         .execute(request, params.routing, action, &caller)
-        .await?;
-    Ok(Json(answer))
+        .await
 }
 
 impl Reads {
@@ -212,14 +206,14 @@ impl Reads {
         routing: Routing,
         action: Action,
         caller: &Principal,
-    ) -> Result<ClaudeSkillReadResult, ReadError> {
+    ) -> Result<Response, ReadError> {
         let (parts, body) = request.into_parts();
         let bytes = to_bytes(body, self.limits.max_json_bytes)
             .await
             .map_err(WriteError::Read)?;
         let mut input = decode_claude_skill_read(&bytes, &self.limits)?;
         resolve(&mut input, routing, &parts.headers);
-        Ok(self.dispatch(input, action, caller).await?)
+        Ok(self.dispatch(input, action, caller, &parts).await?)
     }
 
     async fn dispatch(
@@ -227,24 +221,38 @@ impl Reads {
         input: ClaudeSkillReadInput,
         action: Action,
         caller: &Principal,
-    ) -> Result<ClaudeSkillReadResult, WriteError> {
+        parts: &Parts,
+    ) -> Result<Response, WriteError> {
         let hosted =
             input.call.routing.custom_llm_provider.as_deref() == Some(LITELLM_PROXY_PROVIDER);
-        let answer = match action {
-            Action::List(page) => {
-                let mut log = self.logging.begin("alist_skills", &input.call.routing)?;
-                let args = self.arguments(input.list(page), caller)?;
-                let result = self.calls.list(args, &mut log).await?;
-                ClaudeSkillReadResult::List(serde_json::from_value(serde_json::to_value(result)?)?)
+        let (operation, data) = match action {
+            Action::List(page) => (
+                SkillOperation::List,
+                self.arguments(input.list(page), caller)?,
+            ),
+            Action::Get(id) => (SkillOperation::Get, self.arguments(input.get(id), caller)?),
+        };
+        let key = request_key(&parts.extensions)?;
+        let call = SkillCall {
+            operation,
+            key: &key,
+            request: parts,
+            data,
+            blobs: Vec::new(),
+        };
+        let (answer, headers) = if operation == SkillOperation::List {
+            match self.processor.run(call).await {
+                Ok(done) => (ClaudeSkillReadResult::List(done.body), done.headers),
+                Err(response) => return Ok(response),
             }
-            Action::Get(id) => {
-                let mut log = self.logging.begin("aget_skill", &input.call.routing)?;
-                let args = self.arguments(input.get(id), caller)?;
-                let result = self.calls.get(args, &mut log).await?;
-                ClaudeSkillReadResult::Get(serde_json::from_value(serde_json::to_value(result)?)?)
+        } else {
+            match self.processor.run(call).await {
+                Ok(done) => (ClaudeSkillReadResult::Get(done.body), done.headers),
+                Err(response) => return Ok(response),
             }
         };
-        Ok(if hosted { answer.hosted() } else { answer })
+        let shown = if hosted { answer.hosted() } else { answer };
+        Ok((headers, Json(shown)).into_response())
     }
 
     fn arguments(
