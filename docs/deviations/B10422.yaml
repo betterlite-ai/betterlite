@@ -9,4 +9,7 @@ deviations:
   - what: The realtime websocket and the Responses websocket select their deployment through the router and then open one upstream session on it. LiteLLM's _arealtime and _aresponses_websocket run through the router's generic call, so a failed handshake retries, falls back and cools the deployment down.
     why: The generic executors for those two call types belong to B10721. This task moves only their selection off the gateway's own pick.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5345-L5376
+  - what: A /prompts/test call that fails after routing (a refused chat field such as max_retries, a provider error) answers in the /chat/completions error shape, an "error" object with message, type, param and code. LiteLLM's test_prompt turns every exception from base_process_llm_request into a "detail" body, a ValueError as 400 and anything else as 500. A failed pre-call step and an unknown model keep the prompt route's own detail answers.
+    why: The prompt route now runs the chat route's steps after its pre-call step, so a failure on that shared path is answered where the chat route answers it. Wrapping every chat failure in a detail body again would copy the chat route's failure handling into the prompt route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1142-L1148
 kept_bugs: []
