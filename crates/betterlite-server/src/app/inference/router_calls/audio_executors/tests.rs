@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -8,17 +9,23 @@ use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor as _, GenericOutcome, GenericRequest,
 };
 use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::{CacheRecord, CredentialSnapshot};
 use betterlite_vertex::token_cache::state::TokenState;
+use chrono::{DateTime, FixedOffset};
+use rust_decimal::Decimal;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
+use crate::app::inference::attempt_logging::own_call::tests::record_own;
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 use crate::app::inference::router_calls::cache_executor;
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -101,6 +108,77 @@ async fn audio_executors_unindexed_row_sends_to_the_live_base() {
     let sent = finishing.join_next().await.unwrap().unwrap().unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/speech "));
     assert!(sent.head.to_lowercase().contains("bearer row-key"));
+}
+
+// every reading is a second after the one before, so two readings of the call's end never agree by chance
+struct Stepping(AtomicI64);
+
+impl WrapperClock for Stepping {
+    fn now(&self) -> DateTime<FixedOffset> {
+        let step = self.0.fetch_add(1_i64, Ordering::Relaxed);
+        let seconds = 1_800_000_000_i64.checked_add(step).unwrap();
+        DateTime::from_timestamp(seconds, 0_u32)
+            .unwrap()
+            .fixed_offset()
+    }
+
+    fn monotonic(&self) -> Duration {
+        let step = self.0.fetch_add(1_i64, Ordering::Relaxed);
+        Duration::from_secs(u64::try_from(step).unwrap())
+    }
+}
+
+// the body is read before the response metadata, so the hidden _response_ms and the logged window close on one reading
+#[tokio::test]
+async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "audio/mpeg")], "ID3"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = installed(&format!(
+        "model_list:
+  - model_name: voice
+    model_info: {{id: only}}
+    litellm_params: {{model: openai/tts-1, api_key: row-key, api_base: 'http://{}/v1'}}",
+        upstream.address
+    ));
+    let logged = record_own(&state);
+    let seam = proxy_seam(&state).unwrap();
+    let (_, picker) = cache_executor(&state, &seam);
+    let (mut audio, entries) = audio_executors(&state, &seam, picker).unwrap();
+    drop(entries);
+    Arc::get_mut(&mut audio).unwrap().clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
+    let request = GenericRequest {
+        call_type: "aspeech".to_owned(),
+        args: json_request(
+            r#"{"model_info":{"id":"only"},"model":"openai/tts-1","input":"hello","voice":"alloy"}"#,
+        ),
+        logging: None,
+        caller: None,
+    };
+    let GenericOutcome::Bytes(bytes) = audio.call(request).await.unwrap() else {
+        panic!("expected the speech bytes");
+    };
+    assert_eq!(bytes, b"ID3");
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let [event] = successes.as_slice() else {
+        panic!("expected one success, got {}", successes.len());
+    };
+    let Some(Json::Object(summary)) = &event.response else {
+        panic!("the speech logged no summary: {:?}", event.response);
+    };
+    let Some(Json::Object(hidden)) = summary.get("_hidden_params") else {
+        panic!("the summary has no hidden params: {summary:?}");
+    };
+    let Some(Json::Number(millis)) = hidden.get("_response_ms") else {
+        panic!("the hidden params have no _response_ms: {hidden:?}");
+    };
+    let window = Decimal::new(millis.as_i64().unwrap(), 3_u32);
+    assert!(window > Decimal::ZERO);
+    assert_eq!(event.response_time, window);
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]

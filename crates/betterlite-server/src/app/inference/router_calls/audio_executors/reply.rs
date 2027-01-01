@@ -1,4 +1,4 @@
-mod binary;
+pub(super) mod binary;
 mod tests;
 
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use rust_decimal::Decimal;
 use serde_json::Number;
 
-use self::binary::speech_outcome;
+use self::binary::{binary_summary, replayed};
 use super::AudioExecutor;
 use super::handoff::Media;
 use crate::api::audio_routes::calls::{
@@ -43,6 +43,7 @@ use crate::app::inference::google_sdk_call::converted;
 pub(super) enum Answer {
     Speech(
         Box<ServedSpeech>,
+        Vec<u8>,
         Option<ResponseHeaders>,
         Option<Arc<Media>>,
         Option<Json>,
@@ -86,21 +87,31 @@ impl Answer {
         body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         let mut result = Json::Object(body);
         update_answer(&executor.metadata, &mut result, update).await;
-        let Self::Speech(speech, _, media, _) = self else {
-            if let Some((call, handle)) = own {
-                call.logging
-                    .served(&handle, SuccessResult::Typed(result.clone()), times.end);
-            }
+        if let Some((call, handle)) = own {
+            let summary = self.logged(&result);
+            call.logging
+                .served(&handle, SuccessResult::Typed(summary), times.end);
+        }
+        let Self::Speech(speech, bytes, _, media, _) = self else {
             return Ok(GenericOutcome::Json(result));
         };
-        let clock = executor.clock.as_ref();
-        speech_outcome(*speech, media, result, executor.limit, own, clock).await
+        Ok(replayed(*speech, bytes, media, result))
+    }
+
+    // the body the success exit logs: LiteLLM's binary summary for speech, the answer itself for a transcript
+    fn logged(&self, result: &Json) -> Json {
+        match self {
+            Self::Speech(speech, bytes, ..) => {
+                binary_summary(speech.content_type.as_deref(), bytes.len(), result)
+            }
+            Self::Transcript(..) => result.clone(),
+        }
     }
 
     fn fields(&self) -> Result<(JsonObject, JsonObject), GenericError> {
         let mut hidden = JsonObject::new();
         let (body, id, base, extra) = match self {
-            Self::Speech(served, headers, ..) => {
+            Self::Speech(served, _, headers, ..) => {
                 if let Some(cost) = served.response_cost {
                     hidden.insert("response_cost".to_owned(), decimal_json(cost));
                 }

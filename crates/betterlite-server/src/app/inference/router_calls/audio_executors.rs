@@ -24,6 +24,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use self::handoff::{Media, UploadHandoff};
+use self::reply::binary::read_speech;
 use self::reply::{Answer, failure};
 use super::error::RouterCallsError;
 use super::{CallExecutors, RouterSeam};
@@ -52,7 +53,7 @@ pub(crate) struct AudioExecutor {
     cache: CacheStepSlot,
     pub(super) mint: CredentialCache,
     metadata: AttemptMetadata,
-    clock: Arc<dyn WrapperClock>,
+    pub(super) clock: Arc<dyn WrapperClock>,
     pub(crate) handoff: UploadHandoff,
     own: OwnCallLoggingSlot,
 }
@@ -229,10 +230,16 @@ impl AudioExecutor {
                     deployment.api_key.clone_from(&input.api_key);
                 }
                 let speech = provider.speech(&deployment, input);
-                let served = Box::pin(speech).await.map_err(failed)?;
-                let headers = provider.headers.get().cloned();
-                let chat = provider.completion.get().cloned();
-                Ok(Answer::Speech(Box::new(served), headers, media, chat))
+                let mut served = Box::pin(speech).await.map_err(failed)?;
+                // HttpxBinaryResponseContent holds the whole body, so the call ends once every byte is read
+                let bytes = read_speech(&mut served, self.limit).await?;
+                Ok(Answer::Speech(
+                    Box::new(served),
+                    bytes,
+                    provider.headers.get().cloned(),
+                    media,
+                    provider.completion.get().cloned(),
+                ))
             }
             AudioCallType::Transcription => {
                 let missing = || plain_error("the transcription upload is missing");
