@@ -1,6 +1,8 @@
+from typing import NotRequired
+
 from litellm.types.management_endpoints.auto_router_endpoints import AutoRouterRoutingTestRequest
 from pydantic import JsonValue, TypeAdapter, ValidationError
-from typing_extensions import NotRequired, TypedDict, override
+from typing_extensions import TypedDict, override
 
 from probes.protocol import MAX_MESSAGE_BYTES, Operation, Strict
 
