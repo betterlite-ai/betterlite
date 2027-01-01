@@ -1,3 +1,4 @@
+use std::io::{Result as IoResult, Write};
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +17,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
+use tracing::{Level, Subscriber};
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::proxy_logging::state::values::update_values;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
@@ -162,6 +165,51 @@ impl Webhook {
         timeout(FIXTURE_WAIT, tasks.wait()).await.unwrap();
         assert!(arrived, "the fixture saw fewer requests than expected");
         mem::take(&mut *seen.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+// a tracing writer the test reads back as plain text
+#[derive(Clone, Default)]
+pub(super) struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    pub(super) fn subscriber(&self, level: Level) -> impl Subscriber + Send + Sync + use<> {
+        tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_ansi(false)
+            .with_writer(self.clone())
+            .finish()
+    }
+
+    pub(super) fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).unwrap()
+    }
+}
+
+impl Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> IoResult<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
     }
 }
 

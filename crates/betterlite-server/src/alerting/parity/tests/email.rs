@@ -1,15 +1,12 @@
-use std::io::{Result as IoResult, Write};
-use std::sync::{Arc, Mutex, PoisonError};
-
 use axum::http::{Method, StatusCode};
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_test_ports::refused_port::RefusedPort;
 use tracing::Level;
 use tracing::subscriber::set_default;
-use tracing_subscriber::fmt::MakeWriter;
 
 use super::served::{MASTER_KEY, Served, send, served};
 use super::smtp::{Mailbox, delivered};
+use super::support::Logs;
 
 const EMAIL_ONLY: &str = "general_settings:\n  master_key: sk-parity-master\n  alerting: [email]\n";
 const RECEIVER: &str = "receiver@parity.test";
@@ -18,31 +15,6 @@ const LOGO: &str = "https://brand.parity.test/assets/logo.png";
 // B4023 escapes every template value with minijinja's HtmlEscape, and a mail client reads the entities back as slashes
 const ESCAPED_LOGO: &str = "https:&#x2f;&#x2f;brand.parity.test&#x2f;assets&#x2f;logo.png";
 const EMAIL_SENT: &str = "Mock Email Alert sent, verify Email Alert Received";
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> IoResult<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> IoResult<()> {
-        Ok(())
-    }
-}
-
-impl MakeWriter<'_> for Logs {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
 
 // the SMTP transport B8400 reads from the config, pointed at a local port, with a custom logo and no license
 async fn email_server(port: u16) -> Served {
@@ -119,12 +91,8 @@ async fn an_unreachable_smtp_server_keeps_the_success_answer_and_the_key_out_of_
     let refused = RefusedPort::bind().unwrap();
     let served = email_server(refused.address.port()).await;
     let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(Level::TRACE)
-        .with_writer(logs.clone())
-        .finish();
     let answer = {
-        let _guard = set_default(subscriber);
+        let _guard = set_default(logs.subscriber(Level::TRACE));
         send(&served, Method::GET, "/health/services?service=email", "").await
     };
     assert_eq!(
@@ -136,13 +104,7 @@ async fn an_unreachable_smtp_server_keeps_the_success_answer_and_the_key_out_of_
         answer.text.contains(EMAIL_SENT),
         "the probe did not report the send"
     );
-    let logged = String::from_utf8(
-        logs.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-    )
-    .unwrap();
+    let logged = logs.text();
     assert!(
         logged.contains("An error occurred while sending the email:"),
         "the refused connection was not logged"
