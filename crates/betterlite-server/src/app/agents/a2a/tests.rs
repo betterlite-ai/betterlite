@@ -57,6 +57,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 mod budget;
+mod guardrailed;
 mod setup;
 mod streaming;
 

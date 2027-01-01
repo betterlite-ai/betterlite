@@ -1,0 +1,66 @@
+# On streamGenerateContent the post_call generic guardrail scans the text of all raw frames joined into one string,
+# and a replacement it returns is dropped: the client gets the provider's native SSE frames unchanged, with no
+# OpenAI [DONE] frame after them, on both stream routes.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/google_genai/guardrail_translation/handler.py#L119-L240
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L78-L113
+kind: http_scenario
+name: guardrails-native-http-google-stream-rewrite-ignored
+config: |-
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: native-scan
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+        streaming_end_of_stream_only: true
+env: {}
+steps:
+  - name: v1beta-stream-keeps-the-original-frames
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:streamGenerateContent
+      headers: &headers
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-call-google-stream-rewrite
+        x-litellm-trace-id: oracle-trace-google-stream-rewrite
+      body: &request
+        contents: [{role: user, parts: [{text: "Who do I call?"}]}]
+    upstream:
+      - &stream
+        status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"candidates":[{"content":{"parts":[{"text":"Call Ana "}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7},"modelVersion":"gemini-2.0-flash"}'
+          - '{"candidates":[{"content":{"parts":[{"text":"at 555-0100."}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":6,"totalTokenCount":11},"modelVersion":"gemini-2.0-flash"}'
+      - &scan
+        status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Call [NAME] at [PHONE]."]}
+    compare: &compare
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, x-goog-api-key, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: unversioned-stream-keeps-the-original-frames
+    request:
+      method: POST
+      path: /models/studio-flash:streamGenerateContent
+      headers: *headers
+      body: *request
+    upstream: [*stream, *scan]
+    compare: *compare
