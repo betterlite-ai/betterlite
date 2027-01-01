@@ -138,15 +138,15 @@ pub(crate) async fn send(
         .map_err(|error| Box::new(error.proxy_exception()))?;
     let logging = Arc::new(Mutex::new(initial));
     let reader = state.model_read_through.read_through.as_deref();
-    let server = Arc::clone(state);
-    let request = data.clone();
-    let proxy_admin = auth_is_proxy_admin(auth);
-    let shared_log = Arc::clone(&logging);
-    // A read-through can install the first router, so rebuild the steps on the retry.
-    let outcome = route_with_read_through(model, reader, async move || {
-        attempt(&server, route_type, &request, proxy_admin, &shared_log).await
-    })
-    .await;
+    let attempt = Attempt {
+        state: Arc::clone(state),
+        route_type,
+        data: data.clone(),
+        proxy_admin: auth_is_proxy_admin(auth),
+        logging: Arc::clone(&logging),
+    };
+    // Each future owns its inputs so the retry never borrows from the AsyncFn across an await.
+    let outcome = route_with_read_through(model, reader, move || attempt.clone().run()).await;
     match outcome {
         Ok(answer) => Ok(answer),
         Err(error) => {
@@ -194,29 +194,37 @@ async fn failed(
     }
 }
 
-async fn attempt(
-    state: &Arc<ServerState>,
+#[derive(Clone)]
+struct Attempt {
+    state: Arc<ServerState>,
     route_type: &'static str,
-    data: &JsonMap,
+    data: JsonMap,
     proxy_admin: bool,
-    logging: &Arc<Mutex<LoggingState>>,
-) -> Result<UpstreamAnswer, MessagesCallError> {
-    let steps = steps(state, route_type).await?;
-    let outcome = steps.call(data.clone(), proxy_admin, Some(logging)).await?;
-    let MessagesOutcome::Message { body, .. } = outcome else {
-        return Err(class_failure(&plain_error(
-            "a realtime HTTP request returned a stream",
-        )));
-    };
-    let reply: Reply = converted(body).map_err(|class| class_failure(&class))?;
-    let bytes = STANDARD
-        .decode(reply.body)
-        .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
-    Ok(UpstreamAnswer {
-        status: reply.status,
-        content_type: reply.content_type,
-        body: Bytes::from(bytes),
-    })
+    logging: Arc<Mutex<LoggingState>>,
+}
+
+impl Attempt {
+    async fn run(self) -> Result<UpstreamAnswer, MessagesCallError> {
+        // A read-through can install the first router, so rebuild the steps on the retry.
+        let steps = steps(&self.state, self.route_type).await?;
+        let outcome = steps
+            .call(self.data, self.proxy_admin, Some(&self.logging))
+            .await?;
+        let MessagesOutcome::Message { body, .. } = outcome else {
+            return Err(class_failure(&plain_error(
+                "a realtime HTTP request returned a stream",
+            )));
+        };
+        let reply: Reply = converted(body).map_err(|class| class_failure(&class))?;
+        let bytes = STANDARD
+            .decode(reply.body)
+            .map_err(|error| class_failure(&plain_error(&error.to_string())))?;
+        Ok(UpstreamAnswer {
+            status: reply.status,
+            content_type: reply.content_type,
+            body: Bytes::from(bytes),
+        })
+    }
 }
 
 fn token_auth(data: &JsonMap) -> Result<UserAPIKeyAuth, Box<ProxyException>> {
