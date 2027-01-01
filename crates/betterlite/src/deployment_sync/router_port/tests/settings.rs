@@ -7,8 +7,8 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use crate::deployment_sync::ports::DeploymentRouter as _;
 
 use super::{
-    assert_groups_error, build, deployment, groups_ok, json, lar1_error, latency_error, router,
-    strategy_args_refused, strategy_ok, target_error, update, usage_error,
+    apply_ok, assert_groups_error, build, deployment, groups_ok, json, lar1_error, latency_error,
+    router, strategy_args_ok, strategy_ok, target_error, update, usage_error,
 };
 
 #[tokio::test]
@@ -131,16 +131,35 @@ async fn routing_strategy_rejects_unknown_and_non_string_values() {
 }
 
 #[tokio::test]
-async fn usage_strategy_ttl_forms_reach_the_accept_rule() {
+async fn usage_strategy_accepts_valid_ttl_forms() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
-    strategy_args_refused(&port, "usage-based-routing", "null");
-    strategy_args_refused(&port, "usage-based-routing-v2", "{}");
-    strategy_args_refused(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
-    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
-    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": -5}"#);
-    strategy_args_refused(&port, "usage-based-routing", r#"{"ttl": null}"#);
+    strategy_args_ok(&port, "usage-based-routing", "null");
+    strategy_args_ok(&port, "usage-based-routing-v2", "{}");
+    strategy_args_ok(&port, "usage-based-routing-v2", r#"{"ttl": 30}"#);
+    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": 30.0}"#);
+    strategy_args_ok(&port, "usage-based-routing", r#"{"ttl": null}"#);
+}
+
+#[tokio::test]
+async fn negative_usage_ttl_keeps_the_live_strategy() {
+    let (handle, port) = router();
+    port.build(build(Vec::new())).await;
+    let mut runtime = apply_ok(&port, &[("routing_strategy", r#""simple-shuffle""#)]);
+    let live = handle.get().unwrap();
+    let before = live.applied_settings();
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_strategy", r#""usage-based-routing""#),
+            ("routing_strategy_args", r#"{"ttl": -5}"#),
+        ],
+    ));
+    assert_eq!(name, "routing_strategy");
+    assert!(message.contains("routing_strategy_args.ttl"));
+    assert_eq!(live.applied_settings(), before);
 }
 
 #[tokio::test]
@@ -194,23 +213,23 @@ async fn usage_strategy_rejects_non_object_arguments() {
 }
 
 #[tokio::test]
-async fn latency_strategy_defaults_and_valid_arguments_reach_the_accept_rule() {
+async fn latency_strategy_accepts_defaults_and_valid_arguments() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
-    strategy_args_refused(&port, "latency-based-routing", "null");
-    strategy_args_refused(&port, "latency-based-routing", "{}");
-    strategy_args_refused(
+    strategy_args_ok(&port, "latency-based-routing", "null");
+    strategy_args_ok(&port, "latency-based-routing", "{}");
+    strategy_args_ok(
         &port,
         "latency-based-routing",
         r#"{"ttl": 1.5, "lowest_latency_buffer": 0.1, "max_latency_list_size": 5, "ttft_percentile": 0.5}"#,
     );
-    strategy_args_refused(
+    strategy_args_ok(
         &port,
         "latency-based-routing",
         r#"{"ttl": null, "lowest_latency_buffer": null, "max_latency_list_size": null, "ttft_percentile": null}"#,
     );
-    strategy_args_refused(&port, "latency-based-routing", r#"{"ttft_percentile": 1}"#);
+    strategy_args_ok(&port, "latency-based-routing", r#"{"ttft_percentile": 1}"#);
 }
 
 #[tokio::test]
@@ -295,25 +314,25 @@ async fn latency_strategy_rejects_non_object_arguments() {
 }
 
 #[tokio::test]
-async fn lar1_defaults_and_ordered_thresholds_reach_the_accept_rule() {
+async fn lar1_accepts_defaults_and_ordered_thresholds() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
-    strategy_args_refused(&port, "lar1", "null");
-    strategy_args_refused(
+    strategy_args_ok(&port, "lar1", "null");
+    strategy_args_ok(
         &port,
         "lar1",
         r#"{"confidence_threshold_low": 0.1, "confidence_threshold_medium": 0.2, "confidence_threshold_high": 0.3}"#,
     );
-    strategy_args_refused(&port, "lar1", r#"{"confidence_threshold_high": 0.9}"#);
+    strategy_args_ok(&port, "lar1", r#"{"confidence_threshold_high": 0.9}"#);
 }
 
 #[tokio::test]
-async fn lar1_non_number_thresholds_reach_the_accept_rule_as_defaults() {
+async fn lar1_accepts_non_number_thresholds() {
     let (_handle, port) = router();
     port.build(build(Vec::new())).await;
 
-    strategy_args_refused(
+    strategy_args_ok(
         &port,
         "lar1",
         r#"{"confidence_threshold_low": "bad", "confidence_threshold_medium": null, "confidence_threshold_high": true}"#,

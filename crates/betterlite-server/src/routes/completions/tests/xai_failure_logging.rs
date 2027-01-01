@@ -66,7 +66,7 @@ async fn failed_call(body: &[u8]) -> IndexMap<String, Json> {
     };
     let request = CompletionRequest::parse(body).unwrap();
     let deployment = server.executor.deployments[0].clone();
-    let response = Box::pin(execute(&route, request, &deployment, call, None)).await;
+    let response = Box::pin(execute(&route, request, &deployment, call)).await;
     assert_eq!(response.status().as_u16(), 400_u16);
     let sent = capture(upstream).await.unwrap();
     assert!(sent.line.contains("/v1/chat/completions"), "{}", sent.line);
