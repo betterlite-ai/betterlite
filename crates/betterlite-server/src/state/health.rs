@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_config::types::Config;
 use betterlite_db::health_check_rows::HealthCheckRows;
+use betterlite_env::EnvError;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_server_management::health_cycle::ports::ProviderHealth;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
@@ -25,7 +26,7 @@ mod shared_status;
 mod tests;
 
 pub struct HealthSlot {
-    shared_status: Router,
+    pub(crate) shared_status: Result<Router, EnvError>,
     results: Arc<HealthResultsCache>,
 }
 
@@ -45,6 +46,7 @@ impl HealthSlot {
         let status = health_status(server, provider, Arc::clone(&self.results));
         self.shared_status
             .clone()
+            .unwrap_or_default()
             .merge(health_status_routes::health_status_routes(status))
             .merge(connection)
             .merge(services::router(server))

@@ -15,7 +15,7 @@ use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::database_failures::Settings;
 use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
-use betterlite_db::database_failures::gate::LoopBoundSemaphore;
+use betterlite_db::database_failures::gate::{DbLookupStallTracker, LoopBoundSemaphore};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
 use tokio_util::task::TaskTracker;
@@ -31,6 +31,7 @@ use crate::state::shared::{Shared, shared_stores};
 
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
 pub(crate) struct Composed {
+    pub(crate) tracker: Arc<DbLookupStallTracker>,
     pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
     pub(crate) invalidation: Arc<AuthInvalidation>,
     pub(crate) cache: Arc<build::GatewayCache>,
@@ -58,6 +59,7 @@ pub(super) fn compose(
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
+    let tracker = Arc::clone(&reader.tracker);
     let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
@@ -67,6 +69,7 @@ pub(super) fn compose(
         }),
     });
     Ok(Composed {
+        tracker,
         authenticator,
         invalidation,
         cache,

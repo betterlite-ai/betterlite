@@ -14,6 +14,7 @@ use tokio::time::timeout;
 
 use crate::error_body::json_error;
 use crate::routes::with_request_timeout;
+use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
 
 mod tests;
@@ -73,7 +74,10 @@ struct ShutdownBody {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub fn start(state: &Arc<ServerState>) -> Ready<()> {
+pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
+    if let Err(source) = &state.health.shared_status {
+        return ready(Err(SharedStateError::Settings(Box::new(source.clone()))));
+    }
     let sections = &state.config.sections;
     let health = &sections.health_check_settings;
     tracing::info!(
@@ -86,5 +90,5 @@ pub fn start(state: &Arc<ServerState>) -> Ready<()> {
         sections.cooldown_state.enable_health_check_routing,
         sections.health_probe_policy.model_groups,
     );
-    ready(())
+    ready(Ok(()))
 }

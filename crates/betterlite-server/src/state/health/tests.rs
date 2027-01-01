@@ -418,7 +418,7 @@ async fn start_logs_the_background_health_check_configuration() {
     .unwrap();
     let state = state_for(&config);
     let (logs, _guard) = capture_logs();
-    start(&state).await;
+    start(&state).await.unwrap();
     assert!(
         logs.text()
             .contains("background_health_check_config enabled=true")
@@ -467,4 +467,53 @@ async fn live_health_probes_chat() {
     let body = std::str::from_utf8(&bytes).unwrap();
     assert!(body.contains("\"healthy_count\":1"));
     assert!(body.contains("\"x-ratelimit-remaining-requests\":\"17\""));
+}
+
+#[rstest]
+#[case::record("DEFAULT_SHARED_HEALTH_CHECK_TTL")]
+#[case::lock("DEFAULT_SHARED_HEALTH_CHECK_LOCK_TTL")]
+#[tokio::test]
+async fn invalid_shared_ttl_stops_startup_even_without_redis(#[case] variable: &str) {
+    use crate::server::shared_state::SharedStateError;
+    let state = state_in(
+        &empty_config(),
+        BTreeMap::from([(variable.to_owned(), "bad".to_owned())]),
+    );
+    let error = start(&state).await.unwrap_err();
+    let SharedStateError::Settings(source) = error else {
+        panic!("expected an environment settings error")
+    };
+    assert!(source.to_string().contains(variable));
+}
+
+#[tokio::test]
+async fn readiness_reports_stalls_from_the_serving_key_reader() {
+    use crate::state::auth_key_lookup::Slot;
+
+    let fixture = CatalogDatabase::open(2).await;
+    let state = fixture.state(&empty_config());
+    let keys = Slot::install(&state).await.unwrap();
+    let app = super::readiness::routes(&state);
+    let request = || {
+        Request::get("/health/readiness")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let connected = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(connected.status(), StatusCode::OK);
+    Slot::composed(&state.auth_key_lookup)
+        .unwrap()
+        .tracker
+        .record_hit();
+    let stalled = app.oneshot(request()).await.unwrap();
+    assert_eq!(stalled.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(stalled.into_body(), 8192_usize).await.unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("\"db\":\"stalled\"")
+    );
+    drop(keys);
+    drop(state);
+    fixture.close().await;
 }
