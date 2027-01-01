@@ -9,4 +9,7 @@ deviations:
   - what: After a successful or streamed interaction create, the request's logging handle holds a stand-in object stamped with the attempt's model and deployment, and the SDK create's own callbacks log the call on the original.
     why: The interaction create takes its logging object by value and its stream callbacks own it until the stream ends, so it cannot be handed back after an answer. A failed create and every other interaction call hand the original back.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py
+  - what: A failed get, delete or cancel routed through a deployment carries no provider response headers on the router's error, so a provider Retry-After on those calls does not reach the router's retry delay.
+    why: Only the create path reads the provider's headers off its error; the three other calls keep the class and message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py
 kept_bugs: []

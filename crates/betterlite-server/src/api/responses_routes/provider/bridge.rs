@@ -15,7 +15,6 @@ use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -23,7 +22,7 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use serde_json::Number;
 
-use crate::api::responses_routes::continuation::{self, ContinuationError};
+use crate::api::responses_routes::continuation;
 use crate::api::responses_routes::handler::{placed, projected, provider};
 use crate::api::responses_routes::{dispatch, stream};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
@@ -35,38 +34,13 @@ pub(crate) enum Bridged {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LoggingFailure {
-    #[error(transparent)]
-    Rewrite(ResponseRewriteError),
-    #[error(transparent)]
-    State(LoggingStateError),
-    #[error("the gateway clock is outside the logging timestamp range")]
-    Timestamp,
-    #[error("the logging step reported a continuation failure")]
-    Continuation(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
-
-impl From<ContinuationError> for LoggingFailure {
-    fn from(error: ContinuationError) -> Self {
-        match error {
-            ContinuationError::Rewrite(source) => Self::Rewrite(source),
-            ContinuationError::Logging(source) => Self::State(source),
-            ContinuationError::Timestamp => Self::Timestamp,
-            ContinuationError::Dispatch(_)
-            | ContinuationError::Answer
-            | ContinuationError::Anthropic => Self::Continuation(Box::new(error)),
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
 pub(crate) enum BridgedError {
     #[error(transparent)]
     Generic(GenericError),
     #[error(transparent)]
     Resolution(RowError),
     #[error("the bridged call's logging could not start")]
-    Logging(#[source] LoggingFailure),
+    Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(transparent)]
     Create(AsyncCreateError),
     #[error("the Responses answer is not usable")]
@@ -171,7 +145,7 @@ pub(crate) async fn run(
     let bridge =
         provider(Arc::clone(server), deployment, key, None).map_err(BridgedError::Generic)?;
     let mut logging = continuation::logging(server, &call.model, CallType::Aresponses, None)
-        .map_err(|error| BridgedError::Logging(LoggingFailure::from(error)))?;
+        .map_err(|error| BridgedError::Logging(Box::new(error)))?;
     let env = dispatch::environment(server, logging.start_time);
     let mut log = LogContext {
         state: &mut logging,

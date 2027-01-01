@@ -98,11 +98,7 @@ impl GenericCallExecutor for Executor {
             })?;
         match answer {
             Answer::Json { body, hidden } => {
-                let call = JsonCall {
-                    handle: request.logging.as_ref(),
-                    args: request.args,
-                    start,
-                };
+                let call = (request.logging.as_ref(), request.args, start);
                 self.json(body, hidden, call).await
             }
             Answer::Stream {
@@ -123,30 +119,24 @@ impl GenericCallExecutor for Executor {
     }
 }
 
-struct JsonCall<'call> {
-    handle: Option<&'call LoggingHandle>,
-    args: RequestMap,
-    start: DateTime<FixedOffset>,
-}
-
 impl Executor {
     async fn json(
         &self,
         body: Object,
         hidden: Object,
-        mut call: JsonCall<'_>,
+        (handle, mut args, start): (Option<&LoggingHandle>, RequestMap, DateTime<FixedOffset>),
     ) -> Result<GenericOutcome, GenericError> {
         let mut fields: RequestMap = converted(body)?;
         fields.insert(HIDDEN_PARAMS.to_owned(), converted(hidden)?);
         let mut answer = Json::Object(fields);
-        call.args.shift_remove("api_key");
+        args.shift_remove("api_key");
         let update = MetadataUpdate {
-            logging: call.handle,
+            logging: handle,
             call_type: self.name,
-            model: text(&call.args, "model"),
-            request: &call.args,
+            model: text(&args, "model"),
+            request: &args,
             times: CallTimes {
-                start: call.start,
+                start,
                 end: self.runtime.now(),
             },
             answer: None,
