@@ -14,6 +14,7 @@ use betterlite_core::api::responses_ws_native::request::{
 use betterlite_error::error::ErrorClass;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
 use betterlite_openai::api::responses_shapes::websocket::WsRequestDefaults;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::{LiteLlmGlobals as Globals, infer_openai_data_residency};
@@ -49,7 +50,18 @@ pub(crate) async fn prepare(
     let sections = &state.config.sections;
     let auto_summary = sections.response_chat_request.reasoning_auto_summary;
     // The transport row already includes startup environment defaults, which do not set residency.
-    let base = text(args, "api_base").or(sections.resource_sdk_settings.api_base.as_deref());
+    let tables = CatalogTables::new(Arc::clone(&state.shared.model_cost));
+    let explicit = text(args, "api_key").map(SecretString::from);
+    let request = ResolutionRequest {
+        model: text(args, "model").unwrap_or(&row.litellm_model),
+        custom_llm_provider: None,
+        api_base: text(args, "api_base"),
+        api_key: explicit.as_ref(),
+    };
+    let dynamic = resolve(&request, &tables.context(&tables.model_cost.load()))
+        .map_err(|error| plain_error(&error.to_string()))?;
+    let globals = &sections.resource_sdk_settings;
+    let base = dynamic.api_base.as_deref().or(globals.api_base.as_deref());
     let residency = infer_openai_data_residency(Some(provider), base);
     let data = RequestMap::from([
         ("litellm_metadata".to_owned(), Json::Object(metadata)),
@@ -59,7 +71,7 @@ pub(crate) async fn prepare(
         provider,
         first: routed_first_frame(source, input),
         defaults: request_defaults(args, auto_summary)?,
-        headers: validate(state, row, args, provider).await?,
+        headers: validate(state, row, args, provider, dynamic.api_key.as_ref()).await?,
         url: target_url(row, &name, provider)?,
         name,
         data,
@@ -70,11 +82,11 @@ async fn validate(
     row: &ChatDeployment,
     args: &RequestMap,
     provider: &str,
+    dynamic: Option<&SecretString>,
 ) -> Result<Vec<(HeaderName, HeaderValue)>, ErrorClass> {
     let globals = &state.config.sections.resource_sdk_settings;
-    let explicit = text(args, "api_key").map(SecretString::from);
     let keys = [
-        explicit.as_ref(),
+        dynamic,
         globals.api_key.as_ref(),
         globals.openai_key.as_ref(),
     ];

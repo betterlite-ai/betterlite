@@ -434,8 +434,9 @@ fn install_secret(state: &ServerState, key: &str, value: &str) -> Arc<RecordingR
     "gpt-4o",
     "api_key: global-key",
     ", api_key: configured-key",
-    "Bearer configured-key"
+    "Bearer global-key"
 )]
+#[case::bare_live("gpt-4o", "", ", api_key: configured-key", "Bearer managed-key")]
 #[tokio::test]
 async fn walk_openai_credentials(
     #[case] model: &str,
