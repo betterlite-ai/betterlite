@@ -414,7 +414,7 @@ async fn logs_proxy_tool_error() {
 
 #[tokio::test]
 async fn logs_proxy_exception() {
-    let mut harness = Harness::start(Mode::Leave);
+    let harness = Harness::start(Mode::Leave);
     let registry = &harness.state.shared.mcp_registry;
     register_local(registry, tool_server(), "serialize", "toolsrv-serialize").await;
     harness.hooks.set_failure(Some(HttpException {
@@ -433,7 +433,7 @@ async fn logs_proxy_exception() {
 
 #[tokio::test]
 async fn logs_proxy_auth_error() {
-    let mut harness = Harness::start(Mode::Leave);
+    let harness = Harness::start(Mode::Leave);
     let server = serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
     let registry = &harness.state.shared.mcp_registry;
     register_local(registry, server, "get_stock", "toolsrv-get_stock").await;
