@@ -7,7 +7,6 @@ use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteErr
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::de::DeserializeOwned;
 
-use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::response_tail::{finish_body, header_cost, header_input};
@@ -59,11 +58,6 @@ pub trait TailSource: Sync {
     fn tail(&self) -> &TailCall<'_>;
     fn logging(&self) -> Option<&LoggingHeaderView>;
     fn unbilled(&self) -> bool;
-
-    // the model the client named before an alias rewrote it, restored on the body after the success hook
-    fn client_model(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl TailSource for TailCall<'_> {
@@ -139,7 +133,6 @@ where
     let cost = header_cost(&current, data);
     let headers = success_headers(call, data, &current, cost)?;
     if let JsonValue::Object(fields) = &mut answered {
-        override_model(fields, &current, data, call.client_model());
         finish_body(fields, data);
     }
     sized(tail, data, &answered, headers).await

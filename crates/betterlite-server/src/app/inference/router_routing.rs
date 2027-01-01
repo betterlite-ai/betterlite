@@ -116,21 +116,42 @@ pub fn calls_routing(
     route_type: &'static str,
     router: Arc<RouterHandle>,
     calls: &RouterCalls,
-    caller: Option<Arc<UserAPIKeyAuth>>,
 ) -> Arc<dyn MessagesRouting> {
     let Some(call_type) = table_call_type(route_type) else {
         return router_routing(route_type, router, Arc::clone(&calls.generic));
     };
-    let call_types = Arc::clone(&calls.call_types);
-    let views = RouterViews { handle: router };
+    table_target(route_type, call_type, router, calls, None)
+}
+
+// calls_routing for a route whose attempts carry the authenticated caller to the executor
+#[must_use]
+pub fn caller_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+    caller: Arc<UserAPIKeyAuth>,
+) -> Arc<dyn MessagesRouting> {
+    let Some(call_type) = table_call_type(route_type) else {
+        return router_routing(route_type, router, Arc::clone(&calls.generic));
+    };
+    table_target(route_type, call_type, router, calls, Some(caller))
+}
+
+fn table_target(
+    route_type: &'static str,
+    call_type: &'static str,
+    router: Arc<RouterHandle>,
+    calls: &RouterCalls,
+    caller: Option<Arc<UserAPIKeyAuth>>,
+) -> Arc<dyn MessagesRouting> {
     let target = RouterTarget::Table {
         call_type,
-        call_types,
+        call_types: Arc::clone(&calls.call_types),
         caller,
     };
     Arc::new(RouterRouting {
         route_type,
-        views,
+        views: RouterViews { handle: router },
         target,
         completion: None,
         agents: None,

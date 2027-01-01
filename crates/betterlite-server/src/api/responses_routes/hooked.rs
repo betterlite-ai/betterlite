@@ -210,7 +210,7 @@ fn steps(
         .iter()
         .any(|key| hooked.data.contains_key(*key));
     let routing = (shared.router_views.current().is_some() || read_through.is_some() && !direct)
-        .then(|| calls_routing(CALL_TYPE, Arc::clone(&shared.router), &calls, None));
+        .then(|| calls_routing(CALL_TYPE, Arc::clone(&shared.router), &calls));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct(calls.call_types, scope.clone())),
         routing,

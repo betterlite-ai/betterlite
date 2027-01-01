@@ -170,14 +170,11 @@ impl VectorFileProcessor {
     fn steps(&self, route_type: &'static str) -> MessagesCallSteps {
         let shared = &self.state.shared;
         // LiteLLM's llm_router is None until a router is installed
-        let routing = shared.router_views.current().is_some().then(|| {
-            calls_routing(
-                route_type,
-                Arc::clone(&shared.router),
-                &self.router_calls,
-                None,
-            )
-        });
+        let routing = shared
+            .router_views
+            .current()
+            .is_some()
+            .then(|| calls_routing(route_type, Arc::clone(&shared.router), &self.router_calls));
         let parts = MessagesCallParts {
             dispatch: Arc::new(VectorFileDirect {
                 route_type,

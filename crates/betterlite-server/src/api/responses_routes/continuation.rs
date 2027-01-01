@@ -24,7 +24,7 @@ pub(super) struct Continuation {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ContinuationError {
+pub(super) enum ContinuationError {
     #[error(transparent)]
     Rewrite(#[from] ResponseRewriteError),
     #[error(transparent)]

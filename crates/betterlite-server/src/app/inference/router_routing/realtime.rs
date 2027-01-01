@@ -102,7 +102,7 @@ async fn steps(
         .shared
         .router_views
         .current()
-        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), &calls, None));
+        .map(|_| calls_routing(route_type, Arc::clone(&state.shared.router), &calls));
     let parts = MessagesCallParts {
         dispatch: Arc::new(Direct {
             route_type,

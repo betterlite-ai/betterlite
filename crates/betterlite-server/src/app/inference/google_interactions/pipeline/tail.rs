@@ -12,13 +12,13 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
 use crate::app::inference::json_tail::{
-    PipelineError, TailCall, TailSource, finish_json, hooked_headers, success_headers,
+    PipelineError, TailCall, finish_json, hooked_headers, success_headers,
 };
 use crate::app::inference::stream_generator::stream_generator;
-use crate::custom_headers::input::LoggingHeaderView;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::StreamSource;
@@ -34,30 +34,6 @@ pub(super) struct Caller<'call> {
     pub(super) version: &'call str,
 }
 
-// the tail call with the client's model, which finish_json restores after the success hook and before the headers hook
-struct Restamped<'call> {
-    call: TailCall<'call>,
-    client_model: Option<&'call str>,
-}
-
-impl TailSource for Restamped<'_> {
-    fn tail(&self) -> &TailCall<'_> {
-        &self.call
-    }
-
-    fn logging(&self) -> Option<&LoggingHeaderView> {
-        None
-    }
-
-    fn unbilled(&self) -> bool {
-        false
-    }
-
-    fn client_model(&self) -> Option<&str> {
-        self.client_model
-    }
-}
-
 // the JSON tail of _process_llm_request: the client's model back on the body, the success hook, the custom headers and the size check
 pub(super) async fn json_tail(
     state: &ServerState,
@@ -67,17 +43,15 @@ pub(super) async fn json_tail(
     body: JsonMap,
     hidden: JsonMap,
 ) -> Result<Response, LlmApiFailure> {
-    let tail = Restamped {
-        call: TailCall {
-            state,
-            key: call.key,
-            request: call.request,
-            call_id: Some(call_id),
-            version: call.version,
-        },
-        client_model: call.client_model,
+    let tail = TailCall {
+        state,
+        key: call.key,
+        request: call.request,
+        call_id: Some(call_id),
+        version: call.version,
     };
-    let answer = finish_json::<JsonMap, _>(&tail, data, body, hidden).await?;
+    let mut answer = finish_json::<JsonMap, _>(&tail, data, body, hidden.clone()).await?;
+    override_model(&mut answer.body, &hidden, data, call.client_model);
     let mut response = (StatusCode::OK, AxumJson(answer.body)).into_response();
     response.headers_mut().extend(answer.headers);
     Ok(response)

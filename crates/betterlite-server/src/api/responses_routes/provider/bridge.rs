@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -38,7 +39,7 @@ pub(crate) enum BridgedError {
     #[error(transparent)]
     Resolution(RowError),
     #[error("the bridged call's logging could not start")]
-    Logging(#[source] ContinuationError),
+    Logging(#[source] Box<dyn StdError + Send + Sync>),
     #[error(transparent)]
     Create(AsyncCreateError),
     #[error("the Responses answer is not usable")]
@@ -143,7 +144,7 @@ pub(crate) async fn run(
     let bridge =
         provider(Arc::clone(server), deployment, key, None).map_err(BridgedError::Generic)?;
     let mut logging = continuation::logging(server, &call.model, CallType::Aresponses, None)
-        .map_err(BridgedError::Logging)?;
+        .map_err(|error| BridgedError::Logging(Box::new(error)))?;
     let env = dispatch::environment(server, logging.start_time);
     let mut log = LogContext {
         state: &mut logging,

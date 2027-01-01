@@ -130,7 +130,7 @@ fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn Me
 
 fn table_routing(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
     let calls = router_calls(state).unwrap();
-    calls_routing(route_type, Arc::clone(&state.shared.router), &calls, None)
+    calls_routing(route_type, Arc::clone(&state.shared.router), &calls)
 }
 
 fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {

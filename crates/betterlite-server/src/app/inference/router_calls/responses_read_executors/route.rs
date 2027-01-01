@@ -38,7 +38,7 @@ pub(crate) async fn route_request(
         .router_views
         .current()
         .is_some()
-        .then(|| calls_routing(route_type, Arc::clone(&shared.router), &calls, None));
+        .then(|| calls_routing(route_type, Arc::clone(&shared.router), &calls));
     let steps = MessagesCallSteps::new(
         route_type,
         MessagesCallParts {

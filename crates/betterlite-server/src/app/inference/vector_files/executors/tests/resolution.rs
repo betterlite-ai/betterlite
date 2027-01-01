@@ -132,7 +132,7 @@ async fn planned_list(
     handle: &LoggingHandle,
 ) {
     let calls = router_calls(state).unwrap();
-    let routing = calls_routing(LIST, Arc::clone(&state.shared.router), &calls, None);
+    let routing = calls_routing(LIST, Arc::clone(&state.shared.router), &calls);
     let data = serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
     let input = route_input(LIST, &data, false, None);
     let plan = plan_messages_route(&input, Some(routing.as_ref()));
