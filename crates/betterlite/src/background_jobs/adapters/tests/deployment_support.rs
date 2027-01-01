@@ -153,6 +153,7 @@ impl ConfigOverlayPort for EmptyConfig {
 
 struct NoopRouter;
 
+#[async_trait]
 impl DeploymentRouter for NoopRouter {
     fn exists(&self) -> bool {
         false
@@ -166,7 +167,7 @@ impl DeploymentRouter for NoopRouter {
         None
     }
 
-    fn build(&self, _build: RouterBuild) {}
+    async fn build(&self, _build: RouterBuild) {}
 
     fn set_search_tools(&self, _tools: Vec<ConfigSearchTool>) {}
 

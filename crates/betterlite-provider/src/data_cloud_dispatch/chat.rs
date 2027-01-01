@@ -15,15 +15,14 @@ const DATABRICKS_PROVIDER: &str = "databricks";
 
 // LiteLLM's dispatch arms for the three cloud platforms; the skip keeps the long no-op arm short enough for clippy's 40-line limit
 #[rustfmt::skip]
-#[must_use]
-pub fn dispatch<R>(
+pub async fn dispatch<R>(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
     log: &mut LogContext<'_, '_>,
 ) -> Option<Result<R, DispatchError>> {
     match tag {
-        ChatConfigTag::Databricks => Some(complete_databricks(context, handler, log)),
+        ChatConfigTag::Databricks => Some(complete_databricks(context, handler, log).await),
         ChatConfigTag::OciChat => Some(handler.complete(&passthrough(context)).map_err(DispatchError::Handler)),
         ChatConfigTag::Snowflake => Some(complete_cloud(context, &passthrough(context), false, handler, log)),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
@@ -72,12 +71,12 @@ fn complete_cloud<R>(
 }
 
 // _complete_databricks: the resolved call and the stream post_call on success
-pub fn complete_databricks<R>(
+pub async fn complete_databricks<R>(
     context: &DispatchContext<'_>,
     handler: &dyn ChatCompletionHandler<Reply = R>,
     log: &mut LogContext<'_, '_>,
 ) -> Result<R, DispatchError> {
-    match databricks_call(context) {
+    match databricks_call(context).await {
         Ok(call) => complete_cloud(context, &call, true, handler, log),
         Err(error) => Err(error),
     }
@@ -117,14 +116,14 @@ fn passthrough(context: &DispatchContext<'_>) -> CompletionCall {
 }
 
 // _complete_databricks' base and key chains, with the literal provider and no preselected config
-fn databricks_call(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
+async fn databricks_call(context: &DispatchContext<'_>) -> Result<CompletionCall, DispatchError> {
     let base = context
         .api_base
         .filter(|value| !value.is_empty())
         .or(context.globals.api_base);
     let api_base = match base {
         Some(found) => Some(found.to_owned()),
-        None => context.env.text("DATABRICKS_API_BASE")?,
+        None => context.env.text("DATABRICKS_API_BASE").await?,
     };
     let candidates = [
         context.api_key,
@@ -137,7 +136,7 @@ fn databricks_call(context: &DispatchContext<'_>) -> Result<CompletionCall, Disp
         .find(|value| !value.expose_secret().is_empty());
     let api_key = match usable {
         Some(key) => Some(key.clone()),
-        None => context.env.secret("DATABRICKS_API_KEY")?,
+        None => context.env.secret("DATABRICKS_API_KEY").await?,
     };
     Ok(CompletionCall {
         api_base,

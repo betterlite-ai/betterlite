@@ -5,7 +5,6 @@ use betterlite_bedrock::batch_call::async_status::{AsyncStatusCall, retrieve_asy
 use betterlite_bedrock::batch_call::cancel::{CancelBatchCall, cancel_batch};
 use betterlite_bedrock::batch_call::region::DEFAULT_REGION;
 use betterlite_bedrock::batch_call::status::{JobStatusCall, retrieve_model_job_status};
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::embedding_jobs::status::StatusServices;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
@@ -171,12 +170,10 @@ fn async_outcome(
     factory: &AsyncFixture,
 ) -> Result<(Value, Value), Box<HelperError>> {
     let mut parameters = async_parameters(&input.credentials)?;
-    let region_worker = ManagedRegionWorker::new().or_value_error()?;
     let signing = AwsSigningExecutor::default();
     let services = StatusServices {
         source,
         secrets,
-        region_worker: &region_worker,
         factory,
         signing: &signing,
     };

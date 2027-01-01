@@ -605,7 +605,7 @@ router_settings:
 async fn routed_proxy(yaml: &str) -> Router {
     let (app, server) = booted(yaml).await;
     // The in-memory server leaves the production startup router slot empty.
-    let setup = RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
+    let setup = RouterConstruction::read(&server.shared.secrets, &server.shared.environment).await;
     assert!(
         server
             .shared

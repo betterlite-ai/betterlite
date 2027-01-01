@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,6 +12,7 @@ use betterlite_provider::a2a_chat::registry::{A2aAgentLookup, RegisteredA2aAgent
 use betterlite_provider::a2a_chat::reply as a2a_reply;
 use betterlite_provider::langflow_chat::reply as langflow_reply;
 use betterlite_provider::langgraph_chat::reply as langgraph_reply;
+use betterlite_secret_managers::secret_contracts::SecretFuture;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -24,18 +26,18 @@ use super::script::AgentCase;
 struct NoTraffic;
 
 impl OidcHttp for NoTraffic {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
+    fn get(&self, _request: OidcRequest) -> SecretFuture<'_, OidcResponse, OidcHttpError> {
+        Box::pin(ready(Err(OidcHttpError::Request {
             message: String::from("the dispatch helper reads no OIDC document"),
-        })
+        })))
     }
 }
 
 impl AzureOidcTokens for NoTraffic {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Err(AzureOidcError::Provider {
+    fn token(&self, _scope: &str) -> SecretFuture<'_, Option<SecretString>, AzureOidcError> {
+        Box::pin(ready(Err(AzureOidcError::Provider {
             message: String::from("the dispatch helper mints no Azure token"),
-        })
+        })))
     }
 }
 

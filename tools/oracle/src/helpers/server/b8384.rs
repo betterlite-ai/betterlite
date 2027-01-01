@@ -10,6 +10,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::runtime::Builder;
 
 pub(crate) struct Op;
 
@@ -34,25 +35,27 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         let lookup = SecretLookup::environment_only();
+        let (config, env) = match input {
+            Input::Parse { config, env } | Input::Merge { config, env, .. } => (config, env),
+        };
+        let parsed = Builder::new_current_thread()
+            .build()?
+            .block_on(parse_search_tools(config, &lookup, env))
+            .or_value_error()?;
         match input {
-            Input::Parse { config, env } => {
-                let rendered = match parse_search_tools(config, &lookup, env).or_value_error()? {
+            Input::Parse { .. } => {
+                let rendered = match parsed {
                     Some(tools) => tools_json(&tools)?,
                     None => Value::Null,
                 };
                 Ok(json!({"search_tools": rendered}))
             }
             Input::Merge {
-                config,
-                db_search_tools,
-                env,
+                db_search_tools, ..
             } => {
-                let parsed = parse_search_tools(config, &lookup, env)
-                    .or_value_error()?
-                    .unwrap_or_default();
                 let database: Vec<StoredSearchTool> =
                     serde_json::from_value(Value::Array(db_search_tools.clone()))?;
-                let merged = merge_search_tools(&parsed, &database);
+                let merged = merge_search_tools(parsed.as_deref().unwrap_or_default(), &database);
                 let mut rendered = Vec::new();
                 for tool in merged {
                     rendered.push(match tool {

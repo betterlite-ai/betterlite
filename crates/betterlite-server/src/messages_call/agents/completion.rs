@@ -99,7 +99,13 @@ impl EntraResolver for Authorized {
             secrets: &self.server.shared.live_secrets.lookup,
             sources: self,
         };
-        get_azure_ai_agent_entra_token(&request, &AgentSecrets::resolve(&request)?)
+        // The registry requests a grant lazily on the blocking pool, after checking the agent's provider.
+        let resolved = Handle::current().block_on(AgentSecrets::resolve(
+            params,
+            request.environment,
+            request.secrets,
+        ))?;
+        get_azure_ai_agent_entra_token(&request, &resolved)
     }
     fn auth_header(&self, params: &Options) -> Result<BTreeMap<String, String>, CredentialsError> {
         let mut headers = validate_environment(&BTreeMap::new(), Some(&self.token(params)?));

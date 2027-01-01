@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{
-    Authorized, EntraResolver as _, Options, RegisteredA2aAgent, RegistryInput,
+    Authorized, EntraResolver as _, Handle, Options, RegisteredA2aAgent, RegistryInput,
     resolve_agent_config, validate_environment,
 };
 use crate::routes::tests::{empty_config, state_for};
@@ -117,8 +117,13 @@ async fn agent_client_secret_grant() {
         api_key: None,
         headers: None,
     };
-    let config =
-        resolve_agent_config(&input, &mut Options::new(), Some(&resolver), &resolver).unwrap();
+    let config = Handle::current()
+        .spawn_blocking(move || {
+            resolve_agent_config(&input, &mut Options::new(), Some(&resolver), &resolver)
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let headers = config.headers.unwrap();
     assert!(!headers.contains_key("Authorization"));
     let wire = validate_environment(&headers, config.api_key.as_ref());
@@ -142,6 +147,10 @@ async fn agent_password_grant() {
         ]),
         http: Arc::new(Controlled),
     };
-    let token = resolver.token(&resolver.agent.litellm_params).unwrap();
+    let token = Handle::current()
+        .spawn_blocking(move || resolver.token(&resolver.agent.litellm_params))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(token.expose_secret(), "issued");
 }

@@ -19,6 +19,7 @@ use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
+use tokio::task::{JoinError, JoinSet};
 
 use super::error::ConfigBootError;
 use super::secret_manager::custom::ConfigFile;
@@ -48,6 +49,10 @@ pub enum RawSecretManagerError {
         #[from]
         source: ConfigBootError,
     },
+    #[error("the secret manager selection task failed")]
+    SelectionTask(#[from] JoinError),
+    #[error("the secret manager selection task did not start")]
+    SelectionMissing,
 }
 
 pub struct RawSecretManager {
@@ -66,7 +71,7 @@ impl RawSecretManager {
         }
     }
 
-    pub fn initialize(
+    pub async fn initialize(
         &mut self,
         projection: &BootstrapSettings,
         config_file_path: Option<&Path>,
@@ -74,16 +79,17 @@ impl RawSecretManager {
         litellm_ssl_verify: Option<&VerifySetting>,
     ) -> Result<(), RawSecretManagerError> {
         let cell = &self.lookup.manager;
-        let snapshot = cell.read().unwrap_or_else(PoisonError::into_inner);
-        if Self::has_client(snapshot.as_deref()) {
+        let initial = cell.read().unwrap_or_else(PoisonError::into_inner).clone();
+        if Self::has_client(initial.as_deref()) {
             return Ok(());
         }
-        let initial = (*snapshot).clone();
-        drop(snapshot);
         let Some(raw_system) = projection.key_management_system.as_deref() else {
             return Ok(());
         };
-        let Some(system) = self.resolve_system(raw_system, env, initial.as_deref())? else {
+        let Some(system) = self
+            .resolve_system(raw_system, env, initial.as_deref())
+            .await?
+        else {
             return Ok(());
         };
         if let Some(settings) = projection
@@ -93,20 +99,45 @@ impl RawSecretManager {
         {
             self.settings = Some(resolved_settings(settings, &system, env)?);
         }
-        let settings = self.settings.clone().unwrap_or_default();
-        let config_file = config_file_path.map(|file_path| ConfigFile {
-            path: file_path,
-            python_hooks: self.python_hooks.as_ref(),
-        });
-        let state = select_secret_manager(
-            Some(system.as_str()),
-            &settings,
-            config_file,
-            env,
-            litellm_ssl_verify,
-        )?;
+        let state = self
+            .select(system, config_file_path, env, litellm_ssl_verify)
+            .await?;
         Self::install_if_uninitialized(cell, state);
         Ok(())
+    }
+
+    async fn select(
+        &self,
+        system: String,
+        config_file_path: Option<&Path>,
+        env: &BTreeMap<String, String>,
+        litellm_ssl_verify: Option<&VerifySetting>,
+    ) -> Result<ManagerState, RawSecretManagerError> {
+        let settings = self.settings.clone().unwrap_or_default();
+        let file = config_file_path.map(Path::to_path_buf);
+        let hooks = Arc::clone(&self.python_hooks);
+        let environment = env.clone();
+        let verify = litellm_ssl_verify.cloned();
+        let mut tasks = JoinSet::new();
+        // the custom arm starts the interpreter and imports the user's module, so the selection runs on the blocking pool
+        tasks.spawn_blocking(move || {
+            let config_file = file.as_deref().map(|file_path| ConfigFile {
+                path: file_path,
+                python_hooks: hooks.as_ref(),
+            });
+            select_secret_manager(
+                Some(system.as_str()),
+                &settings,
+                config_file,
+                &environment,
+                verify.as_ref(),
+            )
+        });
+        tasks
+            .join_next()
+            .await
+            .ok_or(RawSecretManagerError::SelectionMissing)??
+            .map_err(RawSecretManagerError::from)
     }
 
     fn install_if_uninitialized(cell: &SharedManager, state: ManagerState) {
@@ -126,7 +157,7 @@ impl RawSecretManager {
         })
     }
 
-    fn resolve_system(
+    async fn resolve_system(
         &self,
         raw_system: &str,
         env: &BTreeMap<String, String>,
@@ -138,11 +169,12 @@ impl RawSecretManager {
         // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
         let installed =
             snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
-        let resolved = self.lookup.resolve(SecretRequest {
+        let request = SecretRequest {
             source: ManagerSource::Snapshot(installed),
             env,
             name: raw_system,
-        })?;
+        };
+        let resolved = self.lookup.resolve(request).await?;
         Ok(match resolved {
             Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
             Some(SecretValue::Bool(_)) | None => None,

@@ -71,14 +71,18 @@ fn port_auth_headers_refuse_a_store_without_a_key(#[case] api_key: Option<&str>)
     "",
     "https://store.milvus.example/proxy"
 )]
-fn url_reads_milvus_api_base_through_the_reader(
+#[tokio::test]
+async fn url_reads_milvus_api_base_through_the_reader(
     #[case] api_base: Option<&str>,
     #[case] environment_base: &str,
     #[case] expected: &str,
 ) {
     let ports = milvus_ports(&[("MILVUS_API_BASE", environment_base)]);
 
-    let url = ports.complete_url(&store_params(None, api_base)).unwrap();
+    let url = ports
+        .complete_url(&store_params(None, api_base))
+        .await
+        .unwrap();
 
     assert_eq!(url, expected);
 }
@@ -89,7 +93,8 @@ fn url_reads_milvus_api_base_through_the_reader(
 #[case::only_a_key_in_the_environment(None, &[("MILVUS_API_KEY", "sk-milvus")])]
 // get_secret_str answers None for a text the reader reads as a bool, so a direct environment read would differ here
 #[case::boolean_text_in_the_environment(None, &[("MILVUS_API_BASE", "true")])]
-fn url_refuses_a_store_without_a_base(
+#[tokio::test]
+async fn url_refuses_a_store_without_a_base(
     #[case] api_base: Option<&str>,
     #[case] environment: &[(&str, &str)],
 ) {
@@ -97,6 +102,7 @@ fn url_refuses_a_store_without_a_base(
 
     let error = ports
         .complete_url(&store_params(Some("sk-milvus"), api_base))
+        .await
         .unwrap_err();
 
     assert_eq!(error.to_string(), MISSING_BASE);

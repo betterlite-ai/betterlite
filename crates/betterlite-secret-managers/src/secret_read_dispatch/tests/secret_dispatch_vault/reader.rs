@@ -11,7 +11,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::fmt;
 
 use crate::cyberark::Clock;
-use crate::secret_read_dispatch::protocols::SyncSecretReader as _;
+use crate::secret_read_dispatch::protocols::ManagerSecretReader as _;
 use crate::vault::HashicorpSecretManager;
 use crate::vault::transport::{VaultRequest, VaultResponse, VaultTransport};
 
@@ -59,10 +59,6 @@ impl VaultTransport for ScriptedVault {
     ) -> impl Future<Output = Result<VaultResponse, IoError>> + Send {
         ready(Ok(self.answer(request)))
     }
-
-    fn send_blocking(&self, request: VaultRequest) -> Result<VaultResponse, IoError> {
-        Ok(self.answer(request))
-    }
 }
 
 struct FailingVault;
@@ -75,10 +71,6 @@ impl VaultTransport for FailingVault {
         _request: VaultRequest,
     ) -> impl Future<Output = Result<VaultResponse, IoError>> + Send {
         ready(Err(IoError::other("connection refused")))
-    }
-
-    fn send_blocking(&self, _request: VaultRequest) -> Result<VaultResponse, IoError> {
-        Err(IoError::other("connection refused"))
     }
 }
 
@@ -142,11 +134,11 @@ where
     HashicorpSecretManager::new(environment, transport, clock).expect("a manager")
 }
 
-#[test]
-fn vault_reader_reads_through_the_manager() {
+#[tokio::test]
+async fn vault_reader_reads_through_the_manager() {
     let vault = ScriptedVault::new(200, KV_BODY);
     let reader = manager(&environment(), vault.clone());
-    let secret = reader.sync_read_secret("db").expect("a secret");
+    let secret = reader.read_secret("db").await.expect("a secret");
     assert_eq!(secret.expose_secret(), "vault-value");
     let requests = vault.recorded();
     assert_eq!(requests.len(), 1);
@@ -159,13 +151,13 @@ fn vault_reader_reads_through_the_manager() {
     drop(requests);
 }
 
-#[test]
-fn vault_reader_leaves_the_namespace_out_of_the_header() {
+#[tokio::test]
+async fn vault_reader_leaves_the_namespace_out_of_the_header() {
     let vault = ScriptedVault::new(200, KV_BODY);
     let mut vars = environment();
     vars.insert("HCP_VAULT_NAMESPACE".to_owned(), "team".to_owned());
     let reader = manager(&vars, vault.clone());
-    assert!(reader.sync_read_secret("db").is_some());
+    assert!(reader.read_secret("db").await.is_some());
     let requests = vault.recorded();
     assert_eq!(
         requests[0].url,
@@ -175,41 +167,41 @@ fn vault_reader_leaves_the_namespace_out_of_the_header() {
     drop(requests);
 }
 
-#[test]
-fn vault_reader_serves_the_second_read_from_the_body_cache() {
+#[tokio::test]
+async fn vault_reader_serves_the_second_read_from_the_body_cache() {
     let vault = ScriptedVault::new(200, KV_BODY);
     let reader = manager(&environment(), vault.clone());
-    assert!(reader.sync_read_secret("db").is_some());
-    assert!(reader.sync_read_secret("db").is_some());
+    assert!(reader.read_secret("db").await.is_some());
+    assert!(reader.read_secret("db").await.is_some());
     assert_eq!(vault.request_count(), 1);
 }
 
-#[test]
-fn vault_reader_returns_none_on_an_error_status_and_logs_it() {
+#[tokio::test]
+async fn vault_reader_returns_none_on_an_error_status_and_logs_it() {
     let (logs, _guard) = capture_logs();
     let reader = manager(&environment(), ScriptedVault::new(404, "{\"errors\":[]}"));
-    assert!(reader.sync_read_secret("db").is_none());
+    assert!(reader.read_secret("db").await.is_none());
     assert!(
         logs.captured()
             .contains("error reading secret from Hashicorp Vault: Vault answered with status 404")
     );
 }
 
-#[test]
-fn vault_reader_logs_a_non_json_body() {
+#[tokio::test]
+async fn vault_reader_logs_a_non_json_body() {
     let (logs, _guard) = capture_logs();
     let reader = manager(&environment(), ScriptedVault::new(200, "not json"));
-    assert!(reader.sync_read_secret("db").is_none());
+    assert!(reader.read_secret("db").await.is_none());
     assert!(logs.captured().contains(
         "error reading secret from Hashicorp Vault: the Vault response body is not a JSON object"
     ));
 }
 
-#[test]
-fn vault_reader_logs_a_failed_transport_read() {
+#[tokio::test]
+async fn vault_reader_logs_a_failed_transport_read() {
     let (logs, _guard) = capture_logs();
     let reader = manager(&environment(), FailingVault);
-    assert!(reader.sync_read_secret("db").is_none());
+    assert!(reader.read_secret("db").await.is_none());
     assert!(
         logs.captured().contains(
             "error reading secret from Hashicorp Vault: the Vault request did not complete"
