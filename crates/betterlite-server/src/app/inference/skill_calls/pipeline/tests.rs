@@ -12,6 +12,7 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -20,10 +21,12 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
+use super::SkillProcessor;
+use crate::api::claude_skill_read::mount;
+use crate::api::claude_skill_write::search::SkillSearch;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
-use crate::routes::claude_skill_read::routes;
 use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
 
@@ -367,7 +370,14 @@ async fn an_agent_list_reaches_the_agent_url_only_for_a_key_that_may_use_it(
     let mut request = call("GET", "/v1/skills?model=a2a/support", ("x-none", "1"), "");
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(GRANTS).unwrap()));
     request.extensions_mut().insert(key.unwrap());
-    let (status, _, text) = send(&routes(&harness.state), request).await;
+    let state = &harness.state;
+    let reads = mount(
+        state,
+        ApiLimits::default(),
+        SkillProcessor::new(state),
+        SkillSearch::new(state),
+    );
+    let (status, _, text) = send(&reads, request).await;
     assert_eq!(status, expected, "{text}");
     if expected == StatusCode::OK {
         let sent = finished(agent).await.unwrap();

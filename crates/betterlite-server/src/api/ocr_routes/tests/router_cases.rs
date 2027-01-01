@@ -11,10 +11,12 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Sent;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_server_base::auth_context::testing::master_caller;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -25,19 +27,22 @@ use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
-// one mistral OCR deployment whose router retries once without waiting
-fn retrying(base: &str) -> Arc<ServerState> {
-    installed(
-        &format!(
-            "model_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: '{base}/v1'}}\n"
-        ),
-        None,
+// one mistral OCR deployment named scan on this base
+fn scan_model(base: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: '{base}/v1'}}\n"
     )
 }
 
-// cli_base is litellm --api_base, which the pre-call writes into every request's data
-fn installed(models: &str, cli_base: Option<String>) -> Arc<ServerState> {
+// the scan deployment behind a router that retries once without waiting
+fn retrying(base: &str) -> Arc<ServerState> {
+    installed(&scan_model(base), SharedCli::default())
+}
+
+// cli holds litellm --model and --api_base, which the pre-call writes into every request's data
+fn configured(models: &str, cli: SharedCli) -> (Config, ServerState) {
     let yaml = format!(
         "general_settings: {{master_key: sk-master}}\n{models}router_settings: {{num_retries: 1, retry_after: 0}}\n"
     );
@@ -47,8 +52,13 @@ fn installed(models: &str, cli_base: Option<String>) -> Arc<ServerState> {
     .load(&yaml)
     .unwrap();
     let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    shared.cli.cli_overrides.api_base = cli_base;
+    shared.cli = cli;
     let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    (config, server)
+}
+
+fn installed(models: &str, cli: SharedCli) -> Arc<ServerState> {
+    let (config, server) = configured(models, cli);
     let construction = RouterConstruction::default();
     let handle = &server.shared.router;
     assert!(
@@ -137,7 +147,7 @@ async fn router_sends_an_unprefixed_model_with_its_configured_provider_to_that_p
             "model_list:\n  - model_name: parse-group\n    litellm_params: {{model: parse, custom_llm_provider: cohere, api_key: deployed, api_base: 'http://{}'}}\n",
             serving.address
         ),
-        None,
+        SharedCli::default(),
     );
     let data = r#"{"model":"parse-group","document":{"type":"image_url","image_url":"data:image/png;base64,YWJj"}}"#;
     let request = input("/v1/ocr", "application/json", data);
@@ -172,6 +182,7 @@ async fn router_refuses_an_agent_the_key_may_not_use_and_reaches_no_upstream() {
     let mut request = input("/v1/ocr", "application/json", &data);
     let grants = r#"{"user_id":"alice","object_permission":{"object_permission_id":"perm","agents":["allowed"]}}"#;
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(grants).unwrap()));
+    request.extensions_mut().insert(master_caller());
     request.extensions_mut().insert(key.unwrap());
     let pipeline = Pipeline {
         step: pre_call_step(&app),
@@ -186,20 +197,40 @@ async fn router_refuses_an_agent_the_key_may_not_use_and_reaches_no_upstream() {
 #[tokio::test]
 async fn router_sends_the_cli_api_base_in_place_of_the_deployment_base() {
     let headers = [("content-type", "application/json")];
-    let configured = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
-    let cli = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
+    let deployed_base = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
+    let cli_base = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
+    let mut cli = SharedCli::default();
+    cli.cli_overrides.api_base = Some(format!("http://{}/v1", cli_base.address));
     let app = installed(
-        &format!(
-            "model_list:\n  - model_name: scan\n    litellm_params: {{model: mistral/mistral-ocr-latest, api_key: deployed, api_base: 'http://{}/v1'}}\n",
-            configured.address
-        ),
-        Some(format!("http://{}/v1", cli.address)),
+        &scan_model(&format!("http://{}", deployed_base.address)),
+        cli,
     );
     let request = input("/v1/ocr", "application/json", DOCUMENT);
     let (_, body) = send(&app, request, StatusCode::OK).await;
     assert_eq!(body["pages"][0]["markdown"], "Answer");
-    let sent = finished(cli).await.unwrap();
+    let sent = finished(cli_base).await.unwrap();
     assert!(sent.line.starts_with("POST /v1/ocr "), "{}", sent.line);
     assert!(sent.head.to_ascii_lowercase().contains("bearer deployed"));
-    assert!(finished(configured).await.is_err());
+    assert!(finished(deployed_base).await.is_err());
+}
+
+#[tokio::test]
+async fn a_direct_call_without_a_router_sends_the_cli_api_base() {
+    let headers = [("content-type", "application/json")];
+    let configured_base = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
+    let cli_base = serve(reply("200 OK", &headers, OK), Duration::ZERO).unwrap();
+    let mut cli = SharedCli::default();
+    cli.user_model = Some("scan".to_owned());
+    cli.cli_overrides.api_base = Some(format!("http://{}/v1", cli_base.address));
+    let models = scan_model(&format!("http://{}", configured_base.address));
+    let (_, server) = configured(&models, cli);
+    let app = Arc::new(server);
+    assert!(app.shared.router.get().is_none());
+    let request = input("/v1/ocr", "application/json", DOCUMENT);
+    let (_, body) = send(&app, request, StatusCode::OK).await;
+    assert_eq!(body["pages"][0]["markdown"], "Answer");
+    let sent = finished(cli_base).await.unwrap();
+    assert!(sent.line.starts_with("POST /v1/ocr "), "{}", sent.line);
+    assert!(sent.head.to_ascii_lowercase().contains("bearer deployed"));
+    assert!(finished(configured_base).await.is_err());
 }
