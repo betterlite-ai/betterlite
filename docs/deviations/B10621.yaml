@@ -17,4 +17,13 @@ deviations:
       The runtime answers the missing router as a build error, so B8201's hook logs its failure line for it as for
       any other; LiteLLM returns None before its try block and logs only the warning. No hook registers either way.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L497-L499
+  - what: >-
+      Request-time indexing of MCP tools the startup index missed fails until the router has an "aembedding"
+      executor, so those tools stay out of the index and the hook keeps every tool, where LiteLLM embeds them
+      through Router.aembedding.
+    why: >-
+      B10419 registers the aembedding executor and is not merged yet. The blocking "embedding" executor the startup
+      build, the probe and the query use is registered here, over the provider call the semantic cache runs, so
+      startup filtering works; the request-time add works once B10419 lands, with no change here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L198-L258
 kept_bugs: []
