@@ -1,0 +1,21 @@
+# A model_id the router does not know is a 404 before any probe.
+name: health-routes-status-health-unknown-model-id-404
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: probe-a
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: probe-a-id}
+env: {}
+request:
+  method: GET
+  path: "/health?model_id=missing-id"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

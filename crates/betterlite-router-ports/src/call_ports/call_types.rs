@@ -1,12 +1,13 @@
+mod moderation;
 mod responses;
 mod search;
 mod search_walk;
 mod tests;
 pub mod vector;
 
+use self::moderation::ModerationAdapter;
 use self::responses::ResponsesAdapter;
 use self::search::SearchAdapter;
-use super::batch_retrieve::ModelListAdapter;
 use super::chains::chain_json;
 use super::fallbacks::GenericFallbacksAdapter;
 use super::support::text_of;
@@ -17,16 +18,13 @@ use betterlite_core::api::response_id_codecs::container::decode_container_id;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_batch_retrieve::ModelDeploymentList as _;
 use betterlite_sdk::router_call_contract::GenericRequest;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
+use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{
-    Answer, Assistants, Container, EmbeddingFactory, Executor, Moderation,
+    Answer, Assistants, Container, EmbeddingFactory, Executor,
 };
-use betterlite_sdk::router_completion::types::{Deployment, Selection};
-use betterlite_sdk::router_completion::{RouterCompletionParts, RouterSettings};
+use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use std::sync::Arc;
 
@@ -53,13 +51,15 @@ pub fn call_types(
     entries: Vec<(String, Executor)>,
     owners: Owners,
 ) -> Result<Arc<RouterCallTypes>, DuplicateCallType> {
-    let executors = GenericExecutors::new(entries)?;
+    let moderation = Arc::new(ModerationAdapter {
+        source: Arc::clone(&source),
+        parts: Arc::clone(&parts.completion.parts),
+        deferred: parts.completion.parts.routing.has_pre_routing(),
+    });
+    let executors = moderation.executors(entries)?;
     let settings = &parts.completion.settings;
     Ok(Arc::new(RouterCallTypes {
-        moderation: Arc::new(ModerationAdapter {
-            source: Arc::clone(&source),
-            parts: Arc::clone(&parts.completion.parts),
-        }),
+        moderation,
         responses: Arc::new(ResponsesAdapter {
             source: Arc::clone(&source),
             generic: Arc::clone(&generic),
@@ -85,45 +85,6 @@ pub fn call_types(
         assistants: owners.assistants,
         embeddings: owners.embeddings,
     }))
-}
-
-struct ModerationAdapter {
-    source: Arc<dyn RouterSource>,
-    parts: Arc<RouterCompletionParts>,
-}
-#[async_trait]
-impl Moderation for ModerationAdapter {
-    fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError> {
-        self.parts
-            .fallbacks
-            .update(model, request)
-            .map_err(|error| GenericError::from(error.class))
-    }
-    fn known(&self, model: &str) -> Result<bool, GenericError> {
-        let list = ModelListAdapter {
-            source: Arc::clone(&self.source),
-        };
-        list.model_list(Some(model))
-            .map(|rows| !rows.is_empty())
-            .map_err(|error| GenericError::from(error.0.class))
-    }
-    async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
-        self.parts
-            .routing
-            .select(&Selection(model, &Json::Null, None, request, None, None))
-            .await
-            .map_err(|error| GenericError::from(error.class))
-    }
-    fn update(
-        &self,
-        deployment: &Deployment,
-        request: &mut RequestMap,
-    ) -> Result<(), GenericError> {
-        self.parts
-            .clients
-            .update(deployment, request)
-            .map_err(|error| GenericError::from(error.class))
-    }
 }
 
 struct ContainerAdapter {
