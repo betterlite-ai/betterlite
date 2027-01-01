@@ -18,6 +18,7 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
+use http::HeaderMap;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::sync::Arc;
@@ -34,6 +35,9 @@ pub struct OcrClient {
 }
 pub trait SecretSource: Send + Sync {
     fn secret(&self, name: &str) -> Result<Option<SecretString>, OcrSecretError>;
+
+    // Only the calling client may keep response metadata, never the serialized OCR document.
+    fn response_headers(&self, _headers: &HeaderMap) {}
 }
 #[derive(Clone)]
 pub struct OcrWireRequest {
@@ -83,6 +87,7 @@ where
             )),
         };
     }
+    client.secrets.response_headers(response.response.headers());
     let context = OcrResponseContext {
         client,
         connection: &request.connection,

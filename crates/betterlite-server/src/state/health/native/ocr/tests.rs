@@ -4,17 +4,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::proxy_router::handle::chat_params;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_ocr::ocr_document::OcrDocument;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_server_management::health_probe_modes::calls::OcrCall;
 use betterlite_server_management::health_probe_modes::error::HealthProbeError;
 use betterlite_server_ops::health_native_backend::seams::OcrProbeCall as _;
 use secrecy::SecretString;
 
-use super::OcrProbe;
+use super::{OcrProbe, deployment};
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -22,13 +25,16 @@ async fn ocr_forwards_request_and_headers() {
     let upstream = serve(
         reply(
             "200 OK",
-            &[("content-type", "application/json")],
-            r#"{"pages":[{"index":0,"markdown":"ready"}],"_hidden_params":{"headers":{"x-ms-region":"test-region"}}}"#,
+            &[("content-type", "application/json"), ("x-ms-region","test-region"), ("x-ratelimit-remaining-requests","19")],
+            r#"{"pages":[{"index":0,"markdown":"ready"}],"_hidden_params":{"headers":{"x-ms-region":"body-region","x-ratelimit-remaining-tokens":"27"}}}"#,
         ),
         Duration::ZERO,
     ).unwrap();
     let state = state_for(&empty_config());
-    let probe = OcrProbe(Arc::downgrade(&state));
+    let probe = OcrProbe {
+        server: Arc::downgrade(&state),
+        slot: None,
+    };
     let fields = JsonObject::from([
         (
             String::from("model"),
@@ -57,20 +63,19 @@ async fn ocr_forwards_request_and_headers() {
     let request = upstream.finish().unwrap();
     assert_eq!(request.line, "POST /v1/ocr HTTP/1.1");
     assert!(request.body.contains("JVBERi0xLjQ="));
-    assert_eq!(
-        result
-            .unwrap()
-            .hidden_headers
-            .get("x-ms-region")
-            .map(String::as_str),
-        Some("test-region")
-    );
+    let headers = result.unwrap().hidden_headers;
+    assert_eq!(headers["x-ms-region"], "test-region");
+    assert_eq!(headers["x-ratelimit-remaining-requests"], "19");
+    assert_eq!(headers["x-ratelimit-remaining-tokens"], "27");
 }
 
 #[tokio::test]
 async fn ocr_rejects_a_nonnumeric_timeout_before_dispatch() {
     let state = state_for(&empty_config());
-    let probe = OcrProbe(Arc::downgrade(&state));
+    let probe = OcrProbe {
+        server: Arc::downgrade(&state),
+        slot: None,
+    };
     let call = OcrCall {
         parameters: JsonObject::from([
             (
@@ -88,4 +93,24 @@ async fn ocr_rejects_a_nonnumeric_timeout_before_dispatch() {
     };
     let error = probe.ocr(call).await.unwrap_err();
     assert!(matches!(error, HealthProbeError::ParameterValue { key, .. } if key == "timeout"));
+}
+
+#[tokio::test]
+async fn ocr_only_binds_an_unchanged_generated_deployment() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: scan\n    litellm_params: {model: azure_ai/mistral-ocr-2505, api_base: https://scan.example, azure_ad_token: original}\n")
+    .unwrap();
+    let state = state_for(&config);
+    let params = chat_params(&config, 0).unwrap();
+    let ids = generated_ids(&config);
+    let id = ids[0].as_deref().unwrap();
+    assert_eq!(deployment(&state, id, &params), Some(0));
+    assert_eq!(deployment(&state, "unknown", &params), None);
+    for name in ["model", "custom_llm_provider", "api_base", "azure_ad_token"] {
+        let mut overridden = params.clone();
+        overridden.insert(name.to_owned(), Json::Text(String::from("other")));
+        assert_eq!(deployment(&state, id, &overridden), None);
+    }
 }

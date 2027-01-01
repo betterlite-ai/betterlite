@@ -19,7 +19,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server;
 
-use super::{Provider, entry};
+use super::Provider;
 use crate::routes::tests::{empty_config, state_for};
 
 const TEST_KEY: &str = "sk-health-provider";
@@ -117,7 +117,7 @@ async fn native_health_probes_send_the_mode_specific_request(
         format!("{root}/v1")
     };
     let state = state_for(&empty_config());
-    let probe = Provider(entry(&state));
+    let probe = Provider::new(&state);
     let result = probe.check(probe_request(mode, model, base)).await;
     result.unwrap();
     let (headers, uploaded) = requests.try_recv().unwrap();
@@ -138,7 +138,7 @@ async fn live_chat_probe_preserves_provider_failure_status_and_raw_request() {
     .unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let state = state_for(&empty_config());
-    let probe = Provider(entry(&state));
+    let probe = Provider::new(&state);
     let error = probe
         .check(probe_request("chat", "openai/gpt-4o-mini", base))
         .await
@@ -172,7 +172,7 @@ async fn realtime_probe_upgrades_the_configured_endpoint_with_the_provider_key()
         captured.unwrap()
     });
     let state = state_for(&empty_config());
-    let probe = Provider(entry(&state));
+    let probe = Provider::new(&state);
     timeout(
         Duration::from_secs(5),
         probe.check(probe_request("realtime", "openai/gpt-realtime", base)),

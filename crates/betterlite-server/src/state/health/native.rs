@@ -1,4 +1,8 @@
-use std::{error::Error, sync::Arc};
+use betterlite_models::model_registration::JsonObject;
+use std::{
+    error::Error,
+    sync::{Arc, Weak},
+};
 
 use async_trait::async_trait;
 use betterlite_config::tls::TlsPolicyError;
@@ -101,9 +105,12 @@ fn json_reply(body: &Json) -> HealthProbeReply {
     }
 }
 
-pub(super) fn entry(server: &Arc<ServerState>) -> Result<Arc<HealthCheckEntry>, BuildError> {
+fn entry(
+    server: &Arc<ServerState>,
+    slot: Option<usize>,
+) -> Result<Arc<HealthCheckEntry>, BuildError> {
     let catalog = Arc::clone(&server.shared.model_cost.load().catalog);
-    let backend = backend(server, &catalog)?;
+    let backend = backend(server, &catalog, slot)?;
     Ok(Arc::new(build_health_check_entry(HealthEntryDeps {
         backend,
         resolver: Arc::new(Resolver::from(server.as_ref())),
@@ -118,6 +125,7 @@ pub(super) fn entry(server: &Arc<ServerState>) -> Result<Arc<HealthCheckEntry>, 
 fn backend(
     server: &Arc<ServerState>,
     catalog: &Arc<ModelCatalog>,
+    slot: Option<usize>,
 ) -> Result<NativeHealthBackend, BuildError> {
     let mut models = ProviderModelSets::default();
     models.add_known_models(catalog);
@@ -140,7 +148,10 @@ fn backend(
         responses: Arc::<sdk::SdkProbes>::clone(&probes),
         evaluation: Arc::<sdk::SdkProbes>::clone(&probes),
         video_generation: probes,
-        ocr: Arc::new(ocr::OcrProbe(Arc::downgrade(server))),
+        ocr: Arc::new(ocr::OcrProbe {
+            server: Arc::downgrade(server),
+            slot,
+        }),
         realtime_probe: Arc::new(realtime::build(server, catalog)?),
         prices: Arc::new(ServicePrices(Arc::clone(prices))),
         model_sets: Arc::new(models),
@@ -169,15 +180,47 @@ impl ProviderResolver for Resolver {
     }
 }
 
-pub(super) struct Provider(pub(super) Result<Arc<HealthCheckEntry>, BuildError>);
+pub(super) struct Provider {
+    pub(super) identity_field: String,
+    server: Weak<ServerState>,
+    default: Result<Arc<HealthCheckEntry>, BuildError>,
+}
+
+impl Provider {
+    pub(super) fn new(server: &Arc<ServerState>) -> Self {
+        Self {
+            identity_field: Uuid::new_v4().to_string(),
+            server: Arc::downgrade(server),
+            default: entry(server, None),
+        }
+    }
+
+    pub(super) fn select(
+        &self,
+        params: &mut JsonObject,
+        mode: Option<&str>,
+    ) -> Result<Arc<HealthCheckEntry>, ProbeFailure> {
+        // Strip the identity before logging, resolution or dispatch, even for non-OCR modes.
+        let id = params.shift_remove(&self.identity_field);
+        if matches!(mode, Some("ocr") | None)
+            && let Some(Json::Text(model_id)) = id
+            && let Some(server) = self.server.upgrade()
+            && let Some(slot) = ocr::deployment(&server, &model_id, params)
+        {
+            return entry(&server, Some(slot))
+                .map_err(|error| ProbeFailure::internal(error.to_string()));
+        }
+        self.default
+            .as_ref()
+            .map(Arc::clone)
+            .map_err(|error| ProbeFailure::internal(error.to_string()))
+    }
+}
 
 #[async_trait]
 impl ProviderHealth for Provider {
-    async fn check(&self, request: ProbeRequest) -> Result<ProbeResponse, ProbeFailure> {
-        let entry = self
-            .0
-            .as_ref()
-            .map_err(|error| ProbeFailure::internal(error.to_string()))?;
+    async fn check(&self, mut request: ProbeRequest) -> Result<ProbeResponse, ProbeFailure> {
+        let entry = self.select(&mut request.params, request.mode.as_deref())?;
         let fields = transcode(&request.params)
             .map_err(|error| ProbeFailure::internal(error.to_string()))?;
         let params = HealthProbeParams::from_map(fields)
