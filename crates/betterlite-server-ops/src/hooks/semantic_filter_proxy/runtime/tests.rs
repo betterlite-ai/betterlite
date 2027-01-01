@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
-use serde_json::json;
 
 use super::FilterRuntimeCell;
 use crate::hooks::mcp_semantic_filter::{
@@ -19,6 +18,7 @@ use crate::hooks::semantic_filter_proxy::tests::capture;
 
 const FAILED_BUILD: &str = "Failed to initialize MCP semantic tool filter: embedding failed";
 const NO_HOOK: &str = "Semantic tool filter hook was configured but failed to initialize";
+const EXPANDED: &str = r#"[{"name":"expanded"}]"#;
 
 struct BuiltIndex;
 
@@ -72,7 +72,7 @@ impl SemanticFilterRuntime for ScriptedRuntime {
         _tools: &[JsonValue],
         _user_api_key_dict: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonValue>, SemanticFilterError> {
-        Ok(vec![json!({"name": "expanded"})])
+        Ok(serde_json::from_str(EXPANDED).unwrap())
     }
 
     async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
@@ -107,13 +107,11 @@ async fn waiting_build_registers_a_hook_that_passes_every_named_tool() {
     let slot = SemanticFilterSlot::default();
     started(&slot, "embed").await;
     let hook = slot.current().unwrap();
-    let messages = vec![json!({"role": "user", "content": "weather"})];
+    let messages: Vec<JsonValue> =
+        serde_json::from_str(r#"[{"role":"user","content":"weather"}]"#).unwrap();
     assert_eq!(hook.index.extract_user_query(&messages), "");
-    let tools = vec![
-        json!({"name": "weather"}),
-        json!({"name": ""}),
-        json!("bare"),
-    ];
+    let tools: Vec<JsonValue> =
+        serde_json::from_str(r#"[{"name":"weather"},{"name":""},"bare"]"#).unwrap();
     let kept = hook.index.filter_tool_names("weather", &tools).await;
     assert_eq!(kept.unwrap(), vec![String::from("weather")]);
     assert!(!hook.index.indexes_tool("kept").await);
@@ -185,7 +183,8 @@ async fn ready_cell_forwards_every_call() {
     assert_eq!(*runtime.built.lock().unwrap(), vec![String::from("embed")]);
     let cell = &slot.runtime;
     let expanded = cell.expand_mcp_tools(&[], &caller()).await.unwrap();
-    assert_eq!(expanded, vec![json!({"name": "expanded"})]);
+    let answered: Vec<JsonValue> = serde_json::from_str(EXPANDED).unwrap();
+    assert_eq!(expanded, answered);
     let served = cell.served_mcp_names(names(&["alpha"])).await;
     assert_eq!(served, names(&["alpha"]));
 }

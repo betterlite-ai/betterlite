@@ -66,18 +66,11 @@ async fn build_embeds_one_row_per_sync_key_in_key_order() {
         .unwrap();
     assert_eq!(
         embedder.batches(),
-        vec![vec![
-            String::from("stock tool"),
-            String::from("weather tool"),
-            String::from("weather"),
-        ]]
+        [["stock tool", "weather tool", "weather"]]
     );
     let state = filter.state.lock().await;
-    let rows: Vec<(String, Vec<f64>)> = state
-        .tool_router
-        .as_ref()
-        .unwrap()
-        .routes
+    let routes = &state.tool_router.as_ref().unwrap().routes;
+    let rows: Vec<(String, Vec<f64>)> = routes
         .iter()
         .map(|route| (route.name.clone(), route.vector.clone()))
         .collect();

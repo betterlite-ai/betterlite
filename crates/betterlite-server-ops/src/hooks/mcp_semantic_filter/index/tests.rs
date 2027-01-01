@@ -12,10 +12,9 @@ use betterlite_server_mcp::mcp::semantic_filter::catalog::ToolCatalog;
 use betterlite_server_mcp::mcp::semantic_filter::{
     FilterEncoders, SemanticFilterSettings, SemanticMCPToolFilter,
 };
-use serde_json::json;
 
 use super::FilterIndex;
-use crate::hooks::mcp_semantic_filter::{SemanticFilterError, SemanticToolIndex};
+use crate::hooks::mcp_semantic_filter::{SemanticFilterError, SemanticToolIndex as _};
 
 const CONTEXT_ERROR: &str = "This model's maximum context length is 8192 tokens";
 
@@ -118,27 +117,26 @@ async fn built(index: &FilterIndex) {
 
 #[test]
 fn extract_user_query_skips_messages_that_do_not_decode() {
-    let messages = vec![
-        json!({"role": "user", "content": "weather today"}),
-        json!("not a message"),
-        json!({"role": "assistant", "content": "sunny"}),
-    ];
+    let messages: Vec<JsonValue> = serde_json::from_str(
+        r#"[{"role":"user","content":"weather today"},"not a message",{"role":"assistant","content":"sunny"}]"#,
+    )
+    .unwrap();
     assert_eq!(index(None).extract_user_query(&messages), "weather today");
 }
 
 #[test]
 fn extract_user_query_is_empty_without_a_user_message() {
-    let messages = vec![json!({"content": "no role"})];
+    let messages: Vec<JsonValue> = serde_json::from_str(r#"[{"content":"no role"}]"#).unwrap();
     assert_eq!(index(None).extract_user_query(&messages), "");
 }
 
 #[tokio::test]
 async fn filter_tool_names_answers_the_kept_names() {
     let index = index(None);
-    let available: Vec<JsonValue> = vec![
-        json!({"name": "weather", "description": "weather tool"}),
-        json!({"name": "stocks"}),
-    ];
+    let available: Vec<JsonValue> = serde_json::from_str(
+        r#"[{"name":"weather","description":"weather tool"},{"name":"stocks"}]"#,
+    )
+    .unwrap();
     let kept = index
         .filter_tool_names("weather today", &available)
         .await
@@ -149,17 +147,17 @@ async fn filter_tool_names_answers_the_kept_names() {
 #[tokio::test]
 async fn filter_tool_names_takes_the_name_for_a_null_description() {
     let index = index(None);
-    let available: Vec<JsonValue> = vec![
-        json!({"name": "weather", "description": "weather tool"}),
-        json!({"name": "stocks", "description": null}),
-    ];
+    let available: Vec<JsonValue> = serde_json::from_str(
+        r#"[{"name":"weather","description":"weather tool"},{"name":"stocks","description":null}]"#,
+    )
+    .unwrap();
     let kept = index.filter_tool_names("stocks", &available).await;
     assert_eq!(kept.unwrap(), vec![String::from("stocks")]);
 }
 
 #[tokio::test]
 async fn filter_tool_names_refuses_a_tool_that_does_not_decode() {
-    let available: Vec<JsonValue> = vec![json!({"name": 5})];
+    let available: Vec<JsonValue> = serde_json::from_str(r#"[{"name":5}]"#).unwrap();
     let error = index(None)
         .filter_tool_names("weather today", &available)
         .await
@@ -174,7 +172,8 @@ async fn filter_tool_names_refuses_a_tool_that_does_not_decode() {
 async fn filter_tool_names_answers_a_context_window_failure_with_its_text() {
     let index = index(Some("weather tool"));
     built(&index).await;
-    let available: Vec<JsonValue> = vec![json!({"name": "weather", "description": "weather tool"})];
+    let available: Vec<JsonValue> =
+        serde_json::from_str(r#"[{"name":"weather","description":"weather tool"}]"#).unwrap();
     let error = index
         .filter_tool_names("weather today", &available)
         .await
