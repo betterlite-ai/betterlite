@@ -124,8 +124,14 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         };
         let response = if voxtral {
             let (executor, state) = self.executor.resources();
-            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            let audio = Audio::bind(
+                &executor.client,
+                &executor.redactor,
+                &server.config,
+                deployment,
+                &server.shared.live_secrets,
+            );
             let reply = audio.speak(request).await;
             reply.map_err(|error| self.audio_failure(&audio, &error))?
         } else {
@@ -191,8 +197,14 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
-            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            let audio = Audio::bind(
+                &executor.client,
+                &executor.redactor,
+                &server.config,
+                deployment,
+                &server.shared.live_secrets,
+            );
             let result = audio.transcribe(call.data, call.upload).await;
             let reply = result.map_err(|error| self.audio_failure(&audio, &error))?;
             return transcription::served(reply, deployment);

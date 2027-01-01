@@ -22,7 +22,7 @@ use std::sync::Arc;
 const XAI: &str = "xai/grok";
 const CODESTRAL: &str = "codestral/latest";
 
-fn chat(model: &str) -> Box<ChatOperation> {
+pub(super) fn chat(model: &str) -> Box<ChatOperation> {
     let request =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hello"}]}"#).unwrap();
     Box::new(ChatOperation {
@@ -32,7 +32,7 @@ fn chat(model: &str) -> Box<ChatOperation> {
     })
 }
 
-async fn prepare(
+pub(super) async fn prepare(
     deployment: &mut Deployment,
     request: &OperationRequest,
 ) -> Result<PreparedHttp, OperationError> {
