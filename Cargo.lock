@@ -5245,6 +5245,7 @@ dependencies = [
  "betterlite-server-spend",
  "form_urlencoded",
  "libfuzzer-sys",
+ "percent-encoding",
  "serde",
  "serde_json",
  "thiserror",

@@ -1,4 +1,6 @@
-use std::{collections::VecDeque, mem::take, sync::Arc};
+use std::collections::VecDeque;
+use std::mem::take;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
@@ -76,6 +78,10 @@ pub(crate) async fn create(
     let scope = context.get::<Arc<Attempts>>().map(Arc::as_ref);
     let provider = handler::provider(server, deployment, request.caller.as_deref(), scope)?;
     let (call, args, data) = deployment_hooked(&provider, &request.args).await?;
+    if let (Some(handle), Some(stream)) = (&request.logging, call.stream) {
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.stream = Some(stream);
+    }
     let logging = request.logging.as_ref().map(|log| Arc::clone(&log.state));
     let looked = if let Some(steps) = scope {
         let input = Lookup {

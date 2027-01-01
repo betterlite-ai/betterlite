@@ -44,33 +44,31 @@ pub(super) fn prepare(
     member: SelfHosted,
     request: &OperationRequest,
     deployment: &Deployment,
-    catalog: &CatalogCapabilities,
+    _catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(member, deployment)?;
-    match request.kind() {
-        RequestKind::Chat(operation) => chat::prepare(
-            &chat::ChatPrepare {
-                member,
-                deployment,
-                catalog,
-                runtime,
-                stream: false,
-            },
-            operation,
-        ),
-        RequestKind::Stream(operation) => {
+    let kind = request.kind();
+    match kind {
+        RequestKind::Chat(operation) | RequestKind::Stream(operation) => {
+            let stream = matches!(kind, RequestKind::Stream(_));
+            let snapshot = runtime.model_cost.load();
+            let models = runtime.model_cost.model_sets(&snapshot);
+            let catalog = CatalogCapabilities {
+                chat_models: models.openai_chat.clone(),
+                text_models: models.openai_text_completion.clone(),
+            };
             let prepared = chat::prepare(
                 &chat::ChatPrepare {
                     member,
                     deployment,
-                    catalog,
+                    catalog: &catalog,
                     runtime,
-                    stream: true,
+                    stream,
                 },
                 operation,
             )?;
             // the Oobabooga stream keeps B10233's request and has its raw lines read as native frames
-            if member == SelfHosted::Oobabooga {
+            if stream && member == SelfHosted::Oobabooga {
                 native::oobabooga_stream(prepared, operation, deployment)
             } else {
                 Ok(prepared)

@@ -164,7 +164,7 @@ where
     let catalogs = CatalogSources {
         patterns: &host.patterns,
         runtime: &host.source,
-        packaged: &host.source,
+        packaged: &host.packaged,
     };
     let mut environment = host.capabilities(&mut keys, &resolution);
     let mut capabilities = AnthropicCapabilities {
