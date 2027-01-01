@@ -26,14 +26,53 @@ use betterlite_server_ops::health_native_backend::ocr::aocr_request;
 use betterlite_server_ops::health_native_backend::seams::OcrProbeCall;
 
 use super::{reply, status_failure, unclassified};
-use crate::api::ocr_wiring::client;
+use crate::api::ocr_wiring::{client, textract_signer};
 use crate::state::ServerState;
+use betterlite_ocr::ocr_http::OcrClient;
+use betterlite_ocr::ocr_provider::OcrConfigKind;
 
 mod tests;
 
 pub(super) struct OcrProbe {
     pub(super) server: Weak<ServerState>,
-    pub(super) slot: Option<usize>,
+    pub(super) credentials: Option<Credentials>,
+}
+
+pub(super) enum Credentials {
+    Startup(usize),
+    Textract(JsonObject),
+}
+
+pub(super) fn credentials(
+    server: &ServerState,
+    trusted: Json,
+    params: &JsonObject,
+) -> Option<Credentials> {
+    match trusted {
+        Json::Text(id) => deployment(server, &id, params).map(Credentials::Startup),
+        Json::Object(original) => {
+            unchanged(&original, params).then_some(Credentials::Textract(original))
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => None,
+    }
+}
+
+impl OcrProbe {
+    async fn ports(
+        &self,
+        server: &Arc<ServerState>,
+        kind: OcrConfigKind,
+    ) -> Result<OcrClient, OcrError> {
+        match &self.credentials {
+            Some(Credentials::Startup(slot)) => client(server, Some(*slot), kind).await,
+            Some(Credentials::Textract(params)) => {
+                let mut ports = client(server, None, kind).await?;
+                ports.aws = textract_signer(server, params)?;
+                Ok(ports)
+            }
+            None => client(server, None, kind).await,
+        }
+    }
 }
 
 struct Exchange {
@@ -69,7 +108,7 @@ impl OcrProbeCall for OcrProbe {
             .ok_or(OcrError::Unsupported("the proxy shut down"))
             .map_err(failure)?;
         let mut request = aocr_request(call)?;
-        if self.slot.is_none() {
+        if self.credentials.is_none() {
             if let Some(base) = &mut request.credentials.api_base {
                 base.source = OcrInputSource::Request;
             }
@@ -78,9 +117,7 @@ impl OcrProbeCall for OcrProbe {
             }
             request.transport.extra_headers_source = OcrInputSource::Request;
         }
-        let mut ports = client(&server, self.slot, request.config)
-            .await
-            .map_err(failure)?;
+        let mut ports = self.ports(&server, request.config).await.map_err(failure)?;
         let exchange = Arc::new(Exchange {
             secrets: ports.secrets,
             headers: Mutex::default(),
@@ -125,8 +162,12 @@ pub(super) fn deployment(server: &ServerState, id: &str, params: &JsonObject) ->
                 .is_some_and(|known| known == id)
         })?;
     let original = chat_params(config, slot)?;
-    // A caller overriding the destination or credentials cannot borrow the original signer.
-    let unchanged = CONFIG_CONNECTION_FIELDS
+    unchanged(&original, params).then_some(slot)
+}
+
+// A caller overriding the destination or credentials cannot borrow the original signer.
+fn unchanged(original: &JsonObject, params: &JsonObject) -> bool {
+    CONFIG_CONNECTION_FIELDS
         .into_iter()
         .chain(["model", "custom_llm_provider"])
         .all(|name| {
@@ -137,6 +178,5 @@ pub(super) fn deployment(server: &ServerState, id: &str, params: &JsonObject) ->
             } else {
                 before == after
             }
-        });
-    unchanged.then_some(slot)
+        })
 }

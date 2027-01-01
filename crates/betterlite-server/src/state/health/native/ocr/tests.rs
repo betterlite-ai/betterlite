@@ -18,7 +18,7 @@ use betterlite_server_ops::health_native_backend::seams::OcrProbeCall as _;
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::{OcrProbe, deployment};
+use super::{Credentials, OcrProbe, credentials, deployment};
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -34,7 +34,7 @@ async fn ocr_forwards_request_and_headers() {
     let state = state_for(&empty_config());
     let probe = OcrProbe {
         server: Arc::downgrade(&state),
-        slot: None,
+        credentials: None,
     };
     let fields = JsonObject::from([
         (
@@ -75,7 +75,7 @@ async fn ocr_rejects_a_nonnumeric_timeout_before_dispatch() {
     let state = state_for(&empty_config());
     let probe = OcrProbe {
         server: Arc::downgrade(&state),
-        slot: None,
+        credentials: None,
     };
     let call = OcrCall {
         parameters: JsonObject::from([
@@ -117,4 +117,31 @@ async fn ocr_only_binds_an_unchanged_generated_deployment(#[case] name: &str) {
     let mut overridden = params;
     overridden.insert(name.to_owned(), Json::Text(String::from("other")));
     assert_eq!(deployment(&state, id, &overridden), None);
+}
+
+#[rstest]
+#[case::endpoint("api_base")]
+#[case::secret("aws_secret_access_key")]
+#[case::token("aws_session_token")]
+#[case::model("model")]
+#[tokio::test]
+async fn textract_never_borrows_a_live_signer_after_an_override(#[case] name: &str) {
+    let state = state_for(&empty_config());
+    let trusted = JsonObject::from([
+        (
+            "model".to_owned(),
+            Json::Text("aws_textract/detect-document-text".to_owned()),
+        ),
+        (
+            "aws_secret_access_key".to_owned(),
+            Json::Text("configured".to_owned()),
+        ),
+    ]);
+    assert!(matches!(
+        credentials(&state, Json::Object(trusted.clone()), &trusted),
+        Some(Credentials::Textract(_))
+    ));
+    let mut params = trusted.clone();
+    params.insert(name.to_owned(), Json::Text("other".to_owned()));
+    assert!(credentials(&state, Json::Object(trusted), &params).is_none());
 }

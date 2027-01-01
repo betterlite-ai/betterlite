@@ -133,3 +133,82 @@ async fn ocr_uses_the_selected_deployment_and_reads_provider_headers(#[case] con
     drop(state);
     database.close().await;
 }
+
+#[tokio::test]
+async fn textract_signs_with_credentials_registered_after_mount() {
+    use crate::routes::tests::{empty_config, state_for};
+    use betterlite_models::decisions::Json;
+    use betterlite_models::model_registration::JsonObject;
+    use betterlite_router::deployment_identity::spec::DeploymentSpec;
+    use std::sync::Arc;
+
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"DocumentMetadata":{"Pages":1},"Blocks":[]}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_for(&empty_config());
+    let app = mount(Router::new(), &state);
+    assert!(install_router(&state, false));
+    let live = state.shared.router.get().unwrap();
+    {
+        let mut catalog = live.catalog.write().unwrap();
+        Arc::make_mut(&mut catalog).push(DeploymentSpec {
+            model_name: "scan".to_owned(),
+            litellm_params: JsonObject::from([
+                (
+                    "model".to_owned(),
+                    Json::Text("aws_textract/detect-document-text".to_owned()),
+                ),
+                (
+                    "api_base".to_owned(),
+                    Json::Text(format!("http://{}/", upstream.address)),
+                ),
+                (
+                    "aws_region_name".to_owned(),
+                    Json::Text("us-west-2".to_owned()),
+                ),
+                (
+                    "aws_access_key_id".to_owned(),
+                    Json::Text("live-id".to_owned()),
+                ),
+                (
+                    "aws_secret_access_key".to_owned(),
+                    Json::Text("live-secret".to_owned()),
+                ),
+                (
+                    "aws_session_token".to_owned(),
+                    Json::Text("live-token".to_owned()),
+                ),
+            ]),
+            model_info: JsonObject::from([
+                ("id".to_owned(), Json::Text("fresh".to_owned())),
+                ("db_model".to_owned(), Json::Bool(true)),
+                ("mode".to_owned(), Json::Text("ocr".to_owned())),
+            ]),
+            extra: JsonObject::new(),
+        });
+    }
+    let mut request = Request::get("/health?model_id=fresh")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(master_caller());
+    let response = app.oneshot(request).await.unwrap();
+    let body = to_bytes(response.into_body(), 8192_usize).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("\"healthy_count\":1"), "{text}");
+    assert!(!text.contains("live-secret"));
+    let captured = upstream.finish().unwrap();
+    assert!(captured.head.contains("Credential=live-id/"));
+    assert!(
+        captured
+            .head
+            .to_ascii_lowercase()
+            .contains("x-amz-security-token: live-token")
+    );
+    assert!(!captured.body.contains("live-secret"));
+}

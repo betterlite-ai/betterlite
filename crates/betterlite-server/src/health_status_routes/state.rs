@@ -8,6 +8,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
@@ -158,9 +159,17 @@ impl LiveHealth {
     // A mounting-specific key keeps caller fields from choosing a credential slot.
     fn identify(&self, deployment: &mut DeploymentSpec) {
         if let Some(id) = deployment.id().map(str::to_owned) {
-            deployment
-                .litellm_params
-                .insert(self.identity_field.clone(), Json::Text(id));
+            let params = &mut deployment.litellm_params;
+            // Textract signs with the selected snapshot, including rows registered after startup.
+            let identity = if text(params, "model")
+                .is_some_and(|model| model.starts_with("aws_textract/"))
+                || text(params, "custom_llm_provider") == Some("aws_textract")
+            {
+                Json::Object(params.clone())
+            } else {
+                Json::Text(id)
+            };
+            params.insert(self.identity_field.clone(), identity);
         }
     }
 

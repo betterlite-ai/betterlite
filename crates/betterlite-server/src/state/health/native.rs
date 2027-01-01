@@ -108,10 +108,10 @@ fn json_reply(body: &Json) -> HealthProbeReply {
 
 fn entry(
     server: &Arc<ServerState>,
-    slot: Option<usize>,
+    credentials: Option<ocr::Credentials>,
 ) -> Result<Arc<HealthCheckEntry>, BuildError> {
     let catalog = Arc::clone(&server.shared.model_cost.load().catalog);
-    let backend = backend(server, &catalog, slot)?;
+    let backend = backend(server, &catalog, credentials)?;
     Ok(Arc::new(build_health_check_entry(HealthEntryDeps {
         backend,
         resolver: Arc::new(Resolver::from(server.as_ref())),
@@ -126,7 +126,7 @@ fn entry(
 fn backend(
     server: &Arc<ServerState>,
     catalog: &Arc<ModelCatalog>,
-    slot: Option<usize>,
+    credentials: Option<ocr::Credentials>,
 ) -> Result<NativeHealthBackend, BuildError> {
     let mut models = ProviderModelSets::default();
     models.add_known_models(catalog);
@@ -151,7 +151,7 @@ fn backend(
         video_generation: probes,
         ocr: Arc::new(ocr::OcrProbe {
             server: Arc::downgrade(server),
-            slot,
+            credentials,
         }),
         realtime_probe: Arc::new(realtime::build(server, catalog)?),
         prices: Arc::new(ServicePrices(Arc::clone(prices))),
@@ -207,13 +207,13 @@ impl Provider {
         mode: Option<&str>,
     ) -> Result<Arc<HealthCheckEntry>, ProbeFailure> {
         // Strip the identity before logging, resolution or dispatch, even for non-OCR modes.
-        let id = params.shift_remove(&self.identity_field);
+        let identity = params.shift_remove(&self.identity_field);
         if matches!(mode, Some("ocr") | None)
-            && let Some(Json::Text(model_id)) = id
+            && let Some(trusted) = identity
             && let Some(server) = self.server.upgrade()
-            && let Some(slot) = ocr::deployment(&server, &model_id, params)
+            && let Some(credentials) = ocr::credentials(&server, trusted, params)
         {
-            return entry(&server, Some(slot))
+            return entry(&server, Some(credentials))
                 .map_err(|error| ProbeFailure::internal(error.to_string()));
         }
         self.default
