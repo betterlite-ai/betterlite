@@ -40,7 +40,8 @@ use betterlite_server_mcp::mcp::search_handlers::{
 };
 use betterlite_server_mcp::mcp::tool_search::MCP_PROXY_CALL_TOOL_NAME;
 use chrono::{DateTime, FixedOffset, Utc};
-use std::{fmt::Display, future::ready, sync::Arc, sync::OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fmt::Display, future::ready, sync::Arc};
 use tokio::sync::OnceCell;
 
 pub(super) struct Virtual<'call> {
@@ -81,7 +82,7 @@ impl VirtualTools for Virtual<'_> {
 // The /mcp/proxy call_tool log is shared with the nested call, and a typed upstream challenge skips the failure hook.
 pub(super) struct Proxy {
     log: Box<dyn CallLog>,
-    challenged: OnceLock<()>,
+    challenged: AtomicBool,
 }
 struct Handle(Arc<Proxy>);
 type Time = DateTime<FixedOffset>;
@@ -109,7 +110,7 @@ impl ToolCallLog for Handle {
         auth: &UserAPIKeyAuth,
         route: &str,
     ) -> Result<(), LogError> {
-        if self.0.challenged.get().is_some() {
+        if self.0.challenged.load(Ordering::Acquire) {
             return Ok(());
         }
         let log = self.0.log.logging();
@@ -176,7 +177,7 @@ impl VirtualLogging for Gateway<'_> {
         let log = ports.call_log(state, &data);
         let proxy = Arc::new(Proxy {
             log,
-            challenged: OnceLock::new(),
+            challenged: AtomicBool::new(false),
         });
         let resolved = self
             .servers
@@ -289,9 +290,7 @@ impl McpOperations for Gateway<'_> {
             Err(error) => {
                 let challenge = matches!(&error, GatewayError::UpstreamAuth(_))
                     || matches!(&error, GatewayError::Execution(cause) if matches!(cause.as_ref(), ExecutionError::UpstreamAuth(_)));
-                if let Some(shared) = proxy.filter(|_| challenge) {
-                    let _challenged = shared.challenged.set(());
-                }
+                let _was = proxy.map(|seen| seen.challenged.fetch_or(challenge, Ordering::Release));
                 Err(port_error(error))
             }
         }
