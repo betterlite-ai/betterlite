@@ -252,9 +252,9 @@ impl Picked {
     }
 }
 
-enum Credential<'a> {
-    Text(&'a str),
-    Object(&'a JsonObject),
+enum Credential<'value> {
+    Text(&'value str),
+    Object(&'value JsonObject),
 }
 
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
